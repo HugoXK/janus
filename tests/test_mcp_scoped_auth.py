@@ -465,3 +465,97 @@ def test_forecast_reads_require_read_scope_and_are_audited() -> None:
     assert tree
     quantiles = reader.quantile_forecast([0.01, -0.02, 0.03])
     assert quantiles["width"] >= 0
+
+
+def _blind_service(store: JanusStore) -> JanusService:
+    return JanusService(
+        store,
+        authorizer=Authorizer(
+            store,
+            tokens=_registry(
+                {"id": "blind", "token": "blind-token", "scopes": ["write"]}
+            ),
+            caller_token="blind-token",
+            write_approvals_enabled=True,
+            clock=Clock(),
+        ),
+    )
+
+
+_READ_AS_OF = "2026-01-01T00:00:00+00:00"
+
+#: One invocation per READ tool. The call may raise a domain error; the matrix
+#: only requires that a read caller is not denied by the scope guard. The
+#: version tool has no domain method (its guard lives in the server handler),
+#: so it exercises the guard directly.
+READ_INVOCATIONS = {
+    "janus_version": lambda service: service.require_read("janus_version"),
+    "janus_as_of_query": lambda service: service.as_of_query("ACME", _READ_AS_OF),
+    "janus_thesis_list": lambda service: service.list_theses(),
+    "janus_forecast_list": lambda service: service.list_forecasts(),
+    "janus_calibrate": lambda service: service.calibrate(),
+    "janus_quality": lambda service: service.quality_report("ACME", _READ_AS_OF),
+    "janus_entity_resolve": lambda service: service.resolve_entity("ACME"),
+    "janus_entity_show": lambda service: service.get_entity("ent-1"),
+    "janus_entity_list": lambda service: service.list_entities(),
+    "janus_security_resolve": lambda service: service.security_resolve(
+        "ACME", _READ_AS_OF
+    ),
+    "janus_universe_members": lambda service: service.universe_members(
+        "SP500", _READ_AS_OF
+    ),
+    "janus_persona_list": lambda service: service.list_personas(),
+    "janus_beliefbench_run": lambda service: service.beliefbench("bench.json"),
+    "janus_counterfactual_replay": lambda service: service.counterfactual_replay(
+        prediction_id="missing"
+    ),
+    "janus_persona_tournament": lambda service: service.persona_tournament(
+        "bench.json"
+    ),
+    "janus_scenario_tree": lambda service: service.scenario_tree(
+        entity_id="ACME",
+        horizon="1M",
+        as_of=_READ_AS_OF,
+        direction_probability=0.5,
+    ),
+    "janus_quantile_forecast": lambda service: service.quantile_forecast(
+        [0.01, -0.02, 0.03]
+    ),
+    "janus_corporate_actions": lambda service: service.corporate_actions(),
+    "janus_adjust_price": lambda service: service.adjust_price(
+        "sec-1", 100.0, _READ_AS_OF
+    ),
+    "janus_source_spans": lambda service: service.source_spans("obs-1"),
+    "janus_source_citation": lambda service: service.source_citation("obs-1"),
+    "janus_provenance_trace": lambda service: service.provenance_trace("obs-1"),
+}
+
+
+def test_read_scope_matrix_covers_every_read_tool() -> None:
+    read_tools = {name for name, scope in TOOL_SCOPES.items() if scope == "read"}
+    assert set(READ_INVOCATIONS) == read_tools
+
+
+@pytest.mark.parametrize(
+    "tool", sorted(name for name, scope in TOOL_SCOPES.items() if scope == "read")
+)
+def test_every_read_tool_requires_read_scope_and_is_audited(tool: str) -> None:
+    invocation = READ_INVOCATIONS[tool]
+
+    denied_store = JanusStore(":memory:")
+    _expect("scope_denied", invocation, _blind_service(denied_store))
+    rows = AuditLedger(denied_store).query()
+    assert [(row["tool"], row["decision"], row["code"]) for row in rows] == [
+        (tool, "denied", "scope_denied")
+    ]
+
+    reader_store = JanusStore(":memory:")
+    reader = JanusService(
+        reader_store, authorizer=_authorizer(reader_store, "reader-token")
+    )
+    try:
+        invocation(reader)
+    except AuthorizationError as exc:
+        pytest.fail(f"{tool} denied a read caller: {exc.to_dict()}")
+    except Exception:
+        pass  # reached the domain layer; missing fixtures are fine
