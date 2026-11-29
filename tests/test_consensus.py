@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from janus.analysis.consensus import (
+    ConsensusAmbiguousError,
     ConsensusFormatError,
     ConsensusHistoryError,
     ConsensusNotFoundError,
@@ -498,5 +499,130 @@ def test_not_found_renders_the_normalised_instant() -> None:
             actual=1.0,
         )
     rendered = str(scored.value).rsplit(" at or before ", 1)[1]
+    assert rendered.endswith("+00:00")
+    assert datetime.fromisoformat(rendered) == offset
+
+
+def _tie_store() -> JanusStore:
+    """Two snapshots published at the same instant that disagree on eps."""
+
+    published = datetime(2026, 3, 1, 12, tzinfo=timezone.utc)
+    store = JanusStore(":memory:")
+    for offset, eps in enumerate((1.20, 1.32)):
+        payload = _payload(eps)
+        payload["published_at"] = published.isoformat()
+        ConsensusStore(store).import_snapshot(
+            payload, observed_at=published + timedelta(days=offset)
+        )
+    return store
+
+
+TIE_STAMP = "2026-03-01T12:00:00+00:00"
+TIE_MESSAGE = f"ambiguous published_at: 2 points for ACME eps 2026Q1 share {TIE_STAMP}"
+
+
+def test_ambiguous_same_instant_is_refused_by_latest_and_require() -> None:
+    consensus = ConsensusStore(_tie_store())
+
+    with pytest.raises(ConsensusAmbiguousError) as latest:
+        consensus.latest("ACME", as_of=AS_OF)
+    assert str(latest.value) == TIE_MESSAGE
+
+    with pytest.raises(ConsensusAmbiguousError) as required:
+        consensus.require("ACME", as_of=AS_OF)
+    assert str(required.value) == TIE_MESSAGE
+
+
+def test_ambiguity_does_not_depend_on_insertion_order() -> None:
+    published = datetime(2026, 3, 1, 12, tzinfo=timezone.utc)
+    messages = []
+    for order in ((1.20, 1.32), (1.32, 1.20)):
+        store = JanusStore(":memory:")
+        for eps in order:
+            payload = _payload(eps)
+            payload["published_at"] = published.isoformat()
+            ConsensusStore(store).import_snapshot(payload)
+        with pytest.raises(ConsensusAmbiguousError) as error:
+            ConsensusStore(store).latest("ACME", as_of=AS_OF)
+        messages.append(str(error.value))
+
+    assert messages[0] == messages[1] == TIE_MESSAGE
+
+
+def test_history_keeps_both_tied_points_in_a_stable_order() -> None:
+    points = ConsensusStore(_tie_store()).history(
+        "ACME", as_of=AS_OF, metric="eps", period="2026Q1"
+    )
+
+    assert [point.published_at.isoformat() for point in points] == [TIE_STAMP, TIE_STAMP]
+    assert points == sorted(points, key=lambda point: (point.published_at, point.id))
+    assert len({point.id for point in points}) == 2
+
+
+def test_ambiguity_follows_the_clock_the_mode_filters() -> None:
+    consensus = ConsensusStore(_tie_store())
+
+    # The publish clock ties; the ingest stamps differ because the two snapshots
+    # were imported on different days.
+    later = datetime(2026, 3, 5, tzinfo=timezone.utc)
+    points = consensus.latest("ACME", as_of=later, mode="observed")
+
+    estimates = [
+        point.value
+        for point in points
+        if point.metric == "eps" and point.kind == "estimate"
+    ]
+    assert estimates == [1.32]
+
+
+def test_revision_refuses_a_tied_last_pair() -> None:
+    consensus = ConsensusStore(_tie_store())
+
+    with pytest.raises(ConsensusAmbiguousError) as error:
+        revision(consensus, "ACME", as_of=AS_OF, metric="eps", period="2026Q1")
+
+    assert str(error.value) == (
+        "cannot compute a revision for ACME eps 2026Q1: "
+        f"last two published_at points share {TIE_STAMP}"
+    )
+
+
+def _two_point_store() -> tuple[ConsensusStore, datetime]:
+    store = JanusStore(":memory:")
+    _series(store, [1.20, 1.32])
+    return ConsensusStore(store), datetime(2026, 3, 2, tzinfo=timezone.utc)
+
+
+def test_revision_includes_the_second_publish_instant() -> None:
+    consensus, second = _two_point_store()
+
+    result = revision(
+        consensus, "ACME", as_of=second, metric="eps", period="2026Q1"
+    )
+
+    assert result.direction == "up"
+
+
+def test_revision_excludes_one_microsecond_before_the_second_publish() -> None:
+    consensus, second = _two_point_store()
+
+    with pytest.raises(ConsensusHistoryError):
+        revision(
+            consensus, "ACME", as_of=second - _MICRO, metric="eps", period="2026Q1"
+        )
+
+
+def test_revision_renders_the_normalised_instant() -> None:
+    store = JanusStore(":memory:")
+    _series(store, [1.20])
+    offset = datetime(2026, 3, 3, 12, tzinfo=timezone(timedelta(hours=8)))
+
+    with pytest.raises(ConsensusHistoryError) as error:
+        revision(
+            ConsensusStore(store), "ACME", as_of=offset, metric="eps",
+            period="2026Q1",
+        )
+
+    rendered = str(error.value).rsplit(" at or before ", 1)[1]
     assert rendered.endswith("+00:00")
     assert datetime.fromisoformat(rendered) == offset

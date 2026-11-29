@@ -104,6 +104,15 @@ is `published`. An `--as-of` without a timezone offset is rejected rather than
 assumed UTC, an unknown mode is a usage error, and an empty result on the chosen
 clock exits 1 with that clock named in the message.
 
+## Ties are refused, not decided by a hash
+
+Two snapshots can be published at the same instant and disagree about the same
+key. `history()` returns **both** points — a list can show the contradiction —
+while `latest()`, `require()` and `revision()` raise `ConsensusAmbiguousError`
+naming the key, the clock and the shared stamp. Keeping the row with the larger
+content hash would be deterministic and arbitrary: a hash is not a rule, and a
+caller cannot tell that the answer they received was one of two.
+
 ## Storage and cost
 
 - File-based import only: no vendor API and no scraping, so the free core path
