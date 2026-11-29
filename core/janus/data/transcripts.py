@@ -50,6 +50,13 @@ def _aware(value: datetime, name: str) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _locator(ordinal: int, section: str) -> str:
+    """Unambiguous citation locator; backslash and semicolon in a section are escaped."""
+
+    escaped = section.replace("\\", "\\\\").replace(";", "\\;")
+    return f"turn={ordinal};section={escaped}"
+
+
 def _text(payload: Mapping[str, Any], name: str) -> str:
     value = payload.get(name)
     if not isinstance(value, str) or not value.strip():
@@ -137,6 +144,10 @@ def parse_transcript(
 
     The transcript id is a hash of the normalized content (not of the import
     time), so re-importing the same call is idempotent and deterministic.
+
+    ``blob_hash`` currently equals ``payload_hash``: the importer hashes the
+    payload it was given. It is a separate column so a future blob import can
+    record the stored document's hash without a schema change.
     """
 
     if not isinstance(payload, Mapping):
@@ -175,7 +186,7 @@ def parse_transcript(
                 speaker=turn["speaker"],
                 role=turn["role"],
                 text=turn["text"],
-                locator=f"turn={ordinal};section={turn['section']}",
+                locator=_locator(ordinal, turn["section"]),
                 excerpt_hash=excerpt_hash,
             )
         )
@@ -205,16 +216,12 @@ class TranscriptStore:
     ) -> TranscriptCall:
         call = parse_transcript(payload, observed_at=observed_at)
         with self.store.locked():
-            existing = self.store.connection.execute(
-                "SELECT id FROM transcript WHERE id = ?", (call.id,)
-            ).fetchone()
-            if existing is not None:
-                return self.get_call(call.id)
-            self.store.connection.execute(
+            cursor = self.store.connection.execute(
                 """
                 INSERT INTO transcript
                 (id, entity_id, source, published_at, observed_at, blob_hash, payload_hash)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO NOTHING
                 """,
                 (
                     call.id,
@@ -226,6 +233,12 @@ class TranscriptStore:
                     call.payload_hash,
                 ),
             )
+            if cursor.rowcount == 0:
+                # Another writer — a second process included — stored this call
+                # between our parse and this INSERT. The database, not a
+                # check-then-insert, is what makes a re-import idempotent.
+                self.store.connection.commit()
+                return self.get_call(call.id)
             self.store.connection.executemany(
                 """
                 INSERT INTO transcript_turn
@@ -279,26 +292,37 @@ class TranscriptStore:
         entity_id: str,
         *,
         as_of: datetime,
+        mode: str = "published",
         speaker: Optional[str] = None,
         section: Optional[str] = None,
     ) -> list[TranscriptTurn]:
-        """Return transcript turns knowable at ``as_of``, in a stable order."""
+        """Return transcript turns for a point in time, in a stable order.
 
+        ``mode="published"`` answers "what could the world have known?" and
+        filters ``published_at <= as_of``. ``mode="observed"`` answers "what had
+        this system actually ingested?" and filters ``observed_at <= as_of``.
+        The two differ for a call published before ``as_of`` but imported after
+        it: published mode returns it, observed mode does not.
+        """
+
+        if mode not in {"published", "observed"}:
+            raise ValueError("mode must be 'published' or 'observed'")
         if as_of.tzinfo is None or as_of.tzinfo.utcoffset(as_of) is None:
             raise ValueError("as_of must be timezone-aware")
         stamp = _aware(as_of, "as_of").isoformat()
+        column = "published_at" if mode == "published" else "observed_at"
         calls = self.store.connection.execute(
-            """
+            f"""
             SELECT id FROM transcript
-            WHERE entity_id = ? AND published_at <= ?
-            ORDER BY published_at, id
+            WHERE entity_id = ? AND {column} <= ?
+            ORDER BY {column}, id
             """,
             (entity_id, stamp),
         ).fetchall()
         if not calls:
             raise TranscriptNotFoundError(entity_id, as_of)
 
-        clauses = ["t.entity_id = ?", "t.published_at <= ?"]
+        clauses = ["t.entity_id = ?", f"t.{column} <= ?"]
         params: list[object] = [entity_id, stamp]
         if speaker is not None:
             clauses.append("LOWER(tt.speaker) = LOWER(?)")

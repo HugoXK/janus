@@ -430,6 +430,8 @@ MIGRATIONS: list[Migration] = [
         );
         CREATE INDEX IF NOT EXISTS idx_transcript_entity_published
             ON transcript(entity_id, published_at);
+        CREATE INDEX IF NOT EXISTS idx_transcript_entity_observed
+            ON transcript(entity_id, observed_at);
 
         CREATE TABLE IF NOT EXISTS transcript_turn (
             transcript_id TEXT NOT NULL,
@@ -443,10 +445,13 @@ MIGRATIONS: list[Migration] = [
             PRIMARY KEY (transcript_id, ordinal),
             FOREIGN KEY(transcript_id) REFERENCES transcript(id) ON DELETE CASCADE
         );
+        -- The filters are LOWER(speaker) / LOWER(section), so the indexes have
+        -- to be on the expression; an index on the raw column cannot serve a
+        -- predicate that wraps it in a function.
         CREATE INDEX IF NOT EXISTS idx_transcript_turn_speaker
-            ON transcript_turn(transcript_id, speaker);
+            ON transcript_turn(LOWER(speaker));
         CREATE INDEX IF NOT EXISTS idx_transcript_turn_section
-            ON transcript_turn(transcript_id, section);
+            ON transcript_turn(LOWER(section));
         """,
     ),
 ]

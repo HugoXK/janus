@@ -29,11 +29,13 @@ must carry an offset — a naive `published_at` is rejected, not guessed.
 - `payload_hash` is SHA-256 over canonical JSON of
   `{version, entity_id, source, published_at, turns}`. The transcript id equals
   that hash, so the same content imported twice is one row (idempotent).
-- `blob_hash` records the same content hash for the raw document; the source
-  string is kept so an operator can find the original file.
-- Each turn stores `locator` (`turn=<ordinal>;section=<section>`) and
-  `excerpt_hash` (SHA-256 of the normalized text), so a quote can be tied back
-  to the exact turn.
+- `blob_hash` currently equals `payload_hash`: the importer hashes the payload
+  it was given. The column exists so a future blob import can record the stored
+  document's hash without a schema change; the source string is kept so an
+  operator can find the original file.
+- Each turn stores `locator` (`turn=<ordinal>;section=<section>`, with `\` and
+  `;` inside a section backslash-escaped) and `excerpt_hash` (SHA-256 of the
+  normalized text), so a quote can be tied back to the exact turn.
 - `observed_at` is the import time and is stable on re-import: the first import
   wins, and a later re-import returns the stored call.
 
@@ -42,12 +44,18 @@ must carry an offset — a naive `published_at` is rejected, not guessed.
 ```sh
 janus transcript import call.json
 janus transcript turns ACME --as-of 2026-02-01T14:00:00+00:00 --speaker cfo
+janus transcript turns ACME --as-of 2026-02-01T14:00:00+00:00 --mode observed
 janus transcript turns ACME --as-of 2026-02-01T14:00:00+00:00 --section qa --json
 ```
 
-- `as_of` filters `published_at <= as_of`; a call published later is not
-  knowable and is excluded.
-- Ordering is deterministic: `published_at`, transcript id, then turn ordinal.
+- `mode` selects the clock. `published` (the default) filters
+  `published_at <= as_of` — what the world could have known. `observed` filters
+  `observed_at <= as_of` — what this system had actually ingested. A call
+  published before `as_of` but imported after it is returned by `published`
+  mode and excluded by `observed` mode; there is no single `as_of` answer, so
+  the mode is explicit rather than implied.
+- Ordering is deterministic: the selected timestamp, transcript id, then turn
+  ordinal.
 - Speaker and section filters are case-insensitive.
 - **Missing transcript is an error.** If the entity has no call at or before
   `as_of`, `TranscriptNotFoundError` is raised and the CLI exits 1 with a

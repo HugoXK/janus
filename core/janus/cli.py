@@ -1616,17 +1616,20 @@ def transcript_import(
 def transcript_turns(
     entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (what the world could know) or observed"
+    ),
     speaker: Optional[str] = typer.Option(None, "--speaker", help="Speaker filter"),
     section: Optional[str] = typer.Option(None, "--section", help="Section filter"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Query transcript turns knowable at an as-of time."""
+    """Return transcript turns for a point in time, by published or observed clock."""
 
     stamp = _as_of_option(as_of)
     try:
         rows = TranscriptStore(_open_store(db)).turns(
-            entity, as_of=stamp, speaker=speaker, section=section
+            entity, as_of=stamp, mode=mode, speaker=speaker, section=section
         )
     except TranscriptNotFoundError as exc:
         typer.echo(str(exc), err=True)

@@ -104,6 +104,106 @@ def test_import_is_idempotent_and_keeps_one_call() -> None:
     assert count == 1
 
 
+def test_turns_published_mode_answers_what_the_world_could_know() -> None:
+    published = T0 - timedelta(days=60)
+    observed = T0 + timedelta(days=30)
+    store = JanusStore(":memory:")
+    calls = TranscriptStore(store)
+    calls.import_call(_payload(published_at=published), observed_at=observed)
+
+    # Published before as_of, imported after it: the world could have known it.
+    published_turns = calls.turns("ACME", as_of=T0, mode="published")
+    assert [turn.speaker for turn in published_turns] == ["CEO", "CFO", "Analyst A"]
+
+    with pytest.raises(TranscriptNotFoundError):
+        calls.turns("ACME", as_of=T0, mode="observed")
+
+
+def test_turns_observed_mode_answers_what_the_system_had_ingested() -> None:
+    published = T0 - timedelta(days=60)
+    observed = T0 + timedelta(days=30)
+    store = JanusStore(":memory:")
+    calls = TranscriptStore(store)
+    calls.import_call(_payload(published_at=published), observed_at=observed)
+
+    # After the import time both clocks see the call; before it, only published.
+    observed_turns = calls.turns("ACME", as_of=observed + timedelta(days=1), mode="observed")
+    assert [turn.speaker for turn in observed_turns] == ["CEO", "CFO", "Analyst A"]
+
+    with pytest.raises(TranscriptNotFoundError):
+        calls.turns("ACME", as_of=T0, mode="observed")
+
+
+def test_turns_rejects_an_unknown_mode() -> None:
+    store = JanusStore(":memory:")
+    calls = TranscriptStore(store)
+    calls.import_call(_payload())
+
+    with pytest.raises(ValueError, match="mode must be 'published' or 'observed'"):
+        calls.turns("ACME", as_of=T0, mode="snapshot")
+
+
+def test_locator_escapes_the_section_separator() -> None:
+    payload = _payload()
+    payload["turns"] = [
+        {"section": "qa; ceo remarks", "speaker": "CEO", "text": "Guidance."},
+        {"section": "back\\slash", "speaker": "CFO", "text": "Margins."},
+    ]
+    call = parse_transcript(payload)
+
+    assert call.turns[0].locator == "turn=0;section=qa\\; ceo remarks"
+    assert call.turns[1].locator == "turn=1;section=back\\\\slash"
+
+
+class _OtherWriterConnection:
+    """Stores the call through a *second* connection just before our INSERT."""
+
+    def __init__(self, real, other_store: JanusStore, payload: dict) -> None:
+        self._real = real
+        self._other_store = other_store
+        self._payload = payload
+        self._armed = True
+
+    def execute(self, sql, params=()):
+        if self._armed and sql.lstrip().upper().startswith("INSERT INTO TRANSCRIPT"):
+            self._armed = False
+            TranscriptStore(self._other_store).import_call(self._payload)
+        return self._real.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+class _OtherWriterStore:
+    def __init__(self, store: JanusStore, other_store: JanusStore, payload: dict) -> None:
+        self._store = store
+        self.connection = _OtherWriterConnection(store.connection, other_store, payload)
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+
+def test_reimport_tolerates_a_row_stored_by_another_connection(tmp_path) -> None:
+    """The database, not a check-then-insert, makes a re-import idempotent."""
+
+    db = tmp_path / "janus.db"
+    mine = JanusStore(db)
+    other = JanusStore(db)
+    payload = _payload()
+    racing = _OtherWriterStore(mine, other, payload)
+
+    call = TranscriptStore(racing).import_call(payload)
+
+    assert call.id == parse_transcript(payload).id
+    count = mine.connection.execute("SELECT COUNT(*) FROM transcript").fetchone()[0]
+    assert count == 1
+    assert [turn.speaker for turn in TranscriptStore(mine).turns("ACME", as_of=T0)] == [
+        "CEO",
+        "CFO",
+        "Analyst A",
+    ]
+
+
 def test_transcript_cli_import_and_turns(tmp_path) -> None:
     source = tmp_path / "call.json"
     source.write_text(json.dumps(_payload()))
