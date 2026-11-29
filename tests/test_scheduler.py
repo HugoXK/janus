@@ -52,6 +52,68 @@ def test_retry_then_store() -> None:
     assert store.get_observation("fake:ACME") is not None
 
 
+_SECRET = "sk-" + "test" * 4
+_BEARER = "tok_" + "y" * 12
+
+
+class _LeakySource(DataSource):
+    """A provider failure whose text carries credentials, as real ones do."""
+
+    name = "leaky"
+
+    def fetch(self, entity_id: str, start: datetime, end: datetime) -> list[Observation]:
+        raise RuntimeError(f"boom api_key={_SECRET}")
+
+
+class _ExplodingStore:
+    """Delegates everything to a real store except observation writes."""
+
+    def __init__(self, store: JanusStore) -> None:
+        self._store = store
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._store, name)
+
+    def insert_observation(self, observation: Observation) -> None:
+        raise RuntimeError(f"disk full Authorization: Bearer {_BEARER}")
+
+
+def test_dead_letter_row_masks_secret_from_source_failure() -> None:
+    """Sequential path: what is stored at rest must not carry the api_key value."""
+
+    store = JanusStore(":memory:")
+    start, end = _window()
+    IngestionScheduler(store, retries=0).run(_LeakySource(), ["ACME"], start, end)
+
+    row = store.connection.execute(
+        "SELECT error FROM ingestion_dead_letter"
+    ).fetchone()
+    assert row is not None
+    error = row["error"]
+    assert _SECRET not in error
+    assert "api_key" in error
+    assert "RuntimeError: boom" in error
+
+
+def test_dead_letter_row_masks_secret_from_store_failure_on_pooled_path() -> None:
+    """Pooled path (max_concurrency > 1): the store-failure row is masked too."""
+
+    inner = JanusStore(":memory:")
+    start, end = _window()
+    IngestionScheduler(_ExplodingStore(inner), max_concurrency=2).run(
+        FakeSource(), ["ACME"], start, end
+    )
+
+    row = inner.connection.execute(
+        "SELECT error FROM ingestion_dead_letter"
+    ).fetchone()
+    assert row is not None
+    error = row["error"]
+    assert _BEARER not in error
+    assert "Authorization: Bearer" in error
+    assert "RuntimeError: disk full" in error
+
+
 def test_exhausted_retries_create_a_dead_letter_and_replay() -> None:
     store = JanusStore(":memory:")
     start, end = _window()
