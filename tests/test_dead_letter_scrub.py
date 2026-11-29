@@ -431,6 +431,138 @@ def test_unsound_backup_target_is_refused_and_removed(
     store.connection.close()
 
 
+def test_apply_refuses_when_content_changed_under_the_same_id(tmp_path: Path) -> None:
+    """A same-id row whose error text changed must not be rewritten silently."""
+
+    store = _store(tmp_path)
+    _seed(store, [("leaky", "boom api_key=" + _SECRET)])
+    report = dry_run(store, rotation=_ROTATION)
+    store.connection.execute(
+        "UPDATE ingestion_dead_letter SET error = ? WHERE id = ?",
+        ("different failure token=" + _TOKEN, report.hits[0].id),
+    )
+    store.connection.commit()
+    before = _errors(store)
+
+    with pytest.raises(ValueError, match="content changed since the report"):
+        apply_scrub(
+            store,
+            report=report,
+            rotation=_ROTATION,
+            backup_path=tmp_path / "should-not-exist.bak",
+        )
+
+    assert _errors(store) == before
+    assert not (tmp_path / "should-not-exist.bak").exists()
+    store.connection.close()
+
+
+def test_cli_apply_rejects_rotation_flags_that_disagree(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _seed(store, [("leaky", "boom api_key=" + _SECRET)])
+    db = str(tmp_path / "store.db")
+    report_path = tmp_path / "dry-run.json"
+    store.connection.close()
+
+    dry = runner.invoke(
+        app,
+        [
+            "dead-letter",
+            "scrub",
+            "--dry-run",
+            "--db",
+            db,
+            "--out",
+            str(report_path),
+            "--rotated-by",
+            _ROTATION.rotated_by,
+            "--rotated-at",
+            _ROTATION.rotated_at,
+            "--rotation-ref",
+            _ROTATION.reference,
+        ],
+    )
+    assert dry.exit_code == 0, dry.output
+
+    refused = runner.invoke(
+        app,
+        [
+            "dead-letter",
+            "scrub",
+            "--apply",
+            "--db",
+            db,
+            "--report",
+            str(report_path),
+            "--backup",
+            str(tmp_path / "should-not-exist.bak"),
+            "--rotated-by",
+            _ROTATION.rotated_by,
+            "--rotated-at",
+            _ROTATION.rotated_at,
+            "--rotation-ref",
+            "SEC-999",
+        ],
+    )
+    assert refused.exit_code == 2
+    assert "do not match the archived report" in refused.output
+    assert not (tmp_path / "should-not-exist.bak").exists()
+
+
+def test_cli_apply_echoes_the_rotation_record_it_used(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _seed(store, [("leaky", "boom api_key=" + _SECRET)])
+    db = str(tmp_path / "store.db")
+    report_path = tmp_path / "dry-run.json"
+    store.connection.close()
+
+    dry = runner.invoke(
+        app,
+        [
+            "dead-letter",
+            "scrub",
+            "--dry-run",
+            "--db",
+            db,
+            "--out",
+            str(report_path),
+            "--rotated-by",
+            _ROTATION.rotated_by,
+            "--rotated-at",
+            _ROTATION.rotated_at,
+            "--rotation-ref",
+            _ROTATION.reference,
+        ],
+    )
+    assert dry.exit_code == 0, dry.output
+
+    applied = runner.invoke(
+        app,
+        [
+            "dead-letter",
+            "scrub",
+            "--apply",
+            "--db",
+            db,
+            "--report",
+            str(report_path),
+            "--backup",
+            str(tmp_path / "pre-scrub.bak"),
+            "--rotated-by",
+            _ROTATION.rotated_by,
+            "--rotated-at",
+            _ROTATION.rotated_at,
+            "--rotation-ref",
+            _ROTATION.reference,
+        ],
+    )
+    assert applied.exit_code == 0, applied.output
+    payload = json.loads(applied.output)
+    assert payload["rotation"]["reference"] == _ROTATION.reference
+    assert payload["rotation"]["rotated_by"] == _ROTATION.rotated_by
+    assert payload["rows_rewritten"] == 1
+
+
 def test_write_report_is_stable_json(tmp_path: Path) -> None:
     store = _store(tmp_path)
     _seed(store, [("leaky", "boom api_key=" + _SECRET)])

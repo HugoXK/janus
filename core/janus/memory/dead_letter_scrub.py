@@ -18,6 +18,7 @@ and why the Operator, not the developer, runs it against a real store.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -74,6 +75,7 @@ class DeadLetterHit:
     entity_id: str
     rules: tuple[str, ...]
     masked: str
+    content_sha256: str
 
     @property
     def preview(self) -> str:
@@ -88,7 +90,12 @@ class DeadLetterHit:
             "entity_id": self.entity_id,
             "matched_rules": list(self.rules),
             "preview": self.preview,
+            "content_sha256": self.content_sha256,
         }
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -129,8 +136,11 @@ class ScrubReport:
                     entity_id=str(row["entity_id"]),
                     rules=tuple(str(name) for name in row.get("matched_rules") or ()),
                     # The archived report carries a truncated preview on purpose;
-                    # apply re-derives the full masked text from the store.
+                    # apply re-derives the full masked text from the store. The
+                    # digest is what lets the drift guard notice a same-id row
+                    # whose content changed.
                     masked=str(row.get("preview") or ""),
+                    content_sha256=str(row["content_sha256"]),
                 )
             )
         if "rows_inspected" not in payload:
@@ -175,6 +185,7 @@ def dry_run(
                 entity_id=str(row["entity_id"]),
                 rules=rules,
                 masked=masked,
+                content_sha256=_digest(masked),
             )
         )
     return ScrubReport(
@@ -195,15 +206,48 @@ class ScrubApplyResult:
     backup: str
 
     def to_dict(self) -> dict[str, Any]:
+        rotation = self.report.rotation
         return {
             "rows_inspected": self.report.rows_inspected,
             "rows_rewritten": self.rows_rewritten,
             "backup": self.backup,
+            "rotation": rotation.to_dict() if rotation else None,
         }
+
+
+def _fingerprint(report: ScrubReport) -> list[tuple[int, str]]:
+    """Guard on identity *and* masked content, not just the row id."""
+
+    return [(hit.id, hit.content_sha256) for hit in report.hits]
 
 
 def _ids(report: ScrubReport) -> list[int]:
     return [hit.id for hit in report.hits]
+
+
+def _drift_message(
+    archived: ScrubReport, current: ScrubReport, headline: str
+) -> str:
+    archived_map = {hit.id: hit.content_sha256 for hit in archived.hits}
+    current_map = {hit.id: hit.content_sha256 for hit in current.hits}
+    changed = sorted(
+        row_id
+        for row_id in set(archived_map) & set(current_map)
+        if archived_map[row_id] != current_map[row_id]
+    )
+    added = sorted(set(current_map) - set(archived_map))
+    removed = sorted(set(archived_map) - set(current_map))
+    parts = [headline + ":"]
+    if changed:
+        parts.append(
+            f"content changed since the report for row(s) {changed}"
+        )
+    if added:
+        parts.append(f"row(s) {added} appeared after the report")
+    if removed:
+        parts.append(f"row(s) {removed} disappeared after the report")
+    parts.append("nothing was rewritten; re-run the dry-run and review it")
+    return "; ".join(parts)
 
 
 def apply_scrub(
@@ -228,12 +272,8 @@ def apply_scrub(
             "report must name who rotated, when, and the rotation reference"
         )
     fresh = dry_run(store, rotation=rotation)
-    if _ids(fresh) != _ids(report):
-        raise ValueError(
-            "store does not match the archived dry-run report: "
-            f"report names {_ids(report)}, store has {_ids(fresh)}; "
-            "re-run the dry-run and review it"
-        )
+    if _fingerprint(fresh) != _fingerprint(report):
+        raise ValueError(_drift_message(report, fresh, "store does not match the archived dry-run report"))
 
     target = backup(store, Path(backup_path))
     soundness = integrity_check(target)
@@ -251,11 +291,11 @@ def apply_scrub(
     try:
         with store.locked():
             inside = dry_run(store, rotation=rotation)
-            if _ids(inside) != _ids(report):
+            if _fingerprint(inside) != _fingerprint(report):
                 raise ValueError(
-                    "store changed while the backup was written: "
-                    f"report names {_ids(report)}, store now has {_ids(inside)}; "
-                    "nothing was rewritten, re-run the dry-run"
+                    _drift_message(
+                        report, inside, "store changed while the backup was written"
+                    )
                 )
             written = 0
             for hit in inside.hits:

@@ -1090,6 +1090,23 @@ def dead_letter_scrub(
         typer.echo("--apply needs --report and --backup", err=True)
         raise typer.Exit(code=2)
     archived = load_report(report)
+    flags_rotation = _scrub_rotation(rotated_by, rotated_at, rotation_ref)
+    if flags_rotation is not None:
+        if archived.rotation is None:
+            typer.echo(
+                "the archived report carries no rotation evidence; re-run the "
+                "dry-run with --rotated-by/--rotated-at/--rotation-ref",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        if flags_rotation != archived.rotation:
+            typer.echo(
+                "rotation flags do not match the archived report: "
+                f"flags={flags_rotation.to_dict()} "
+                f"report={archived.rotation.to_dict()}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
     try:
         applied = apply_scrub(
             store,
