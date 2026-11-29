@@ -245,3 +245,17 @@ def test_same_published_at_breaks_ties_by_observed_at() -> None:
     rev = revision(consensus, "ACME", as_of=T0 + timedelta(days=1), metric="eps", period="2026Q1")
     assert rev.previous == 1.10
     assert rev.current == 1.40
+
+
+def test_reimport_keeps_the_first_observed_time() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    first = consensus.import_snapshot(_payload())[0]
+    consensus.import_snapshot(_payload())
+
+    stored = store.connection.execute(
+        "SELECT observed_at FROM consensus_point WHERE id = ?", (first.id,)
+    ).fetchone()
+    assert datetime.fromisoformat(stored["observed_at"]) == first.observed_at
+    count = store.connection.execute("SELECT COUNT(*) FROM consensus_point").fetchone()[0]
+    assert count == 3
