@@ -510,3 +510,52 @@ def test_negated_structured_clear_lifts_nothing(monkeypatch) -> None:
         timeline=[],
     )
     assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def _paged(case, page: int):
+    return case.get(page, [])
+
+
+def test_block_comment_beyond_the_first_page_is_a_veto(monkeypatch) -> None:
+    # Fail-open if only page one is read: a block written later in the thread
+    # would be invisible and the PR would merge across it.
+    filler = [_comment("note", "2026-11-29T00:00:00Z", "HugoXK-bot") for _ in range(100)]
+    pages = {1: filler, 2: [_comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot")]}
+
+    def fake_api(path: str):
+        if path.startswith("/pulls/"):
+            return {"user": {"login": AUTHOR}, "head": {"sha": HEAD}, "labels": []}
+        if "/timeline" in path:
+            return []
+        if "/comments" in path:
+            page = int(path.rsplit("&page=", 1)[1]) if "&page=" in path else 1
+            return _paged(pages, page)
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_clear_comment_beyond_the_first_page_lifts(monkeypatch) -> None:
+    filler = [_comment("note", "2026-11-29T00:00:00Z", "HugoXK-bot") for _ in range(100)]
+    pages = {
+        1: filler,
+        2: [_comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "janus-security")],
+    }
+
+    def fake_api(path: str):
+        if path.startswith("/pulls/"):
+            return {
+                "user": {"login": AUTHOR},
+                "head": {"sha": HEAD},
+                "labels": [{"name": "security-block"}],
+            }
+        if "/timeline" in path:
+            return [_labelled("security-block", "2026-11-29T00:00:00Z")]
+        if "/comments" in path:
+            page = int(path.rsplit("&page=", 1)[1]) if "&page=" in path else 1
+            return _paged(pages, page)
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+    assert merge_gate.security_veto("15", AUTHOR) is None

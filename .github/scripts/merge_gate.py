@@ -121,8 +121,21 @@ def _timeline(pr_number: str) -> list[dict[str, Any]]:
 
 
 def _comments(pr_number: str) -> list[dict[str, Any]]:
-    rows = _api(f"/issues/{pr_number}/comments?per_page=100")
-    return rows if isinstance(rows, list) else []
+    """Every issue comment, following pagination.
+
+    Same reason as the timeline: a block written on page two would otherwise be
+    invisible, which is fail-open — the one direction a veto must never fail.
+    """
+
+    rows: list[dict[str, Any]] = []
+    for page in range(1, 21):
+        chunk = _api(f"/issues/{pr_number}/comments?per_page=100&page={page}")
+        if not isinstance(chunk, list) or not chunk:
+            break
+        rows.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return rows
 
 
 def _stamp(row: dict[str, Any]) -> str:
@@ -167,9 +180,11 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     labels = {label.get("name") for label in pull.get("labels") or []}
     label_at = _labelled_block_at(pr_number) if BLOCK_LABEL in labels else None
 
+    comments = _comments(pr_number)
+
     clears = [
         (_stamp(comment), comment.get("user", {}).get("login"))
-        for comment in _comments(pr_number)
+        for comment in comments
         if _claims_clear(comment.get("body") or "")
     ]
 
@@ -206,7 +221,7 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
         return f"{BLOCK_LABEL} label is set and no {CLEAR_MARKER} comment follows it"
 
     blocking: Optional[tuple[str, str, Optional[str]]] = None
-    for comment in _comments(pr_number):
+    for comment in comments:
         login = comment.get("user", {}).get("login")
         if not _claims_block(comment.get("body") or ""):
             continue
