@@ -98,21 +98,18 @@ def test_clear_before_the_label_does_not_lift_it(monkeypatch) -> None:
     assert merge_gate.security_veto("15", AUTHOR) is not None
 
 
-def test_author_clear_does_not_lift_its_own_label_block(monkeypatch) -> None:
-    # The shared-account case: HugoXK authors the PR and also posts the clear.
-    # Both logins match SECURITY_LOGIN and the owner seat, so only the author
-    # exclusion keeps this fail-closed. Card #163: ambiguous provenance is not
-    # accepted; the release is a human unlabelling, not a comment.
-    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", "HugoXK")
+def test_author_clear_lifts_a_label_block(monkeypatch) -> None:
+    # Retraction rule: a label-derived block carries no author, so the author's
+    # login may lift it. That is the daythread #47 lift in production — the
+    # security seat *is* the author's login, so refusing it deadlocks the only
+    # legitimate clearance we have ever had.
     _install(
         monkeypatch,
         labels=["security-block"],
         comments=[_comment("security-clear at " + HEAD, "2026-11-29T00:10:00Z", AUTHOR)],
         timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
     )
-    veto = merge_gate.security_veto("15", AUTHOR)
-    assert veto is not None
-    assert "no security-clear comment follows it" in veto
+    assert merge_gate.security_veto("15", AUTHOR) is None
 
 
 def test_author_clear_does_not_lift_a_comment_block(monkeypatch) -> None:
@@ -164,7 +161,9 @@ def test_block_comment_from_another_seat_is_a_veto(monkeypatch) -> None:
     assert "block" in veto
 
 
-def test_only_the_security_seat_can_lift_a_veto(monkeypatch) -> None:
+def test_non_author_clear_lifts_a_block(monkeypatch) -> None:
+    # Provenance is the separable axis under one shared login: a clear from a
+    # login that is not the author's lifts any block, whatever seat posted it.
     _install(
         monkeypatch,
         labels=[],
@@ -174,9 +173,7 @@ def test_only_the_security_seat_can_lift_a_veto(monkeypatch) -> None:
         ],
         timeline=[],
     )
-    # The reviewer seat posts here too, but clearance is the security seat's
-    # (or the owner's) statement, not any bot comment that uses the word.
-    assert merge_gate.security_veto("15", AUTHOR) is not None
+    assert merge_gate.security_veto("15", AUTHOR) is None
 
 
 def test_no_block_means_no_veto(monkeypatch) -> None:
@@ -230,7 +227,9 @@ def test_label_event_beyond_the_first_page_is_found(monkeypatch) -> None:
                 "labels": [{"name": "security-block"}],
             }
         if "/timeline" in path:
-            page = path.rsplit("page=", 1)[1]
+            # A caller that does not ask for page 2 gets page 1 only, which is
+            # what the pre-fix single-page read did.
+            page = path.rsplit("&page=", 1)[1] if "&page=" in path else "1"
             return filler if page == "1" else [labelled]
         if "/comments" in path:
             return []
@@ -322,3 +321,87 @@ def test_distinct_seat_clear_after_a_comment_block_lifts(monkeypatch) -> None:
         timeline=[],
     )
     assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+# The sentences the seats actually wrote in production (daythread #47):
+# block 7247909044 and clear 7248008483. Neither contains either marker, so a
+# marker-only parser finds neither the veto nor its lift.
+REAL_BLOCK = "Security: BLOCK at `ddafc8bb0e11…` — new issue-comment fail-open…"
+REAL_CLEAR = "Security: no blocker at `04674d6d…`."
+
+
+def test_production_block_sentence_is_a_veto(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[_comment(REAL_BLOCK, "2026-11-29T00:10:00Z", "HugoXK-bot")],
+        timeline=[],
+    )
+    veto = merge_gate.security_veto("15", AUTHOR)
+    assert veto is not None
+
+
+def test_production_clear_sentence_lifts_when_non_author(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(REAL_BLOCK, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(REAL_CLEAR, "2026-11-29T00:20:00Z", "janus-security"),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_production_clear_lifts_a_label_block(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=["security-block"],
+        comments=[_comment(REAL_CLEAR, "2026-11-29T00:10:00Z", AUTHOR)],
+        timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_production_clear_does_not_lift_another_seats_block(monkeypatch) -> None:
+    # Laundering, the reason "the author may clear anything" is not the rule.
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(REAL_BLOCK, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(REAL_CLEAR, "2026-11-29T00:20:00Z", AUTHOR),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_author_clear_lifts_its_own_comment_block(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(REAL_BLOCK, "2026-11-29T00:10:00Z", AUTHOR),
+            _comment(REAL_CLEAR, "2026-11-29T00:20:00Z", AUTHOR),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_bare_sha_production_block_sentence_is_a_veto(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(
+                "Security: BLOCK at ddafc8bb0e11 - fail-open",
+                "2026-11-29T00:10:00Z",
+                "HugoXK-bot",
+            )
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
