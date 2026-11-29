@@ -21,6 +21,7 @@ merge_gate = _load("merge_gate")
 
 HEAD = "abcdef1234567890abcdef1234567890abcdef12"
 AUTHOR = "HugoXK"
+DISTINCT_SECURITY = "janus-security"  # a separate identity, not the author
 
 
 def _install(monkeypatch, *, labels=None, comments=None, timeline=None) -> None:
@@ -61,23 +62,92 @@ def test_block_label_without_clear_is_a_veto(monkeypatch) -> None:
 
 
 def test_clear_after_the_label_lifts_the_veto(monkeypatch) -> None:
+    # Positive control for the fail-closed rule: a clear still works, but only
+    # from a security identity that is not the author. Patched here because the
+    # real deployment currently has all roles on one account.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
     _install(
         monkeypatch,
         labels=["security-block"],
-        comments=[_comment("security-clear at " + HEAD, "2026-11-29T00:10:00Z")],
+        comments=[
+            _comment(
+                "security-clear at " + HEAD,
+                "2026-11-29T00:10:00Z",
+                DISTINCT_SECURITY,
+            )
+        ],
         timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
     )
     assert merge_gate.security_veto("15", AUTHOR) is None
 
 
 def test_clear_before_the_label_does_not_lift_it(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
     _install(
         monkeypatch,
         labels=["security-block"],
-        comments=[_comment("security-clear at " + HEAD, "2026-11-29T00:00:00Z")],
+        comments=[
+            _comment(
+                "security-clear at " + HEAD,
+                "2026-11-29T00:00:00Z",
+                DISTINCT_SECURITY,
+            )
+        ],
         timeline=[_labelled("security-block", "2026-11-29T00:10:00Z")],
     )
     assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_author_clear_does_not_lift_its_own_label_block(monkeypatch) -> None:
+    # The shared-account case: HugoXK authors the PR and also posts the clear.
+    # Both logins match SECURITY_LOGIN and the owner seat, so only the author
+    # exclusion keeps this fail-closed. Card #163: ambiguous provenance is not
+    # accepted; the release is a human unlabelling, not a comment.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", "HugoXK")
+    _install(
+        monkeypatch,
+        labels=["security-block"],
+        comments=[_comment("security-clear at " + HEAD, "2026-11-29T00:10:00Z", AUTHOR)],
+        timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
+    )
+    veto = merge_gate.security_veto("15", AUTHOR)
+    assert veto is not None
+    assert "no security-clear comment follows it" in veto
+
+
+def test_author_clear_does_not_lift_a_comment_block(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", "HugoXK")
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("security-clear at " + HEAD, "2026-11-29T00:20:00Z", AUTHOR),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_second_party_clear_lifts_a_comment_block(monkeypatch) -> None:
+    # Same shape as above but from a distinct security identity: the veto must
+    # lift, so "author clear is refused" cannot be satisfied by breaking
+    # clearance altogether.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(
+                "security-clear at " + HEAD,
+                "2026-11-29T00:20:00Z",
+                DISTINCT_SECURITY,
+            ),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
 
 
 def test_block_comment_from_another_seat_is_a_veto(monkeypatch) -> None:

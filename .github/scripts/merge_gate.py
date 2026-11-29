@@ -54,6 +54,12 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     comments from anyone but the author. The newest blocking signal decides; a
     `security-clear` from the security seat or the owner only counts when it was
     written after that signal.
+
+    The author is excluded from clears as well as from blocks. While every role
+    shares one account, an author-posted clear is indistinguishable from a
+    self-clear, so the card's decision is fail-closed: provenance that cannot be
+    told apart is not accepted, and only a distinct security identity (or a human
+    removing the label) lifts a block.
     """
 
     pull = _api(f"/pulls/{pr_number}")
@@ -64,6 +70,7 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
         _stamp(comment)
         for comment in _comments(pr_number)
         if comment.get("user", {}).get("login") in {SECURITY_LOGIN, "HugoXK"}
+        and comment.get("user", {}).get("login") != author
         and CLEAR_MARKER in (comment.get("body") or "").lower()
     ]
 
