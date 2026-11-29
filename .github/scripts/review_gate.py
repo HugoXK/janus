@@ -1,8 +1,20 @@
-"""Require a reviewer approval (or a PASS comment) on a pull request.
+"""Require a reviewer verdict bound to the pull request head.
 
 The reviewer identity is separate from the developer identity:
   developer: HugoXK <ke.xu@zju.edu.cn>
   reviewer:  HugoXK-bot (hugo2001xk@gmail.com)
+
+A verdict counts only when it names the **adjacent full 40-character head SHA**
+on the same line as the verdict phrase. Two weaker bindings were removed:
+
+* ``review.commit_id`` — GitHub re-attaches that field when the branch advances,
+  so a review written at an old head reports the new head as its ``commit_id``
+  (observed on janus #186 and fledge #1344);
+* ``head[:7]`` appearing anywhere in a comment body — any prose quoting the
+  short SHA satisfied it.
+
+Fenced code blocks and ``>``-quoted lines are stripped before parsing, so a
+verdict pasted into a quote or a fence does not count.
 
 The script is read-only. It uses the GitHub API and never runs pull request code.
 """
@@ -11,12 +23,28 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
+from typing import Any, Optional
+
+VERDICT_RE = re.compile(
+    r"(?:^|\n)\s*(?:Verdict\s*:\s*)(PASS|REQUEST_CHANGES)\b",
+    re.IGNORECASE,
+)
+SHA_AFTER_VERDICT_RE = re.compile(
+    r"^[ \t]*(?:[-\u2013\u2014:;,]+[ \t]*)?"
+    r"(?:(?:at|sha)[ \t]+|@[ \t]*)*"
+    r"(?:[-\u2013\u2014:;,]+[ \t]*)?"
+    r"[`*_(\[<]*[ \t]*([0-9a-fA-F]{7,})",
+    re.IGNORECASE,
+)
+FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+HEAD_LEN = 40
 
 
-def _api(path: str) -> dict:
+def _api(path: str) -> Any:
     repo = os.environ["GH_REPO"]
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -37,6 +65,64 @@ def _api(path: str) -> dict:
         raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}") from exc
 
 
+def strip_noise(body: str) -> str:
+    """Drop fenced code blocks and `>`-quoted lines before parsing verdicts."""
+
+    kept: list[str] = []
+    fence: Optional[str] = None
+    for line in (body or "").splitlines():
+        match = FENCE_RE.match(line)
+        if fence is None:
+            if match:
+                fence = match.group(1)[0]
+                continue
+            if line.lstrip().startswith(">"):
+                continue
+            kept.append(line)
+        else:
+            if match and match.group(1)[0] == fence:
+                fence = None
+            continue
+    return "\n".join(kept)
+
+
+def _verdict_context(stripped: str, match: re.Match[str]) -> tuple[str, str]:
+    line_end = stripped.find("\n", match.end())
+    if line_end == -1:
+        line_end = len(stripped)
+    line_start = stripped.rfind("\n", 0, match.end()) + 1
+    return stripped[line_start:line_end], stripped[match.end() : line_end]
+
+
+def bound_verdict(body: str, head: str) -> Optional[str]:
+    """The verdict whose adjacent token is the full head SHA, or ``None``.
+
+    Only the token next to the verdict phrase binds. A short prefix, an older
+    full SHA, a SHA on a following line, or a full SHA elsewhere on the line all
+    yield ``None`` — there is no fallback path.
+    """
+
+    stripped = strip_noise(body)
+    match = VERDICT_RE.search(stripped)
+    if not match:
+        return None
+    verdict = match.group(1).upper()
+    _line, after = _verdict_context(stripped, match)
+    sha_match = SHA_AFTER_VERDICT_RE.match(after)
+    if not sha_match:
+        return None
+    sha = sha_match.group(1)
+    if len(sha) != HEAD_LEN or sha.lower() != head.lower():
+        return None
+    return verdict
+
+
+def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        items, key=lambda item: str(item.get("submitted_at") or ""), reverse=True
+    )
+
+
 def evaluate() -> tuple[bool, str]:
     pr_number = os.environ["PR"]
     reviewer = os.environ.get("REVIEWER_LOGIN", "HugoXK-bot")
@@ -48,29 +134,27 @@ def evaluate() -> tuple[bool, str]:
         return False, f"reviewer {reviewer} is the PR author; identities must be separate"
 
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
-    latest: dict[str, dict] = {}
-    for review in sorted(reviews, key=lambda item: str(item.get("submitted_at") or "")):
-        latest[review["user"]["login"]] = review
-    approval = latest.get(reviewer)
-    if (
-        approval
-        and approval.get("state") == "APPROVED"
-        and approval.get("commit_id") == head
-    ):
-        return True, f"{reviewer} approved {head[:7]}"
+    for review in _newest([row for row in reviews if row["user"]["login"] == reviewer]):
+        verdict = bound_verdict(review.get("body") or "", head)
+        if verdict == "PASS":
+            return True, f"{reviewer} verdict PASS at {head[:7]} (review)"
+        if verdict == "REQUEST_CHANGES":
+            return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
     comments = _api(f"/issues/{pr_number}/comments?per_page=100")
-    for comment in comments:
-        if comment["user"]["login"] != reviewer:
-            continue
-        body = (comment.get("body") or "").upper()
-        if "PASS" in body and head[:7].upper() in body:
-            return True, f"{reviewer} left a PASS comment on {head[:7]}"
+    for comment in _newest(
+        [row for row in comments if row["user"]["login"] == reviewer]
+    ):
+        verdict = bound_verdict(comment.get("body") or "", head)
+        if verdict == "PASS":
+            return True, f"{reviewer} verdict PASS at {head[:7]} (comment)"
+        if verdict == "REQUEST_CHANGES":
+            return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
     return (
         False,
-        f"waiting for an APPROVED review on {head[:7]} or a "
-        f"'PASS {head[:7]}' comment from {reviewer}",
+        f"waiting for 'Verdict: PASS at {head}' from {reviewer} "
+        "(the adjacent token must be the full head SHA)",
     )
 
 
