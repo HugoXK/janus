@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sqlite3
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -31,6 +32,14 @@ from .memory.retention import (
     RetentionRule,
     apply_retention,
     export_redacted,
+)
+from .memory.dead_letter_scrub import (
+    RotationRecord,
+    apply_scrub,
+    dry_run as dead_letter_dry_run,
+    load_report,
+    run_drill,
+    write_report as write_scrub_report,
 )
 from .memory.models import ObservationKind
 from .memory.corporate_actions import CorporateActionLedger
@@ -66,6 +75,9 @@ universe_app = typer.Typer(help="Query point-in-time universe membership.")
 actions_app = typer.Typer(help="Inspect corporate actions and price adjustments.")
 spans_app = typer.Typer(help="Inspect exact source spans and citations.")
 retention_app = typer.Typer(help="Apply retention and export redacted data.")
+deadletter_app = typer.Typer(
+    help="Scrub credentials from dead-letter rows written before the write-path fix."
+)
 mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
 audit_app = typer.Typer(help="Verify and export the tamper-evident audit chain.")
@@ -78,6 +90,7 @@ app.add_typer(actions_app, name="actions")
 app.add_typer(keys_app, name="keys")
 app.add_typer(spans_app, name="spans")
 app.add_typer(retention_app, name="retention")
+app.add_typer(deadletter_app, name="dead-letter")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
@@ -1002,6 +1015,121 @@ def retention_apply(
         typer.echo(
             f"scanned={result.scanned} deleted={result.deleted} kept={result.kept}"
         )
+
+
+def _scrub_rotation(
+    rotated_by: Optional[str],
+    rotated_at: Optional[str],
+    rotation_ref: Optional[str],
+) -> Optional[RotationRecord]:
+    given = (rotated_by, rotated_at, rotation_ref)
+    if all(value is None for value in given):
+        return None
+    if any(value is None for value in given):
+        raise typer.BadParameter(
+            "--rotated-by, --rotated-at and --rotation-ref go together"
+        )
+    return RotationRecord(
+        rotated_by=str(rotated_by),
+        rotated_at=str(rotated_at),
+        reference=str(rotation_ref),
+    )
+
+
+@deadletter_app.command("scrub")
+def dead_letter_scrub(
+    apply: bool = typer.Option(
+        False, "--apply", help="Rewrite the reported rows (needs --report and --backup)"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Report every row that would change; writes nothing"
+    ),
+    report: Optional[Path] = typer.Option(
+        None, "--report", help="Archived dry-run report (required with --apply)"
+    ),
+    out: Optional[Path] = typer.Option(
+        None, "--out", help="Write the dry-run report to this path"
+    ),
+    backup_path: Optional[Path] = typer.Option(
+        None, "--backup", help="Backup destination (required with --apply)"
+    ),
+    rotated_by: Optional[str] = typer.Option(
+        None, "--rotated-by", help="Who rotated the exposed credential"
+    ),
+    rotated_at: Optional[str] = typer.Option(
+        None, "--rotated-at", help="When the credential was rotated (ISO 8601)"
+    ),
+    rotation_ref: Optional[str] = typer.Option(
+        None, "--rotation-ref", help="Rotation ticket or reference"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+) -> None:
+    """Report or rewrite credentials persisted in pre-fix dead-letter rows.
+
+    The dry-run writes nothing and is deterministic; its report names every
+    row, the rule that matched and a masked preview. ``--apply`` refuses to run
+    without rotation evidence in the archived report and refuses when the store
+    no longer matches that report. The real store is an Operator action.
+    """
+
+    if dry_run == apply:
+        typer.echo("choose exactly one of --dry-run or --apply", err=True)
+        raise typer.Exit(code=2)
+
+    load_settings()
+    store = _open_store(db)
+    if dry_run:
+        rotation = _scrub_rotation(rotated_by, rotated_at, rotation_ref)
+        result = dead_letter_dry_run(store, rotation=rotation)
+        if out is not None:
+            write_scrub_report(result, out)
+        typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+        return
+
+    if report is None or backup_path is None:
+        typer.echo("--apply needs --report and --backup", err=True)
+        raise typer.Exit(code=2)
+    archived = load_report(report)
+    try:
+        applied = apply_scrub(
+            store,
+            report=archived,
+            rotation=archived.rotation,
+            backup_path=backup_path,
+        )
+    except (OSError, ValueError) as exc:
+        typer.echo(f"scrub refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        json.dumps(
+            {
+                "rows_rewritten": applied.rows_to_rewrite,
+                "backup": str(backup_path),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+
+
+@deadletter_app.command("drill")
+def dead_letter_drill(
+    out: Optional[Path] = typer.Option(None, "--out", help="Write the drill JSON here"),
+    workdir: Optional[Path] = typer.Option(
+        None, "--workdir", help="Scratch directory (a temp dir is used by default)"
+    ),
+) -> None:
+    """Exercise seed -> scrub -> restore on a scratch store, never a real one."""
+
+    directory = workdir or Path(tempfile.mkdtemp(prefix="janus-dead-letter-drill-"))
+    result = run_drill(directory)
+    payload = result.to_dict()
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    if not result.ok:
+        raise typer.Exit(code=1)
 
 
 @retention_app.command("export")
