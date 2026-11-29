@@ -248,3 +248,23 @@ def test_structured_fields_cannot_clobber_the_log_envelope() -> None:
     assert payload["level"] == "INFO"
     assert payload["message"] == "hello"
     assert payload["event"] == "ingestion.start"
+
+
+def test_quoted_assignment_with_escaped_quote_leaks_nothing() -> None:
+    """A masked span must not leave a visible tail; `cd`/`s here` are the tell."""
+
+    cases = [
+        ('api_key="ab\\"cd"', "cd"),
+        ("password='it\\'s here'", "s here"),
+        ('{"note": "api_key=\\"ab\\\\\\"cd\\""}', "cd"),
+    ]
+    for text, fragment in cases:
+        scrubbed = redact(text)
+        assert "***" in scrubbed, text
+        assert fragment not in scrubbed, (text, scrubbed)
+
+
+def test_quoted_assignment_does_not_over_mask() -> None:
+    assert redact('api_key_hint="abc"') == 'api_key_hint="abc"'
+    assert redact('api_key="***"') == 'api_key="***"'
+    assert redact('api_key="abc"') == 'api_key="***"'

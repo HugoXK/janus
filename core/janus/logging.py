@@ -43,7 +43,13 @@ _QUOTED_SECRET_ASSIGNMENT = re.compile(
     r"client[_-]?secret|private[_-]?key|secret|token|password|passwd)"
     r"(?P<key_close>(?:\\?[\"'])?)"
     r"(?P<sep>\s*[=:]\s*)"
-    r"(?P<esc>\\?)(?P<quote>[\"'])(?P<value>.*?)(?P<esc_close>\\?)(?P=quote)"
+    r"(?P<esc>\\?)(?P<quote>[\"'])"
+    # The value may contain escaped characters, including an escaped quote.
+    # `.*?` stopped at the first escaped quote, closed the span there, and left
+    # the tail of the value visible (`api_key="***\"cd"`), which is worse than
+    # leaving it unmasked because the line reads as masked.
+    r"(?P<value>(?:\\.|(?!(?P=quote)).)*?)"
+    r"(?P=quote)"
 )
 _SECRET_SHAPE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{8,}"
@@ -68,7 +74,7 @@ def _scrub_text(text: str) -> str:
         lambda match: (
             f"{match.group('key')}{match.group('key_close')}{match.group('sep')}"
             f"{match.group('esc')}{match.group('quote')}{REDACTED}"
-            f"{match.group('esc_close')}{match.group('quote')}"
+            f"{match.group('quote')}"
         ),
         text,
     )
