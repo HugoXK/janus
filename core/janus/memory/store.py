@@ -256,11 +256,12 @@ class JanusStore:
         limit: Optional[int] = None,
         offset: int = 0,
     ) -> list[Observation]:
-        """Return observations that were knowable at ``as_of``.
+        """Return observations published at or before ``as_of``.
 
-        ``mode="published"`` answers "what could the world have known?".
-        ``mode="observed"`` answers "what had this system actually ingested?".
-        The validity window is respected in both modes.
+        ``mode="published"`` keeps rows with ``published_at <= as_of``: what the
+        world could have known. ``mode="observed"`` keeps rows with
+        ``observed_at <= as_of``: what this system had actually ingested. The
+        validity window is respected in both modes.
         """
 
         if mode not in {"published", "observed"}:

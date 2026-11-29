@@ -10,7 +10,7 @@ from ..persona.weighting import Persona, PersonaPolicy
 
 
 class CounterfactualLeak(ValueError):
-    """Raised when a swapped-in observation was not knowable at the as-of time."""
+    """Raised when a swapped-in observation was published after the as-of time."""
 
 
 @dataclass(frozen=True)
@@ -99,9 +99,10 @@ def _reasoning(
 class CounterfactualReplay:
     """Replay a recorded decision with swapped evidence or persona.
 
-    Only observations knowable at the prediction's ``as_of`` participate. The
-    report keeps the recorded probability separate from the replayed baseline so
-    a model-version difference is never confused with an evidence effect.
+    Only observations published at or before the prediction's ``as_of``
+    participate. The report keeps the recorded probability separate from the
+    replayed baseline so a model-version difference is never confused with an
+    evidence effect.
     """
 
     def __init__(self, store: JanusStore) -> None:

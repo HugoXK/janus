@@ -17,7 +17,7 @@ def openapi_document() -> dict[str, Any]:
         },
         "/api/as_of": {
             "get": {
-                "summary": "Observations knowable at an as-of time",
+                "summary": "Observations published at or before an as-of time",
                 "security": security,
                 "parameters": [
                     {"name": "entity_id", "in": "query", "required": True, "schema": {"type": "string"}},
