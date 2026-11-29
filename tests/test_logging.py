@@ -124,6 +124,18 @@ def test_json_formatter_is_one_stable_object() -> None:
     assert "timestamp" in payload
 
 
+def test_redact_masks_quoted_assignment_values() -> None:
+    # A value that is quoted after an assignment is not part of the unquoted
+    # value class, so it used to pass through untouched. The quoted shape also
+    # appears JSON-escaped inside log payloads; both must lose the value while
+    # the key stays readable.
+    assert "abc" not in redact('api_key="abc"')
+    assert "abc" not in redact(r'{"note": "api_key=\"abc\""}')
+    out = redact('api_key="abc"')
+    assert "api_key" in out
+    assert '""' not in out
+
+
 def test_correlation_scope_merges_and_resets() -> None:
     assert current_correlation() == {}
     with correlation_scope(run_id="r1", source="rss"):
@@ -143,6 +155,37 @@ def test_text_and_json_configuration_are_reconfigurable() -> None:
     logger = configure_logging("INFO", "json")
     assert logger.handlers
     assert sum(1 for handler in logger.handlers if getattr(handler, "_janus_console", False)) == 1
+
+
+def test_scheduler_dead_letter_masks_secret_in_error(caplog) -> None:
+    # The older scheduler test proved the error was *carried* into the event.
+    # This one proves a credential inside the error text is masked on the way
+    # out, end to end through the scheduler's log_event call.
+    secret = _FAKE_SK
+
+    class LeakySource:
+        name = "leaky"
+
+        def fetch(self, entity_id, start, end):
+            raise RuntimeError(f"boom api_key={secret}")
+
+    caplog.set_level(logging.INFO, logger="janus")
+    store = JanusStore(":memory:")
+    IngestionScheduler(store, retries=0).run(
+        LeakySource(),
+        ["ACME"],
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+
+    records = [record.janus for record in caplog.records if hasattr(record, "janus")]
+    dead = next(
+        record for record in records if record["event"] == "ingestion.dead_letter"
+    )
+    error = dead["error"]
+    assert "boom" in error
+    assert secret not in error
+    assert "api_key" in error
 
 
 def test_scheduler_emits_correlated_json_fields(caplog) -> None:

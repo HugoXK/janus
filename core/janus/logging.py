@@ -35,7 +35,15 @@ _SECRET_ASSIGNMENT = re.compile(
     r"(?i)(?<![A-Za-z0-9])("
     r"api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
     r"client[_-]?secret|private[_-]?key|secret|token|password|passwd"
-    r")(\s*[=:]\s*)([^\s&,;\"'<>]+)"
+    r")(\s*[=:]\s*)(?!\\?[\"'])([^\s&,;\"'<>]+)"
+)
+_QUOTED_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(?<![A-Za-z0-9])"
+    r"(?P<key>api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
+    r"client[_-]?secret|private[_-]?key|secret|token|password|passwd)"
+    r"(?P<key_close>(?:\\?[\"'])?)"
+    r"(?P<sep>\s*[=:]\s*)"
+    r"(?P<esc>\\?)(?P<quote>[\"'])(?P<value>.*?)(?P<esc_close>\\?)(?P=quote)"
 )
 _SECRET_SHAPE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{8,}"
@@ -56,6 +64,14 @@ def _scrub_text(text: str) -> str:
     text = _PEM_PRIVATE_KEY.sub(REDACTED, text)
     text = _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED}@", text)
     text = _BEARER_TOKEN.sub(lambda match: f"{match.group(1)}{REDACTED}", text)
+    text = _QUOTED_SECRET_ASSIGNMENT.sub(
+        lambda match: (
+            f"{match.group('key')}{match.group('key_close')}{match.group('sep')}"
+            f"{match.group('esc')}{match.group('quote')}{REDACTED}"
+            f"{match.group('esc_close')}{match.group('quote')}"
+        ),
+        text,
+    )
     text = _SECRET_ASSIGNMENT.sub(
         lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text
     )
