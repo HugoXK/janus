@@ -65,7 +65,7 @@ def test_clear_after_the_label_lifts_the_veto(monkeypatch) -> None:
     # Positive control for the fail-closed rule: a clear still works, but only
     # from a security identity that is not the author. Patched here because the
     # real deployment currently has all roles on one account.
-    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=["security-block"],
@@ -82,7 +82,7 @@ def test_clear_after_the_label_lifts_the_veto(monkeypatch) -> None:
 
 
 def test_clear_before_the_label_does_not_lift_it(monkeypatch) -> None:
-    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=["security-block"],
@@ -113,7 +113,7 @@ def test_author_clear_lifts_a_label_block(monkeypatch) -> None:
 
 
 def test_author_clear_does_not_lift_a_comment_block(monkeypatch) -> None:
-    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", "HugoXK")
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({"HugoXK"}))
     _install(
         monkeypatch,
         labels=[],
@@ -130,7 +130,7 @@ def test_second_party_clear_lifts_a_comment_block(monkeypatch) -> None:
     # Same shape as above but from a distinct security identity: the veto must
     # lift, so "author clear is refused" cannot be satisfied by breaking
     # clearance altogether.
-    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=[],
@@ -161,9 +161,10 @@ def test_block_comment_from_another_seat_is_a_veto(monkeypatch) -> None:
     assert "block" in veto
 
 
-def test_non_author_clear_lifts_a_block(monkeypatch) -> None:
-    # Provenance is the separable axis under one shared login: a clear from a
-    # login that is not the author's lifts any block, whatever seat posted it.
+def test_login_outside_the_seat_allowlist_cannot_clear(monkeypatch) -> None:
+    # A public repository lets any unaffiliated account comment, so "not the
+    # author" is not access control. HugoXK-bot is the review seat, not the
+    # security seat, and it cannot lift a veto.
     _install(
         monkeypatch,
         labels=[],
@@ -172,6 +173,44 @@ def test_non_author_clear_lifts_a_block(monkeypatch) -> None:
             _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "HugoXK-bot"),
         ],
         timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_unknown_login_cannot_clear_a_label_block(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=["security-block"],
+        comments=[
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "some-random-user")
+        ],
+        timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_unknown_login_cannot_clear_a_comment_block(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "some-random-user"),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_distinct_security_login_lifts_a_label_block(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
+    _install(
+        monkeypatch,
+        labels=["security-block"],
+        comments=[
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", DISTINCT_SECURITY)
+        ],
+        timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
     )
     assert merge_gate.security_veto("15", AUTHOR) is None
 
@@ -256,7 +295,7 @@ def test_negated_clearance_does_not_lift_the_veto(monkeypatch) -> None:
         "security-clear is not valid here",
         "no security-clear has been posted yet",
     ):
-        monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+        monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
         _install(
             monkeypatch,
             labels=["security-block"],
@@ -270,7 +309,7 @@ def test_negated_clearance_does_not_lift_the_veto(monkeypatch) -> None:
 
 
 def test_negated_clearance_does_not_lift_a_comment_block(monkeypatch) -> None:
-    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=[],
@@ -306,7 +345,7 @@ def test_inline_code_mention_is_not_a_block(monkeypatch) -> None:
 
 
 def test_distinct_seat_clear_after_a_comment_block_lifts(monkeypatch) -> None:
-    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=[],
@@ -342,6 +381,7 @@ def test_production_block_sentence_is_a_veto(monkeypatch) -> None:
 
 
 def test_production_clear_sentence_lifts_when_non_author(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=[],
@@ -470,6 +510,7 @@ def test_prose_clear_lifts_nothing(monkeypatch) -> None:
 
 
 def test_structured_clear_lifts_a_block(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=[],
@@ -483,6 +524,7 @@ def test_structured_clear_lifts_a_block(monkeypatch) -> None:
 
 
 def test_html_clear_lifts_a_block(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     _install(
         monkeypatch,
         labels=[],
@@ -537,6 +579,7 @@ def test_block_comment_beyond_the_first_page_is_a_veto(monkeypatch) -> None:
 
 
 def test_clear_comment_beyond_the_first_page_lifts(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
     filler = [_comment("note", "2026-11-29T00:00:00Z", "HugoXK-bot") for _ in range(100)]
     pages = {
         1: filler,
@@ -559,3 +602,53 @@ def test_clear_comment_beyond_the_first_page_lifts(monkeypatch) -> None:
 
     monkeypatch.setattr(merge_gate, "_api", fake_api)
     assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_comment_claiming_both_does_not_count_as_clearance(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
+    # First line clear, second line block: ambiguous, so it is not clearance.
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(
+                "Security-clear: " + HEAD + "\nSecurity-block: " + HEAD,
+                "2026-11-29T00:20:00Z",
+                "janus-security",
+            ),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_empty_allowlist_means_no_comment_lift(monkeypatch) -> None:
+    # The fail-open shape the old dead constant invited: a control that looks
+    # configured but is not. Empty allowlist = no comment clearance at all.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset())
+    _install(
+        monkeypatch,
+        labels=["security-block"],
+        comments=[
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "janus-security")
+        ],
+        timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_author_cannot_retract_an_allowlisted_identitys_block(monkeypatch) -> None:
+    # The author channel is bounded to its own block; it must not reach a block
+    # posted by an allowlisted identity.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({DISTINCT_SECURITY}))
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", DISTINCT_SECURITY),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", AUTHOR),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None

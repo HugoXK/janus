@@ -29,7 +29,17 @@ from typing import Any, Optional
 
 from review_gate import _api, evaluate
 
-SECURITY_LOGIN = os.environ.get("SECURITY_LOGIN", "HugoXK")
+# Who may lift a veto by comment: an explicit, named set — never "anyone who is
+# not the author" (public issue comments are writable by anyone) and never a
+# default that fails open. An empty or unparseable value means no comment
+# clearance works at all: the author's bounded self-retraction is the only
+# remaining path, and a human removing the label is the other.
+def _security_logins() -> frozenset[str]:
+    raw = os.environ.get("SECURITY_LOGINS", "HugoXK")
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
+SECURITY_LOGINS = _security_logins()
 BLOCK_LABEL = "security-block"
 CLEAR_MARKER = "security-clear"
 BLOCK_MARKER = "security-block"
@@ -88,7 +98,25 @@ def _claims_block(body: str) -> bool:
     return False
 
 
+def _mentions_block(body: str) -> bool:
+    """Block claim on any line, including a `Security-block:` header below line 1."""
+
+    for line in _lines(body):
+        lowered = line.lower()
+        if (
+            BLOCK_HTML in lowered
+            or BLOCK_SENTENCE_RE.match(line)
+            or BLOCK_HEADER_RE.match(line)
+        ):
+            return True
+    return False
+
+
 def _claims_clear(body: str) -> bool:
+    # A comment that asserts both a block and a clearance is ambiguous: it is
+    # quoting one of them. Treat it as a block claim (fail closed), not a clear.
+    if _mentions_block(body):
+        return False
     for index, line in enumerate(_lines(body)):
         lowered = line.lower()
         if CLEAR_HTML in lowered:
@@ -182,6 +210,9 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
 
     comments = _comments(pr_number)
 
+    # Every structured clearance is collected; who it belongs to is decided by
+    # `eligible()` below, so an unknown login's clear is a recorded no-op rather
+    # than an absent one.
     clears = [
         (_stamp(comment), comment.get("user", {}).get("login"))
         for comment in comments
@@ -189,20 +220,23 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     ]
 
     def cleared_after(stamp: Optional[str], block_login: Optional[str] = None) -> bool:
-        """A non-author clear lifts anything; the author retracts only its own.
+        """Who may lift: the allowlist, plus the author's bounded retraction.
 
-        With one shared login, "the author may not clear" would deadlock the
-        only legitimate lift we have (the security seat *is* the author's
-        login), while "the author may clear" would launder another seat's
-        block. So provenance decides: a clear from any login but the author's
-        lifts any block, the author's login lifts its own block or a
-        label-derived one, and never a block posted by another login.
+        Two channels, both required. An allowlisted login that is not the author
+        lifts anything. The author lifts only a block it posted itself or one
+        derived from the label — the `#47` anti-wedge path — and never a block
+        an allowlisted identity posted. A login in neither channel is a no-op,
+        and an empty allowlist leaves only the author channel and human label
+        removal: it fails closed rather than open.
         """
 
         def eligible(login: Optional[str]) -> bool:
-            if login != author:
-                return True
-            return block_login is None or login == block_login
+            if login == author:
+                # The author is a separate bounded channel, not a member of the
+                # allowlist: it retracts its own block or a label-derived one,
+                # never a block an allowlisted identity posted.
+                return block_login is None or block_login == author
+            return login in SECURITY_LOGINS
 
         stamps = [at for at, login in clears if eligible(login)]
         if not stamps:
