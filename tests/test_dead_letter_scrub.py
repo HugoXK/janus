@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -646,6 +649,123 @@ def test_apply_refuses_when_another_connection_holds_the_store(tmp_path: Path) -
 
     assert _errors(store) == before, "a refused apply writes nothing"
     store.connection.close()
+
+
+_OPEN_TXN_TIMEOUT = 20
+
+# Runs the refusal scenario in its own process: on the pre-guard code
+# (`ac7f7010`) `backup()` blocks on a connection with a pending write, and an
+# in-process test would hang the suite instead of failing.
+_OPEN_TXN_PROBE = """
+import json
+import sys
+from pathlib import Path
+
+from janus.memory import dead_letter_scrub
+from janus.memory.dead_letter_scrub import RotationRecord, apply_scrub, dry_run
+from janus.memory.store import JanusStore
+
+db = Path(sys.argv[1])
+backup = Path(sys.argv[2])
+stages = Path(sys.argv[3])
+secret = "sk-" + "test" * 4
+
+
+def stage(name):
+    stages.write_text(name)
+
+
+real_backup = dead_letter_scrub.backup
+
+
+def marked_backup(store, target, *, force=False):
+    stage("backup-start")
+    return real_backup(store, target, force=force)
+
+
+dead_letter_scrub.backup = marked_backup
+
+stage("seeding")
+store = JanusStore(db)
+store.connection.execute(
+    "INSERT INTO ingestion_dead_letter"
+    " (run_id, source, entity_id, error, created_at)"
+    " VALUES ('probe', 'probe', 'ACME', ?, '2026-01-01T00:00:00Z')",
+    ("boom api_key=" + secret,),
+)
+store.connection.commit()
+
+stage("report")
+report = dry_run(store, rotation=RotationRecord("op", "2026-01-01T00:00:00Z", "ROT-1"))
+
+stage("pending-insert")
+store.connection.execute(
+    "INSERT INTO ingestion_dead_letter"
+    " (run_id, source, entity_id, error, created_at)"
+    " VALUES ('probe', 'probe', 'ACME', 'pending', '2026-01-01T00:00:00Z')",
+)
+
+stage("apply")
+try:
+    apply_scrub(store, report=report, rotation=report.rotation, backup_path=backup)
+except ValueError as exc:
+    stage("refused")
+    print(json.dumps({
+        "refused": str(exc),
+        "in_transaction": bool(store.connection.in_transaction),
+        "backup_exists": backup.exists(),
+        "backup_journal_exists": backup.with_name(backup.name + "-journal").exists(),
+    }))
+    raise SystemExit(0)
+
+print(json.dumps({"refused": None}))
+raise SystemExit(3)
+"""
+
+
+def test_apply_refuses_open_transaction_before_any_backup(tmp_path: Path) -> None:
+    """The guard must refuse before backup(); a timeout names the stage that hung."""
+
+    db = tmp_path / "store.db"
+    backup = tmp_path / "pre-scrub.bak"
+    stages = tmp_path / "stage.txt"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "core"),
+    }
+    command = [
+        sys.executable,
+        "-c",
+        _OPEN_TXN_PROBE,
+        str(db),
+        str(backup),
+        str(stages),
+    ]
+
+    try:
+        probe = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=_OPEN_TXN_TIMEOUT,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        stage = stages.read_text() if stages.exists() else "not started"
+        pytest.fail(
+            f"open-transaction probe timed out after {_OPEN_TXN_TIMEOUT}s at stage "
+            f"'{stage}': the guard did not refuse before backup(). A hang here is a "
+            "failure, not a flake (#203)"
+        )
+
+    assert probe.returncode == 0, probe.stderr
+    payload = json.loads(probe.stdout)
+    assert "open transaction" in payload["refused"], payload
+    assert payload["in_transaction"] is True, "the refusal must not commit the caller's write"
+    assert payload["backup_exists"] is False
+    assert payload["backup_journal_exists"] is False
+    assert not backup.exists()
+    assert not Path(str(backup) + "-journal").exists()
 
 
 def test_write_report_is_stable_json(tmp_path: Path) -> None:
