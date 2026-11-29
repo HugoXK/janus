@@ -101,12 +101,32 @@ A matched credential must be treated as **exposed**:
    `janus dead-letter scrub --dry-run --out report.json` (deterministic, writes
    nothing), review the report, and only then
    `janus dead-letter scrub --apply --report report.json --backup pre-scrub.bak`.
-   Apply takes a SQLite backup, rewrites the reported rows in one transaction,
-   and a second run reports zero rows. The backup restores to the pre-scrub
-   bytes; `janus dead-letter drill` exercises that restore on a scratch store,
-   never on a live database.
+   Apply takes a SQLite backup, refuses a target that fails
+   `PRAGMA integrity_check`, re-checks the row set inside the write lock,
+   rewrites the reported rows in one transaction, and refuses to report
+   success unless the number of rows actually updated matches the report. The
+   backup restores to the pre-scrub bytes; `janus dead-letter drill` exercises
+   that restore on a scratch store, never on a live database.
+   Read the count as **`0 of N inspected rows`**, not as a bare zero: the
+   report carries `rows_inspected` beside `rows_to_rewrite`, and only the pair
+   distinguishes "inspected and clean" from "invisible to every rule".
+   Delete `pre-scrub.bak` once the restore check passes: it contains the
+   plaintext the scrub removes by design. The dry-run report and the rotation
+   record stay as evidence; the report holds no plaintext, the backup does.
+   The real scrub requires the service stopped, or an exclusive SQLite
+   transaction: `store.locked()` is a thread lock, so a second *process*
+   writing between the in-lock dry-run and the UPDATE would otherwise slip past
+   both guards. Apply takes `BEGIN EXCLUSIVE` for that window and refuses when
+   it cannot get it, rather than degrading. The required second dry-run is a
+   control, not a formality.
+   Same-id content drift is an audit-integrity failure, not a leak: masking is
+   re-derived from the current content, so the secret is still masked; what
+   breaks is that the archived report then describes text that was never
+   masked.
 4. Keep the dry-run report and the rotation record as evidence that the rewrite
-   was the reviewed one. The operator runs the apply; a developer branch does
+   was the reviewed one. The real-store run is gated on the scrub's own
+   fixtures: no live `--dry-run` or `--apply` until the report-hardening tests
+   (insert-after-check, delete-after-check, unsound backup) are green. The operator runs the apply; a developer branch does
    not touch a real store.
 
 Masking the value does not undo the disclosure: this section is a statement of

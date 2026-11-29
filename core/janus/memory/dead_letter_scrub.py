@@ -18,6 +18,7 @@ and why the Operator, not the developer, runs it against a real store.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..logging import redaction_rule_names, scrub_with_rules
-from .maintenance import backup
+from .maintenance import backup, integrity_check
 from .store import JanusStore
 
 POLICY_VERSION = 1
@@ -74,6 +75,7 @@ class DeadLetterHit:
     entity_id: str
     rules: tuple[str, ...]
     masked: str
+    content_sha256: str
 
     @property
     def preview(self) -> str:
@@ -88,7 +90,12 @@ class DeadLetterHit:
             "entity_id": self.entity_id,
             "matched_rules": list(self.rules),
             "preview": self.preview,
+            "content_sha256": self.content_sha256,
         }
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -98,6 +105,7 @@ class ScrubReport:
     policy: int
     rule_set: tuple[str, ...]
     hits: tuple[DeadLetterHit, ...]
+    rows_inspected: int
     rotation: Optional[RotationRecord] = None
 
     @property
@@ -107,6 +115,7 @@ class ScrubReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "policy": self.policy,
+            "rows_inspected": self.rows_inspected,
             "rows_to_rewrite": self.rows_to_rewrite,
             "rule_set": list(self.rule_set),
             "rotation": self.rotation.to_dict() if self.rotation else None,
@@ -127,14 +136,28 @@ class ScrubReport:
                     entity_id=str(row["entity_id"]),
                     rules=tuple(str(name) for name in row.get("matched_rules") or ()),
                     # The archived report carries a truncated preview on purpose;
-                    # apply re-derives the full masked text from the store.
+                    # apply re-derives the full masked text from the store. The
+                    # digest is what lets the drift guard notice a same-id row
+                    # whose content changed.
                     masked=str(row.get("preview") or ""),
+                    content_sha256=str(row["content_sha256"]),
                 )
+            )
+        if "rows_inspected" not in payload:
+            raise ValueError(
+                "archived report has no rows_inspected: it cannot distinguish "
+                "an inspected-clean store from a silent zero; re-run the dry-run"
+            )
+        inspected = int(payload["rows_inspected"])
+        if inspected < len(hits):
+            raise ValueError(
+                f"archived report inspected {inspected} rows but lists {len(hits)} hits"
             )
         return cls(
             policy=int(payload.get("policy", POLICY_VERSION)),
             rule_set=tuple(str(name) for name in payload.get("rule_set") or ()),
             hits=tuple(hits),
+            rows_inspected=inspected,
             rotation=RotationRecord.from_dict(rotation) if rotation else None,
         )
 
@@ -162,13 +185,85 @@ def dry_run(
                 entity_id=str(row["entity_id"]),
                 rules=rules,
                 masked=masked,
+                content_sha256=_digest(masked),
             )
         )
     return ScrubReport(
         policy=POLICY_VERSION,
         rule_set=redaction_rule_names(),
         hits=tuple(hits),
+        rows_inspected=len(rows),
         rotation=rotation,
+    )
+
+
+@dataclass(frozen=True)
+class ScrubApplyResult:
+    """What an apply actually did, not what it planned."""
+
+    report: ScrubReport
+    rows_rewritten: int
+    backup: str
+
+    def to_dict(self) -> dict[str, Any]:
+        rotation = self.report.rotation
+        return {
+            "rows_inspected": self.report.rows_inspected,
+            "rows_rewritten": self.rows_rewritten,
+            "backup": self.backup,
+            "rotation": rotation.to_dict() if rotation else None,
+        }
+
+
+def _fingerprint(report: ScrubReport) -> list[tuple[int, str]]:
+    """Guard on identity *and* masked content, not just the row id."""
+
+    return [(hit.id, hit.content_sha256) for hit in report.hits]
+
+
+def _ids(report: ScrubReport) -> list[int]:
+    return [hit.id for hit in report.hits]
+
+
+def _drift_message(
+    archived: ScrubReport, current: ScrubReport, headline: str
+) -> str:
+    archived_map = {hit.id: hit.content_sha256 for hit in archived.hits}
+    current_map = {hit.id: hit.content_sha256 for hit in current.hits}
+    changed = sorted(
+        row_id
+        for row_id in set(archived_map) & set(current_map)
+        if archived_map[row_id] != current_map[row_id]
+    )
+    added = sorted(set(current_map) - set(archived_map))
+    removed = sorted(set(archived_map) - set(current_map))
+    parts = [headline + ":"]
+    if changed:
+        parts.append(
+            f"content changed since the report for row(s) {changed}"
+        )
+    if added:
+        parts.append(f"row(s) {added} appeared after the report")
+    if removed:
+        parts.append(f"row(s) {removed} disappeared after the report")
+    parts.append("nothing was rewritten; re-run the dry-run and review it")
+    return "; ".join(parts)
+
+
+def _rollback_quietly(store: JanusStore) -> None:
+    try:
+        store.connection.rollback()
+    except sqlite3.Error:
+        pass
+
+
+def _locked_refusal(exc: sqlite3.OperationalError) -> Optional[ValueError]:
+    text = str(exc).lower()
+    if "locked" not in text and "busy" not in text:
+        return None
+    return ValueError(
+        "could not acquire the store for the scrub: "
+        f"{exc}. The service may be up; stop it or retry."
     )
 
 
@@ -178,12 +273,14 @@ def apply_scrub(
     report: ScrubReport,
     rotation: Optional[RotationRecord],
     backup_path: Path,
-) -> ScrubReport:
-    """Rewrite the reported rows, after a backup, in one transaction.
+) -> ScrubApplyResult:
+    """Rewrite the reported rows, after a sound backup, in one transaction.
 
-    Refuses without rotation evidence and refuses when the store no longer
-    matches the archived dry-run report, so an apply can never rewrite rows the
-    reviewed report did not name.
+    Refusals, in order: no rotation evidence; the store already drifted from
+    the archived report; the backup target fails ``integrity_check``; another
+    process holds the store (no exclusive transaction); the ids or their masked
+    content changed inside the lock; the UPDATEs matched fewer rows than
+    planned. Nothing is written on any refusal.
     """
 
     if rotation is None:
@@ -191,27 +288,74 @@ def apply_scrub(
             "rotation evidence is required before apply: the archived dry-run "
             "report must name who rotated, when, and the rotation reference"
         )
-    fresh = dry_run(store, rotation=rotation)
-    if [hit.id for hit in fresh.hits] != [hit.id for hit in report.hits]:
+    # Checked before backup(): backup() on a connection that still has an open
+    # write transaction blocks instead of failing (a zero-byte target plus a
+    # live journal), and committing silently would hide the caller's bug.
+    if store.connection.in_transaction:
         raise ValueError(
-            "store does not match the archived dry-run report: "
-            f"report names {[hit.id for hit in report.hits]}, store has "
-            f"{[hit.id for hit in fresh.hits]}; re-run the dry-run and review it"
+            "refusing to start the scrub with an open transaction on the store; "
+            "the caller must not leave one behind"
         )
-
-    backup(store, Path(backup_path))
     try:
+        fresh = dry_run(store, rotation=rotation)
+        if _fingerprint(fresh) != _fingerprint(report):
+            raise ValueError(
+                _drift_message(
+                    report, fresh, "store does not match the archived dry-run report"
+                )
+            )
+
+        target = backup(store, Path(backup_path))
+        soundness = integrity_check(target)
+        if not soundness.ok:
+            detail = "; ".join(soundness.integrity)
+            try:
+                Path(target).unlink()
+            except OSError:
+                pass
+            raise ValueError(
+                f"backup at {target} failed integrity_check ({detail}); "
+                "refusing to apply without a usable rollback artefact"
+            )
+
         with store.locked():
-            for hit in fresh.hits:
-                store.connection.execute(
+            connection = store.connection
+            # store.locked() is a thread lock; another *process* can still
+            # write between the dry-run and the UPDATEs. Take an exclusive
+            # SQLite transaction so those writes fail closed instead.
+            connection.execute("BEGIN EXCLUSIVE")
+            inside = dry_run(store, rotation=rotation)
+            if _fingerprint(inside) != _fingerprint(report):
+                raise ValueError(
+                    _drift_message(
+                        report, inside, "store changed while the backup was written"
+                    )
+                )
+            written = 0
+            for hit in inside.hits:
+                cursor = connection.execute(
                     "UPDATE ingestion_dead_letter SET error = ? WHERE id = ?",
                     (hit.masked, hit.id),
                 )
-            store.connection.commit()
-    except Exception:
-        store.connection.rollback()
+                written += cursor.rowcount if cursor.rowcount is not None else 0
+            if written != len(inside.hits):
+                raise ValueError(
+                    f"planned {len(inside.hits)} rewrites but {written} rows "
+                    "matched inside the lock; rolled back"
+                )
+            connection.commit()
+    except sqlite3.OperationalError as exc:
+        _rollback_quietly(store)
+        refusal = _locked_refusal(exc)
+        if refusal is not None:
+            raise refusal from exc
         raise
-    return fresh
+    except Exception:
+        _rollback_quietly(store)
+        raise
+    return ScrubApplyResult(
+        report=inside, rows_rewritten=written, backup=str(target)
+    )
 
 
 @dataclass(frozen=True)
@@ -345,7 +489,7 @@ def run_drill(workdir: Path) -> DrillResult:
     store.connection.close()
     return DrillResult(
         rows_seeded=len(before),
-        rows_rewritten=applied.rows_to_rewrite,
+        rows_rewritten=applied.rows_rewritten,
         backup=str(backup_path),
         restored=str(restored_path),
         row_count_match=row_count_match,
