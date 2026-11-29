@@ -180,3 +180,44 @@ def test_author_cannot_review_their_own_pr(monkeypatch) -> None:
 )
 def test_186_incident_pair(body: str, head: str, expected: str | None) -> None:
     assert review_gate.bound_verdict(body, head) == expected
+
+
+def test_newer_request_changes_comment_overrides_older_pass(monkeypatch) -> None:
+    """The API returns comments oldest-first; ordering must not decide the verdict."""
+
+    _install(
+        monkeypatch,
+        comments=[
+            {
+                "user": {"login": "HugoXK-bot"},
+                "body": f"Verdict: PASS at {HEAD}",
+                "created_at": "2026-11-29T00:00:00Z",
+            },
+            {
+                "user": {"login": "HugoXK-bot"},
+                "body": f"Verdict: REQUEST_CHANGES at {HEAD}",
+                "created_at": "2026-11-29T00:10:00Z",
+            },
+        ],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is False
+    assert "REQUEST_CHANGES" in detail
+
+
+def test_single_pass_comment_at_head_is_still_green(monkeypatch) -> None:
+    """The ordering fix must not become "reject every comment"."""
+
+    _install(
+        monkeypatch,
+        comments=[
+            {
+                "user": {"login": "HugoXK-bot"},
+                "body": f"Verdict: PASS at {HEAD}",
+                "created_at": "2026-11-29T00:10:00Z",
+            }
+        ],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is True
+    assert "comment" in detail

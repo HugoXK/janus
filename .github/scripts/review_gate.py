@@ -118,8 +118,18 @@ def bound_verdict(body: str, head: str) -> Optional[str]:
 
 
 def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Newest first, using whichever timestamp the object carries.
+
+    Reviews carry ``submitted_at``; issue comments carry ``created_at``. Keying
+    only on ``submitted_at`` left every comment at ``""``, so the sort was a
+    stable no-op and the API's oldest-first order survived — which made an older
+    PASS comment shadow a newer REQUEST_CHANGES at the same head.
+    """
+
     return sorted(
-        items, key=lambda item: str(item.get("submitted_at") or ""), reverse=True
+        items,
+        key=lambda item: str(item.get("submitted_at") or item.get("created_at") or ""),
+        reverse=True,
     )
 
 
