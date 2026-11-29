@@ -312,3 +312,18 @@ def test_prose_mention_of_security_block_does_not_veto(monkeypatch) -> None:
     )
     ok, detail = review_gate.evaluate()
     assert ok is True, detail
+
+
+def test_negated_clearance_does_not_lift_the_veto(monkeypatch) -> None:
+    for line in (
+        "security-block is NOT cleared",
+        "security-block stands; it is not cleared",
+        "security-block cannot be cleared until the redaction is value-level",
+    ):
+        _install(
+            monkeypatch,
+            comments=[_comment(line), _comment(f"Verdict: PASS at {HEAD}")],
+        )
+        ok, detail = review_gate.evaluate()
+        assert ok is False, f"{line!r} lifted the veto: {detail}"
+        assert "security-block" in detail

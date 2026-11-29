@@ -43,7 +43,17 @@ SHA_AFTER_VERDICT_RE = re.compile(
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 SECURITY_MENTION_RE = re.compile(r"security[\s-]*block", re.IGNORECASE)
 SECURITY_CLEARED_RE = re.compile(
-    r"security[\s-]*block[^.\n]*?\bcleared\b", re.IGNORECASE
+    r"security[\s-]*block[^.\n]*?\b(cleared|lifted|withdrawn|resolved)\b",
+    re.IGNORECASE,
+)
+SECURITY_CLEARED_NEGATED_RE = re.compile(
+    r"\b(?:not|never|cannot|can't|isn't|wasn't|won't)\b[^.\n]{0,16}"
+    r"\b(?:be\s+)?(?:cleared|lifted|withdrawn|resolved)\b",
+    re.IGNORECASE,
+)
+SECURITY_CLEARED_PENDING_RE = re.compile(
+    r"\buntil\b[^.\n]{0,60}\b(?:cleared|lifted|withdrawn|resolved)\b",
+    re.IGNORECASE,
 )
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 HEAD_LEN = 40
@@ -138,6 +148,24 @@ def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def _lifts_veto(body: str) -> bool:
+    """Whether a comment says the block is cleared, negation-aware.
+
+    ``cleared`` alone is not enough: "security-block is not cleared",
+    "security-block stands; it is not cleared", and "security-block cannot be
+    cleared until ..." all contain the word while asserting the opposite, and a
+    veto lifted by the sentence that says it is still open is worse than none.
+    """
+
+    if not SECURITY_CLEARED_RE.search(body):
+        return False
+    if SECURITY_CLEARED_NEGATED_RE.search(body):
+        return False
+    if SECURITY_CLEARED_PENDING_RE.search(body):
+        return False
+    return True
+
+
 def security_veto(comments: list[dict[str, Any]], *, author: str) -> Optional[str]:
     """The open ``security-block`` comment, if a live one stands.
 
@@ -157,7 +185,7 @@ def security_veto(comments: list[dict[str, Any]], *, author: str) -> Optional[st
         body = INLINE_CODE_RE.sub("", strip_noise(comment.get("body") or ""))
         if not SECURITY_MENTION_RE.search(body):
             continue
-        if SECURITY_CLEARED_RE.search(body):
+        if _lifts_veto(body):
             veto = None
         else:
             login = comment.get("user", {}).get("login") or "unknown"
