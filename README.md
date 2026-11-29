@@ -156,6 +156,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Fundamentals are as-filed, provenance-linked, and event flags cite ids | `tests/test_fundamentals.py` |
 | Snapshot archives are tamper-evident and replay identical features | `tests/test_snapshot_archive.py` |
 | Transcripts are point-in-time, speaker/section-queryable, and error on missing calls | `tests/test_transcripts.py` |
+| Consensus revisions and surprises are as-of and error on missing data | `tests/test_consensus.py` |
 | Retention deletes only expired rows; redaction is deep and non-mutating | `tests/test_retention.py` |
 | Research reports are deterministic, as-of bounded, and cite sources | `tests/test_report.py` |
 | Retries, dead letters, and replay | `tests/test_scheduler.py` |
