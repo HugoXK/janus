@@ -18,6 +18,7 @@ from janus.memory.store import JanusStore
 
 T0 = datetime(2026, 2, 1, tzinfo=timezone.utc)
 _SECOND = timedelta(seconds=1)
+_MICRO = timedelta(microseconds=1)
 
 
 def _payload(eps: float = 1.20) -> dict:
@@ -135,6 +136,74 @@ def test_observed_mode_sees_the_point_once_it_is_imported() -> None:
     assert all(point.observed_at == observed for point in at)
 
 
+def test_bad_as_of_is_a_format_error_on_every_read_path() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    consensus.import_snapshot(_payload())
+
+    for bad in (None, "2026-11-28", datetime(2026, 3, 1)):
+        for read in (consensus.latest, consensus.require):
+            with pytest.raises(
+                ConsensusFormatError,
+                match="as_of must be a timezone-aware datetime",
+            ):
+                read("ACME", as_of=bad)
+
+
+def test_not_found_message_names_the_clock_once() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    stamp = datetime(2026, 3, 3, tzinfo=timezone.utc)
+
+    with pytest.raises(ConsensusNotFoundError) as observed:
+        consensus.require("ACME", as_of=stamp, mode="observed")
+    assert str(observed.value) == (
+        f"no consensus for ACME: no observed_at point at or before {stamp.isoformat()}"
+    )
+
+    with pytest.raises(ConsensusNotFoundError) as published:
+        consensus.require("ACME", as_of=stamp)
+    assert str(published.value) == (
+        f"no consensus for ACME: no published_at point at or before {stamp.isoformat()}"
+    )
+    assert " at at " not in str(published.value)
+
+
+def test_published_boundary_is_inclusive_on_both_read_paths() -> None:
+    published = datetime(2026, 3, 1, 12, tzinfo=timezone.utc)
+    store = JanusStore(":memory:")
+    payload = _payload()
+    payload["published_at"] = published.isoformat()
+    consensus = ConsensusStore(store)
+    consensus.import_snapshot(payload, observed_at=published)
+
+    assert len(consensus.latest("ACME", as_of=published)) == 3
+    assert consensus.latest("ACME", as_of=published - _MICRO) == []
+    key = {"metric": "eps", "period": "2026Q1"}
+    assert len(consensus.history("ACME", as_of=published, **key)) == 1
+    assert consensus.history("ACME", as_of=published - _MICRO, **key) == []
+
+
+def test_observed_boundary_is_inclusive_on_both_read_paths() -> None:
+    imported = datetime(2026, 3, 5, tzinfo=timezone.utc)
+    store = JanusStore(":memory:")
+    payload = _payload()
+    payload["published_at"] = datetime(2026, 3, 1, tzinfo=timezone.utc).isoformat()
+    consensus = ConsensusStore(store)
+    consensus.import_snapshot(payload, observed_at=imported)
+
+    assert len(consensus.latest("ACME", as_of=imported, mode="observed")) == 3
+    assert consensus.latest("ACME", as_of=imported - _MICRO, mode="observed") == []
+    key = {"metric": "eps", "period": "2026Q1"}
+    assert (
+        len(consensus.history("ACME", as_of=imported, mode="observed", **key)) == 1
+    )
+    assert (
+        consensus.history("ACME", as_of=imported - _MICRO, mode="observed", **key)
+        == []
+    )
+
+
 def test_require_names_the_clock_that_was_empty() -> None:
     store = JanusStore(":memory:")
     consensus = ConsensusStore(store)
@@ -147,8 +216,8 @@ def test_require_names_the_clock_that_was_empty() -> None:
     as_of = datetime(2026, 3, 3, tzinfo=timezone.utc)
     with pytest.raises(ConsensusNotFoundError) as error:
         consensus.require("ACME", as_of=as_of, mode="observed")
-    assert "observed at" in str(error.value)
-    assert "published at" not in str(error.value)
+    assert "observed_at point at or before" in str(error.value)
+    assert "published_at" not in str(error.value)
 
     assert len(consensus.require("ACME", as_of=as_of)) == 3
 
@@ -264,7 +333,7 @@ def test_revision_reports_direction_change_and_percent() -> None:
 def test_revision_needs_two_points_and_honours_the_mode() -> None:
     store = JanusStore(":memory:")
     _series(store, [1.20])
-    with pytest.raises(ConsensusHistoryError, match="published at"):
+    with pytest.raises(ConsensusHistoryError, match="published_at"):
         revision(
             ConsensusStore(store), "ACME", as_of=AS_OF, metric="eps", period="2026Q1"
         )
@@ -277,7 +346,7 @@ def test_revision_needs_two_points_and_honours_the_mode() -> None:
     assert revision(
         consensus, "ACME", as_of=as_of, metric="eps", period="2026Q1"
     ).direction == "up"
-    with pytest.raises(ConsensusHistoryError, match="observed at"):
+    with pytest.raises(ConsensusHistoryError, match="observed_at"):
         revision(
             consensus, "ACME", as_of=as_of, metric="eps", period="2026Q1",
             mode="observed",
@@ -358,4 +427,4 @@ def test_cli_consensus_import_show_revision_surprise(tmp_path) -> None:
          "--mode", "observed", "--db", db],
     )
     assert hidden.exit_code == 1
-    assert "observed at" in hidden.output
+    assert "observed_at point at or before" in hidden.output
