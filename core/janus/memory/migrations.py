@@ -415,6 +415,40 @@ MIGRATIONS: list[Migration] = [
         END;
         """,
     ),
+    Migration(
+        version=13,
+        name="transcripts",
+        sql="""
+        CREATE TABLE IF NOT EXISTS transcript (
+            id            TEXT PRIMARY KEY,
+            entity_id     TEXT NOT NULL,
+            source        TEXT NOT NULL,
+            published_at  TEXT NOT NULL,
+            observed_at   TEXT NOT NULL,
+            blob_hash     TEXT NOT NULL,
+            payload_hash  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_transcript_entity_published
+            ON transcript(entity_id, published_at);
+
+        CREATE TABLE IF NOT EXISTS transcript_turn (
+            transcript_id TEXT NOT NULL,
+            ordinal       INTEGER NOT NULL,
+            section       TEXT NOT NULL,
+            speaker       TEXT NOT NULL,
+            role          TEXT NOT NULL DEFAULT '',
+            text          TEXT NOT NULL,
+            locator       TEXT NOT NULL,
+            excerpt_hash  TEXT NOT NULL,
+            PRIMARY KEY (transcript_id, ordinal),
+            FOREIGN KEY(transcript_id) REFERENCES transcript(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_transcript_turn_speaker
+            ON transcript_turn(transcript_id, speaker);
+        CREATE INDEX IF NOT EXISTS idx_transcript_turn_section
+            ON transcript_turn(transcript_id, section);
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)

@@ -15,6 +15,7 @@ from . import __version__
 from .config import load_settings
 from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
+from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .demo import run_demo
 from .logging import configure_logging
 from .forecast.registry import (
@@ -82,6 +83,7 @@ mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
 audit_app = typer.Typer(help="Verify and export the tamper-evident audit chain.")
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
+transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -95,6 +97,7 @@ app.add_typer(mcp_app, name="mcp")
 app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
+app.add_typer(transcript_app, name="transcript")
 
 
 @app.callback()
@@ -1584,6 +1587,57 @@ def persona_tournament(
             f"[{result['brier_ci'][0]:.3f}, {result['brier_ci'][1]:.3f}] "
             f"hit={result['hit_rate']:.3f} drawdown={drawdown}"
         )
+
+
+@transcript_app.command("import")
+def transcript_import(
+    source: Path = typer.Argument(..., help="Transcript JSON file"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Import one point-in-time earnings-call transcript."""
+
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        call = TranscriptStore(_open_store(db)).import_call(payload)
+    except (json.JSONDecodeError, TranscriptError) as exc:
+        typer.echo(f"error [transcript]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(call.to_dict())
+    else:
+        typer.echo(
+            f"imported {call.id[:12]} entity={call.entity_id} "
+            f"turns={len(call.turns)} published={call.published_at.isoformat()}"
+        )
+
+
+@transcript_app.command("turns")
+def transcript_turns(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    speaker: Optional[str] = typer.Option(None, "--speaker", help="Speaker filter"),
+    section: Optional[str] = typer.Option(None, "--section", help="Section filter"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Query transcript turns knowable at an as-of time."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        rows = TranscriptStore(_open_store(db)).turns(
+            entity, as_of=stamp, speaker=speaker, section=section
+        )
+    except TranscriptNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json([row.to_dict() for row in rows])
+    else:
+        for row in rows:
+            typer.echo(
+                f"{row.ordinal} {row.speaker} [{row.section}] {row.text[:80]}"
+            )
 
 
 @app.command()

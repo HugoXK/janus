@@ -156,6 +156,17 @@ out as well.
 counts. The CLI exposes `janus db check|backup|vacuum|stats`; backups are written
 through SQLite's online backup API so the copy is consistent.
 
+## Transcripts
+
+`transcript` and `transcript_turn` store one earnings call per JSON document:
+the call's entity, source, publish/observe timestamps, content hash, and ordered
+speaker turns with section, role, citation locator, and excerpt hash.
+`TranscriptStore.turns()` filters `published_at <= as_of` and orders by publish
+time, transcript id, then turn ordinal; a missing call raises
+`TranscriptNotFoundError` instead of returning an empty list. The CLI exposes
+`janus transcript import` and `janus transcript turns`. Migration v13 adds the
+tables. See `docs/TRANSCRIPTS.md`.
+
 ## As-of semantics
 
 There are two questions, and two modes:
