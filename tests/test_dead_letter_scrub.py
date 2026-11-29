@@ -656,7 +656,7 @@ _OPEN_TXN_TIMEOUT = 20
 # Runs the refusal scenario in its own process: on the pre-guard code
 # (`ac7f7010`) `backup()` blocks on a connection with a pending write, and an
 # in-process test would hang the suite instead of failing.
-_OPEN_TXN_PROBE = """
+_OPEN_TXN_PROBE = r"""
 import json
 import sys
 from pathlib import Path
@@ -672,7 +672,8 @@ secret = "sk-" + "test" * 4
 
 
 def stage(name):
-    stages.write_text(name)
+    with stages.open("a", encoding="utf-8") as handle:
+        handle.write(name + "\n")
 
 
 real_backup = dead_letter_scrub.backup
@@ -715,12 +716,21 @@ except ValueError as exc:
         "in_transaction": bool(store.connection.in_transaction),
         "backup_exists": backup.exists(),
         "backup_journal_exists": backup.with_name(backup.name + "-journal").exists(),
+        "stages": [line for line in stages.read_text().splitlines() if line],
     }))
     raise SystemExit(0)
 
 print(json.dumps({"refused": None}))
 raise SystemExit(3)
 """
+
+
+def _probe_markers(path: Path) -> list[str]:
+    """Read the probe's append-only stage sequence, oldest first."""
+
+    if not path.exists():
+        return []
+    return [line for line in path.read_text().splitlines() if line]
 
 
 def test_apply_refuses_open_transaction_before_any_backup(tmp_path: Path) -> None:
@@ -751,15 +761,22 @@ def test_apply_refuses_open_transaction_before_any_backup(tmp_path: Path) -> Non
             env=env,
         )
     except subprocess.TimeoutExpired:
-        stage = stages.read_text() if stages.exists() else "not started"
+        markers = _probe_markers(stages)
+        last = markers[-1] if markers else "not started"
         pytest.fail(
             f"open-transaction probe timed out after {_OPEN_TXN_TIMEOUT}s at stage "
-            f"'{stage}': the guard did not refuse before backup(). A hang here is a "
-            "failure, not a flake (#203)"
+            f"'{last}' (sequence: {markers}): the guard did not refuse before "
+            "backup(). A hang here is a failure, not a flake (#203)"
         )
 
     assert probe.returncode == 0, probe.stderr
     payload = json.loads(probe.stdout)
+    markers = _probe_markers(stages)
+    assert payload["stages"] == markers, "the probe and the file disagree on the sequence"
+    # The point of the sequence: a refusal at the entry never enters backup().
+    # Without this line the test only proves that something raised.
+    assert "backup-start" not in markers, f"backup() was entered: {markers}"
+    assert markers[-1] == "refused", markers
     assert "open transaction" in payload["refused"], payload
     assert payload["in_transaction"] is True, "the refusal must not commit the caller's write"
     assert payload["backup_exists"] is False
