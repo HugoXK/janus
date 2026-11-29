@@ -306,7 +306,12 @@ The numbers come from a toy sample. They demonstrate the mechanics, not skill.
 ```bash
 janus brief AAPL --json
 janus snapshot AAPL --as-of 2026-01-02T00:00:00+00:00 --out snap.json
+janus consensus import snapshot.json
+janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
 ```
+
+`consensus` reads take `--mode published|observed` (`published` is the default).
+See [docs/CONSENSUS.md](docs/CONSENSUS.md).
 
 ## Data sources
 
