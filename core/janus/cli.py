@@ -4,7 +4,7 @@ import json
 import math
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -128,12 +128,7 @@ def asof(
 ) -> None:
     """Query observations that were knowable at a point in time."""
 
-    try:
-        stamp = datetime.fromisoformat(when)
-    except ValueError as exc:
-        raise typer.BadParameter("use an ISO timestamp, e.g. 2026-01-15") from exc
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+    stamp = _stamp_option(when, "when")
 
     observation_kind = None
     if kind is not None:
@@ -318,8 +313,9 @@ def brief(
 ) -> None:
     """Show the daily brief for one entity."""
 
+    stamp = _stamp_option(as_of) if as_of else None
     try:
-        payload = _service(db).brief(entity, as_of)
+        payload = _service(db).brief(entity, stamp)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if as_json:
@@ -347,8 +343,9 @@ def snapshot(
 ) -> None:
     """Create a hash-addressed point-in-time snapshot."""
 
+    stamp = _stamp_option(as_of)
     try:
-        payload = _service(db).snapshot(entity, as_of)
+        payload = _service(db).snapshot(entity, stamp)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if out is not None:
@@ -463,9 +460,9 @@ def mcp_approvals(
 
     from .mcp.auth import AuthorizationError
 
+    stamp = _stamp_option(as_of) if as_of else None
     store, authorizer = _scoped_authorizer(db)
     try:
-        stamp = _as_of_option(as_of) if as_of else None
         approvals = authorizer.list_approvals(stamp)
     except AuthorizationError as exc:
         _emit_auth_error(exc)
@@ -492,9 +489,9 @@ def mcp_audit(
 ) -> None:
     """Show the append-only MCP audit trail."""
 
+    stamp = _stamp_option(as_of) if as_of else None
     store, authorizer = _scoped_authorizer(db)
     try:
-        stamp = _as_of_option(as_of) if as_of else None
         rows = authorizer.audit(stamp, limit)
     finally:
         store.close()
@@ -508,14 +505,29 @@ def mcp_audit(
             )
 
 
-def _as_of_option(value: str) -> datetime:
+def _stamp_option(value: str, option: str = "--as-of") -> datetime:
+    """Parse a point-in-time argument, rejecting a naive timestamp.
+
+    A naive timestamp is ambiguous: coercing it to UTC silently answers a
+    different question than the user asked, sometimes on a different day. Every
+    CLI entry point that takes a point in time goes through this helper so the
+    failure is one typed usage error everywhere instead of a per-command
+    behaviour.
+    """
+
     try:
         stamp = datetime.fromisoformat(value)
     except ValueError as exc:
-        raise typer.BadParameter("use an ISO timestamp") from exc
+        raise typer.BadParameter(f"{option}: use an ISO timestamp") from exc
     if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+        raise typer.BadParameter(
+            f"{option} must include a timezone offset, e.g. 2026-02-01T00:00:00+00:00"
+        )
     return stamp
+
+
+def _as_of_option(value: str) -> datetime:
+    return _stamp_option(value, "--as-of")
 
 
 @security_app.command("resolve")
@@ -528,9 +540,10 @@ def security_resolve(
 ) -> None:
     """Resolve a symbol as it existed at one time."""
 
+    stamp = _stamp_option(as_of)
     load_settings()
     security = SecurityMaster(_open_store(db)).resolve(
-        symbol, _as_of_option(as_of), exchange=exchange
+        symbol, stamp, exchange=exchange
     )
     if security is None:
         typer.echo(f"security not found: {symbol}", err=True)
@@ -574,10 +587,9 @@ def universe_members(
 ) -> None:
     """Return the members that existed in a universe at one time."""
 
+    stamp = _stamp_option(as_of)
     load_settings()
-    rows = SecurityMaster(_open_store(db)).members(
-        universe, _as_of_option(as_of)
-    )
+    rows = SecurityMaster(_open_store(db)).members(universe, stamp)
     payload = [row.to_dict() for row in rows]
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
@@ -595,8 +607,8 @@ def actions_list(
 ) -> None:
     """List corporate actions in effective-time order."""
 
+    stamp = _stamp_option(as_of) if as_of else None
     load_settings()
-    stamp = _as_of_option(as_of) if as_of else None
     rows = CorporateActionLedger(_open_store(db)).list(
         security_id, as_of=stamp
     )
@@ -620,9 +632,10 @@ def actions_adjust(
 ) -> None:
     """Adjust a raw price and print the explicit basis."""
 
+    stamp = _stamp_option(as_of)
     load_settings()
     payload = CorporateActionLedger(_open_store(db)).adjust_price(
-        security_id, raw_price, _as_of_option(as_of)
+        security_id, raw_price, stamp
     )
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
@@ -723,11 +736,10 @@ def audit_export(
 ) -> None:
     """Export the chain and its head checkpoint for offline verification."""
 
+    stamp = _stamp_option(as_of) if as_of else None
     load_settings()
     chain = AuditChain(_open_store(db))
-    checkpoint = chain.export(
-        out, as_of=_as_of_option(as_of) if as_of else None
-    )
+    checkpoint = chain.export(out, as_of=stamp)
     typer.echo(f"exported {checkpoint.count} entries to {out}")
 
 
@@ -772,12 +784,13 @@ def share_request(
             body = json.loads(payload_file.read_text())
     except (json.JSONDecodeError, TypeError, OSError) as exc:
         raise typer.BadParameter("payload must be valid JSON") from exc
+    stamp = _stamp_option(as_of)
     service = ShareService(_open_store(db))
     try:
         request = service.request(
             kind=kind,
             payload=body,
-            as_of=as_of,
+            as_of=stamp,
             snapshot_hash=snapshot_hash,
             requested_by=requested_by,
         )
@@ -971,14 +984,7 @@ def retention_apply(
 ) -> None:
     """Delete observations whose retention window has expired."""
 
-    try:
-        stamp = datetime.fromisoformat(as_of)
-    except ValueError as exc:
-        raise typer.BadParameter("use an ISO timestamp") from exc
-    if stamp.tzinfo is None:
-        raise typer.BadParameter(
-            "--as-of must include a timezone offset, e.g. 2026-02-01T00:00:00+00:00"
-        )
+    stamp = _stamp_option(as_of)
     policy = RetentionPolicy(
         rules=tuple(_retention_rule(item) for item in (rule or [])),
         default_max_age_days=default_days,
@@ -1010,14 +1016,7 @@ def retention_export(
 ) -> None:
     """Export one entity's as-of observations with selected fields redacted."""
 
-    try:
-        stamp = datetime.fromisoformat(as_of)
-    except ValueError as exc:
-        raise typer.BadParameter("use an ISO timestamp") from exc
-    if stamp.tzinfo is None:
-        raise typer.BadParameter(
-            "--as-of must include a timezone offset, e.g. 2026-02-01T00:00:00+00:00"
-        )
+    stamp = _stamp_option(as_of)
     load_settings()
     rows = _open_store(db).query_observations_as_of(
         entity, stamp, mode="published"
@@ -1131,12 +1130,13 @@ def forecast_create(
     """Record a forecast before its outcome exists."""
 
     parsed_quantiles = _parse_number_map(quantiles, "--quantiles") if quantiles else None
+    stamp = _stamp_option(as_of)
     try:
         payload = _service(db).create_forecast(
             thesis_id=thesis_id,
             target=target,
             horizon=horizon,
-            as_of=as_of,
+            as_of=stamp,
             probability=probability,
             model_version=model_version,
             features_hash=features_hash,
@@ -1242,12 +1242,7 @@ def report(
 ) -> None:
     """Build a deterministic as-of research report."""
 
-    try:
-        stamp = datetime.fromisoformat(as_of)
-    except ValueError as exc:
-        raise typer.BadParameter("use an ISO timestamp") from exc
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+    stamp = _stamp_option(as_of)
     if limit < 1 or limit > 10000:
         raise typer.BadParameter("limit must be between 1 and 10000")
     try:
@@ -1284,14 +1279,7 @@ def quality(
 ) -> None:
     """Run duplicate/provenance/price/staleness checks over an as-of view."""
 
-    try:
-        stamp = datetime.fromisoformat(as_of)
-    except ValueError as exc:
-        raise typer.BadParameter("use an ISO timestamp") from exc
-    if stamp.tzinfo is None:
-        raise typer.BadParameter(
-            "--as-of must include a timezone offset, e.g. 2026-02-01T00:00:00+00:00"
-        )
+    stamp = _stamp_option(as_of)
     from .mcp.service import JanusService
 
     try:
@@ -1569,12 +1557,7 @@ def archive_export(
 ) -> None:
     """Write a hash-manifested as-of snapshot archive."""
 
-    try:
-        stamp = datetime.fromisoformat(as_of)
-    except ValueError as exc:
-        raise typer.BadParameter("use an ISO timestamp") from exc
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+    stamp = _stamp_option(as_of)
     load_settings()
     try:
         manifest = export_snapshot(

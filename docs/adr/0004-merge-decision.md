@@ -21,15 +21,19 @@ success even when the latest `tests-ok` run had failed.
    run per required context for the current head and refuses to merge unless
    `tests-ok`, `review-gate`, and `merge-gate` are all successful.
 2. `merge_gate.py` also selects the latest `tests-ok` run instead of any run.
-3. `review_gate.py` orders reviews by `submitted_at` before choosing the latest,
-   and binds a verdict to one head: an approval counts only when its
-   `commit_id` equals the current head, and a `PASS` comment counts only when it
-   names that head at full length or at least 12 characters (12 hex characters
-   is 2**48 work, so a short prefix can be ground rather than earned). The old
-   7-character fallback accepted a PASS from any earlier tip and is gone.
-4. A live `security-block` comment is a veto: the gate fails even when a bound
-   PASS exists, and only a later comment saying the block is cleared lifts it.
-   The PR author's own comments cannot lift it.
+3. `review_gate.py` binds a verdict to exactly one head: the token adjacent to
+   the verdict phrase must be the full 40-character head SHA, on the same line,
+   outside fenced blocks and `>` quotes. Two weaker bindings are gone: a
+   review's `commit_id` (GitHub re-attaches it when the branch advances, so an
+   old approval reports the new head) and the 7-character prefix anywhere in a
+   comment (mineable at 2**28 work, and matched by any prose quoting the short
+   SHA). There is no fallback path.
+4. A live `security-block` comment is a veto: the gate returns failure even when
+   a bound verdict exists, because a machine veto that an approval can outvote
+   is advisory. Only the newest non-author comment mentioning a
+   `security-block` decides, and it lifts the veto only when it says the block
+   is cleared. The PR author's own comments are ignored, so they can neither
+   raise nor clear it.
 5. Branch protection with the same required checks remains the only server-side
    enforcement; it requires a public repository or GitHub Pro.
 

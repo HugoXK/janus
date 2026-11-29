@@ -32,7 +32,9 @@ Reviewer checklist:
 - [ ] Point-in-time rules are preserved (no future data, no overwriting as-filed facts)
 - [ ] No financial advice or return promises in copy
 - [ ] Merge only after `tests-ok`, `review-gate`, and `merge-gate` are green
-- [ ] The verdict names the current head at full length or at least 12 characters
-      (`PASS <sha>`), or is an `APPROVED` review whose `commit_id` is that head
+- [ ] The verdict names the current head as the adjacent full 40-character SHA
+      (`Verdict: PASS at <sha>`); a short prefix, a bare `commit_id`, or a SHA on
+      another line does not bind
 - [ ] No open `security-block` comment stands on this PR (a live veto fails
-      `review-gate` even when a bound PASS exists)
+      `review-gate` even when a bound verdict exists, and the author cannot lift
+      their own veto)

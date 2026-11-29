@@ -76,4 +76,8 @@ def test_expect_tag_match_and_mismatch(tmp_path, capsys):
     root = _root(tmp_path)
     assert main(["--root", str(root), "--expect-tag", "v0.1.0"]) == 0
     assert main(["--root", str(root), "--expect-tag", "v9.9.9"]) == 1
-    assert "does not match" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    # The message must quote the supplied tag in the tag slot and the package
+    # version in the version slot; asserting the full line catches a swap.
+    assert "tag v9.9.9 does not match version 0.1.0" in err
+    assert "tag v0.1.0" not in err

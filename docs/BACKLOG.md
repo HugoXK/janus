@@ -496,6 +496,10 @@ errors: `janus keys init|status|migrate|rotate|retire`,
 Field-level redaction, observation-value encryption and database-wide
 encryption remain open under this entry.
 
+**Loader invariant (CI).** `core/janus/cli.py` must open stores through
+`_open_store()`; the `store-gate` job in `.github/workflows/ci.yml` fails
+the build on any direct `JanusStore(...)`.
+
 ### JAN-021 — As-of snapshot export / import and corpus lineage
 
 `area:memory` `type:feature` `priority:P1` `size:M` · **M1** · Depends: JAN-015, JAN-017
