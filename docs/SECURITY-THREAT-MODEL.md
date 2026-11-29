@@ -110,6 +110,9 @@ A matched credential must be treated as **exposed**:
    Read the count as **`0 of N inspected rows`**, not as a bare zero: the
    report carries `rows_inspected` beside `rows_to_rewrite`, and only the pair
    distinguishes "inspected and clean" from "invisible to every rule".
+   Delete `pre-scrub.bak` once the restore check passes: it contains the
+   plaintext the scrub removes by design. The dry-run report and the rotation
+   record stay as evidence; the report holds no plaintext, the backup does.
    The real scrub requires the service stopped, or an exclusive SQLite
    transaction: `store.locked()` is a thread lock, so a second *process*
    writing between the in-lock dry-run and the UPDATE would otherwise slip past

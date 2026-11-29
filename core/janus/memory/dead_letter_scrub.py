@@ -288,6 +288,14 @@ def apply_scrub(
             "rotation evidence is required before apply: the archived dry-run "
             "report must name who rotated, when, and the rotation reference"
         )
+    # Checked before backup(): backup() on a connection that still has an open
+    # write transaction blocks instead of failing (a zero-byte target plus a
+    # live journal), and committing silently would hide the caller's bug.
+    if store.connection.in_transaction:
+        raise ValueError(
+            "refusing to start the scrub with an open transaction on the store; "
+            "the caller must not leave one behind"
+        )
     try:
         fresh = dry_run(store, rotation=rotation)
         if _fingerprint(fresh) != _fingerprint(report):
@@ -315,9 +323,6 @@ def apply_scrub(
             # store.locked() is a thread lock; another *process* can still
             # write between the dry-run and the UPDATEs. Take an exclusive
             # SQLite transaction so those writes fail closed instead.
-            # DML auto-opens a transaction, so close any open one first.
-            if connection.in_transaction:
-                connection.commit()
             connection.execute("BEGIN EXCLUSIVE")
             inside = dry_run(store, rotation=rotation)
             if _fingerprint(inside) != _fingerprint(report):
