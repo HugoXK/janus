@@ -6,8 +6,11 @@ import pytest
 
 from janus.analysis.consensus import (
     ConsensusFormatError,
+    ConsensusHistoryError,
     ConsensusNotFoundError,
     ConsensusStore,
+    revision,
+    surprise,
 )
 from janus.memory.store import JanusStore
 
@@ -181,10 +184,10 @@ def test_unknown_mode_is_rejected_before_any_query() -> None:
     store = JanusStore(":memory:")
     consensus = ConsensusStore(store)
     with pytest.raises(ValueError, match="mode must be 'published' or 'observed'"):
-        consensus.latest("ACME", as_of=T0, mode="knowable")
+        consensus.latest("ACME", as_of=T0, mode="guessed")
     with pytest.raises(ValueError, match="mode must be 'published' or 'observed'"):
         consensus.history(
-            "ACME", as_of=T0, metric="eps", period="2026Q1", mode="knowable"
+            "ACME", as_of=T0, metric="eps", period="2026Q1", mode="guessed"
         )
 
 
@@ -228,3 +231,89 @@ def test_reimport_is_idempotent_across_two_store_handles(tmp_path) -> None:
     assert [point.id for point in first] == [point.id for point in second]
     assert count == 3
     assert datetime.fromisoformat(stored["observed_at"]) == first[0].observed_at
+
+
+AS_OF = datetime(2026, 3, 4, tzinfo=timezone.utc)
+
+
+def _series(store: JanusStore, values: list[float], *, observed=None) -> None:
+    for offset, eps in enumerate(values):
+        payload = _payload(eps)
+        payload["published_at"] = datetime(
+            2026, 3, 1 + offset, tzinfo=timezone.utc
+        ).isoformat()
+        ConsensusStore(store).import_snapshot(payload, observed_at=observed)
+
+
+def test_revision_reports_direction_change_and_percent() -> None:
+    store = JanusStore(":memory:")
+    _series(store, [1.20, 1.32])
+
+    result = revision(
+        ConsensusStore(store), "ACME", as_of=AS_OF, metric="eps", period="2026Q1"
+    )
+
+    assert (result.direction, result.previous, result.current) == ("up", 1.20, 1.32)
+    assert result.change == pytest.approx(0.12)
+    assert result.change_pct == pytest.approx(10.0)
+    assert result.previous_id != result.current_id
+
+
+def test_revision_needs_two_points_and_honours_the_mode() -> None:
+    store = JanusStore(":memory:")
+    _series(store, [1.20])
+    with pytest.raises(ConsensusHistoryError, match="published at"):
+        revision(
+            ConsensusStore(store), "ACME", as_of=AS_OF, metric="eps", period="2026Q1"
+        )
+
+    later = datetime(2026, 3, 5, tzinfo=timezone.utc)
+    imported = JanusStore(":memory:")
+    _series(imported, [1.20, 1.32], observed=later)
+    as_of = datetime(2026, 3, 3, tzinfo=timezone.utc)
+    consensus = ConsensusStore(imported)
+    assert revision(
+        consensus, "ACME", as_of=as_of, metric="eps", period="2026Q1"
+    ).direction == "up"
+    with pytest.raises(ConsensusHistoryError, match="observed at"):
+        revision(
+            consensus, "ACME", as_of=as_of, metric="eps", period="2026Q1",
+            mode="observed",
+        )
+
+
+def test_surprise_scores_beat_inline_miss_and_null_percent() -> None:
+    store = JanusStore(":memory:")
+    _series(store, [1.20])
+    consensus = ConsensusStore(store)
+
+    def score(actual: float) -> float:
+        return surprise(
+            consensus, "ACME", as_of=AS_OF, metric="eps", period="2026Q1",
+            actual=actual,
+        )
+
+    assert score(1.45).direction == "beat"
+    assert score(1.45).surprise == pytest.approx(0.25)
+    assert score(0.0).surprise_pct == pytest.approx(-100.0)
+    assert score(1.20).direction == "inline"
+    assert score(1.10).direction == "miss"
+
+    zero = JanusStore(":memory:")
+    ConsensusStore(zero).import_snapshot(_payload(0.0))
+    result = surprise(
+        ConsensusStore(zero), "ACME", as_of=T0, metric="eps", period="2026Q1",
+        actual=0.5,
+    )
+    assert result.surprise_pct is None
+    assert result.surprise == pytest.approx(0.5)
+
+
+def test_surprise_rejects_a_non_finite_actual() -> None:
+    store = JanusStore(":memory:")
+    ConsensusStore(store).import_snapshot(_payload())
+    with pytest.raises(ConsensusFormatError):
+        surprise(
+            ConsensusStore(store), "ACME", as_of=T0, metric="eps", period="2026Q1",
+            actual=float("inf"),
+        )

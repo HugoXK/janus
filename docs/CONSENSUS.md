@@ -2,9 +2,9 @@
 
 Consensus snapshots enter Janus as point-in-time evidence: each import records
 what the street expected at a publish time, so a later query can answer what was
-known at that instant instead of what is known now. This page covers storage and
-the read path; revision and surprise arithmetic arrive with the computation
-slice, and nothing here promises advice or an execution path.
+known at that instant instead of what is known now. This page covers storage,
+the read path, and revision and surprise arithmetic. Nothing here promises
+advice or an execution path.
 
 ## Input format
 
@@ -73,13 +73,31 @@ time column, then `published_at`, then id, so ties are stable and repeatable.
 Sampling the same input twice produces identical ids, ordering and results;
 nothing depends on wall-clock time except the default `observed_at`.
 
+## Revision and surprise
+
+`revision()` reads through `history()` with the same `as_of` and `mode`, so a
+revision never answers on a different clock than the history it is derived from.
+It compares the last two points for one `(kind, metric, period)` key and reports
+`direction` (`up`/`down`/`flat`), `previous`, `current`, the absolute `change`,
+`change_pct` (null when the previous midpoint is zero) and both point ids. Fewer
+than two points is `ConsensusHistoryError`, not a zero change.
+
+`surprise()` reads the single estimate that `latest()` returns at `as_of` and
+scores an actual against it: `direction` is `beat`/`miss`/`inline`, `surprise`
+is `actual - estimate`, `surprise_pct` is that difference as a percentage of
+the estimate (null when the estimate is zero), and `point_id` names the estimate
+that was used. A non-finite actual, or no single current estimate, is an error.
+
+Both are deterministic: same rows passed in, same numbers out.
+
 ## Storage and cost
 
 - File-based import only: no vendor API and no scraping, so the free core path
   stays offline.
 - One snapshot per publish time; adjustments, splits and currency conversion are
   out of scope here.
-- Storage is one row per point. The as-of read paths are indexed lookups
+- Storage is one row per point. The as-of read paths and the revision history are
+  indexed lookups
   (`idx_consensus_lookup` for the keyed query, `idx_consensus_published` and
   `idx_consensus_observed` for the two clocks) plus an in-memory fold over the
   returned rows.
