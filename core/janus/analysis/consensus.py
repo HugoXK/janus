@@ -189,7 +189,10 @@ def parse_snapshot(
 
     A snapshot contains one or more points (estimate or guidance) for the same
     entity and publish time. Ids hash the normalized content, so re-importing
-    the same snapshot is idempotent.
+    the same snapshot is idempotent. ``blob_hash`` is kept equal to
+    ``payload_hash`` for now: the importer hashes the payload it was given, and
+    a separate column leaves room for a future blob import without a schema
+    change.
     """
 
     if not isinstance(payload, Mapping):
@@ -320,11 +323,21 @@ class ConsensusStore:
         metric: Optional[str] = None,
         kind: Optional[str] = None,
         period: Optional[str] = None,
+        mode: str = "published",
     ) -> list[ConsensusPoint]:
-        """Latest point per (kind, metric, period) published at or before ``as_of``."""
+        """Latest point per (kind, metric, period) for the selected clock.
 
+        ``mode="published"`` answers "what could the world have known?"
+        (``published_at <= as_of``); ``mode="observed"`` answers "what had this
+        system actually ingested?" (``observed_at <= as_of``). They differ when
+        a snapshot is imported after its publish time.
+        """
+
+        if mode not in {"published", "observed"}:
+            raise ValueError("mode must be 'published' or 'observed'")
         stamp = _aware(as_of, "as_of").isoformat()
-        clauses = ["entity_id = ?", "published_at <= ?"]
+        column = "published_at" if mode == "published" else "observed_at"
+        clauses = ["entity_id = ?", f"{column} <= ?"]
         params: list[object] = [entity_id, stamp]
         if metric is not None:
             clauses.append("metric = ?")
@@ -339,7 +352,7 @@ class ConsensusStore:
             f"""
             SELECT * FROM consensus_point
             WHERE {' AND '.join(clauses)}
-            ORDER BY published_at, id
+            ORDER BY {column}, observed_at, id
             """,
             params,
         ).fetchall()
@@ -359,9 +372,10 @@ class ConsensusStore:
         metric: Optional[str] = None,
         kind: Optional[str] = None,
         period: Optional[str] = None,
+        mode: str = "published",
     ) -> list[ConsensusPoint]:
         points = self.latest(
-            entity_id, as_of=as_of, metric=metric, kind=kind, period=period
+            entity_id, as_of=as_of, metric=metric, kind=kind, period=period, mode=mode
         )
         if not points:
             raise ConsensusNotFoundError(entity_id, as_of)
@@ -375,14 +389,18 @@ class ConsensusStore:
         metric: str,
         period: str,
         kind: str = "estimate",
+        mode: str = "published",
     ) -> list[ConsensusPoint]:
+        if mode not in {"published", "observed"}:
+            raise ValueError("mode must be 'published' or 'observed'")
+        column = "published_at" if mode == "published" else "observed_at"
         stamp = _aware(as_of, "as_of").isoformat()
         rows = self.store.connection.execute(
-            """
+            f"""
             SELECT * FROM consensus_point
             WHERE entity_id = ? AND metric = ? AND period = ? AND kind = ?
-              AND published_at <= ?
-            ORDER BY published_at, id
+              AND {column} <= ?
+            ORDER BY {column}, observed_at, id
             """,
             (entity_id, metric, period, kind, stamp),
         ).fetchall()
@@ -415,11 +433,12 @@ def revision(
     metric: str,
     period: str,
     kind: str = "estimate",
+    mode: str = "published",
 ) -> Revision:
     """Direction and size of the latest change for one estimate key."""
 
     points = consensus.history(
-        entity_id, as_of=as_of, metric=metric, period=period, kind=kind
+        entity_id, as_of=as_of, metric=metric, period=period, kind=kind, mode=mode
     )
     if len(points) < 2:
         raise ConsensusHistoryError(
@@ -461,13 +480,14 @@ def surprise(
     period: str,
     actual: float,
     kind: str = "estimate",
+    mode: str = "published",
 ) -> Surprise:
     """Compare an actual value with the latest consensus estimate."""
 
     if not math.isfinite(actual):
         raise ConsensusFormatError("actual must be a finite number")
     points = consensus.latest(
-        entity_id, as_of=as_of, metric=metric, kind=kind, period=period
+        entity_id, as_of=as_of, metric=metric, kind=kind, period=period, mode=mode
     )
     if len(points) != 1:
         raise ConsensusNotFoundError(entity_id, as_of)

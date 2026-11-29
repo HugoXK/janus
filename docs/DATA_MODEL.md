@@ -172,8 +172,8 @@ tables. See `docs/TRANSCRIPTS.md`.
 `consensus_point` stores one content-addressed row per estimate or guidance
 point: entity, source, publish/observe timestamps, kind (`estimate`/`guidance`),
 metric (`eps`/`revenue`), period, value or low/high range, and the blob/payload
-hashes. `ConsensusStore.latest()` keeps the newest point per key with
-`published_at <= as_of`; `revision()` compares the last two points and
+hashes. `ConsensusStore.latest()` keeps the newest point per key on the selected
+clock (`mode="published"` by default, `mode="observed"` for ingestion time); `revision()` compares the last two points and
 `surprise()` scores an actual against the latest estimate. A missing consensus
 raises `ConsensusNotFoundError` in `require()`. Migration v14 adds the table.
 See `docs/CONSENSUS.md`.

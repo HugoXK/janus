@@ -191,3 +191,57 @@ def _write(tmp_path, name: str, payload: dict):
     path = tmp_path / name
     path.write_text(json.dumps(payload))
     return path
+
+
+def test_published_and_observed_clocks_differ() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    # Published long ago, but only ingested after the query date.
+    consensus.import_snapshot(_payload(eps=1.20), observed_at=T0 + timedelta(days=30))
+
+    published = consensus.latest("ACME", as_of=T0 + timedelta(days=1), metric="eps", kind="estimate")
+    assert [point.value for point in published] == [1.20]
+
+    observed = consensus.latest(
+        "ACME", as_of=T0 + timedelta(days=1), metric="eps", kind="estimate", mode="observed"
+    )
+    assert observed == []
+    with pytest.raises(ConsensusNotFoundError):
+        consensus.require(
+            "ACME", as_of=T0 + timedelta(days=1), metric="eps", kind="estimate", mode="observed"
+        )
+
+    later = consensus.latest(
+        "ACME", as_of=T0 + timedelta(days=31), metric="eps", kind="estimate", mode="observed"
+    )
+    assert [point.value for point in later] == [1.20]
+
+
+def test_restatement_does_not_rewrite_history_and_stale_replay_is_ignored() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    first = _payload(eps=1.20)
+    consensus.import_snapshot(first)
+    consensus.import_snapshot(_payload(published_at=T0 + timedelta(days=5), eps=1.30))
+
+    latest = consensus.latest("ACME", as_of=T0 + timedelta(days=6), metric="eps", kind="estimate")
+    assert [point.value for point in latest] == [1.30]
+
+    # Re-importing the stale snapshot must not overwrite the newer consensus.
+    consensus.import_snapshot(first)
+    latest = consensus.latest("ACME", as_of=T0 + timedelta(days=6), metric="eps", kind="estimate")
+    assert [point.value for point in latest] == [1.30]
+    rev = revision(consensus, "ACME", as_of=T0 + timedelta(days=6), metric="eps", period="2026Q1")
+    assert rev.direction == "up"
+    assert len(consensus.history("ACME", as_of=T0 + timedelta(days=6), metric="eps", period="2026Q1")) == 2
+
+
+def test_same_published_at_breaks_ties_by_observed_at() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    consensus.import_snapshot(_payload(eps=1.10), observed_at=T0 + timedelta(hours=1))
+    consensus.import_snapshot(_payload(eps=1.40), observed_at=T0 + timedelta(hours=2))
+
+    rev = revision(consensus, "ACME", as_of=T0 + timedelta(days=1), metric="eps", period="2026Q1")
+    assert rev.previous == 1.10
+    assert rev.current == 1.40

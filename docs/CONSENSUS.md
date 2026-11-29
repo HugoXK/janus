@@ -35,11 +35,15 @@ Research tooling only. No advice, no execution path.
   time, kind, metric, period, value/low/high). Re-importing the same snapshot is
   idempotent (`INSERT ... ON CONFLICT(id) DO NOTHING`), including across
   processes.
-- `latest()` keeps the newest point per `(kind, metric, period)` with
-  `published_at <= as_of`. Ordering is `published_at`, then id, so ties are
-  stable.
-- `history()` returns every point for one key up to `as_of`, ordered the same
-  way; `revision()` compares the last two and reports `up`/`down`/`flat` plus
+- `latest()` keeps the newest point per `(kind, metric, period)` on the chosen
+  clock. `mode="published"` (the default) filters `published_at <= as_of` and
+  answers "what could the world have known?"; `mode="observed"` filters
+  `observed_at <= as_of` and answers "what had this system actually ingested?".
+  They differ when a snapshot is imported after its publish time. Ordering is
+  the selected time, then `observed_at`, then id, so ties are stable and an
+  import-time replay cannot reorder history.
+- `history()` returns every point for one key up to `as_of` on the selected
+  clock, ordered the same way; `revision()` compares the last two and reports `up`/`down`/`flat` plus
   absolute and percent change.
 - A missing consensus is an error, not an empty value: `latest()` may return an
   empty list, but `require()` raises `ConsensusNotFoundError` and the CLI exits 1.
@@ -51,9 +55,12 @@ Research tooling only. No advice, no execution path.
 ```sh
 janus consensus import snapshot.json
 janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
+janus consensus show ACME --as-of ... --mode observed   # what had been ingested
 janus consensus revision ACME --as-of ... --metric eps --period 2026Q1
 janus consensus surprise ACME --as-of ... --metric eps --period 2026Q1 --actual 1.32
 ```
+
+`show`, `revision` and `surprise` all accept `--mode published|observed`.
 
 `surprise` returns `beat`/`miss`/`inline`, the estimate used, the actual, the
 absolute surprise and the percent surprise (null when the estimate is zero).

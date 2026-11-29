@@ -1664,7 +1664,7 @@ def consensus_import(
         _emit_json([point.to_dict() for point in points])
     else:
         typer.echo(
-            f"imported {len(points)} consensus point(s) entity={points[0].entity_id}"
+            f"parsed {len(points)} consensus point(s) entity={points[0].entity_id}"
         )
 
 
@@ -1675,17 +1675,20 @@ def consensus_show(
     metric: Optional[str] = typer.Option(None, "--metric", help="eps or revenue"),
     kind: Optional[str] = typer.Option(None, "--kind", help="estimate or guidance"),
     period: Optional[str] = typer.Option(None, "--period", help="Period, e.g. 2026Q1"),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (knowable) or observed (ingested)"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Show the latest consensus points knowable at an as-of time."""
+    """Show the latest consensus points for the selected point-in-time clock."""
 
     stamp = _as_of_option(as_of)
     try:
         points = ConsensusStore(_open_store(db)).require(
-            entity, as_of=stamp, metric=metric, kind=kind, period=period
+            entity, as_of=stamp, metric=metric, kind=kind, period=period, mode=mode
         )
-    except ConsensusError as exc:
+    except (ConsensusError, ValueError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     if as_json:
@@ -1705,6 +1708,9 @@ def consensus_revision(
     metric: str = typer.Option(..., "--metric", help="eps or revenue"),
     period: str = typer.Option(..., "--period", help="Period, e.g. 2026Q1"),
     kind: str = typer.Option("estimate", "--kind", help="estimate or guidance"),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (knowable) or observed (ingested)"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -1719,8 +1725,9 @@ def consensus_revision(
             metric=metric,
             period=period,
             kind=kind,
+            mode=mode,
         )
-    except ConsensusError as exc:
+    except (ConsensusError, ValueError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     if as_json:
@@ -1740,6 +1747,9 @@ def consensus_surprise(
     period: str = typer.Option(..., "--period", help="Period, e.g. 2026Q1"),
     actual: float = typer.Option(..., "--actual", help="Reported actual value"),
     kind: str = typer.Option("estimate", "--kind", help="estimate or guidance"),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (knowable) or observed (ingested)"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -1755,8 +1765,9 @@ def consensus_surprise(
             period=period,
             actual=actual,
             kind=kind,
+            mode=mode,
         )
-    except ConsensusError as exc:
+    except (ConsensusError, ValueError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     if as_json:
