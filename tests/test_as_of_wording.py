@@ -35,11 +35,25 @@ def test_mcp_tool_description_states_the_clock() -> None:
     assert "knowable" not in (docstrings[0] or "")
 
 
+def _scanned_files() -> list[Path]:
+    """Every file the guard reads: the package, the docs, and the README files."""
+
+    return (
+        sorted(REPO.joinpath("core").rglob("*.py"))
+        + sorted(REPO.joinpath("docs").rglob("*.md"))
+        + sorted(REPO.glob("README*.md"))
+    )
+
+
 def test_no_knowable_wording_left_in_docs_or_code() -> None:
+    files = _scanned_files()
+    # The guard has to cover the README: a reviewer put the word back there and
+    # the earlier version of this test still passed.
+    assert REPO.joinpath("README.md") in files
+
     offenders = [
         f"{path.relative_to(REPO)}:{number}"
-        for path in sorted(REPO.joinpath("core").rglob("*.py"))
-        + sorted(REPO.joinpath("docs").rglob("*.md"))
+        for path in files
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if "knowable" in line
     ]

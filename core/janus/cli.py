@@ -145,7 +145,10 @@ def asof(
     offset: int = typer.Option(0, help="Rows to skip"),
     db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
 ) -> None:
-    """Query observations published at or before a point in time."""
+    """Query observations published at or before a point in time.
+
+    ``--mode observed`` answers the same question on the ingest clock instead.
+    """
 
     stamp = _stamp_option(when, "when")
 

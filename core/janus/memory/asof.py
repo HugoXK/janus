@@ -20,6 +20,8 @@ def observations_as_of(
 ) -> list[Observation]:
     """Return only observations published at or before ``as_of``.
 
+    ``mode="observed"`` answers the same question on the ingest clock.
+
     This wrapper exists so callers do not accidentally reach for an
     unrestricted ``SELECT *`` when building a historical view.
     """

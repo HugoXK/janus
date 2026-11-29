@@ -17,7 +17,7 @@ def openapi_document() -> dict[str, Any]:
         },
         "/api/as_of": {
             "get": {
-                "summary": "Observations published at or before an as-of time",
+                "summary": "Observations published at or before an as-of time (observed mode reads the ingest clock)",
                 "security": security,
                 "parameters": [
                     {"name": "entity_id", "in": "query", "required": True, "schema": {"type": "string"}},
