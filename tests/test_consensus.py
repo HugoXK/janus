@@ -626,3 +626,27 @@ def test_revision_renders_the_normalised_instant() -> None:
     rendered = str(error.value).rsplit(" at or before ", 1)[1]
     assert rendered.endswith("+00:00")
     assert datetime.fromisoformat(rendered) == offset
+
+
+def test_a_superseded_tie_does_not_lock_the_key_out() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    for eps in (1.00, 1.10):
+        payload = _payload(eps)
+        payload["published_at"] = "2026-02-01T12:00:00+00:00"
+        consensus.import_snapshot(payload)
+    later = _payload(1.20)
+    later["published_at"] = "2026-03-01T12:00:00+00:00"
+    consensus.import_snapshot(later)
+
+    april = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    points = consensus.latest("ACME", as_of=april)
+    estimates = [
+        point.value for point in points if point.metric == "eps" and point.kind == "estimate"
+    ]
+    assert estimates == [1.20]
+
+    history = consensus.history(
+        "ACME", as_of=april, metric="eps", period="2026Q1"
+    )
+    assert len(history) == 3

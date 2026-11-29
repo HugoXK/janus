@@ -390,21 +390,20 @@ class ConsensusStore:
         ties: list[str] = []
         for key in sorted(grouped, key=lambda item: (item[1], item[0], item[2])):
             points = grouped[key]
-            stamps: dict[str, list[ConsensusPoint]] = {}
-            for point in points:
-                stamps.setdefault(getattr(point, column).isoformat(), []).append(point)
-            tied = [
-                (stamp, bucket)
-                for stamp, bucket in stamps.items()
-                if len({item.id for item in bucket}) > 1
+            # Only the stamp this read answers from can make the answer
+            # ambiguous; a contradiction a later revision superseded is history,
+            # not a reason to lock the key out of every later as_of.
+            newest = getattr(points[-1], column).isoformat()
+            bucket = [
+                point for point in points if getattr(point, column).isoformat() == newest
             ]
-            for stamp, bucket in tied:
+            if len({point.id for point in bucket}) > 1:
                 ties.append(
                     f"ambiguous {column}: {len(bucket)} points for "
                     f"{bucket[0].entity_id} {bucket[0].metric} {bucket[0].period} "
-                    f"share {stamp}"
+                    f"share {newest}"
                 )
-            if not tied:
+            else:
                 latest[key] = points[-1]
         if ties:
             raise ConsensusAmbiguousError("\n".join(ties))
