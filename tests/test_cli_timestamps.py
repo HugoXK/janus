@@ -79,7 +79,7 @@ def test_every_as_of_command_routes_through_the_shared_parser() -> None:
     assert "_stamp_option" in helpers
 
     parsers = {"_stamp_option", "_as_of_option"}
-    store_calls = {"_open_store", "_service", "load_settings"}
+    store_calls = {"_open_store", "_service", "_scoped_authorizer", "load_settings"}
 
     for name in names:
         function = next(
