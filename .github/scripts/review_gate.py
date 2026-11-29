@@ -45,6 +45,7 @@ SECURITY_MENTION_RE = re.compile(r"security[\s-]*block", re.IGNORECASE)
 SECURITY_CLEARED_RE = re.compile(
     r"security[\s-]*block[^.\n]*?\bcleared\b", re.IGNORECASE
 )
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 HEAD_LEN = 40
 
 
@@ -150,7 +151,10 @@ def security_veto(comments: list[dict[str, Any]], *, author: str) -> Optional[st
     for comment in reversed(_newest(comments)):
         if comment.get("user", {}).get("login") == author:
             continue
-        body = comment.get("body") or ""
+        # Strip fenced/quoted text and inline code: a comment that *discusses*
+        # a `security-block` in prose or code is not a veto. A real veto states
+        # it plainly, the way Security writes it.
+        body = INLINE_CODE_RE.sub("", strip_noise(comment.get("body") or ""))
         if not SECURITY_MENTION_RE.search(body):
             continue
         if SECURITY_CLEARED_RE.search(body):

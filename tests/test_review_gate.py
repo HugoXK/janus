@@ -296,3 +296,19 @@ def test_author_cannot_lift_their_own_security_block(monkeypatch) -> None:
     ok, detail = review_gate.evaluate()
     assert ok is False, detail
     assert "security-block" in detail
+
+
+def test_prose_mention_of_security_block_does_not_veto(monkeypatch) -> None:
+    # A reviewer commenting *about* the veto (inline code, quotes, fences) must
+    # not trip it; only a real statement of an open block does.
+    _install(
+        monkeypatch,
+        comments=[
+            _comment(f"Verdict: PASS at {HEAD}"),
+            _comment("The new `security-block` check in review_gate.py looks right."),
+            _comment("> security-block\n\nquoted from elsewhere, not a live veto"),
+            _comment("```\nsecurity-block\n```\nfenced example"),
+        ],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
