@@ -141,13 +141,20 @@ def test_bad_as_of_is_a_format_error_on_every_read_path() -> None:
     consensus = ConsensusStore(store)
     consensus.import_snapshot(_payload())
 
+    key = {"metric": "eps", "period": "2026Q1"}
     for bad in (None, "2026-11-28", datetime(2026, 3, 1)):
-        for read in (consensus.latest, consensus.require):
+        for read in (
+            lambda stamp: consensus.latest("ACME", as_of=stamp),
+            lambda stamp: consensus.require("ACME", as_of=stamp),
+            lambda stamp: consensus.history("ACME", as_of=stamp, **key),
+            lambda stamp: revision(consensus, "ACME", as_of=stamp, **key),
+            lambda stamp: surprise(consensus, "ACME", as_of=stamp, actual=1.0, **key),
+        ):
             with pytest.raises(
                 ConsensusFormatError,
                 match="as_of must be a timezone-aware datetime",
             ):
-                read("ACME", as_of=bad)
+                read(bad)
 
 
 def test_not_found_message_names_the_clock_once() -> None:
@@ -333,7 +340,7 @@ def test_revision_reports_direction_change_and_percent() -> None:
 def test_revision_needs_two_points_and_honours_the_mode() -> None:
     store = JanusStore(":memory:")
     _series(store, [1.20])
-    with pytest.raises(ConsensusHistoryError, match="published_at"):
+    with pytest.raises(ConsensusHistoryError, match="only 1 published_at point at or before"):
         revision(
             ConsensusStore(store), "ACME", as_of=AS_OF, metric="eps", period="2026Q1"
         )
@@ -346,7 +353,7 @@ def test_revision_needs_two_points_and_honours_the_mode() -> None:
     assert revision(
         consensus, "ACME", as_of=as_of, metric="eps", period="2026Q1"
     ).direction == "up"
-    with pytest.raises(ConsensusHistoryError, match="observed_at"):
+    with pytest.raises(ConsensusHistoryError, match="only 0 observed_at point at or before"):
         revision(
             consensus, "ACME", as_of=as_of, metric="eps", period="2026Q1",
             mode="observed",
@@ -428,3 +435,68 @@ def test_cli_consensus_import_show_revision_surprise(tmp_path) -> None:
     )
     assert hidden.exit_code == 1
     assert "observed_at point at or before" in hidden.output
+
+
+def test_history_message_names_the_count_and_one_clock() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    published = datetime(2026, 3, 1, 12, tzinfo=timezone.utc)
+    payload = _payload()
+    payload["published_at"] = published.isoformat()
+    consensus.import_snapshot(payload, observed_at=published)
+
+    with pytest.raises(ConsensusHistoryError) as error:
+        revision(
+            consensus, "ACME", as_of=AS_OF, metric="eps", period="2026Q1"
+        )
+    assert str(error.value) == (
+        "need at least two estimate points for ACME eps 2026Q1: "
+        f"only 1 published_at point at or before {AS_OF.isoformat()}"
+    )
+
+    with pytest.raises(ConsensusHistoryError) as observed:
+        revision(
+            consensus, "ACME", as_of=AS_OF, metric="eps", period="2026Q1",
+            mode="observed",
+        )
+    assert str(observed.value) == (
+        "need at least two estimate points for ACME eps 2026Q1: "
+        f"only 1 observed_at point at or before {AS_OF.isoformat()}"
+    )
+
+
+def test_neither_message_doubles_the_preposition() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+
+    with pytest.raises(ConsensusNotFoundError) as missing:
+        consensus.require("ACME", as_of=AS_OF)
+    with pytest.raises(ConsensusHistoryError) as short:
+        revision(consensus, "ACME", as_of=AS_OF, metric="eps", period="2026Q1")
+
+    for message in (str(missing.value), str(short.value)):
+        assert " at at " not in message
+        assert "_at at" not in message
+
+
+def test_not_found_renders_the_normalised_instant() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    offset = datetime(
+        2026, 3, 3, 12, tzinfo=timezone(timedelta(hours=8))
+    )
+
+    with pytest.raises(ConsensusNotFoundError) as missing:
+        consensus.require("ACME", as_of=offset)
+    rendered = str(missing.value).rsplit(" at or before ", 1)[1]
+    assert rendered.endswith("+00:00")
+    assert datetime.fromisoformat(rendered) == offset
+
+    with pytest.raises(ConsensusNotFoundError) as scored:
+        surprise(
+            consensus, "ACME", as_of=offset, metric="eps", period="2026Q1",
+            actual=1.0,
+        )
+    rendered = str(scored.value).rsplit(" at or before ", 1)[1]
+    assert rendered.endswith("+00:00")
+    assert datetime.fromisoformat(rendered) == offset

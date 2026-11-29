@@ -552,6 +552,21 @@ def _as_of_option(value: str) -> datetime:
     return _stamp_option(value, "--as-of")
 
 
+_READ_MODES = ("published", "observed")
+
+
+def _consensus_mode(value: str) -> str:
+    """Reject an unknown --mode before any store is opened.
+
+    The store's own rejection happens after `_open_store`, which creates and
+    migrates a SQLite file — a state change for a request that was never valid.
+    """
+
+    if value not in _READ_MODES:
+        raise typer.BadParameter("mode must be 'published' or 'observed'")
+    return value
+
+
 @security_app.command("resolve")
 def security_resolve(
     symbol: str = typer.Argument(..., help="Ticker or symbol"),
@@ -1817,13 +1832,23 @@ def archive_import(
     )
 
 
+_CONSENSUS_INPUT_ERRORS = ("mode must be 'published' or 'observed'",)
+
+
 def _consensus_call(call):
-    """Run one consensus operation, mapping its errors onto CLI exits."""
+    """Run one consensus operation, mapping its errors onto CLI exits.
+
+    Only the known user-input ``ValueError`` becomes a usage error. Anything
+    else is re-raised: a type bug inside the module must not be presented to
+    the user as "Invalid value", with the traceback discarded.
+    """
 
     try:
         return call()
     except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+        if str(exc) in _CONSENSUS_INPUT_ERRORS:
+            raise typer.BadParameter(str(exc)) from exc
+        raise
     except ConsensusError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
@@ -1843,6 +1868,10 @@ def consensus_import(
 
     try:
         points = load()
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        typer.echo(f"error [consensus]: cannot read {source}: {reason}", err=True)
+        raise typer.Exit(code=1) from exc
     except (json.JSONDecodeError, ConsensusError) as exc:
         typer.echo(f"error [consensus]: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -1868,6 +1897,7 @@ def consensus_show(
     """Show the latest consensus points at an as-of time, on one clock."""
 
     stamp = _as_of_option(as_of)
+    mode = _consensus_mode(mode)
     points = _consensus_call(
         lambda: ConsensusStore(_open_store(db)).require(
             entity, as_of=stamp, mode=mode, metric=metric, kind=kind, period=period
@@ -1898,6 +1928,7 @@ def consensus_revision(
     """Show the direction and size of the latest consensus revision."""
 
     stamp = _as_of_option(as_of)
+    mode = _consensus_mode(mode)
     result = _consensus_call(
         lambda: revision(
             ConsensusStore(_open_store(db)),
@@ -1912,7 +1943,7 @@ def consensus_revision(
     if as_json:
         _emit_json(result.to_dict())
     else:
-        pct = result.change_pct if result.change_pct is not None else "-"
+        pct = f"{result.change_pct:.6g}" if result.change_pct is not None else "-"
         typer.echo(
             f"{result.direction} previous={result.previous:.6g} "
             f"current={result.current:.6g} change={result.change:+.6g} "
@@ -1935,6 +1966,7 @@ def consensus_surprise(
     """Compare an actual result with the latest consensus estimate."""
 
     stamp = _as_of_option(as_of)
+    mode = _consensus_mode(mode)
     result = _consensus_call(
         lambda: surprise(
             ConsensusStore(_open_store(db)),
@@ -1950,7 +1982,7 @@ def consensus_surprise(
     if as_json:
         _emit_json(result.to_dict())
     else:
-        pct = result.surprise_pct if result.surprise_pct is not None else "-"
+        pct = f"{result.surprise_pct:.6g}" if result.surprise_pct is not None else "-"
         typer.echo(
             f"{result.direction} actual={result.actual:.6g} "
             f"estimate={result.estimate:.6g} surprise={result.surprise:+.6g} "

@@ -399,7 +399,7 @@ class ConsensusStore:
             period=period,
         )
         if not points:
-            raise ConsensusNotFoundError(entity_id, as_of, mode)
+            raise ConsensusNotFoundError(entity_id, _aware(as_of, "as_of"), mode)
         return points
 
     def history(
@@ -468,9 +468,10 @@ def revision(
     )
     if len(points) < 2:
         clock = _clock_column(mode)
+        stamp = _aware(as_of, "as_of").isoformat()
         raise ConsensusHistoryError(
-            f"need at least two {kind} points for {entity_id} {metric} {period} "
-            f"with {clock} at or before {as_of.isoformat()}"
+            f"need at least two {kind} points for {entity_id} {metric} {period}: "
+            f"only {len(points)} {clock} point at or before {stamp}"
         )
     previous, current = points[-2], points[-1]
     change = current.midpoint - previous.midpoint
@@ -513,7 +514,7 @@ def surprise(
         entity_id, as_of=as_of, mode=mode, metric=metric, kind=kind, period=period
     )
     if len(points) != 1:
-        raise ConsensusNotFoundError(entity_id, as_of, mode)
+        raise ConsensusNotFoundError(entity_id, _aware(as_of, "as_of"), mode)
     point = points[0]
     estimate = point.midpoint
     delta = actual - estimate
