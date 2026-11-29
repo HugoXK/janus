@@ -114,6 +114,30 @@ jobs:
             exit 1
           fi
 
+  store_gate:
+    name: store-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: cli.py must open stores through _open_store()
+        run: |
+          set -euo pipefail
+          file=core/janus/cli.py
+          direct=$(grep -n 'JanusStore(' "$file" || true)
+          count=$(grep -c 'JanusStore(' "$file" || true)
+          opened=$(grep -c '_open_store' "$file" || true)
+          if [ "$count" -ne 0 ]; then
+            echo "::error file=$file::cli.py constructs JanusStore(...) directly; use _open_store() (encryption-aware)"
+            printf '%s\n' "$direct"
+            exit 1
+          fi
+          if [ "$opened" -lt 4 ]; then
+            echo "::error file=$file::cli.py has $opened _open_store call sites, need at least 4; the encryption-aware loader invariant is broken"
+            exit 1
+          fi
+          echo "store gate ok: JanusStore( = 0, _open_store = $opened"
+
   mcp:
     name: mcp
     runs-on: ubuntu-latest
@@ -150,7 +174,7 @@ jobs:
   tests-ok:
     name: tests-ok
     if: always()
-    needs: [lint, test, coverage, schema, build, dsh, mcp, mcp_v1, identity, types]
+    needs: [lint, test, coverage, schema, build, dsh, mcp, mcp_v1, identity, types, store_gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -166,6 +190,7 @@ jobs:
           MCP_V1: ${{ needs.mcp_v1.result }}
           IDENTITY: ${{ needs.identity.result }}
           TYPES: ${{ needs.types.result }}
+          STORE_GATE: ${{ needs.store_gate.result }}
         run: |
-          echo "lint=$LINT test=$TEST coverage=$COVERAGE schema=$SCHEMA build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES"
-          [ "$LINT" = success ] && [ "$TEST" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ]
+          echo "lint=$LINT test=$TEST coverage=$COVERAGE schema=$SCHEMA build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES store_gate=$STORE_GATE"
+          [ "$LINT" = success ] && [ "$TEST" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ] && [ "$STORE_GATE" = success ]
