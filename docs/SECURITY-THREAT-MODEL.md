@@ -81,6 +81,38 @@ the same OS user cannot be told apart from a locally fitted one
 | Secrets committed to the repository | Credential leak in public history | `gitleaks` runs on every push to `main` and every pull request as a blocking job (`.github/workflows/security.yml:15-25`); `.env`, `*.pem` and `*.key` are ignored (`.gitignore`) | implemented | Pattern-based scanning misses novel secret formats; files copied outside the repository are not scanned |
 | Environment variables (`JANUS_HOME`, `JANUS_CONFIG`, `JANUS_DB`) redirect reads and writes | An actor able to set the environment chooses which store the process opens | None; this is the local CLI configuration contract | not implemented | Accepted for a single-user local tool: the same actor already runs the process |
 
+### Pre-fix dead-letter rows (one-off cleanup)
+
+Before the write-path fix (`core/janus/data/scheduler.py`, #195), every
+`ingestion_dead_letter.error` was stored verbatim, so rows written earlier may
+contain provider credentials (`?api_key=…`, `Authorization: Bearer …`). The same
+holds for **every export, backup, snapshot or copied SQLite file taken while
+those rows existed** — copies are outside the store the command can reach.
+
+A matched credential must be treated as **exposed**:
+
+1. Revoke or rotate it first, recording who rotated, when, and the rotation
+   reference. The scrub refuses to apply without that record in the archived
+   report.
+2. Find and delete or rewrite the copies (exports, backups, snapshots). A scrub
+   of the live database **does not clean a copy taken yesterday**, and nothing
+   in this repository can reach a copy already moved off the machine.
+3. Then run the hygiene pass on the live store:
+   `janus dead-letter scrub --dry-run --out report.json` (deterministic, writes
+   nothing), review the report, and only then
+   `janus dead-letter scrub --apply --report report.json --backup pre-scrub.bak`.
+   Apply takes a SQLite backup, rewrites the reported rows in one transaction,
+   and a second run reports zero rows. The backup restores to the pre-scrub
+   bytes; `janus dead-letter drill` exercises that restore on a scratch store,
+   never on a live database.
+4. Keep the dry-run report and the rotation record as evidence that the rewrite
+   was the reviewed one. The operator runs the apply; a developer branch does
+   not touch a real store.
+
+Masking the value does not undo the disclosure: this section is a statement of
+what is known, where it may still exist, and what an operator must do — it does
+**not** claim those rows are clean.
+
 **Open risks — local data at rest**
 
 - The listed free-text fields and blob contents are sealed (ADR 0005), and the
