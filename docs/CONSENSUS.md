@@ -1,0 +1,87 @@
+# Consensus estimates and guidance
+
+Consensus snapshots enter Janus as point-in-time evidence: each import records
+what the street expected at a publish time, so a later query can answer what was
+known at that instant instead of what is known now. This page covers storage and
+the read path; revision and surprise arithmetic arrive with the computation
+slice, and nothing here promises advice or an execution path.
+
+## Input format
+
+```json
+{
+  "entity_id": "ACME",
+  "source": "manual",
+  "published_at": "2026-02-01T12:00:00+00:00",
+  "points": [
+    {"kind": "estimate", "metric": "eps", "period": "2026Q1", "value": 1.20},
+    {"kind": "estimate", "metric": "revenue", "period": "2026Q1", "value": 100.0},
+    {"kind": "guidance", "metric": "eps", "period": "2026Q1", "low": 1.15, "high": 1.25}
+  ]
+}
+```
+
+- `entity_id`, `source`, an offset-carrying `published_at` and a non-empty
+  `points` list are required; a naive timestamp is rejected.
+- `kind` is `estimate` or `guidance`; `metric` is `eps` or `revenue`.
+- An estimate needs a finite `value`; guidance needs finite `low`/`high` with
+  `low <= high`. A guidance midpoint is `(low + high) / 2`.
+
+## Ids, ordering and the two clocks
+
+Each point id is SHA-256 over its normalized content (entity, source, publish
+time, kind, metric, period, value/low/high); the observation clock is not part
+of the id. Two consequences are deliberate and pinned by tests:
+
+- Re-importing the same snapshot is idempotent
+  (`INSERT ... ON CONFLICT(id) DO NOTHING`), including across processes on one
+  file; the first `observed_at` is kept.
+- Two identical points inside a single snapshot collapse to one row, because
+  they are the same content and therefore the same id.
+
+`blob_hash` and `payload_hash` carry the same value on every row today — both
+are the canonical-JSON digest of the snapshot payload. They stay separate
+columns because the blob digest is meant to cover the stored bytes once more
+than one source format exists; neither is used in a read path yet.
+
+## Point-in-time reads
+
+Reads take `as_of` and a `mode`; `published` is the default.
+
+| Mode | Question | Filter |
+| --- | --- | --- |
+| `published` (default) | What did the world know at `as_of`? | `published_at <= as_of` |
+| `observed` | What had this system actually ingested by `as_of`? | `observed_at <= as_of` |
+
+The distinction is not cosmetic. A snapshot published `2026-02-01T12:00:00Z`
+and imported `2026-03-01T00:00:00Z` is returned by
+`latest(as_of=2026-02-15)` and excluded by
+`latest(as_of=2026-02-15, mode="observed")`, because the second question is
+about ingestion, not publication. Both clocks use the same ordering: the mode's
+time column, then `published_at`, then id, so ties are stable and repeatable.
+
+- `latest()` keeps the newest point per `(kind, metric, period)` and may return
+  an empty list.
+- `require()` is `latest()` that raises `ConsensusNotFoundError`; the message
+  names the clock that was empty (`published at` or `observed at`), so a caller
+  cannot mistake one mode's miss for the other's.
+- `history()` returns every point for one key at or before `as_of`, oldest
+  first, filtered on the same mode.
+- An unknown `mode` is a `ValueError` before any query runs; nothing silently
+  falls back to the publish clock.
+
+Sampling the same input twice produces identical ids, ordering and results;
+nothing depends on wall-clock time except the default `observed_at`.
+
+## Storage and cost
+
+- File-based import only: no vendor API and no scraping, so the free core path
+  stays offline.
+- One snapshot per publish time; adjustments, splits and currency conversion are
+  out of scope here.
+- Storage is one row per point. The as-of read paths are indexed lookups
+  (`idx_consensus_lookup` for the keyed query, `idx_consensus_published` and
+  `idx_consensus_observed` for the two clocks) plus an in-memory fold over the
+  returned rows.
+- Schema migration **14** (`consensus_point`); additive, no existing table is
+  rewritten.

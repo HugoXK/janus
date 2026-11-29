@@ -25,6 +25,20 @@ class ConsensusFormatError(ConsensusError):
         super().__init__(f"invalid consensus: {message}")
 
 
+class ConsensusNotFoundError(ConsensusError):
+    """No consensus point exists for the entity at or before the requested as_of."""
+
+    def __init__(self, entity_id: str, as_of: datetime, mode: str) -> None:
+        self.entity_id = entity_id
+        self.as_of = as_of
+        self.mode = mode
+        clock = _clock_column(mode).replace("_", " ")
+        super().__init__(
+            f"no consensus for {entity_id} with {clock} at or before "
+            f"{as_of.isoformat()}"
+        )
+
+
 def _canonical(payload: Mapping[str, Any]) -> str:
     return json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -39,6 +53,24 @@ def _aware(value: datetime, name: str) -> datetime:
     if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
         raise ConsensusFormatError(f"{name} must be timezone-aware")
     return value.astimezone(timezone.utc)
+
+
+READ_MODES = {"published": "published_at", "observed": "observed_at"}
+
+
+def _clock_column(mode: str) -> str:
+    """Map a read mode to the time column it filters on.
+
+    ``published`` asks what the world could have known at ``as_of`` (the publish
+    clock); ``observed`` asks what this system had actually ingested by then (the
+    import clock). The two differ whenever a snapshot is imported after it was
+    published, which is why the mode is explicit and published is the default.
+    """
+
+    try:
+        return READ_MODES[mode]
+    except KeyError:
+        raise ValueError("mode must be 'published' or 'observed'") from None
 
 
 def _text(payload: Mapping[str, Any], name: str) -> str:
@@ -233,4 +265,118 @@ class ConsensusStore:
             )
             self.store.connection.commit()
         return points
+
+    def latest(
+        self,
+        entity_id: str,
+        *,
+        as_of: datetime,
+        mode: str = "published",
+        metric: Optional[str] = None,
+        kind: Optional[str] = None,
+        period: Optional[str] = None,
+    ) -> list[ConsensusPoint]:
+        """Latest point per (kind, metric, period) at or before ``as_of``.
+
+        ``mode="published"`` filters on ``published_at``: what the world could
+        have known. ``mode="observed"`` filters on ``observed_at``: what this
+        system had actually ingested. A snapshot published before ``as_of`` but
+        imported after it is returned by the first and excluded by the second.
+        """
+
+        column = _clock_column(mode)
+        stamp = _aware(as_of, "as_of").isoformat()
+        clauses = ["entity_id = ?", f"{column} <= ?"]
+        params: list[object] = [entity_id, stamp]
+        if metric is not None:
+            clauses.append("metric = ?")
+            params.append(metric)
+        if kind is not None:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if period is not None:
+            clauses.append("period = ?")
+            params.append(period)
+        rows = self.store.connection.execute(
+            f"""
+            SELECT * FROM consensus_point
+            WHERE {' AND '.join(clauses)}
+            ORDER BY {column}, published_at, id
+            """,
+            params,
+        ).fetchall()
+        latest: dict[tuple[str, str, str], ConsensusPoint] = {}
+        for row in rows:
+            point = self._row_to_point(row)
+            latest[(point.kind, point.metric, point.period)] = point
+        return sorted(
+            latest.values(), key=lambda point: (point.metric, point.kind, point.period)
+        )
+
+    def require(
+        self,
+        entity_id: str,
+        *,
+        as_of: datetime,
+        mode: str = "published",
+        metric: Optional[str] = None,
+        kind: Optional[str] = None,
+        period: Optional[str] = None,
+    ) -> list[ConsensusPoint]:
+        """``latest()`` that raises instead of returning an empty list."""
+
+        points = self.latest(
+            entity_id,
+            as_of=as_of,
+            mode=mode,
+            metric=metric,
+            kind=kind,
+            period=period,
+        )
+        if not points:
+            raise ConsensusNotFoundError(entity_id, as_of, mode)
+        return points
+
+    def history(
+        self,
+        entity_id: str,
+        *,
+        as_of: datetime,
+        metric: str,
+        period: str,
+        kind: str = "estimate",
+        mode: str = "published",
+    ) -> list[ConsensusPoint]:
+        """Every point for one key at or before ``as_of``, oldest first."""
+
+        column = _clock_column(mode)
+        stamp = _aware(as_of, "as_of").isoformat()
+        rows = self.store.connection.execute(
+            f"""
+            SELECT * FROM consensus_point
+            WHERE entity_id = ? AND metric = ? AND period = ? AND kind = ?
+              AND {column} <= ?
+            ORDER BY {column}, published_at, id
+            """,
+            (entity_id, metric, period, kind, stamp),
+        ).fetchall()
+        return [self._row_to_point(row) for row in rows]
+
+    @staticmethod
+    def _row_to_point(row: Any) -> ConsensusPoint:
+        return ConsensusPoint(
+            id=str(row["id"]),
+            entity_id=str(row["entity_id"]),
+            kind=str(row["kind"]),
+            metric=str(row["metric"]),
+            period=str(row["period"]),
+            value=row["value"],
+            low=row["low"],
+            high=row["high"],
+            published_at=datetime.fromisoformat(row["published_at"]),
+            observed_at=datetime.fromisoformat(row["observed_at"]),
+            source=str(row["source"]),
+            blob_hash=str(row["blob_hash"]),
+            payload_hash=str(row["payload_hash"]),
+        )
 

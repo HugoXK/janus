@@ -167,6 +167,16 @@ time, transcript id, then turn ordinal; a missing call raises
 `janus transcript import` and `janus transcript turns`. Migration v13 adds the
 tables. See `docs/TRANSCRIPTS.md`.
 
+`consensus_point` stores one content-addressed row per estimate or guidance
+point: entity, source, kind (`estimate`/`guidance`), metric (`eps`/`revenue`),
+period, publish and observe timestamps, value or low/high range, and the
+blob/payload hashes. `ConsensusStore.latest()`, `require()` and `history()` take
+`as_of` plus `mode`, mirroring the as-of table below: `published` (the default)
+filters `published_at <= as_of`, `observed` filters `observed_at <= as_of`.
+`require()` raises `ConsensusNotFoundError` instead of returning an empty list,
+and an unknown mode is rejected before the query runs. Migration v14 adds the
+table with one lookup index and one index per clock. See `docs/CONSENSUS.md`.
+
 ## As-of semantics
 
 There are two questions, and two modes:
