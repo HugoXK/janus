@@ -32,9 +32,9 @@ class ConsensusNotFoundError(ConsensusError):
         self.entity_id = entity_id
         self.as_of = as_of
         self.mode = mode
-        clock = _clock_column(mode).replace("_", " ")
+        clock = _clock_column(mode)
         super().__init__(
-            f"no consensus for {entity_id} with {clock} at or before "
+            f"no consensus for {entity_id}: no {clock} point at or before "
             f"{as_of.isoformat()}"
         )
 
@@ -95,8 +95,18 @@ def _sha256(text: str) -> str:
 
 
 def _aware(value: datetime, name: str) -> datetime:
-    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-        raise ConsensusFormatError(f"{name} must be timezone-aware")
+    """Return ``value`` in UTC, or refuse it by name.
+
+    The type check comes first: ``None`` and strings reach this on the public
+    read path (``as_of`` is caller input), and dereferencing ``.tzinfo`` on them
+    raised ``AttributeError`` — an accident, not a contract. One message covers
+    "not a datetime" and "naive", because both are the same argv mistake.
+    """
+
+    if not isinstance(value, datetime):
+        raise ConsensusFormatError(f"{name} must be a timezone-aware datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ConsensusFormatError(f"{name} must be a timezone-aware datetime")
     return value.astimezone(timezone.utc)
 
 
@@ -457,10 +467,10 @@ def revision(
         entity_id, as_of=as_of, metric=metric, period=period, kind=kind, mode=mode
     )
     if len(points) < 2:
+        clock = _clock_column(mode)
         raise ConsensusHistoryError(
             f"need at least two {kind} points for {entity_id} {metric} {period} "
-            f"with {_clock_column(mode).replace('_', ' ')} at or before "
-            f"{as_of.isoformat()}"
+            f"with {clock} at or before {as_of.isoformat()}"
         )
     previous, current = points[-2], points[-1]
     change = current.midpoint - previous.midpoint
