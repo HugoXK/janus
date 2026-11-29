@@ -186,16 +186,14 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     """Return a reason string when a live security block stands, else ``None``.
 
     Two independent sources feed it: the label (with its own timestamp) and
-    comments from anyone but the author. The newest blocking signal decides; a
-    `security-clear` from the security seat or the owner only counts when it was
-    written after that signal.
+    structured block comments. The newest blocking signal decides.
 
-    Provenance decides who may lift. A clear from a login other than the PR
-    author's lifts any block; the author's login lifts only a block that same
-    login posted, or a label-derived one. With every role on one account this is
-    the only separable axis: refusing the author outright deadlocks the one
-    legitimate lift we have, and accepting it unconditionally launders another
-    seat's block.
+    Clearance has two channels, and both are bounded. `SECURITY_LOGINS` is the
+    allowlist: an allowlisted login that is not the author lifts any block, and
+    an empty allowlist lifts nothing at all, so a missing configuration fails
+    closed instead of open. The PR author is a separate channel and not a member
+    of that allowlist: it lifts only a block the same login posted, or one
+    derived from the label, and never a block an allowlisted identity posted.
 
     Fail-closed governs missing and ambiguous data: a `security-block` label
     whose `labeled` event cannot be located still blocks; a comment naming both
