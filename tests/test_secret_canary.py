@@ -52,3 +52,11 @@ def test_clean_tree_fails_when_the_assertion_is_inverted(tmp_path: Path) -> None
 def test_unknown_mode_is_a_usage_error(tmp_path: Path) -> None:
     usage = _run(tmp_path, "purple", 0)
     assert usage.returncode == 2
+
+
+def test_planted_canary_red_rejects_an_unexpected_exit_code(tmp_path: Path) -> None:
+    # A crash (rc=1, rc=126) is not detection. Only the configured exit code 2
+    # means "leaks found", so any other non-zero fails the canary.
+    crashed = _run(tmp_path, "red", 1)
+    assert crashed.returncode == 1
+    assert "expected 2" in crashed.stdout

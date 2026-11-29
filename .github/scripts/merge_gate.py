@@ -3,8 +3,9 @@
 A live `security-block` outranks both: the machine veto must never degrade to
 advice. The veto is visible in two forms — the `security-block` label, and a
 blocking comment — and it is lifted only by a clearance written **after** the
-block. Both vocabularies count: the `security-block`/`security-clear` markers
-and the sentences the seats actually write (`Security: BLOCK at …`,
+block, and only a *structured* statement counts — never prose: a
+`Security-block:`/`Security-clear:` first line, an HTML marker, or the
+line-anchored production sentences (`Security: BLOCK at …`,
 `Security: no blocker at …`).
 
 Provenance decides who may lift: a clear from any login but the PR author's
@@ -33,56 +34,70 @@ BLOCK_LABEL = "security-block"
 CLEAR_MARKER = "security-clear"
 BLOCK_MARKER = "security-block"
 
-# The sentences the seats actually write. #47's block is
-# "Security: BLOCK at `ddafc8bb0e11…`" and its lift is
-# "Security: no blocker at `04674d6d…`" — neither contains either marker, so a
-# marker-only parser is blind to the only real veto and its only real clear.
-BLOCK_CLAIM_RE = re.compile(r"security-?block\b|security:\s*block\b")
-CLEAR_CLAIM_RE = re.compile(
-    r"security-clear\b|security:\s*(?:no\s+blocker|clear|cleared)\b"
-)
+# A veto or a lift is a *structured* statement, never prose. A verdict comment
+# that merely discusses the markers must not block a PR permanently: with one
+# shared login there is no recovery path for a prose block, which is
+# fail-closed-to-a-wedge rather than fail-closed.
+#
+# Accepted forms, on a first non-empty line or as an HTML comment:
+#   Security-block: …        Security-clear: …
+#   <!-- security-block -->  <!-- security-clear -->
+#   Security: BLOCK at …     Security: no blocker at …
+# The last pair is what the seats actually wrote in production (#47 comments
+# 7247909044 and 7248008483); it is line-anchored, so quoting it in prose or in
+# a blockquote does not fire.
+BLOCK_HTML = "<!-- security-block -->"
+CLEAR_HTML = "<!-- security-clear -->"
+BLOCK_HEADER_RE = re.compile(r"^security-block:", re.IGNORECASE)
+CLEAR_HEADER_RE = re.compile(r"^security-clear:", re.IGNORECASE)
+BLOCK_SENTENCE_RE = re.compile(r"^security:\s*block\s+at\b", re.IGNORECASE)
+CLEAR_SENTENCE_RE = re.compile(r"^security:\s*no\s+blocker\s+at\b", re.IGNORECASE)
 
-# A comment that *discusses* a marker in backticks is not making the claim.
+FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
-# A mention of clearance that is denied ("security-clear is not valid", "no
-# security-clear posted") must not be read as clearing anything. #191's
-# clearance regex was negation-blind, so those sentences lifted its veto. The
-# negation has to sit near the marker: "security-clear: reviewed, no finding"
-# is an ordinary clearance and must still lift.
-NEGATED_BEFORE_RE = re.compile(
-    r"\b(?:not|no|never|cannot|can't|won't|without|invalid|denied|refus\w*|"
-    r"pending|await\w*)\b[^.;!?\n]{0,40}?security-clear"
-)
+# "Security-clear: not valid" is a denial, not a lift.
 NEGATED_AFTER_RE = re.compile(
-    r"security-clear\b[^.;!?\n]{0,40}?\b(?:not|never|isn't|wasn't|doesn't|"
-    r"won't|invalid|denied|pending|await\w*)\b"
+    r"security-clear[^.;!?\n]{0,40}?\b(?:not|never|isn't|wasn't|doesn't|"
+    r"won't|invalid|denied|pending|await\w*)\b",
+    re.IGNORECASE,
 )
 
 
-def _visible(body: str) -> str:
-    """Body with inline-code spans blanked, lower-cased."""
+def _lines(body: str) -> list[str]:
+    """Claim-bearing lines: fences dropped, blockquotes ignored, code blanked."""
 
-    return INLINE_CODE_RE.sub(" ", body or "").lower()
+    text = FENCE_RE.sub("\n", body or "")
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(">"):
+            continue
+        line = INLINE_CODE_RE.sub(" ", line).strip()
+        if line:
+            lines.append(line)
+    return lines
 
 
-def _claims_block(visible: str) -> bool:
-    return BLOCK_CLAIM_RE.search(visible) is not None
+def _claims_block(body: str) -> bool:
+    for index, line in enumerate(_lines(body)):
+        lowered = line.lower()
+        if BLOCK_HTML in lowered or BLOCK_SENTENCE_RE.match(line):
+            return True
+        if index == 0 and BLOCK_HEADER_RE.match(line):
+            return True
+    return False
 
 
-def _claims_clear(visible: str) -> bool:
-    """True when the text asserts a clearance rather than denying one.
-
-    A comment that also claims a block is quoting one, not lifting it, so it is
-    ambiguous and does not count as clearance.
-    """
-
-    if CLEAR_CLAIM_RE.search(visible) is None:
-        return False
-    if _claims_block(visible):
-        return False
-    if NEGATED_BEFORE_RE.search(visible) or NEGATED_AFTER_RE.search(visible):
-        return False
-    return True
+def _claims_clear(body: str) -> bool:
+    for index, line in enumerate(_lines(body)):
+        lowered = line.lower()
+        if CLEAR_HTML in lowered:
+            return True
+        if CLEAR_SENTENCE_RE.match(line) and not NEGATED_AFTER_RE.search(line):
+            return True
+        if index == 0 and CLEAR_HEADER_RE.match(line) and not NEGATED_AFTER_RE.search(line):
+            return True
+    return False
 
 
 def _timeline(pr_number: str) -> list[dict[str, Any]]:
@@ -155,7 +170,7 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     clears = [
         (_stamp(comment), comment.get("user", {}).get("login"))
         for comment in _comments(pr_number)
-        if _claims_clear(_visible(comment.get("body") or ""))
+        if _claims_clear(comment.get("body") or "")
     ]
 
     def cleared_after(stamp: Optional[str], block_login: Optional[str] = None) -> bool:
@@ -193,8 +208,7 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     blocking: Optional[tuple[str, str, Optional[str]]] = None
     for comment in _comments(pr_number):
         login = comment.get("user", {}).get("login")
-        visible = _visible(comment.get("body") or "")
-        if not _claims_block(visible):
+        if not _claims_block(comment.get("body") or ""):
             continue
         stamp = _stamp(comment)
         # A blocking comment is never cancelled here: clearance is only ever the

@@ -71,7 +71,7 @@ def test_clear_after_the_label_lifts_the_veto(monkeypatch) -> None:
         labels=["security-block"],
         comments=[
             _comment(
-                "security-clear at " + HEAD,
+                "Security-clear: " + HEAD,
                 "2026-11-29T00:10:00Z",
                 DISTINCT_SECURITY,
             )
@@ -88,7 +88,7 @@ def test_clear_before_the_label_does_not_lift_it(monkeypatch) -> None:
         labels=["security-block"],
         comments=[
             _comment(
-                "security-clear at " + HEAD,
+                "Security-clear: " + HEAD,
                 "2026-11-29T00:00:00Z",
                 DISTINCT_SECURITY,
             )
@@ -106,7 +106,7 @@ def test_author_clear_lifts_a_label_block(monkeypatch) -> None:
     _install(
         monkeypatch,
         labels=["security-block"],
-        comments=[_comment("security-clear at " + HEAD, "2026-11-29T00:10:00Z", AUTHOR)],
+        comments=[_comment("Security-clear: " + HEAD, "2026-11-29T00:10:00Z", AUTHOR)],
         timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
     )
     assert merge_gate.security_veto("15", AUTHOR) is None
@@ -118,8 +118,8 @@ def test_author_clear_does_not_lift_a_comment_block(monkeypatch) -> None:
         monkeypatch,
         labels=[],
         comments=[
-            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
-            _comment("security-clear at " + HEAD, "2026-11-29T00:20:00Z", AUTHOR),
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", AUTHOR),
         ],
         timeline=[],
     )
@@ -135,9 +135,9 @@ def test_second_party_clear_lifts_a_comment_block(monkeypatch) -> None:
         monkeypatch,
         labels=[],
         comments=[
-            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
             _comment(
-                "security-clear at " + HEAD,
+                "Security-clear: " + HEAD,
                 "2026-11-29T00:20:00Z",
                 DISTINCT_SECURITY,
             ),
@@ -152,7 +152,7 @@ def test_block_comment_from_another_seat_is_a_veto(monkeypatch) -> None:
         monkeypatch,
         labels=[],
         comments=[
-            _comment("security-block at " + HEAD, "2026-11-29T00:00:00Z", "HugoXK-bot")
+            _comment("Security-block: " + HEAD, "2026-11-29T00:00:00Z", "HugoXK-bot")
         ],
         timeline=[],
     )
@@ -168,8 +168,8 @@ def test_non_author_clear_lifts_a_block(monkeypatch) -> None:
         monkeypatch,
         labels=[],
         comments=[
-            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
-            _comment("security-clear at " + HEAD, "2026-11-29T00:20:00Z", "HugoXK-bot"),
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "HugoXK-bot"),
         ],
         timeline=[],
     )
@@ -189,7 +189,7 @@ def test_quoting_both_markers_from_another_seat_does_not_lift(monkeypatch) -> No
         monkeypatch,
         labels=[],
         comments=[
-            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
             _comment(
                 "the security-block is stale, security-clear at " + HEAD,
                 "2026-11-29T00:20:00Z",
@@ -275,7 +275,7 @@ def test_negated_clearance_does_not_lift_a_comment_block(monkeypatch) -> None:
         monkeypatch,
         labels=[],
         comments=[
-            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
             _comment(
                 "security-clear is not valid at " + HEAD,
                 "2026-11-29T00:20:00Z",
@@ -311,7 +311,7 @@ def test_distinct_seat_clear_after_a_comment_block_lifts(monkeypatch) -> None:
         monkeypatch,
         labels=[],
         comments=[
-            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
             _comment(
                 "security-clear: reviewed, no finding, at " + HEAD,
                 "2026-11-29T00:20:00Z",
@@ -401,6 +401,111 @@ def test_bare_sha_production_block_sentence_is_a_veto(monkeypatch) -> None:
                 "2026-11-29T00:10:00Z",
                 "HugoXK-bot",
             )
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_prose_quoting_the_marker_is_not_a_veto(monkeypatch) -> None:
+    # Verdict-style prose: the word appears, but no structured claim does. Under
+    # the earlier prose rule this blocked with no recovery path.
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(
+                "Findings: the security-block marker was discussed above; "
+                "no structured claim is made here.",
+                "2026-11-29T00:10:00Z",
+                "HugoXK-bot",
+            )
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_header_line_is_a_veto(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[_comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot")],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_html_marker_is_a_veto(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(
+                "<!-- security-block -->\nReviewer note follows.",
+                "2026-11-29T00:10:00Z",
+                "HugoXK-bot",
+            )
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_prose_clear_lifts_nothing(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(
+                "I think this is security-clear now.",
+                "2026-11-29T00:20:00Z",
+                "janus-security",
+            ),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_structured_clear_lifts_a_block(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "janus-security"),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_html_clear_lifts_a_block(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment("<!-- security-clear -->", "2026-11-29T00:20:00Z", "janus-security"),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_negated_structured_clear_lifts_nothing(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(
+                "Security-clear: not valid until the fix lands",
+                "2026-11-29T00:20:00Z",
+                "janus-security",
+            ),
         ],
         timeline=[],
     )

@@ -52,6 +52,14 @@ if [ "${mode}" = "red" ] && [ "${rc}" -eq 0 ]; then
   exit 1
 fi
 
+# Any non-zero would pass "found something", including a crash or a bad flag.
+# The scan is invoked with --exit-code 2, so only 2 means "leaks found".
+if [ "${mode}" = "red" ] && [ "${rc}" -ne 2 ]; then
+  echo "canary failed for the wrong reason: gitleaks rc=${rc}, expected 2"
+  sed 's/^/  /' "${workdir}/gitleaks.log"
+  exit 1
+fi
+
 if [ "${mode}" = "green" ] && [ "${rc}" -ne 0 ]; then
   echo "a clean tree was flagged: the canary assertion is inverted (gitleaks rc=${rc})"
   sed 's/^/  /' "${workdir}/gitleaks.log"
