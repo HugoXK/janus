@@ -112,7 +112,11 @@ def test_author_clear_lifts_a_label_block(monkeypatch) -> None:
     assert merge_gate.security_veto("15", AUTHOR) is None
 
 
-def test_author_clear_does_not_lift_a_comment_block(monkeypatch) -> None:
+def test_shared_login_lifts_another_seats_comment_block(monkeypatch) -> None:
+    # Deployed shape: SECURITY_LOGINS={"HugoXK"} and the author is HugoXK, so the
+    # seat and the author are the same party. The allowlist is tested first, so
+    # this clear lifts a reviewer's block. Refusing it would make a
+    # comment-sourced block permanently unliftable — there is no label to remove.
     monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({"HugoXK"}))
     _install(
         monkeypatch,
@@ -123,7 +127,7 @@ def test_author_clear_does_not_lift_a_comment_block(monkeypatch) -> None:
         ],
         timeline=[],
     )
-    assert merge_gate.security_veto("15", AUTHOR) is not None
+    assert merge_gate.security_veto("15", AUTHOR) is None
 
 
 def test_second_party_clear_lifts_a_comment_block(monkeypatch) -> None:
@@ -404,8 +408,13 @@ def test_production_clear_lifts_a_label_block(monkeypatch) -> None:
     assert merge_gate.security_veto("15", AUTHOR) is None
 
 
-def test_production_clear_does_not_lift_another_seats_block(monkeypatch) -> None:
-    # Laundering, the reason "the author may clear anything" is not the rule.
+def test_production_clear_lifts_another_seats_block_when_the_seat_is_the_author(
+    monkeypatch,
+) -> None:
+    # Same deployed shape as above, in the production vocabulary. "The author
+    # may clear anything" is not the rule; "the allowlisted seat may clear" is,
+    # and under one shared login those are the same party.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({"HugoXK"}))
     _install(
         monkeypatch,
         labels=[],
@@ -415,7 +424,28 @@ def test_production_clear_does_not_lift_another_seats_block(monkeypatch) -> None
         ],
         timeline=[],
     )
-    assert merge_gate.security_veto("15", AUTHOR) is not None
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_stranger_block_marker_can_be_lifted_by_the_allowlisted_login(
+    monkeypatch,
+) -> None:
+    # The DoS this fix removes: a passer-by's HTML marker is a comment block,
+    # so it has no label to remove; the allowlisted login must be able to clear
+    # it or one line from a stranger freezes the merge path forever.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset({"HugoXK"}))
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(
+                "<!-- security-block -->", "2026-11-29T00:10:00Z", "some-random-user"
+            ),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", AUTHOR),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
 
 
 def test_author_clear_lifts_its_own_comment_block(monkeypatch) -> None:

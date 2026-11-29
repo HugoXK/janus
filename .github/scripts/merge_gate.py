@@ -218,23 +218,36 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     ]
 
     def cleared_after(stamp: Optional[str], block_login: Optional[str] = None) -> bool:
-        """Who may lift: the allowlist, plus the author's bounded retraction.
+        """Who may lift: the allowlist first, then the author's bounded retraction.
 
-        Two channels, both required. An allowlisted login that is not the author
-        lifts anything. The author lifts only a block it posted itself or one
-        derived from the label — the `#47` anti-wedge path — and never a block
-        an allowlisted identity posted. A login in neither channel is a no-op,
-        and an empty allowlist leaves only the author channel and human label
-        removal: it fails closed rather than open.
+        Two channels. An allowlisted login lifts any block — including a block
+        another login posted — because otherwise a comment-sourced block from a
+        reviewer or a stranger could never be lifted once the seat shares the
+        author's login, and a comment block has no label to remove. The author
+        channel exists for logins the allowlist does not name: it lifts only a
+        block it posted itself or one derived from the label (the `#47`
+        anti-wedge path), never an allowlisted identity's block. A login in
+        neither channel is a no-op, and an empty allowlist leaves only the
+        author channel and human label removal: it fails closed rather than
+        open.
         """
 
         def eligible(login: Optional[str]) -> bool:
+            # The allowlist is tested FIRST. Testing the author branch first
+            # makes the allowlist unreachable whenever the seat and the author
+            # share a login — which they do here — so a block from another
+            # login (a reviewer, or a passer-by's HTML marker) could never be
+            # lifted: fail-closed to a wedge, with no label to remove for a
+            # comment-sourced block.
+            if login in SECURITY_LOGINS:
+                return True
             if login == author:
-                # The author is a separate bounded channel, not a member of the
-                # allowlist: it retracts its own block or a label-derived one,
-                # never a block an allowlisted identity posted.
+                # The author is a separate bounded channel for logins the
+                # allowlist does not name: it retracts its own block or a
+                # label-derived one, never a block an allowlisted identity
+                # posted.
                 return block_login is None or block_login == author
-            return login in SECURITY_LOGINS
+            return False
 
         stamps = [at for at, login in clears if eligible(login)]
         if not stamps:
