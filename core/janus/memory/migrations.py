@@ -454,6 +454,34 @@ MIGRATIONS: list[Migration] = [
             ON transcript_turn(LOWER(section));
         """,
     ),
+    Migration(
+        version=14,
+        name="consensus",
+        sql="""
+        CREATE TABLE IF NOT EXISTS consensus_point (
+            id            TEXT PRIMARY KEY,
+            entity_id     TEXT NOT NULL,
+            kind          TEXT NOT NULL,
+            metric        TEXT NOT NULL,
+            period        TEXT NOT NULL,
+            value         REAL,
+            low           REAL,
+            high          REAL,
+            published_at  TEXT NOT NULL,
+            observed_at   TEXT NOT NULL,
+            source        TEXT NOT NULL,
+            blob_hash     TEXT NOT NULL,
+            payload_hash  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_consensus_lookup
+            ON consensus_point(entity_id, metric, period, published_at);
+        CREATE INDEX IF NOT EXISTS idx_consensus_published
+            ON consensus_point(entity_id, published_at);
+        CREATE INDEX IF NOT EXISTS idx_consensus_observed
+            ON consensus_point(entity_id, observed_at);
+        """,
+    ),
+
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)
