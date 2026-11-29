@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     expected = args.expect_tag.removeprefix("v")
     if expected and version != expected:
         print(
-            f"tag v{version} does not match expected {expected}",
+            f"tag {args.expect_tag} does not match version {version}",
             file=sys.stderr,
         )
         return 1
