@@ -11,9 +11,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
+
+# A PASS line may bind to the head by full SHA or a prefix long enough that
+# grinding a new commit onto it is infeasible (12 hex characters = 2**48).
+MIN_PASS_SHA = 12
+_PASS_BINDING = re.compile(r"\bPASS\b[^\n]*?\b([0-9a-fA-F]{12,40})\b")
+_SECURITY_CLEARED = re.compile(r"security[\s-]*block[^.]*?\bcleared\b", re.IGNORECASE)
+_SECURITY_MENTION = re.compile(r"security[\s-]*block", re.IGNORECASE)
 
 
 def _api(path: str) -> dict:
@@ -60,17 +68,50 @@ def evaluate() -> tuple[bool, str]:
         return True, f"{reviewer} approved {head[:7]}"
 
     comments = _api(f"/issues/{pr_number}/comments?per_page=100")
+
+    # A live security veto outranks any approval: the machine veto must never
+    # degrade to advisory. Only a comment that says the block is cleared lifts
+    # it, and the PR author's own comments cannot lift it.
+    veto: str | None = None
+    for comment in comments:
+        if comment["user"]["login"] == author:
+            continue
+        body = comment.get("body") or ""
+        if not _SECURITY_MENTION.search(body):
+            continue
+        veto = (
+            None
+            if _SECURITY_CLEARED.search(body)
+            else f"{comment['user']['login']}: {body.strip()[:160]}"
+        )
+    if veto is not None:
+        return False, f"open security-block on {head[:7]} — {veto}"
+
+    # Verdict comments supersede each other in order: a later REQUEST_CHANGES
+    # at the same head voids an earlier PASS even when no commit moved.
+    verdict = "none"
+    bound = ""
     for comment in comments:
         if comment["user"]["login"] != reviewer:
             continue
-        body = (comment.get("body") or "").upper()
-        if "PASS" in body and head[:7].upper() in body:
-            return True, f"{reviewer} left a PASS comment on {head[:7]}"
+        body = comment.get("body") or ""
+        if "REQUEST_CHANGES" in body.upper():
+            verdict = "changes"
+            bound = ""
+            continue
+        for match in _PASS_BINDING.finditer(body):
+            token = match.group(1).lower()
+            if head.lower().startswith(token):
+                verdict = "pass"
+                bound = token
+                break
+    if verdict == "pass":
+        return True, f"{reviewer} left a PASS comment bound to {bound}"
 
     return (
         False,
-        f"waiting for an APPROVED review on {head[:7]} or a "
-        f"'PASS {head[:7]}' comment from {reviewer}",
+        f"waiting for an APPROVED review on {head[:7]} or a 'PASS <sha>' comment "
+        f"from {reviewer} naming at least {MIN_PASS_SHA} characters of {head[:7]}",
     )
 
 

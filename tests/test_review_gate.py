@@ -64,7 +64,7 @@ def test_pass_comment_must_name_the_head(monkeypatch) -> None:
     _install(
         monkeypatch,
         comments=[
-            {"user": {"login": "HugoXK-bot"}, "body": f"PASS {HEAD[:7]}"}
+            {"user": {"login": "HugoXK-bot"}, "body": f"PASS {HEAD}"}
         ],
     )
     assert review_gate.evaluate()[0] is True
@@ -81,3 +81,74 @@ def test_author_cannot_review_their_own_pr(monkeypatch) -> None:
     ok, detail = review_gate.evaluate()
     assert ok is False
     assert "separate" in detail
+
+
+def _pass_comment(body: str) -> list[dict]:
+    return [{"user": {"login": "HugoXK-bot"}, "body": body}]
+
+
+def test_seven_character_pass_comment_is_not_enough(monkeypatch) -> None:
+    # Regression for JAN-051: a 7-character prefix can be ground onto a new
+    # commit (2**28 SHA-1 attempts), so a short PASS binds to nothing.
+    _install(monkeypatch, comments=_pass_comment(f"PASS {HEAD[:7]}"))
+    ok, detail = review_gate.evaluate()
+    assert ok is False, detail
+
+
+def test_pass_comment_bound_to_a_superseded_head_does_not_satisfy(monkeypatch) -> None:
+    _install(monkeypatch, comments=_pass_comment(f"PASS {OLD}"))
+    ok, detail = review_gate.evaluate()
+    assert ok is False, detail
+
+
+def test_pass_comment_naming_the_full_head_still_satisfies(monkeypatch) -> None:
+    _install(monkeypatch, comments=_pass_comment(f"Verdict: PASS at {HEAD}"))
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_twelve_character_head_prefix_is_accepted(monkeypatch) -> None:
+    _install(monkeypatch, comments=_pass_comment(f"PASS {HEAD[:12]}"))
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_open_security_block_vetoes_even_a_bound_pass(monkeypatch) -> None:
+    comments = _pass_comment(f"PASS {HEAD}")
+    comments.append(
+        {"user": {"login": "HugoXK-bot"}, "body": "security-block stands at this head"}
+    )
+    _install(monkeypatch, comments=comments)
+    ok, detail = review_gate.evaluate()
+    assert ok is False, detail
+    assert "security-block" in detail
+
+
+def test_cleared_security_block_does_not_veto(monkeypatch) -> None:
+    comments = _pass_comment(f"PASS {HEAD}")
+    comments.append(
+        {"user": {"login": "HugoXK-bot"}, "body": "security-block cleared at this head"}
+    )
+    _install(monkeypatch, comments=comments)
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_later_request_changes_supersedes_an_earlier_pass(monkeypatch) -> None:
+    comments = _pass_comment(f"Verdict: PASS at {HEAD}")
+    comments.append(
+        {"user": {"login": "HugoXK-bot"}, "body": f"Verdict: REQUEST_CHANGES at {HEAD}"}
+    )
+    _install(monkeypatch, comments=comments)
+    ok, detail = review_gate.evaluate()
+    assert ok is False, detail
+
+
+def test_pass_after_request_changes_satisfies_again(monkeypatch) -> None:
+    comments = [
+        {"user": {"login": "HugoXK-bot"}, "body": f"Verdict: REQUEST_CHANGES at {HEAD}"},
+        {"user": {"login": "HugoXK-bot"}, "body": f"Verdict: PASS at {HEAD}"},
+    ]
+    _install(monkeypatch, comments=comments)
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail

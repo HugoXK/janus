@@ -32,3 +32,7 @@ Reviewer checklist:
 - [ ] Point-in-time rules are preserved (no future data, no overwriting as-filed facts)
 - [ ] No financial advice or return promises in copy
 - [ ] Merge only after `tests-ok`, `review-gate`, and `merge-gate` are green
+- [ ] The verdict names the current head at full length or at least 12 characters
+      (`PASS <sha>`), or is an `APPROVED` review whose `commit_id` is that head
+- [ ] No open `security-block` comment stands on this PR (a live veto fails
+      `review-gate` even when a bound PASS exists)
