@@ -145,7 +145,10 @@ def asof(
     offset: int = typer.Option(0, help="Rows to skip"),
     db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
 ) -> None:
-    """Query observations that were knowable at a point in time."""
+    """Query observations published at or before a point in time.
+
+    ``--mode observed`` answers the same question on the ingest clock instead.
+    """
 
     stamp = _stamp_option(when, "when")
 
@@ -1414,7 +1417,7 @@ def quality(
         7, "--max-age-days", help="Staleness threshold in days"
     ),
     all_rows: bool = typer.Option(
-        False, "--all", help="Inspect every observation knowable at as-of"
+        False, "--all", help="Inspect every observation published at or before as-of"
     ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),

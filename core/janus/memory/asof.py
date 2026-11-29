@@ -18,7 +18,9 @@ def observations_as_of(
     limit: Optional[int] = None,
     offset: int = 0,
 ) -> list[Observation]:
-    """Return only what was knowable at ``as_of``.
+    """Return only observations published at or before ``as_of``.
+
+    ``mode="observed"`` answers the same question on the ingest clock.
 
     This wrapper exists so callers do not accidentally reach for an
     unrestricted ``SELECT *`` when building a historical view.
