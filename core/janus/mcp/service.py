@@ -480,6 +480,7 @@ class JanusService:
         bootstrap: int = 1000,
         confidence: float = 0.95,
     ) -> dict[str, Any]:
+        self.require_read("janus_persona_tournament")
         from ..persona.tournament import PersonaTournament
 
         if self.scenarios_root is None:
@@ -509,6 +510,7 @@ class JanusService:
         persona_id: Optional[str] = None,
         feature_overrides: Optional[dict[str, float]] = None,
     ) -> dict[str, Any]:
+        self.require_read("janus_counterfactual_replay")
         from ..review.counterfactual import CounterfactualReplay
 
         report = CounterfactualReplay(self.store).replay(
