@@ -174,7 +174,9 @@ blob/payload hashes. `ConsensusStore.latest()`, `require()` and `history()` take
 `as_of` plus `mode`, mirroring the as-of table below: `published` (the default)
 filters `published_at <= as_of`, `observed` filters `observed_at <= as_of`.
 `require()` raises `ConsensusNotFoundError` instead of returning an empty list,
-and an unknown mode is rejected before the query runs. Migration v14 adds the
+and an unknown mode is rejected before the query runs.
+`revision()` compares the last two points on the same clock and
+`surprise()` scores an actual against the current estimate. Migration v14 adds the
 table with one lookup index and one index per clock. See `docs/CONSENSUS.md`.
 
 ## As-of semantics

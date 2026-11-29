@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
@@ -39,6 +39,51 @@ class ConsensusNotFoundError(ConsensusError):
         )
 
 
+class ConsensusHistoryError(ConsensusError):
+    """A revision needs at least two points for the same key."""
+
+
+@dataclass(frozen=True)
+class Revision:
+    """The last change between two consecutive points for one estimate key."""
+
+    entity_id: str
+    metric: str
+    period: str
+    kind: str
+    direction: str
+    previous: float
+    current: float
+    change: float
+    change_pct: Optional[float]
+    previous_id: str
+    current_id: str
+    as_of: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Surprise:
+    """An actual result scored against the estimate that was current at ``as_of``."""
+
+    entity_id: str
+    metric: str
+    period: str
+    kind: str
+    direction: str
+    estimate: float
+    actual: float
+    surprise: float
+    surprise_pct: Optional[float]
+    point_id: str
+    as_of: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 def _canonical(payload: Mapping[str, Any]) -> str:
     return json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -56,6 +101,16 @@ def _aware(value: datetime, name: str) -> datetime:
 
 
 READ_MODES = {"published": "published_at", "observed": "observed_at"}
+
+
+def _sign(delta: float) -> int:
+    """Classify a change as +1, -1 or 0 with the module's epsilon."""
+
+    if delta > REVISION_EPSILON:
+        return 1
+    if delta < -REVISION_EPSILON:
+        return -1
+    return 0
 
 
 def _clock_column(mode: str) -> str:
@@ -380,3 +435,90 @@ class ConsensusStore:
             payload_hash=str(row["payload_hash"]),
         )
 
+
+def revision(
+    consensus: ConsensusStore,
+    entity_id: str,
+    *,
+    as_of: datetime,
+    metric: str,
+    period: str,
+    kind: str = "estimate",
+    mode: str = "published",
+) -> Revision:
+    """Direction and size of the latest change for one estimate key.
+
+    Reads through ``history()`` with the same ``as_of``/``mode`` contract as the
+    rest of the module, so a revision never answers on a different clock than
+    the history it is derived from.
+    """
+
+    points = consensus.history(
+        entity_id, as_of=as_of, metric=metric, period=period, kind=kind, mode=mode
+    )
+    if len(points) < 2:
+        raise ConsensusHistoryError(
+            f"need at least two {kind} points for {entity_id} {metric} {period} "
+            f"with {_clock_column(mode).replace('_', ' ')} at or before "
+            f"{as_of.isoformat()}"
+        )
+    previous, current = points[-2], points[-1]
+    change = current.midpoint - previous.midpoint
+    direction = {1: "up", -1: "down", 0: "flat"}[_sign(change)]
+    change_pct = (
+        100.0 * change / abs(previous.midpoint) if previous.midpoint != 0 else None
+    )
+    return Revision(
+        entity_id=entity_id,
+        metric=metric,
+        period=period,
+        kind=kind,
+        direction=direction,
+        previous=previous.midpoint,
+        current=current.midpoint,
+        change=change,
+        change_pct=change_pct,
+        previous_id=previous.id,
+        current_id=current.id,
+        as_of=_aware(as_of, "as_of").isoformat(),
+    )
+
+
+def surprise(
+    consensus: ConsensusStore,
+    entity_id: str,
+    *,
+    as_of: datetime,
+    metric: str,
+    period: str,
+    actual: float,
+    kind: str = "estimate",
+    mode: str = "published",
+) -> Surprise:
+    """Compare an actual result with the latest consensus estimate at ``as_of``."""
+
+    if not math.isfinite(actual):
+        raise ConsensusFormatError("actual must be a finite number")
+    points = consensus.latest(
+        entity_id, as_of=as_of, mode=mode, metric=metric, kind=kind, period=period
+    )
+    if len(points) != 1:
+        raise ConsensusNotFoundError(entity_id, as_of, mode)
+    point = points[0]
+    estimate = point.midpoint
+    delta = actual - estimate
+    direction = {1: "beat", -1: "miss", 0: "inline"}[_sign(delta)]
+    pct = 100.0 * delta / abs(estimate) if estimate != 0 else None
+    return Surprise(
+        entity_id=entity_id,
+        metric=metric,
+        period=period,
+        kind=kind,
+        direction=direction,
+        estimate=estimate,
+        actual=actual,
+        surprise=delta,
+        surprise_pct=pct,
+        point_id=point.id,
+        as_of=_aware(as_of, "as_of").isoformat(),
+    )
