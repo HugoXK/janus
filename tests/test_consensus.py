@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -317,3 +319,43 @@ def test_surprise_rejects_a_non_finite_actual() -> None:
             ConsensusStore(store), "ACME", as_of=T0, metric="eps", period="2026Q1",
             actual=float("inf"),
         )
+
+
+def test_cli_consensus_import_show_revision_surprise(tmp_path) -> None:
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+
+    db, runner = str(tmp_path / "janus.sqlite"), CliRunner()
+    as_of = "2026-03-03T00:00:00+00:00"
+    for published, eps in (
+        ("2026-03-01T00:00:00+00:00", 1.20),
+        ("2026-03-02T00:00:00+00:00", 1.32),
+    ):
+        payload = _payload(eps)
+        payload["published_at"] = published
+        snapshot = tmp_path / "snap.json"
+        snapshot.write_text(json.dumps(payload), encoding="utf-8")
+        result = runner.invoke(app, ["consensus", "import", str(snapshot), "--db", db])
+        assert result.exit_code == 0, result.output
+
+    for args, expected in (
+        (["show", "ACME", "--as-of", as_of, "--json"], ("1.32",)),
+        (["revision", "ACME", "--as-of", as_of, "--metric", "eps",
+          "--period", "2026Q1"], ("up", "0.12")),
+        (["surprise", "ACME", "--as-of", as_of, "--metric", "eps",
+          "--period", "2026Q1", "--actual", "1.45"], ("beat", "0.13")),
+    ):
+        result = runner.invoke(app, ["consensus", *args, "--db", db])
+        assert result.exit_code == 0, result.output
+        assert all(token in result.output for token in expected)
+
+    # Both rows were imported just now, so the observed clock has nothing at
+    # 2026-03-02T12:00Z and the error names that clock.
+    hidden = runner.invoke(
+        app,
+        ["consensus", "show", "ACME", "--as-of", "2026-03-02T12:00:00+00:00",
+         "--mode", "observed", "--db", db],
+    )
+    assert hidden.exit_code == 1
+    assert "observed at" in hidden.output

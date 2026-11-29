@@ -16,6 +16,7 @@ from .config import load_settings
 from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
+from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
 from .demo import run_demo
 from .logging import configure_logging
 from .forecast.registry import (
@@ -84,6 +85,7 @@ entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
 audit_app = typer.Typer(help="Verify and export the tamper-evident audit chain.")
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
 transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
+consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -98,6 +100,7 @@ app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
+app.add_typer(consensus_app, name="consensus")
 
 
 @app.callback()
@@ -1810,3 +1813,143 @@ def archive_import(
         f"imported observations={counts['observations']} features={counts['features']}"
     )
 
+
+def _consensus_call(call):
+    """Run one consensus operation, mapping its errors onto CLI exits."""
+
+    try:
+        return call()
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    except ConsensusError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@consensus_app.command("import")
+def consensus_import(
+    source: Path = typer.Argument(..., help="Snapshot JSON file"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Import one published consensus/guidance snapshot."""
+
+    def load():
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        return ConsensusStore(_open_store(db)).import_snapshot(payload)
+
+    try:
+        points = load()
+    except (json.JSONDecodeError, ConsensusError) as exc:
+        typer.echo(f"error [consensus]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json([point.to_dict() for point in points])
+    else:
+        typer.echo(
+            f"imported {len(points)} consensus point(s) entity={points[0].entity_id}"
+        )
+
+
+@consensus_app.command("show")
+def consensus_show(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    mode: str = typer.Option("published", "--mode", help="published or observed"),
+    metric: Optional[str] = typer.Option(None, "--metric", help="eps or revenue"),
+    kind: Optional[str] = typer.Option(None, "--kind", help="estimate or guidance"),
+    period: Optional[str] = typer.Option(None, "--period", help="e.g. 2026Q1"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show the latest consensus points at an as-of time, on one clock."""
+
+    stamp = _as_of_option(as_of)
+    points = _consensus_call(
+        lambda: ConsensusStore(_open_store(db)).require(
+            entity, as_of=stamp, mode=mode, metric=metric, kind=kind, period=period
+        )
+    )
+    if as_json:
+        _emit_json([point.to_dict() for point in points])
+    else:
+        for point in points:
+            typer.echo(
+                f"{point.metric} {point.period} {point.kind} mid={point.midpoint:.6g} "
+                f"published={point.published_at.isoformat()} "
+                f"observed={point.observed_at.isoformat()} mode={mode}"
+            )
+
+
+@consensus_app.command("revision")
+def consensus_revision(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    metric: str = typer.Option(..., "--metric", help="eps or revenue"),
+    period: str = typer.Option(..., "--period", help="e.g. 2026Q1"),
+    kind: str = typer.Option("estimate", "--kind", help="estimate or guidance"),
+    mode: str = typer.Option("published", "--mode", help="published or observed"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show the direction and size of the latest consensus revision."""
+
+    stamp = _as_of_option(as_of)
+    result = _consensus_call(
+        lambda: revision(
+            ConsensusStore(_open_store(db)),
+            entity,
+            as_of=stamp,
+            metric=metric,
+            period=period,
+            kind=kind,
+            mode=mode,
+        )
+    )
+    if as_json:
+        _emit_json(result.to_dict())
+    else:
+        pct = result.change_pct if result.change_pct is not None else "-"
+        typer.echo(
+            f"{result.direction} previous={result.previous:.6g} "
+            f"current={result.current:.6g} change={result.change:+.6g} "
+            f"change_pct={pct}"
+        )
+
+
+@consensus_app.command("surprise")
+def consensus_surprise(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    metric: str = typer.Option(..., "--metric", help="eps or revenue"),
+    period: str = typer.Option(..., "--period", help="e.g. 2026Q1"),
+    actual: float = typer.Option(..., "--actual", help="Reported actual"),
+    kind: str = typer.Option("estimate", "--kind", help="estimate or guidance"),
+    mode: str = typer.Option("published", "--mode", help="published or observed"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compare an actual result with the latest consensus estimate."""
+
+    stamp = _as_of_option(as_of)
+    result = _consensus_call(
+        lambda: surprise(
+            ConsensusStore(_open_store(db)),
+            entity,
+            as_of=stamp,
+            metric=metric,
+            period=period,
+            actual=actual,
+            kind=kind,
+            mode=mode,
+        )
+    )
+    if as_json:
+        _emit_json(result.to_dict())
+    else:
+        pct = result.surprise_pct if result.surprise_pct is not None else "-"
+        typer.echo(
+            f"{result.direction} actual={result.actual:.6g} "
+            f"estimate={result.estimate:.6g} surprise={result.surprise:+.6g} "
+            f"surprise_pct={pct}"
+        )

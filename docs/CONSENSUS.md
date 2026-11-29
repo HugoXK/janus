@@ -90,6 +90,20 @@ that was used. A non-finite actual, or no single current estimate, is an error.
 
 Both are deterministic: same rows passed in, same numbers out.
 
+## CLI
+
+```sh
+janus consensus import snapshot.json
+janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
+janus consensus revision ACME --as-of ... --metric eps --period 2026Q1
+janus consensus surprise ACME --as-of ... --metric eps --period 2026Q1 --actual 1.32
+```
+
+`show`, `revision` and `surprise` take `--mode published|observed`; the default
+is `published`. An `--as-of` without a timezone offset is rejected rather than
+assumed UTC, an unknown mode is a usage error, and an empty result on the chosen
+clock exits 1 with that clock named in the message.
+
 ## Storage and cost
 
 - File-based import only: no vendor API and no scraping, so the free core path
