@@ -128,7 +128,7 @@ def asof(
 ) -> None:
     """Query observations that were knowable at a point in time."""
 
-    stamp = _stamp_option(when, "--when")
+    stamp = _stamp_option(when, "when")
 
     observation_kind = None
     if kind is not None:
@@ -460,9 +460,9 @@ def mcp_approvals(
 
     from .mcp.auth import AuthorizationError
 
+    stamp = _stamp_option(as_of) if as_of else None
     store, authorizer = _scoped_authorizer(db)
     try:
-        stamp = _as_of_option(as_of) if as_of else None
         approvals = authorizer.list_approvals(stamp)
     except AuthorizationError as exc:
         _emit_auth_error(exc)
@@ -489,9 +489,9 @@ def mcp_audit(
 ) -> None:
     """Show the append-only MCP audit trail."""
 
+    stamp = _stamp_option(as_of) if as_of else None
     store, authorizer = _scoped_authorizer(db)
     try:
-        stamp = _as_of_option(as_of) if as_of else None
         rows = authorizer.audit(stamp, limit)
     finally:
         store.close()
