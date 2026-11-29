@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -266,7 +267,7 @@ def test_cli_writes_and_reloads_the_archived_report(tmp_path: Path) -> None:
     assert applied_payload["rows_rewritten"] == 1
     assert applied_payload["rows_inspected"] == 1
     assert backup_path.exists()
-    with __import__("sqlite3").connect(db) as connection:
+    with sqlite3.connect(db) as connection:
         error = connection.execute(
             "SELECT error FROM ingestion_dead_letter"
         ).fetchone()[0]
@@ -561,6 +562,90 @@ def test_cli_apply_echoes_the_rotation_record_it_used(tmp_path: Path) -> None:
     assert payload["rotation"]["reference"] == _ROTATION.reference
     assert payload["rotation"]["rotated_by"] == _ROTATION.rotated_by
     assert payload["rows_rewritten"] == 1
+
+
+def test_second_connection_cannot_write_inside_the_exclusive_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The in-lock window must fail an outside writer, not race it."""
+
+    store = _store(tmp_path)
+    _seed(store, [("leaky", "boom api_key=" + _SECRET)])
+    db_path = tmp_path / "store.db"
+    report = dead_letter_scrub.dry_run(store, rotation=_ROTATION)
+
+    # The pre-backup check is call 1; the in-lock re-check is call 2. Probe on 2.
+    real_dry_run = dead_letter_scrub.dry_run
+    calls = {"n": 0}
+    attempts: list[str] = []
+
+    def dry_run_with_probe(store_, *, rotation=None):
+        calls["n"] += 1
+        result = real_dry_run(store_, rotation=rotation)
+        if calls["n"] == 2:
+            other = sqlite3.connect(db_path, timeout=0.05)
+            try:
+                other.execute(
+                    "INSERT INTO ingestion_dead_letter"
+                    " (run_id, source, entity_id, error, created_at)"
+                    " VALUES ('intruder', 'intruder', 'ACME', 'outside write',"
+                    " '2026-01-01T00:00:00Z')"
+                )
+                attempts.append("write succeeded")
+            except sqlite3.OperationalError as exc:
+                attempts.append(f"intruder write rejected: {exc}")
+            finally:
+                other.close()
+        return result
+
+    monkeypatch.setattr(dead_letter_scrub, "dry_run", dry_run_with_probe)
+    applied = apply_scrub(
+        store, report=report, rotation=_ROTATION, backup_path=tmp_path / "pre.bak"
+    )
+
+    assert len(attempts) == 1, "the probe ran exactly once, inside the lock"
+    assert "database is locked" in attempts[0], attempts
+    assert applied.rows_rewritten == 1
+    rows = store.connection.execute(
+        "SELECT source FROM ingestion_dead_letter ORDER BY id"
+    ).fetchall()
+    assert [row["source"] for row in rows] == ["leaky"], "the outside write left no row"
+    store.connection.close()
+
+
+def test_apply_refuses_when_another_connection_holds_the_store(tmp_path: Path) -> None:
+    """A live service holds the store; apply must refuse, not degrade."""
+
+    store = _store(tmp_path)
+    _seed(store, [("leaky", "boom api_key=" + _SECRET)])
+    db_path = tmp_path / "store.db"
+    report = dead_letter_scrub.dry_run(store, rotation=_ROTATION)
+    store.connection.execute("PRAGMA busy_timeout = 50")
+    before = _errors(store)
+
+    holder = sqlite3.connect(db_path, timeout=0.05)
+    try:
+        holder.execute("BEGIN EXCLUSIVE")
+        holder.execute(
+            "INSERT INTO ingestion_dead_letter"
+            " (run_id, source, entity_id, error, created_at)"
+            " VALUES ('held', 'held', 'ACME', 'held write', '2026-01-01T00:00:00Z')"
+        )
+        with pytest.raises(
+            ValueError, match="could not acquire the store for the scrub"
+        ):
+            apply_scrub(
+                store,
+                report=report,
+                rotation=_ROTATION,
+                backup_path=tmp_path / "pre.bak",
+            )
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert _errors(store) == before, "a refused apply writes nothing"
+    store.connection.close()
 
 
 def test_write_report_is_stable_json(tmp_path: Path) -> None:

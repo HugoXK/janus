@@ -110,6 +110,16 @@ A matched credential must be treated as **exposed**:
    Read the count as **`0 of N inspected rows`**, not as a bare zero: the
    report carries `rows_inspected` beside `rows_to_rewrite`, and only the pair
    distinguishes "inspected and clean" from "invisible to every rule".
+   The real scrub requires the service stopped, or an exclusive SQLite
+   transaction: `store.locked()` is a thread lock, so a second *process*
+   writing between the in-lock dry-run and the UPDATE would otherwise slip past
+   both guards. Apply takes `BEGIN EXCLUSIVE` for that window and refuses when
+   it cannot get it, rather than degrading. The required second dry-run is a
+   control, not a formality.
+   Same-id content drift is an audit-integrity failure, not a leak: masking is
+   re-derived from the current content, so the secret is still masked; what
+   breaks is that the archived report then describes text that was never
+   masked.
 4. Keep the dry-run report and the rotation record as evidence that the rewrite
    was the reviewed one. The real-store run is gated on the scrub's own
    fixtures: no live `--dry-run` or `--apply` until the report-hardening tests

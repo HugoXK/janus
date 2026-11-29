@@ -250,6 +250,23 @@ def _drift_message(
     return "; ".join(parts)
 
 
+def _rollback_quietly(store: JanusStore) -> None:
+    try:
+        store.connection.rollback()
+    except sqlite3.Error:
+        pass
+
+
+def _locked_refusal(exc: sqlite3.OperationalError) -> Optional[ValueError]:
+    text = str(exc).lower()
+    if "locked" not in text and "busy" not in text:
+        return None
+    return ValueError(
+        "could not acquire the store for the scrub: "
+        f"{exc}. The service may be up; stop it or retry."
+    )
+
+
 def apply_scrub(
     store: JanusStore,
     *,
@@ -259,11 +276,11 @@ def apply_scrub(
 ) -> ScrubApplyResult:
     """Rewrite the reported rows, after a sound backup, in one transaction.
 
-    Four refusals, in order: no rotation evidence; the store already differs
-    from the archived report; the backup target fails ``integrity_check``; the
-    ids changed or the UPDATEs matched fewer rows than planned *inside* the
-    lock. The last two are what stop the report from claiming a rewrite that
-    did not happen.
+    Refusals, in order: no rotation evidence; the store already drifted from
+    the archived report; the backup target fails ``integrity_check``; another
+    process holds the store (no exclusive transaction); the ids or their masked
+    content changed inside the lock; the UPDATEs matched fewer rows than
+    planned. Nothing is written on any refusal.
     """
 
     if rotation is None:
@@ -271,25 +288,37 @@ def apply_scrub(
             "rotation evidence is required before apply: the archived dry-run "
             "report must name who rotated, when, and the rotation reference"
         )
-    fresh = dry_run(store, rotation=rotation)
-    if _fingerprint(fresh) != _fingerprint(report):
-        raise ValueError(_drift_message(report, fresh, "store does not match the archived dry-run report"))
-
-    target = backup(store, Path(backup_path))
-    soundness = integrity_check(target)
-    if not soundness.ok:
-        detail = "; ".join(soundness.integrity)
-        try:
-            Path(target).unlink()
-        except OSError:
-            pass
-        raise ValueError(
-            f"backup at {target} failed integrity_check ({detail}); "
-            "refusing to apply without a usable rollback artefact"
-        )
-
     try:
+        fresh = dry_run(store, rotation=rotation)
+        if _fingerprint(fresh) != _fingerprint(report):
+            raise ValueError(
+                _drift_message(
+                    report, fresh, "store does not match the archived dry-run report"
+                )
+            )
+
+        target = backup(store, Path(backup_path))
+        soundness = integrity_check(target)
+        if not soundness.ok:
+            detail = "; ".join(soundness.integrity)
+            try:
+                Path(target).unlink()
+            except OSError:
+                pass
+            raise ValueError(
+                f"backup at {target} failed integrity_check ({detail}); "
+                "refusing to apply without a usable rollback artefact"
+            )
+
         with store.locked():
+            connection = store.connection
+            # store.locked() is a thread lock; another *process* can still
+            # write between the dry-run and the UPDATEs. Take an exclusive
+            # SQLite transaction so those writes fail closed instead.
+            # DML auto-opens a transaction, so close any open one first.
+            if connection.in_transaction:
+                connection.commit()
+            connection.execute("BEGIN EXCLUSIVE")
             inside = dry_run(store, rotation=rotation)
             if _fingerprint(inside) != _fingerprint(report):
                 raise ValueError(
@@ -299,7 +328,7 @@ def apply_scrub(
                 )
             written = 0
             for hit in inside.hits:
-                cursor = store.connection.execute(
+                cursor = connection.execute(
                     "UPDATE ingestion_dead_letter SET error = ? WHERE id = ?",
                     (hit.masked, hit.id),
                 )
@@ -309,9 +338,15 @@ def apply_scrub(
                     f"planned {len(inside.hits)} rewrites but {written} rows "
                     "matched inside the lock; rolled back"
                 )
-            store.connection.commit()
+            connection.commit()
+    except sqlite3.OperationalError as exc:
+        _rollback_quietly(store)
+        refusal = _locked_refusal(exc)
+        if refusal is not None:
+            raise refusal from exc
+        raise
     except Exception:
-        store.connection.rollback()
+        _rollback_quietly(store)
         raise
     return ScrubApplyResult(
         report=inside, rows_rewritten=written, backup=str(target)
