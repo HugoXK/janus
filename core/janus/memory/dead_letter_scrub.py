@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..logging import redaction_rule_names, scrub_with_rules
-from .maintenance import backup
+from .maintenance import backup, integrity_check
 from .store import JanusStore
 
 POLICY_VERSION = 1
@@ -98,6 +98,7 @@ class ScrubReport:
     policy: int
     rule_set: tuple[str, ...]
     hits: tuple[DeadLetterHit, ...]
+    rows_inspected: int
     rotation: Optional[RotationRecord] = None
 
     @property
@@ -107,6 +108,7 @@ class ScrubReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "policy": self.policy,
+            "rows_inspected": self.rows_inspected,
             "rows_to_rewrite": self.rows_to_rewrite,
             "rule_set": list(self.rule_set),
             "rotation": self.rotation.to_dict() if self.rotation else None,
@@ -131,10 +133,21 @@ class ScrubReport:
                     masked=str(row.get("preview") or ""),
                 )
             )
+        if "rows_inspected" not in payload:
+            raise ValueError(
+                "archived report has no rows_inspected: it cannot distinguish "
+                "an inspected-clean store from a silent zero; re-run the dry-run"
+            )
+        inspected = int(payload["rows_inspected"])
+        if inspected < len(hits):
+            raise ValueError(
+                f"archived report inspected {inspected} rows but lists {len(hits)} hits"
+            )
         return cls(
             policy=int(payload.get("policy", POLICY_VERSION)),
             rule_set=tuple(str(name) for name in payload.get("rule_set") or ()),
             hits=tuple(hits),
+            rows_inspected=inspected,
             rotation=RotationRecord.from_dict(rotation) if rotation else None,
         )
 
@@ -168,8 +181,29 @@ def dry_run(
         policy=POLICY_VERSION,
         rule_set=redaction_rule_names(),
         hits=tuple(hits),
+        rows_inspected=len(rows),
         rotation=rotation,
     )
+
+
+@dataclass(frozen=True)
+class ScrubApplyResult:
+    """What an apply actually did, not what it planned."""
+
+    report: ScrubReport
+    rows_rewritten: int
+    backup: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rows_inspected": self.report.rows_inspected,
+            "rows_rewritten": self.rows_rewritten,
+            "backup": self.backup,
+        }
+
+
+def _ids(report: ScrubReport) -> list[int]:
+    return [hit.id for hit in report.hits]
 
 
 def apply_scrub(
@@ -178,12 +212,14 @@ def apply_scrub(
     report: ScrubReport,
     rotation: Optional[RotationRecord],
     backup_path: Path,
-) -> ScrubReport:
-    """Rewrite the reported rows, after a backup, in one transaction.
+) -> ScrubApplyResult:
+    """Rewrite the reported rows, after a sound backup, in one transaction.
 
-    Refuses without rotation evidence and refuses when the store no longer
-    matches the archived dry-run report, so an apply can never rewrite rows the
-    reviewed report did not name.
+    Four refusals, in order: no rotation evidence; the store already differs
+    from the archived report; the backup target fails ``integrity_check``; the
+    ids changed or the UPDATEs matched fewer rows than planned *inside* the
+    lock. The last two are what stop the report from claiming a rewrite that
+    did not happen.
     """
 
     if rotation is None:
@@ -192,26 +228,54 @@ def apply_scrub(
             "report must name who rotated, when, and the rotation reference"
         )
     fresh = dry_run(store, rotation=rotation)
-    if [hit.id for hit in fresh.hits] != [hit.id for hit in report.hits]:
+    if _ids(fresh) != _ids(report):
         raise ValueError(
             "store does not match the archived dry-run report: "
-            f"report names {[hit.id for hit in report.hits]}, store has "
-            f"{[hit.id for hit in fresh.hits]}; re-run the dry-run and review it"
+            f"report names {_ids(report)}, store has {_ids(fresh)}; "
+            "re-run the dry-run and review it"
         )
 
-    backup(store, Path(backup_path))
+    target = backup(store, Path(backup_path))
+    soundness = integrity_check(target)
+    if not soundness.ok:
+        detail = "; ".join(soundness.integrity)
+        try:
+            Path(target).unlink()
+        except OSError:
+            pass
+        raise ValueError(
+            f"backup at {target} failed integrity_check ({detail}); "
+            "refusing to apply without a usable rollback artefact"
+        )
+
     try:
         with store.locked():
-            for hit in fresh.hits:
-                store.connection.execute(
+            inside = dry_run(store, rotation=rotation)
+            if _ids(inside) != _ids(report):
+                raise ValueError(
+                    "store changed while the backup was written: "
+                    f"report names {_ids(report)}, store now has {_ids(inside)}; "
+                    "nothing was rewritten, re-run the dry-run"
+                )
+            written = 0
+            for hit in inside.hits:
+                cursor = store.connection.execute(
                     "UPDATE ingestion_dead_letter SET error = ? WHERE id = ?",
                     (hit.masked, hit.id),
+                )
+                written += cursor.rowcount if cursor.rowcount is not None else 0
+            if written != len(inside.hits):
+                raise ValueError(
+                    f"planned {len(inside.hits)} rewrites but {written} rows "
+                    "matched inside the lock; rolled back"
                 )
             store.connection.commit()
     except Exception:
         store.connection.rollback()
         raise
-    return fresh
+    return ScrubApplyResult(
+        report=inside, rows_rewritten=written, backup=str(target)
+    )
 
 
 @dataclass(frozen=True)
@@ -345,7 +409,7 @@ def run_drill(workdir: Path) -> DrillResult:
     store.connection.close()
     return DrillResult(
         rows_seeded=len(before),
-        rows_rewritten=applied.rows_to_rewrite,
+        rows_rewritten=applied.rows_rewritten,
         backup=str(backup_path),
         restored=str(restored_path),
         row_count_match=row_count_match,

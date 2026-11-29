@@ -1100,16 +1100,7 @@ def dead_letter_scrub(
     except (OSError, ValueError) as exc:
         typer.echo(f"scrub refused: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(
-        json.dumps(
-            {
-                "rows_rewritten": applied.rows_to_rewrite,
-                "backup": str(backup_path),
-            },
-            indent=2,
-            sort_keys=True,
-        )
-    )
+    typer.echo(json.dumps(applied.to_dict(), indent=2, sort_keys=True))
 
 
 @deadletter_app.command("drill")
