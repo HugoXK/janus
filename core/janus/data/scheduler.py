@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..memory.models import Observation, utcnow
 from ..memory.store import JanusStore
-from ..logging import log_event
+from ..logging import log_event, redact
 from .base import DataSource
 
 
@@ -273,6 +273,10 @@ class IngestionScheduler:
         entity_id: str,
         error: str,
     ) -> None:
+        # Dead letters are copied into exports, backups and snapshots, so the
+        # stored row must not carry credentials even though the log event is
+        # already scrubbed upstream. Masking lives here, not at the call sites,
+        # so a new caller cannot bypass it.
         self.store.connection.execute(
             """
             INSERT INTO ingestion_dead_letter
@@ -283,7 +287,7 @@ class IngestionScheduler:
                 run_id,
                 source_name,
                 entity_id,
-                error,
+                redact(error),
                 utcnow().isoformat(),
             ),
         )
