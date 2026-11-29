@@ -67,13 +67,23 @@ $ gh api repos/HugoXK/janus/issues/198 --jq .body | sha256sum
 bytes 5,553
 ```
 
-Recorded failure from `#196`, kept as the cautionary case: a PASS in circulation
-claimed `ca8ad31bbdef8d41…` at "5,031 bytes". The raw body hashes to
+Recorded failure from `#196`, kept as the cautionary case. **Snapshot, not a
+live value:** read at `2026-11-29T02:49:00Z`, against a body whose
+`updated_at` was `2026-11-29T02:43:01Z`, recorded in comment `7249668563`. At
+that read a circulated PASS claimed `ca8ad31bbdef8d41…` at "5,031 bytes", while
+the raw body hashed to
 `7b9c4886a5cb1698c268da786eba30ab69d52906829c70615ba941c118ee0dcd` at 5,046
-bytes / 5,030 characters, and `ca8ad31b…` reproduces only over `body + "\n"` at
-5,047 bytes. The claimed 5,031 matches neither serialisation — it was the
+bytes / 5,030 characters, and `ca8ad31b…` reproduced only over `body + "\n"` at
+5,047 bytes. The claimed 5,031 matched neither serialisation — it was the
 character count plus one, so number, digest and body each described a different
 thing, and all three looked authoritative.
+
+`#196`'s body moved after that snapshot. Re-deriving it today gives
+`c9213aa27cc1c40ab718569146a08ed96b5b5c4a5b252f0811dfeac35aa61c29` at 6,148
+bytes / 6,130 characters, and `7249724106` is the PASS that binds that value.
+Recompute against the live body and the record that binds it; a snapshot's
+numbers are history, and quoting them in the present tense is the stale-view
+offence this rule exists to prevent.
 
 ### Out of scope for this rule
 
