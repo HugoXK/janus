@@ -182,3 +182,143 @@ def test_only_the_security_seat_can_lift_a_veto(monkeypatch) -> None:
 def test_no_block_means_no_veto(monkeypatch) -> None:
     _install(monkeypatch, labels=["area:dx"], comments=[], timeline=[])
     assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_quoting_both_markers_from_another_seat_does_not_lift(monkeypatch) -> None:
+    # Reviewer probe at 3e030459: any non-author comment naming both markers
+    # reset `blocking` to None, so wording alone lifted a comment veto. Only a
+    # seat that may clear, and only with a clear posted after the block, lifts.
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(
+                "the security-block is stale, security-clear at " + HEAD,
+                "2026-11-29T00:20:00Z",
+                "HugoXK-bot",
+            ),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_label_without_a_located_event_fails_closed(monkeypatch) -> None:
+    # Label present, no `labeled` event readable: previously label_at was None
+    # and the whole label path was skipped, i.e. a present veto read as absent.
+    _install(monkeypatch, labels=["security-block"], comments=[], timeline=[])
+    veto = merge_gate.security_veto("15", AUTHOR)
+    assert veto is not None
+    assert "could not be located" in veto
+
+
+def test_label_event_beyond_the_first_page_is_found(monkeypatch) -> None:
+    # Busy PRs push the `labeled` event off page 1. The page-2 timestamp must be
+    # the one compared against a clear, not a missing value.
+    filler = [
+        {"event": "commented", "created_at": f"2026-11-29T00:{i:02d}:00Z"}
+        for i in range(100)
+    ]
+    labelled = _labelled("security-block", "2026-11-29T01:00:00Z")
+
+    def fake_api(path: str):
+        if path.startswith("/pulls/"):
+            return {
+                "user": {"login": AUTHOR},
+                "head": {"sha": HEAD},
+                "labels": [{"name": "security-block"}],
+            }
+        if "/timeline" in path:
+            page = path.rsplit("page=", 1)[1]
+            return filler if page == "1" else [labelled]
+        if "/comments" in path:
+            return []
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+    veto = merge_gate.security_veto("15", AUTHOR)
+    assert veto is not None
+    # The timestamp was located, so the message is the "no clear follows"
+    # variant rather than the fail-closed "could not be located" one.
+    assert "no security-clear comment follows it" in veto
+
+
+
+def test_negated_clearance_does_not_lift_the_veto(monkeypatch) -> None:
+    # #191's clearance regex was negation-blind: each of these sentences lifted
+    # its veto. A seat saying the block is NOT cleared must not clear it.
+    # Posted by the security seat itself, so the only thing standing between
+    # these sentences and a lifted veto is the negation check.
+    for sentence in (
+        "security-block is NOT cleared",
+        "security-block stands; it is not cleared",
+        "security-block cannot be cleared until security signs off",
+        "security-clear is not valid here",
+        "no security-clear has been posted yet",
+    ):
+        monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+        _install(
+            monkeypatch,
+            labels=["security-block"],
+            comments=[
+                _comment(sentence, "2026-11-29T00:20:00Z", DISTINCT_SECURITY)
+            ],
+            timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
+        )
+        veto = merge_gate.security_veto("15", AUTHOR)
+        assert veto is not None, sentence
+
+
+def test_negated_clearance_does_not_lift_a_comment_block(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(
+                "security-clear is not valid at " + HEAD,
+                "2026-11-29T00:20:00Z",
+                DISTINCT_SECURITY,
+            ),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_inline_code_mention_is_not_a_block(monkeypatch) -> None:
+    # Discussing a marker in backticks is not making the claim; #191's writeup
+    # and every PR body that quotes `security-block` would otherwise self-block.
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(
+                "the `security-block` label is what the gate reads",
+                "2026-11-29T00:10:00Z",
+                "HugoXK-bot",
+            )
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_distinct_seat_clear_after_a_comment_block_lifts(monkeypatch) -> None:
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGIN", DISTINCT_SECURITY)
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("security-block at " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"),
+            _comment(
+                "security-clear: reviewed, no finding, at " + HEAD,
+                "2026-11-29T00:20:00Z",
+                DISTINCT_SECURITY,
+            ),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
