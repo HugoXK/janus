@@ -1395,6 +1395,69 @@ def forecast_create(
         typer.echo(f"forecast {payload['id']} p={payload['probability']}")
 
 
+@forecast_app.command("combine")
+def forecast_combine(
+    thesis_id: str = typer.Argument(..., help="Thesis id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    horizon: Optional[str] = typer.Option(None, "--horizon", help="Only this horizon"),
+    max_weight: float = typer.Option(
+        0.5, "--max-weight", help="Cap on any single member's weight"
+    ),
+    min_members: int = typer.Option(
+        2, "--min-members", help="Minimum number of members"
+    ),
+    min_history: int = typer.Option(
+        10, "--min-history", help="Settled outcomes required per member"
+    ),
+    brier_floor: float = typer.Option(
+        0.01, "--brier-floor", help="Lower bound for the inverse-Brier weight"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Combine a thesis's member forecasts by calibrated weight."""
+
+    stamp = _as_of_option(as_of)
+    if not 0.0 < max_weight <= 1.0:
+        raise typer.BadParameter("--max-weight must be in (0, 1]")
+    if min_members < 1:
+        raise typer.BadParameter("--min-members must be positive")
+    if min_history < 1:
+        raise typer.BadParameter("--min-history must be positive")
+    if brier_floor <= 0.0:
+        raise typer.BadParameter("--brier-floor must be positive")
+
+    try:
+        payload = _service(db).combine_forecasts(
+            thesis_id,
+            stamp,
+            horizon=horizon,
+            max_weight=max_weight,
+            min_members=min_members,
+            min_history=min_history,
+            brier_floor=brier_floor,
+        )
+    except (KeyError, ValueError) as exc:
+        typer.echo(f"combine: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"combined p={payload['probability']:.6f} "
+        f"effective={payload['effective_members']:.2f} "
+        f"digest={payload['digest'][:16]}"
+    )
+    for member in payload["members"]:
+        capped = " capped" if member["capped"] else ""
+        typer.echo(
+            f"- {member['member']} weight={member['weight']:.4f} "
+            f"p={member['probability']:.4f} brier={member['brier']:.4f} "
+            f"samples={member['samples']}{capped}"
+        )
+
+
 @forecast_app.command("settle")
 def forecast_settle(
     prediction_id: str = typer.Argument(..., help="Prediction id"),
