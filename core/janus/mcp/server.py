@@ -45,6 +45,7 @@ TOOLS = [
     "janus_source_spans",
     "janus_source_citation",
     "janus_quality",
+    "janus_liquidity",
     "janus_persona_list",
     "janus_beliefbench_run",
     "janus_counterfactual_replay",
@@ -411,6 +412,26 @@ def build_server(
         """Run data-quality checks over one entity's newest as-of observations."""
         return service.quality_report(
             entity_id, as_of, limit=limit, max_age_days=max_age_days
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_liquidity(
+        entity_id: str,
+        as_of: str,
+        window: int = 20,
+        participation_rates: Optional[list[float]] = None,
+        source: Optional[str] = None,
+        max_staleness_days: int = 5,
+    ) -> dict[str, Any]:
+        """Compute as-of ADV, spread proxies, impact and position capacity."""
+        return service.liquidity_profile(
+            entity_id,
+            as_of,
+            window=window,
+            participation_rates=participation_rates,
+            source=source,
+            max_staleness_days=max_staleness_days,
         )
 
     @server.resource("janus://entities")

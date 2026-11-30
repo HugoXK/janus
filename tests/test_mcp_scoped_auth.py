@@ -495,6 +495,7 @@ READ_INVOCATIONS = {
     "janus_forecast_list": lambda service: service.list_forecasts(),
     "janus_calibrate": lambda service: service.calibrate(),
     "janus_quality": lambda service: service.quality_report("ACME", _READ_AS_OF),
+    "janus_liquidity": lambda service: service.liquidity_profile("ACME", _READ_AS_OF),
     "janus_entity_resolve": lambda service: service.resolve_entity("ACME"),
     "janus_entity_show": lambda service: service.get_entity("ent-1"),
     "janus_entity_list": lambda service: service.list_entities(),

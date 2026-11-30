@@ -131,6 +131,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Public copy has no return promises | `tests/test_copy.py` |
 | Breadth, regime, and sector rotation are deterministic | `tests/test_breadth.py`, `tests/test_regime.py`, `tests/test_sector.py` |
 | Features are point-in-time and hash-addressed | `tests/test_features.py` |
+| Liquidity/ADV, spread, impact and capacity are explicit as-of numbers | `tests/test_liquidity.py`, `janus liquidity` |
 | Dashboard contracts validate | `tests/test_dashboards.py` |
 | Baseline logistic model and model card | `tests/test_baseline_model.py` |
 | Calibration service (Platt / isotonic) | `tests/test_calibration_service.py` |
@@ -177,7 +178,7 @@ matches a taste profile. The numbers are a smoke test, not a benchmark.
 | --- | --- | --- |
 | **Memory** | Bitemporal store, published/observed modes, snapshots, entity graph, provenance | Dedup, retention, snapshot export |
 | **Foresight** | Prediction ledger, baseline logistic model, calibration service, settlement | Quantiles, scenarios, model registry |
-| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, regime, sector RRG, feature store, dashboard contracts | DSH panels and the full UI |
+| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, regime, sector RRG, liquidity/capacity, feature store, dashboard contracts | DSH panels and the full UI |
 | **Review** | Debrief and attribution baseline | Counterfactual replay |
 | **Taste** | 10-question profile, master priors, persona-conditioned evidence ranking | Persona evolution |
 | **Interface** | CLI, MCP server, DSH plugin panel/command descriptors | DSH UI wiring, approvals, cron |

@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import pandas as pd
+
 from ..analysis.dashboards import build_stock_dashboard
 from ..analysis.feature_store import FeatureStore
 from ..eval.baselines import ConstantBaseline, RandomBaseline
@@ -33,6 +35,15 @@ def _parse_time(value: datetime | str) -> datetime:
 
 def _dump(model: Any) -> dict[str, Any]:
     return model.model_dump(mode="json")
+
+
+def _price_field(value: dict[str, Any], *names: str) -> Any:
+    """Pick the first present alias from an OHLCV observation payload."""
+
+    for name in names:
+        if value.get(name) is not None:
+            return value[name]
+    return None
 
 
 class JanusService:
@@ -353,6 +364,123 @@ class JanusService:
             "errors": [asdict(issue) for issue in report.errors],
             "warnings": [asdict(issue) for issue in report.warnings],
         }
+
+    def liquidity_profile(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        *,
+        window: int = 20,
+        participation_rates: Optional[list[float]] = None,
+        source: Optional[str] = None,
+        max_staleness_days: int = 5,
+        impact_coefficient: float = 0.5,
+    ) -> dict[str, Any]:
+        """Compute an as-of liquidity/capacity profile from stored price bars.
+
+        The newest bar must be within ``max_staleness_days`` of ``as_of``; a
+        short history, a stale frame or a missing OHLCV field raises a typed
+        ``LiquidityError`` instead of returning a partial number.
+        """
+
+        self.require_read("janus_liquidity")
+        from ..analysis.liquidity import (
+            LiquidityConfig,
+            LiquidityInputError,
+            liquidity_profile,
+        )
+
+        stamp = _parse_time(as_of)
+        rows = self.store.query_observations_as_of(
+            entity_id,
+            stamp,
+            kind=ObservationKind.price,
+            mode="published",
+        )
+        if source is not None:
+            rows = [row for row in rows if row.source == source]
+        if not rows:
+            raise LiquidityInputError(
+                f"no price observations for {entity_id} at or before "
+                f"{stamp.isoformat()}"
+            )
+
+        records: list[dict[str, float]] = []
+        stamps = []
+        identifiers = []
+        source_names = []
+        for observation in rows:
+            value = observation.value
+            close = _price_field(value, "adjClose", "adj_close", "close")
+            high = _price_field(value, "adjHigh", "high")
+            low = _price_field(value, "adjLow", "low")
+            volume = _price_field(value, "adjVolume", "volume")
+            missing = [
+                name
+                for name, field_value in (
+                    ("close", close),
+                    ("high", high),
+                    ("low", low),
+                    ("volume", volume),
+                )
+                if field_value is None
+            ]
+            if missing:
+                raise LiquidityInputError(
+                    f"price observation {observation.id} is missing "
+                    + ", ".join(missing)
+                )
+            try:
+                numeric = (
+                    float(close),
+                    float(high),
+                    float(low),
+                    float(volume),
+                )
+            except (TypeError, ValueError) as exc:
+                raise LiquidityInputError(
+                    f"price observation {observation.id} has a non-numeric "
+                    "close/high/low/volume"
+                ) from exc
+            records.append(
+                {
+                    "close": numeric[0],
+                    "high": numeric[1],
+                    "low": numeric[2],
+                    "volume": numeric[3],
+                }
+            )
+            stamps.append(observation.published_at)
+            identifiers.append(observation.id)
+            source_names.append(observation.source)
+
+        index = pd.DatetimeIndex(stamps)
+        frame = pd.DataFrame(records, index=index)
+        provenance = pd.Series(identifiers, index=index, dtype="object")
+        sources = pd.Series(source_names, index=index, dtype="object")
+
+        config = LiquidityConfig(
+            adv_window=window,
+            min_observations=max(3, int(round(window * 0.75))),
+            max_staleness_days=max_staleness_days,
+            impact_coefficient=impact_coefficient,
+            participation_rates=(
+                tuple(participation_rates)
+                if participation_rates is not None
+                else (0.01, 0.05, 0.10)
+            ),
+        )
+        report = liquidity_profile(
+            frame,
+            as_of=stamp,
+            config=config,
+            provenance=provenance,
+            sources=sources,
+        )
+        payload = report.to_dict()
+        payload["entity_id"] = entity_id
+        payload["source"] = source
+        return payload
 
     def provenance_trace(self, observation_id: str) -> dict[str, Any]:
         self.require_read("janus_provenance_trace")
