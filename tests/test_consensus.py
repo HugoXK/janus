@@ -847,7 +847,18 @@ def test_filter_miss_lists_every_filter_it_was_given() -> None:
     assert "no published_at point at or before" not in message
 
 
-def test_filter_value_control_characters_stay_on_one_line() -> None:
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2025Q4\nsecond line", "period=2025Q4\\nsecond line"),
+        ("a\x85b", "period=a\\x85b"),
+        ("a\u2028b", "period=a\\u2028b"),
+        ("a\u2029b", "period=a\\u2029b"),
+    ],
+)
+def test_filter_value_cannot_forge_a_second_line(
+    value: str, expected: str
+) -> None:
     store = JanusStore(":memory:")
     consensus = ConsensusStore(store)
     payload = _payload()
@@ -856,11 +867,27 @@ def test_filter_value_control_characters_stay_on_one_line() -> None:
 
     with pytest.raises(ConsensusNotFoundError) as error:
         consensus.require(
-            "ACME", as_of=datetime(2026, 3, 1, tzinfo=timezone.utc),
-            period="2025Q4\nsecond line",
+            "ACME", as_of=datetime(2026, 3, 1, tzinfo=timezone.utc), period=value
         )
 
     message = str(error.value)
     assert len(message.splitlines()) == 1
-    # Visible, not stripped: a stripped newline would read as a different value.
-    assert "period=2025Q4\\nsecond line" in message
+    # Visible, not stripped: a stripped separator would read as a different value.
+    assert expected in message
+
+
+def test_filter_miss_stays_a_not_found_when_the_diagnostic_read_is_ambiguous() -> None:
+    # The diagnostic unfiltered read can itself fail; the empty read must still
+    # raise what it always raised, not an error about a key the filter excluded.
+    consensus = ConsensusStore(_tie_store())
+
+    with pytest.raises(ConsensusNotFoundError) as error:
+        consensus.require("ACME", as_of=AS_OF, metric="nope")
+
+    # Base behaviour for the empty case: ConsensusNotFoundError, and the
+    # diagnostic's own failure does not replace it with an error about a key
+    # the caller's filter excluded.
+    message = str(error.value)
+    assert "no published_at point at or before" in message
+    assert "ambiguous" not in message
+    assert "matching" not in message

@@ -144,23 +144,36 @@ def _aware(value: datetime, name: str) -> datetime:
 READ_MODES = {"published": "published_at", "observed": "observed_at"}
 
 
-_C0_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_PRINTABLE_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
 def _visible(value: str) -> str:
     """Render a caller-supplied value on one line, without hiding it.
 
-    Filter values reach an error string, so a newline would forge a second
-    line. Control characters become their textual form — ``\n`` rather than
-    stripped, because ``2025Q4\nfoo`` and ``2025Q4foo`` are different values
-    and the message exists to name the value that matched nothing.
+    Filter values reach an error string, so an unprintable character could forge
+    a second line. Everything that is not printable becomes a visible escape —
+    the common control characters get their textual form, anything else gets a
+    hex or codepoint escape — rather than being stripped, because
+    ``2025Q4<newline>foo`` and ``2025Q4foo`` are different values and the
+    message exists to name the value that matched nothing.
+
+    ``isprintable()`` rather than a comparison against codepoint 32: C1 NEL
+    (U+0085) and the Unicode separators U+2028/U+2029 are line boundaries to
+    ``str.splitlines()`` too, and escaping them keeps the one-line guarantee as
+    wide as the test that asserts it.
     """
 
-    return "".join(
-        _C0_ESCAPES.get(char)
-        or (f"\\x{ord(char):02x}" if ord(char) < 32 or ord(char) == 127 else char)
-        for char in value
-    )
+    rendered: list[str] = []
+    for char in value:
+        if char in _PRINTABLE_ESCAPES:
+            rendered.append(_PRINTABLE_ESCAPES[char])
+        elif char.isprintable():
+            rendered.append(char)
+        elif ord(char) <= 0xFF:
+            rendered.append(f"\\x{ord(char):02x}")
+        else:
+            rendered.append(f"\\u{ord(char):04x}")
+    return "".join(rendered)
 
 
 def _sign(delta: float) -> int:
@@ -495,7 +508,17 @@ class ConsensusStore:
             }
             # Only call a read a filter miss when the same query without the
             # filters would have answered; otherwise the stamp is the reason.
-            if filters and self.latest(entity_id, as_of=stamp, mode=mode):
+            answered: list[ConsensusPoint] = []
+            if filters:
+                try:
+                    answered = self.latest(entity_id, as_of=stamp, mode=mode)
+                except ConsensusError:
+                    # The filtered read is the question being answered. A
+                    # diagnostic read that fails must not replace the empty-read
+                    # answer with an error about a key the caller's filter
+                    # excluded — the empty case raises what it always raised.
+                    answered = []
+            if answered:
                 raise ConsensusNotFoundError(entity_id, stamp, mode, filters)
             raise ConsensusNotFoundError(entity_id, stamp, mode)
         return points
