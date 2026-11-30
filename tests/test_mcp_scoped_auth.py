@@ -495,6 +495,7 @@ READ_INVOCATIONS = {
     "janus_forecast_list": lambda service: service.list_forecasts(),
     "janus_calibrate": lambda service: service.calibrate(),
     "janus_quality": lambda service: service.quality_report("ACME", _READ_AS_OF),
+    "janus_conformal": lambda service: service.conformal_report(_READ_AS_OF),
     "janus_calibration_online": lambda service: service.online_calibration_report(
         _READ_AS_OF
     ),

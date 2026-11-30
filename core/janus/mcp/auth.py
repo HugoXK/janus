@@ -48,6 +48,7 @@ TOOL_SCOPES: dict[str, str] = {
     "janus_review_debrief": WRITE,
     "janus_calibrate": READ,
     "janus_quality": READ,
+    "janus_conformal": READ,
     "janus_calibration_online": READ,
     "janus_entity_resolve": READ,
     "janus_entity_show": READ,
