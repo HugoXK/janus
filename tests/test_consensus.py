@@ -845,3 +845,22 @@ def test_filter_miss_lists_every_filter_it_was_given() -> None:
     # must name the filters that excluded it rather than the timestamp.
     assert "matching kind=guidance metric=revenue period=2026Q1" in message
     assert "no published_at point at or before" not in message
+
+
+def test_filter_value_control_characters_stay_on_one_line() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    payload = _payload()
+    payload["published_at"] = "2026-02-10T00:00:00+00:00"
+    consensus.import_snapshot(payload)
+
+    with pytest.raises(ConsensusNotFoundError) as error:
+        consensus.require(
+            "ACME", as_of=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            period="2025Q4\nsecond line",
+        )
+
+    message = str(error.value)
+    assert len(message.splitlines()) == 1
+    # Visible, not stripped: a stripped newline would read as a different value.
+    assert "period=2025Q4\\nsecond line" in message

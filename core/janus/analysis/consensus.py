@@ -43,7 +43,8 @@ class ConsensusNotFoundError(ConsensusError):
             # Data exists, the filters excluded it: naming the clock would send
             # the reader to change --as-of instead of the filter.
             matching = " ".join(
-                f"{name}={value}" for name, value in sorted(self.filters.items())
+                f"{name}={_visible(str(value))}"
+                for name, value in sorted(self.filters.items())
             )
             super().__init__(
                 f"no consensus for {entity_id} at {as_of.isoformat()} "
@@ -141,6 +142,25 @@ def _aware(value: datetime, name: str) -> datetime:
 
 
 READ_MODES = {"published": "published_at", "observed": "observed_at"}
+
+
+_C0_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def _visible(value: str) -> str:
+    """Render a caller-supplied value on one line, without hiding it.
+
+    Filter values reach an error string, so a newline would forge a second
+    line. Control characters become their textual form — ``\n`` rather than
+    stripped, because ``2025Q4\nfoo`` and ``2025Q4foo`` are different values
+    and the message exists to name the value that matched nothing.
+    """
+
+    return "".join(
+        _C0_ESCAPES.get(char)
+        or (f"\\x{ord(char):02x}" if ord(char) < 32 or ord(char) == 127 else char)
+        for char in value
+    )
 
 
 def _sign(delta: float) -> int:
