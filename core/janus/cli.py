@@ -40,6 +40,7 @@ from .eval.financebench import (
     load_financebench,
     run_arm,
 )
+from .eval.finben import evaluate as evaluate_finben
 from .demo import run_demo
 from .eval.beliefbench import (
     BeliefBenchPackError,
@@ -1468,6 +1469,154 @@ def review_calibration(
 
 
 @app.command()
+def conformal(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    alpha: float = typer.Option(
+        0.1, "--alpha", help="Miscoverage rate; coverage level is 1 - alpha"
+    ),
+    min_calibration: int = typer.Option(
+        20, "--min-calibration", help="Minimum calibration samples"
+    ),
+    min_evaluation: int = typer.Option(
+        10, "--min-evaluation", help="Minimum held-out evaluation samples"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Split-conformal direction sets and intervals from settled forecasts."""
+
+    stamp = _as_of_option(as_of)
+    if not 0.0 < alpha < 1.0:
+        raise typer.BadParameter("--alpha must be strictly between 0 and 1")
+    if min_calibration < 1 or min_evaluation < 1:
+        raise typer.BadParameter(
+            "--min-calibration and --min-evaluation must be positive"
+        )
+
+    payload = _service(db).conformal_report(
+        stamp,
+        alpha=alpha,
+        min_calibration=min_calibration,
+        min_evaluation=min_evaluation,
+    )
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(
+            f"conformal as_of={payload['as_of']} alpha={payload['alpha']:.2f} "
+            f"status={payload['status']} eligible={payload['eligible_settled']}"
+        )
+        for key, label in (("direction", "direction"), ("intervals", "intervals")):
+            section = payload[key]
+            if section["status"] != "ok":
+                typer.echo(
+                    f"{label}: insufficient_data "
+                    f"samples={section['samples']} need={section['required']} "
+                    f"skipped={section['skipped']}"
+                )
+                continue
+            evaluation = section["evaluation"]
+            calibration = section["calibration"]
+            width = (
+                f" half_width={calibration['half_width']:.4f}"
+                if "half_width" in calibration
+                else ""
+            )
+            typer.echo(
+                f"{label}: calibration={calibration['n']} "
+                f"evaluation={evaluation['n']} "
+                f"coverage={evaluation['coverage']:.4f} "
+                f"alpha={calibration['alpha']:.2f}{width}"
+            )
+    if payload["status"] == "insufficient_data":
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def calibration(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    half_life_days: float = typer.Option(
+        90.0, "--half-life-days", help="Weight halves every N days"
+    ),
+    min_effective: float = typer.Option(
+        10.0, "--min-effective", help="Minimum effective sample size"
+    ),
+    drift_window_days: float = typer.Option(
+        180.0, "--drift-window-days", help="Recent cohort window in days"
+    ),
+    drift_threshold: float = typer.Option(
+        0.05, "--drift-threshold", help="Brier delta that raises the alarm"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Decay-weighted recalibration and a recent-vs-reference drift alarm."""
+
+    stamp = _as_of_option(as_of)
+    if half_life_days <= 0.0:
+        raise typer.BadParameter("--half-life-days must be positive")
+    if min_effective <= 0.0:
+        raise typer.BadParameter("--min-effective must be positive")
+    if drift_window_days <= 0.0:
+        raise typer.BadParameter("--drift-window-days must be positive")
+    if drift_threshold < 0.0:
+        raise typer.BadParameter("--drift-threshold must be non-negative")
+
+    payload = _service(db).online_calibration_report(
+        stamp,
+        half_life_days=half_life_days,
+        min_effective=min_effective,
+        drift_window_days=drift_window_days,
+        drift_threshold=drift_threshold,
+    )
+    if as_json:
+        _emit_json(payload)
+    else:
+        drift = payload["drift"]
+        alarm = "ALARM" if drift["alarm"] else "ok"
+        typer.echo(
+            f"calibration as_of={payload['as_of']} "
+            f"half_life={payload['half_life_days']:g}d "
+            f"samples={payload['samples']} skipped={payload['skipped']} "
+            f"excluded_after_as_of={payload['excluded_after_as_of']}"
+        )
+        pooled = payload["pooled"]
+        if pooled is None:
+            typer.echo("pooled: insufficient_data")
+        else:
+            typer.echo(
+                f"pooled: effective={pooled['effective_samples']:.2f} "
+                f"a={pooled['a']:.4f} b={pooled['b']:.4f} "
+                f"weighted_brier={pooled['weighted_brier_before']:.4f}"
+                f"->{pooled['weighted_brier_after']:.4f}"
+            )
+        regimes = payload["by_regime"]
+        for regime in regimes:
+            section = regimes[regime]
+            if section["status"] != "ok":
+                typer.echo(
+                    f"regime {regime}: insufficient_data "
+                    f"samples={section['samples']} "
+                    f"effective={section['effective_samples']:.2f}"
+                )
+                continue
+            fitted = section["calibration"]
+            typer.echo(
+                f"regime {regime}: effective={section['effective_samples']:.2f} "
+                f"a={fitted['a']:.4f} b={fitted['b']:.4f}"
+            )
+        delta = drift["delta"]
+        delta_text = "n/a" if delta is None else f"{delta:.4f}"
+        typer.echo(
+            f"drift: status={drift['status']} recent={drift['recent_samples']} "
+            f"reference={drift['reference_samples']} delta={delta_text} "
+            f"threshold={drift['threshold']:.2f} alarm={alarm}"
+        )
+    if payload["status"] != "ok":
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def report(
     entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
@@ -2168,6 +2317,37 @@ def eval_leakage(
             f"leakage: guard failed the suite; leaked rows: {leaked_ids}", err=True
         )
         raise typer.Exit(code=1)
+
+
+@eval_app.command("finben")
+def eval_finben(
+    dataset: Path = typer.Option(
+        ..., "--dataset", help="Local dataset JSON; benchmark content is never committed"
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, "--limit", help="First N items in the dataset's released order"
+    ),
+    arm: str = typer.Option(
+        "gold", "--arm", help="gold (dataset self-check) or baseline (majority answer)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score an operator-supplied FinBen file over the documented subset."""
+
+    try:
+        report = evaluate_finben(dataset, arm=arm, limit=limit)
+    except FinanceBenchError as exc:
+        typer.echo(f"error [finben]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(
+            f"arm={report['arm']} dataset={report['dataset']} limit={report['limit']} "
+            f"n={report['n']} correct={report['correct']} "
+            f"accuracy={report['accuracy']:.4f} excluded={report['excluded']}"
+        )
+        typer.echo("items: " + ", ".join(report["id_list"]))
 
 
 def _health_line(health) -> str:

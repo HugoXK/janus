@@ -45,6 +45,8 @@ TOOLS = [
     "janus_source_spans",
     "janus_source_citation",
     "janus_quality",
+    "janus_conformal",
+    "janus_calibration_online",
     "janus_persona_list",
     "janus_beliefbench_run",
     "janus_counterfactual_replay",
@@ -424,6 +426,40 @@ def build_server(
     ) -> dict[str, Any]:
         """Attack a point-in-time guard with future, restated, duplicate, and shuffled rows."""
         return service.leakage_fuzz(rows, as_of, seed=seed, leaked=leaked)
+
+    @server.tool()
+    @_guarded
+    def janus_conformal(
+        as_of: str,
+        alpha: float = 0.1,
+        min_calibration: int = 20,
+        min_evaluation: int = 10,
+    ) -> dict[str, Any]:
+        """Split-conformal direction sets and intervals from settled forecasts."""
+        return service.conformal_report(
+            as_of,
+            alpha=alpha,
+            min_calibration=min_calibration,
+            min_evaluation=min_evaluation,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_calibration_online(
+        as_of: str,
+        half_life_days: float = 90.0,
+        min_effective: float = 10.0,
+        drift_window_days: float = 180.0,
+        drift_threshold: float = 0.05,
+    ) -> dict[str, Any]:
+        """Decay-weighted calibration and a recent-vs-reference drift alarm."""
+        return service.online_calibration_report(
+            as_of,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+            drift_window_days=drift_window_days,
+            drift_threshold=drift_threshold,
+        )
 
     @server.resource("janus://entities")
     @_guarded_json

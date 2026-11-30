@@ -136,6 +136,8 @@ No performance claims yet. The scaffold proves the invariants:
 | Dashboard contracts validate | `tests/test_dashboards.py` |
 | Baseline logistic model and model card | `tests/test_baseline_model.py` |
 | Calibration service (Platt / isotonic) | `tests/test_calibration_service.py` |
+| Conformal direction sets and intervals keep finite-sample coverage | `tests/test_conformal.py`, `janus conformal` |
+| Time-decayed recalibration reports effective size and a drift alarm | `tests/test_online_calibration.py`, `janus calibration` |
 | Settlement resolves direction and prevents double settlement | `tests/test_settlement.py` |
 | Debrief attribution sums to one | `tests/test_debrief.py` |
 | Persona weighting changes evidence ranking | `tests/test_persona_weighting.py` |
