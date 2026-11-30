@@ -587,6 +587,154 @@ def test_revision_refuses_a_tied_last_pair() -> None:
     )
 
 
+CONTESTED_STAMP = "2026-02-01T12:00:00+00:00"
+CONTESTED_LATER_STAMP = "2026-03-01T12:00:00+00:00"
+CONTESTED_AS_OF = datetime(2026, 4, 1, tzinfo=timezone.utc)
+CONTESTED_MESSAGE = (
+    "cannot compute a revision for ACME eps 2026Q1: "
+    f"2 points share {CONTESTED_STAMP} as the previous published_at stamp, "
+    "so the previous value is ambiguous (candidate changes: 0.1, 0.2)"
+)
+
+
+def _window_store(rows: list[tuple[float, str]]) -> JanusStore:
+    """One estimate snapshot per ``(eps, published_at)`` row, in the given order."""
+
+    store = JanusStore(":memory:")
+    for eps, published in rows:
+        payload = _payload(eps)
+        payload["published_at"] = published
+        ConsensusStore(store).import_snapshot(payload)
+    return store
+
+
+def test_contested_window_refuses_a_historical_tie() -> None:
+    # Measured case from #236: the tie sits one position before the last pair,
+    # so the old last-two check passed and the hash silently chose `previous`.
+    store = _window_store(
+        [
+            (1.0, CONTESTED_STAMP),
+            (1.1, CONTESTED_STAMP),
+            (1.2, CONTESTED_LATER_STAMP),
+        ]
+    )
+
+    with pytest.raises(ConsensusAmbiguousError) as error:
+        revision(
+            ConsensusStore(store),
+            "ACME",
+            as_of=CONTESTED_AS_OF,
+            metric="eps",
+            period="2026Q1",
+        )
+
+    assert str(error.value) == CONTESTED_MESSAGE
+
+
+def test_contested_window_message_ignores_insertion_order() -> None:
+    messages = []
+    for rows in (
+        [(1.0, CONTESTED_STAMP), (1.1, CONTESTED_STAMP), (1.2, CONTESTED_LATER_STAMP)],
+        [(1.1, CONTESTED_STAMP), (1.0, CONTESTED_STAMP), (1.2, CONTESTED_LATER_STAMP)],
+    ):
+        store = _window_store(rows)
+        with pytest.raises(ConsensusAmbiguousError) as error:
+            revision(
+                ConsensusStore(store),
+                "ACME",
+                as_of=CONTESTED_AS_OF,
+                metric="eps",
+                period="2026Q1",
+            )
+        messages.append(str(error.value))
+
+    assert messages[0] == messages[1] == CONTESTED_MESSAGE
+
+
+def test_contested_window_leaves_the_single_value_read_alone() -> None:
+    # Negative control for the scoping #235 merged: the newest bucket is clean,
+    # so `latest()` answers instead of raising.
+    store = _window_store(
+        [
+            (1.0, CONTESTED_STAMP),
+            (1.1, CONTESTED_STAMP),
+            (1.2, CONTESTED_LATER_STAMP),
+        ]
+    )
+
+    points = ConsensusStore(store).latest(
+        "ACME",
+        as_of=CONTESTED_AS_OF,
+        metric="eps",
+        kind="estimate",
+        period="2026Q1",
+    )
+
+    assert [point.midpoint for point in points] == [1.2]
+
+
+def test_contested_window_ignores_a_tie_older_than_the_previous_slot() -> None:
+    # The tie is older than `points[-2]`, so it cannot change `previous` and
+    # must not refuse the read.
+    store = _window_store(
+        [
+            (1.0, CONTESTED_STAMP),
+            (1.1, CONTESTED_STAMP),
+            (1.2, CONTESTED_LATER_STAMP),
+            (1.3, "2026-04-01T12:00:00+00:00"),
+        ]
+    )
+
+    result = revision(
+        ConsensusStore(store),
+        "ACME",
+        as_of=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        metric="eps",
+        period="2026Q1",
+    )
+
+    assert (result.previous, result.current) == (1.2, 1.3)
+    assert result.change == pytest.approx(0.1)
+
+
+def test_uncontested_windows_still_compute_down_and_flat() -> None:
+    down = revision(
+        ConsensusStore(_window_store([(1.32, CONTESTED_STAMP), (1.20, CONTESTED_LATER_STAMP)])),
+        "ACME",
+        as_of=CONTESTED_AS_OF,
+        metric="eps",
+        period="2026Q1",
+    )
+    flat = revision(
+        ConsensusStore(_window_store([(1.20, CONTESTED_STAMP), (1.20, CONTESTED_LATER_STAMP)])),
+        "ACME",
+        as_of=CONTESTED_AS_OF,
+        metric="eps",
+        period="2026Q1",
+    )
+
+    assert down.direction == "down"
+    assert down.change == pytest.approx(-0.12)
+    assert flat.direction == "flat"
+    assert flat.change == 0.0
+
+
+def test_contested_window_leaves_history_intact() -> None:
+    store = _window_store(
+        [
+            (1.0, CONTESTED_STAMP),
+            (1.1, CONTESTED_STAMP),
+            (1.2, CONTESTED_LATER_STAMP),
+        ]
+    )
+
+    points = ConsensusStore(store).history(
+        "ACME", as_of=CONTESTED_AS_OF, metric="eps", period="2026Q1"
+    )
+
+    assert [point.midpoint for point in points] == [1.0, 1.1, 1.2]
+
+
 def _two_point_store() -> tuple[ConsensusStore, datetime]:
     store = JanusStore(":memory:")
     _series(store, [1.20, 1.32])
