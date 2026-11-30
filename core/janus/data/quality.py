@@ -11,8 +11,6 @@ from ..memory.models import Observation, ObservationKind
 #: ingest latency; move this constant rather than a literal at the call site.
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
 
-CLOCK_CODES = ("tz_naive_timestamp", "published_after_ingest", "future_timestamp")
-
 
 def _is_naive(value: Optional[datetime]) -> bool:
     return value is not None and (
@@ -90,6 +88,20 @@ def check_observations(
                 )
             )
 
+        if observation.published_at is None:
+            clock_issues.append(
+                QualityIssue(
+                    code="missing_published_at",
+                    severity="error",
+                    message=(
+                        "published_at is missing, so publication order, the "
+                        "as-of boundary and freshness cannot be trusted"
+                    ),
+                    observation_id=observation.id,
+                    source=observation.source,
+                    entity_id=observation.entity_id,
+                )
+            )
         if published_naive:
             clock_issues.append(
                 QualityIssue(
@@ -118,7 +130,10 @@ def check_observations(
                     entity_id=observation.entity_id,
                 )
             )
-        elif observation.observed_at is not None:
+        elif (
+            observation.observed_at is not None
+            and observation.published_at is not None
+        ):
             skew = observation.published_at - observation.observed_at
             if skew > CLOCK_SKEW_TOLERANCE:
                 clock_issues.append(
@@ -140,6 +155,7 @@ def check_observations(
         if (
             as_of is not None
             and not published_naive
+            and observation.published_at is not None
             and observation.published_at > as_of
         ):
             clock_issues.append(
@@ -155,8 +171,10 @@ def check_observations(
 
         if observation.kind is ObservationKind.price:
             previous = latest_prices.get(observation.entity_id)
-            if not published_naive and (
-                previous is None or observation.published_at > previous
+            if (
+                not published_naive
+                and observation.published_at is not None
+                and (previous is None or observation.published_at > previous)
             ):
                 latest_prices[observation.entity_id] = observation.published_at
             close = observation.value.get("close")
