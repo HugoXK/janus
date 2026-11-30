@@ -1,0 +1,23 @@
+# Scheduled maintenance. Times are local wall-clock in the named zone; the zone
+# is explicit because a deletion cutoff must never come from the host clock.
+
+[retention]
+# The entry point is `janus retention run`; call it from the system scheduler at
+# this local time. Nothing in this repository runs a daemon by itself.
+at = "03:30"
+timezone = "UTC"
+
+# A default deletion age is a product decision, so it is deliberately unset:
+# with no matching rule a row is skipped, never guessed.
+# default_days = 365
+
+# First match wins; a broad rule placed first shadows every specific one after it.
+[[retention.rules]]
+source = "tiingo"
+kind = "price"
+days = 2555
+
+[[retention.rules]]
+source = "rss"
+kind = "news"
+days = 365

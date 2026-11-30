@@ -149,6 +149,32 @@ naive `--as-of` so a destructive cutoff cannot silently use the host time zone.
 Retention deletes observation rows but leaves their content-addressed blobs on
 disk. Run `janus blob gc` afterwards when the raw documents were meant to age
 out as well.
+
+### Running retention on a schedule
+
+This repository ships no daemon. `config/schedule.toml` records the wall-clock
+time, an explicit IANA zone, and the rules to apply; an outside scheduler (cron,
+systemd timer) calls the single entry point at that local time:
+
+```sh
+janus retention run --schedule config/schedule.toml
+```
+
+`--default-days` and repeated `--rule SOURCE:KIND:DAYS` override the file for a
+one-off run. Every run pins `as_of` to the run instant in UTC, deletes only rows
+whose expiration is at or before it, and emits **one** `retention_run` log line
+carrying `at`, `schedule`, `timezone`, `scanned`, `deleted`, `kept`,
+`by_source`, `skipped`, `skipped_ids` and `dry_run`. `skipped` counts the rows
+the policy cannot age at all — no rule matched and no default is set — so a run
+that deletes nothing still shows whether the policy covered the rows.
+
+Two refusals keep a mistake out of the data: a schedule whose `at` is not
+`HH:MM` or whose `timezone` does not resolve exits 1 before the store is
+touched, and a policy with no rules and no default exits 1 instead of treating
+"no policy" as "keep everything silently". `--dry-run` reports the same counts
+and leaves every row in place. The configured time and zone document when the
+external scheduler should fire; they are validated here, not enforced.
+
 ## Maintenance
 
 `core/janus/memory/maintenance.py` wraps `PRAGMA integrity_check`,
