@@ -6,7 +6,7 @@ import os
 import sqlite3
 import tempfile
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -18,6 +18,22 @@ from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
+from .analysis.earnings import (
+    EarningsDataError,
+    EarningsInputError,
+    EarningsQuality,
+    analyze_margins,
+    margin_stability,
+    quality_hash,
+    restatements,
+)
+from .data.health import (
+    LoadedRuns,
+    SourceHealthError,
+    health_score,
+    insufficient_health,
+    load_runs,
+)
 from .eval.financebench import (
     DEFAULT_LIMIT,
     FinanceBenchError,
@@ -110,6 +126,8 @@ consensus_app = typer.Typer(help="Import and query consensus estimates and guida
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
+sources_app = typer.Typer(help="Inspect ingestion-source health.")
+app.add_typer(sources_app, name="sources")
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -126,13 +144,13 @@ app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
 app.add_typer(eval_app, name="eval")
+fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings quality.")
+app.add_typer(fundamentals_app, name="fundamentals")
 
 
 @app.callback()
 def _configure_cli(
-    log_format: str = typer.Option(
-        "text", "--log-format", help="Log format: text or json"
-    ),
+    log_format: str = typer.Option("text", "--log-format", help="Log format: text or json"),
     log_level: str = typer.Option(
         "INFO", "--log-level", help="DEBUG, INFO, WARNING, ERROR, CRITICAL"
     ),
@@ -244,9 +262,7 @@ def config_doctor(
 
 @schema_app.command("export")
 def schema_export(
-    out: Path = typer.Option(
-        Path("schemas/janus.schema.json"), "--out", help="Output path"
-    ),
+    out: Path = typer.Option(Path("schemas/janus.schema.json"), "--out", help="Output path"),
 ) -> None:
     """Write the current domain contract schema."""
 
@@ -256,9 +272,7 @@ def schema_export(
 
 @schema_app.command("check")
 def schema_check(
-    path: Path = typer.Option(
-        Path("schemas/janus.schema.json"), "--path", help="Schema to verify"
-    ),
+    path: Path = typer.Option(Path("schemas/janus.schema.json"), "--path", help="Schema to verify"),
 ) -> None:
     """Fail if the checked-in schema differs from the models."""
 
@@ -296,9 +310,7 @@ def blob_gc(
     """Delete blobs that no observation references."""
 
     load_settings()
-    result = LocalBlobStore(_blob_root(root)).gc(
-        _open_store(db), dry_run=dry_run
-    )
+    result = LocalBlobStore(_blob_root(root)).gc(_open_store(db), dry_run=dry_run)
     if as_json:
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
@@ -375,8 +387,7 @@ def brief(
     )
     calibration = payload["calibration"]
     typer.echo(
-        f"brier={calibration.get('brier')} ece={calibration.get('ece')} "
-        f"n={calibration.get('n')}"
+        f"brier={calibration.get('brier')} ece={calibration.get('ece')} n={calibration.get('n')}"
     )
 
 
@@ -432,6 +443,8 @@ def serve(
         pass
     finally:
         server.server_close()
+
+
 def _scoped_authorizer(db: Optional[str]):
     from .mcp.auth import authorizer_from_env
 
@@ -604,9 +617,7 @@ def security_resolve(
 
     stamp = _stamp_option(as_of)
     load_settings()
-    security = SecurityMaster(_open_store(db)).resolve(
-        symbol, stamp, exchange=exchange
-    )
+    security = SecurityMaster(_open_store(db)).resolve(symbol, stamp, exchange=exchange)
     if security is None:
         typer.echo(f"security not found: {symbol}", err=True)
         raise typer.Exit(code=1)
@@ -635,8 +646,7 @@ def security_history(
     else:
         for row in payload:
             typer.echo(
-                f"{row['id']} {row['symbol']} {row['valid_from']} -> "
-                f"{row['valid_to'] or 'open'}"
+                f"{row['id']} {row['symbol']} {row['valid_from']} -> {row['valid_to'] or 'open'}"
             )
 
 
@@ -671,17 +681,13 @@ def actions_list(
 
     stamp = _stamp_option(as_of) if as_of else None
     load_settings()
-    rows = CorporateActionLedger(_open_store(db)).list(
-        security_id, as_of=stamp
-    )
+    rows = CorporateActionLedger(_open_store(db)).list(security_id, as_of=stamp)
     payload = [row.to_dict() for row in rows]
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     else:
         for row in payload:
-            typer.echo(
-                f"{row['effective_at']} {row['security_id']} {row['action_type']}"
-            )
+            typer.echo(f"{row['effective_at']} {row['security_id']} {row['action_type']}")
 
 
 @actions_app.command("adjust")
@@ -696,9 +702,7 @@ def actions_adjust(
 
     stamp = _stamp_option(as_of)
     load_settings()
-    payload = CorporateActionLedger(_open_store(db)).adjust_price(
-        security_id, raw_price, stamp
-    )
+    payload = CorporateActionLedger(_open_store(db)).adjust_price(security_id, raw_price, stamp)
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -739,9 +743,7 @@ def citation(
 
     load_settings()
     try:
-        result = SpanStore(_open_store(db)).citation(
-            observation_id, span_id=span_id
-        )
+        result = SpanStore(_open_store(db)).citation(observation_id, span_id=span_id)
     except KeyError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
@@ -749,6 +751,8 @@ def citation(
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
         typer.echo(result.text)
+
+
 @audit_app.command("verify")
 def audit_verify(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
@@ -767,9 +771,7 @@ def audit_verify(
     load_settings()
     chain = AuditChain(_open_store(db))
     try:
-        expected = (
-            AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
-        )
+        expected = AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
         report = chain.verify(checkpoint=expected, require_complete=require_complete)
     except AuditError as exc:
         typer.echo(f"audit chain INVALID: {exc}", err=True)
@@ -784,10 +786,7 @@ def audit_verify(
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        typer.echo(
-            f"audit chain OK: {report.count} entries, "
-            f"head {report.head_hash[:12]}"
-        )
+        typer.echo(f"audit chain OK: {report.count} entries, head {report.head_hash[:12]}")
 
 
 @audit_app.command("export")
@@ -954,6 +953,8 @@ def share_verify(
         return
     typer.echo("invalid signature")
     raise typer.Exit(code=1)
+
+
 @entity_app.command("resolve")
 def entity_resolve(
     alias: str = typer.Argument(..., help="Ticker, CIK, or name alias"),
@@ -970,8 +971,7 @@ def entity_resolve(
         typer.echo(json.dumps(entity.to_dict(), indent=2, sort_keys=True))
     else:
         typer.echo(
-            f"{entity.id} {entity.name} ticker={entity.ticker or '-'} "
-            f"cik={entity.cik or '-'}"
+            f"{entity.id} {entity.name} ticker={entity.ticker or '-'} cik={entity.cik or '-'}"
         )
 
 
@@ -1020,6 +1020,8 @@ def entity_list(
     else:
         for entity in payload:
             typer.echo(f"{entity['id']} {entity['name']} ticker={entity['ticker'] or '-'}")
+
+
 def _retention_rule(value: str) -> RetentionRule:
     parts = value.split(":")
     if len(parts) != 3:
@@ -1034,9 +1036,7 @@ def _retention_rule(value: str) -> RetentionRule:
 @retention_app.command("apply")
 def retention_apply(
     as_of: str = typer.Option(..., "--as-of", help="Retention cutoff timestamp"),
-    rule: Optional[list[str]] = typer.Option(
-        None, "--rule", help="SOURCE:KIND:DAYS (repeatable)"
-    ),
+    rule: Optional[list[str]] = typer.Option(None, "--rule", help="SOURCE:KIND:DAYS (repeatable)"),
     default_days: Optional[int] = typer.Option(
         None, "--default-days", help="Fallback max age for unmatched rows"
     ),
@@ -1061,9 +1061,7 @@ def retention_apply(
     if as_json:
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        typer.echo(
-            f"scanned={result.scanned} deleted={result.deleted} kept={result.kept}"
-        )
+        typer.echo(f"scanned={result.scanned} deleted={result.deleted} kept={result.kept}")
 
 
 @retention_app.command("run")
@@ -1095,15 +1093,9 @@ def retention_run(
         policy = None
         if rule or default_days is not None:
             policy = RetentionPolicy(
-                rules=(
-                    tuple(_retention_rule(item) for item in rule)
-                    if rule
-                    else loaded.rules
-                ),
+                rules=(tuple(_retention_rule(item) for item in rule) if rule else loaded.rules),
                 default_max_age_days=(
-                    default_days
-                    if default_days is not None
-                    else loaded.default_max_age_days
+                    default_days if default_days is not None else loaded.default_max_age_days
                 ),
             )
         stamp = _stamp_option(as_of) if as_of is not None else None
@@ -1121,9 +1113,7 @@ def retention_run(
     if as_json:
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
-        typer.echo(
-            f"scanned={result.scanned} deleted={result.deleted} kept={result.kept}"
-        )
+        typer.echo(f"scanned={result.scanned} deleted={result.deleted} kept={result.kept}")
 
 
 def _scrub_rotation(
@@ -1135,9 +1125,7 @@ def _scrub_rotation(
     if all(value is None for value in given):
         return None
     if any(value is None for value in given):
-        raise typer.BadParameter(
-            "--rotated-by, --rotated-at and --rotation-ref go together"
-        )
+        raise typer.BadParameter("--rotated-by, --rotated-at and --rotation-ref go together")
     return RotationRecord(
         rotated_by=str(rotated_by),
         rotated_at=str(rotated_at),
@@ -1156,9 +1144,7 @@ def dead_letter_scrub(
     report: Optional[Path] = typer.Option(
         None, "--report", help="Archived dry-run report (required with --apply)"
     ),
-    out: Optional[Path] = typer.Option(
-        None, "--out", help="Write the dry-run report to this path"
-    ),
+    out: Optional[Path] = typer.Option(None, "--out", help="Write the dry-run report to this path"),
     backup_path: Optional[Path] = typer.Option(
         None, "--backup", help="Backup destination (required with --apply)"
     ),
@@ -1263,9 +1249,7 @@ def retention_export(
 
     stamp = _stamp_option(as_of)
     load_settings()
-    rows = _open_store(db).query_observations_as_of(
-        entity, stamp, mode="published"
-    )
+    rows = _open_store(db).query_observations_as_of(entity, stamp, mode="published")
     target = export_redacted(rows, out, fields=field or [])
     typer.echo(f"wrote {len(rows)} redacted observation(s) to {target}")
 
@@ -1294,9 +1278,7 @@ def db_check(
 def db_backup(
     out: Path = typer.Argument(..., help="Backup destination"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
-    force: bool = typer.Option(
-        False, "--force", help="Overwrite an existing non-empty target"
-    ),
+    force: bool = typer.Option(False, "--force", help="Overwrite an existing non-empty target"),
 ) -> None:
     """Write a consistent SQLite backup."""
 
@@ -1337,6 +1319,8 @@ def db_stats(
             f"path={payload['path']} bytes={payload['bytes']} "
             f"rows={payload['total_rows']} schema={payload['schema_version']}"
         )
+
+
 @forecast_app.command("list")
 def forecast_list(
     thesis_id: Optional[str] = typer.Option(None, "--thesis-id", help="Filter by thesis"),
@@ -1513,9 +1497,7 @@ def quality(
     limit: Optional[int] = typer.Option(
         500, "--limit", help="Newest observations to inspect (1-5000)"
     ),
-    max_age_days: int = typer.Option(
-        7, "--max-age-days", help="Staleness threshold in days"
-    ),
+    max_age_days: int = typer.Option(7, "--max-age-days", help="Staleness threshold in days"),
     all_rows: bool = typer.Option(
         False, "--all", help="Inspect every observation published at or before as-of"
     ),
@@ -1566,9 +1548,7 @@ def provenance(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     if as_json:
-        typer.echo(
-            json.dumps(traced.to_dict(), indent=2, sort_keys=True, default=str)
-        )
+        typer.echo(json.dumps(traced.to_dict(), indent=2, sort_keys=True, default=str))
     else:
         typer.echo(traced.citation)
 
@@ -1579,9 +1559,7 @@ def counterfactual(
     remove: Optional[list[str]] = typer.Option(
         None, "--remove", help="Evidence observation id to exclude (repeatable)"
     ),
-    persona: Optional[str] = typer.Option(
-        None, "--persona", help="Counterfactual persona id"
-    ),
+    persona: Optional[str] = typer.Option(None, "--persona", help="Counterfactual persona id"),
     overrides: Optional[str] = typer.Option(
         None, "--overrides", help="JSON feature overrides, e.g. '{\"rsi_14\": 30}'"
     ),
@@ -1607,13 +1585,9 @@ def counterfactual(
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True, default=str))
         return
+    typer.echo(f"{payload['prediction_id']} as_of={payload['as_of']} delta={payload['delta']:+.3f}")
     typer.echo(
-        f"{payload['prediction_id']} as_of={payload['as_of']} "
-        f"delta={payload['delta']:+.3f}"
-    )
-    typer.echo(
-        f"original: {payload['original']['probability']:.3f} "
-        f"({payload['original']['reasoning']})"
+        f"original: {payload['original']['probability']:.3f} ({payload['original']['reasoning']})"
     )
     typer.echo(
         f"counterfactual: {payload['counterfactual']['probability']:.3f} "
@@ -1683,11 +1657,7 @@ def persona_tournament(
         f"seed={payload['seed']}, bootstrap={payload['bootstrap']}"
     )
     for result in payload["personas"]:
-        drawdown = (
-            f"{result['max_drawdown']:.3f}"
-            if result["max_drawdown"] is not None
-            else "-"
-        )
+        drawdown = f"{result['max_drawdown']:.3f}" if result["max_drawdown"] is not None else "-"
         typer.echo(
             f"{result['name']}: brier={result['brier']:.3f} "
             f"[{result['brier_ci'][0]:.3f}, {result['brier_ci'][1]:.3f}] "
@@ -1744,9 +1714,7 @@ def transcript_turns(
         _emit_json([row.to_dict() for row in rows])
     else:
         for row in rows:
-            typer.echo(
-                f"{row.ordinal} {row.speaker} [{row.section}] {row.text[:80]}"
-            )
+            typer.echo(f"{row.ordinal} {row.speaker} [{row.section}] {row.text[:80]}")
 
 
 @app.command()
@@ -1800,9 +1768,7 @@ def model_list(
 
 @model_app.command("show")
 def model_show(
-    ref: str = typer.Argument(
-        ..., help="Artifact id, unique id prefix, or exact version"
-    ),
+    ref: str = typer.Argument(..., help="Artifact id, unique id prefix, or exact version"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Show one stored model artifact."""
@@ -1913,15 +1879,11 @@ def archive_import(
 
     load_settings()
     try:
-        counts = import_snapshot(
-            _open_store(db), directory, verify=not skip_verify
-        )
+        counts = import_snapshot(_open_store(db), directory, verify=not skip_verify)
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(
-        f"imported observations={counts['observations']} features={counts['features']}"
-    )
+    typer.echo(f"imported observations={counts['observations']} features={counts['features']}")
 
 
 _CONSENSUS_INPUT_ERRORS = ("mode must be 'published' or 'observed'",)
@@ -1970,9 +1932,7 @@ def consensus_import(
     if as_json:
         _emit_json([point.to_dict() for point in points])
     else:
-        typer.echo(
-            f"imported {len(points)} consensus point(s) entity={points[0].entity_id}"
-        )
+        typer.echo(f"imported {len(points)} consensus point(s) entity={points[0].entity_id}")
 
 
 @consensus_app.command("show")
@@ -2109,24 +2069,18 @@ def eval_beliefbench(
             "tags": coverage["tags"],
             "regimes": coverage["regimes"],
         },
-        "baselines": {
-            name: asdict(report) for name, report in sorted(reports.items())
-        },
+        "baselines": {name: asdict(report) for name, report in sorted(reports.items())},
     }
     if as_json:
         _emit_json(data)
         return
     typer.echo(f"pack {data['pack_id']}: {data['scenarios']} scenarios")
     typer.echo(
-        "horizons "
-        + " ".join(f"{name}={count}" for name, count in coverage["horizons"].items())
+        "horizons " + " ".join(f"{name}={count}" for name, count in coverage["horizons"].items())
     )
+    typer.echo("tags " + " ".join(f"{name}={count}" for name, count in coverage["tags"].items()))
     typer.echo(
-        "tags " + " ".join(f"{name}={count}" for name, count in coverage["tags"].items())
-    )
-    typer.echo(
-        "regimes "
-        + " ".join(f"{name}={count}" for name, count in coverage["regimes"].items())
+        "regimes " + " ".join(f"{name}={count}" for name, count in coverage["regimes"].items())
     )
     for name, report in sorted(reports.items()):
         typer.echo(
@@ -2134,6 +2088,8 @@ def eval_beliefbench(
             f"directional_accuracy={report.directional_accuracy:.6g} "
             f"citation_coverage={report.citation_coverage:.6g}"
         )
+
+
 @eval_app.command("financebench")
 def eval_financebench(
     dataset: Path = typer.Option(
@@ -2166,6 +2122,62 @@ def eval_financebench(
         typer.echo("items: " + ", ".join(report["id_list"]))
 
 
+def _health_line(health) -> str:
+    def number(value, spec: str) -> str:
+        return "n/a" if value is None else format(value, spec)
+
+    return (
+        f"{health.source} status={health.status} "
+        f"last_success_age={number(health.last_success_age_hours, '.6f')} "
+        f"failure_count={number(health.failure_count, 'd')} "
+        f"error_rate={number(health.error_rate, '.6f')} "
+        f"recency={number(health.recency, '.6f')} "
+        f"reliability={number(health.reliability, '.6f')} "
+        f"availability={number(health.availability, '.6f')} "
+        f"score={number(health.score, '.6f')}"
+    )
+
+
+@sources_app.command("health")
+def sources_health(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score each source from its ingestion runs, or report insufficient data."""
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        loaded: LoadedRuns = load_runs(store, as_of=stamp)
+    except SourceHealthError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not loaded.sources:
+        typer.echo(
+            "error: insufficient data — no sources at or before "
+            f"{stamp.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+    try:
+        health = [
+            insufficient_health(source)
+            if source in loaded.invalid
+            else health_score(loaded.runs.get(source, []), as_of=stamp, source=source)
+            for source in loaded.sources
+        ]
+    except SourceHealthError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    health.sort(key=lambda item: (item.score is None, item.score or 0.0, item.source))
+    if as_json:
+        _emit_json([item.to_dict() for item in health])
+        return
+    for item in health:
+        typer.echo(_health_line(item))
 @hierarchical_app.command("fit")
 def forecast_hierarchical_fit(
     dataset: str = typer.Option(..., "--dataset", help="Dataset JSON path"),
@@ -2257,3 +2269,90 @@ def forecast_hierarchical_walk_forward(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=exc.exit_code) from exc
     typer.echo(f"wrote {len(lines)} lines to {out}")
+
+
+@fundamentals_app.command("quality")
+def fundamentals_quality(
+    entity_id: str = typer.Argument(..., help="Entity id, e.g. a CIK"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    periods: int = typer.Option(4, "--periods", help="Maximum quarterly periods"),
+    db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Net margin, margin stability, and restatement flags as filed."""
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    observations = store.query_observations_as_of(entity_id, stamp, ObservationKind.fundamental)
+    if not observations:
+        typer.echo(
+            "error: insufficient data — no fundamental observation filed at or "
+            f"before {stamp.date().isoformat()} for {entity_id}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+    try:
+        analysis = analyze_margins(observations, as_of=stamp, periods=periods)
+        stability = margin_stability(analysis.periods)
+        result = EarningsQuality(
+            entity_id=entity_id,
+            as_of=stamp,
+            periods=analysis.periods,
+            excluded=analysis.excluded,
+            total_periods=analysis.total_periods,
+            stability=stability,
+            restatements=tuple(restatements(observations, as_of=stamp)),
+        )
+    except EarningsInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except EarningsDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(result.to_dict())
+    else:
+        for period in result.periods:
+            typer.echo(
+                f"{period.period_end.isoformat()} "
+                f"revenue {period.revenue:.6f} net_income {period.net_income:.6f} "
+                f"margin {period.margin:.7f} obs {period.observation_id} "
+                f"filed {period.filed.isoformat()}"
+            )
+        suffix = (
+            f"on {len(result.periods)} periods"
+            if not result.excluded
+            else f"on {len(result.periods)} of {result.total_periods} periods"
+        )
+        typer.echo(f"margin_stability {result.stability:.8f} {suffix}")
+        if result.restatements:
+            for item in result.restatements:
+                percent = "n/a" if item.pct_delta is None else f"{item.pct_delta:.4f}%"
+                typer.echo(
+                    f"{item.concept} {item.period_end.isoformat()} "
+                    f"{item.first_value} -> {item.latest_value} "
+                    f"({item.delta}, {percent}) "
+                    f"filed {item.first_filed.isoformat()} -> "
+                    f"{item.latest_filed.isoformat()} "
+                    f"obs {item.first_obs_id} -> {item.latest_obs_id}"
+                )
+        else:
+            typer.echo(f"no restatements filed at or before {stamp.date().isoformat()}")
+        for missing in result.excluded:
+            typer.echo(f"excluded {missing.period_end.isoformat()} {missing.reason}")
+        typer.echo(
+            f"fundamentals {entity_id} as_of "
+            f"{stamp.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} "
+            f"quality_hash {quality_hash(result)}"
+        )
+
+    if result.excluded:
+        first = result.excluded[0]
+        typer.echo(
+            f"error: insufficient data — {first.reason} for {entity_id} "
+            f"{first.period_end.isoformat()}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
