@@ -131,6 +131,7 @@ declared; no caller re-declares it):
 | `tz_naive_timestamp` | `error` | `published_at` or `observed_at` has no timezone |
 | `published_after_ingest` | `warning` | `published_at` is more than `CLOCK_SKEW_TOLERANCE` after `observed_at` |
 | `future_timestamp` | `error` | `published_at` is after the as-of time |
+| `missing_published_at` | `error` | `published_at` is missing, so order, the as-of boundary and freshness cannot be trusted |
 | `missing_price` | `warning` | a price observation has no numeric `close` |
 | `non_positive_price` | `error` | `close` is not positive |
 | `stale_feed` | `warning` | the entity's latest price is older than `max_age_days` |
@@ -166,6 +167,14 @@ The session cut is the UTC date of `as_of`; a session date is the UTC date of `p
 so `tz_naive_timestamp` fires only for a row that reached the check without the
 model — a legacy row or one written by hand. It is a guard, not an ingest gate:
 new observations cannot be naive.
+
+The freshness map behind `stale_feed` only takes rows with an aware
+`published_at`. A naive price row never enters the freshness map, so an entity
+with only naive prices never receives stale_feed. That is deliberate: the row is
+already an `error`, so a freshness warning would add noise; the consequence is
+documented rather than reported separately. A row with no `published_at` at all
+stays out of the freshness map for the same reason: it is already a
+`missing_published_at` error.
 
 The checks fail closed on provenance and price errors. Feed the report into the
 daily brief or the scheduler run report.

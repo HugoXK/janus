@@ -18,6 +18,15 @@ from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
+from .analysis.earnings import (
+    EarningsDataError,
+    EarningsInputError,
+    EarningsQuality,
+    analyze_margins,
+    margin_stability,
+    quality_hash,
+    restatements,
+)
 from .data.health import (
     LoadedRuns,
     SourceHealthError,
@@ -136,6 +145,8 @@ app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
 app.add_typer(eval_app, name="eval")
+fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings quality.")
+app.add_typer(fundamentals_app, name="fundamentals")
 
 
 @app.callback()
@@ -2283,3 +2294,90 @@ def forecast_hierarchical_walk_forward(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=exc.exit_code) from exc
     typer.echo(f"wrote {len(lines)} lines to {out}")
+
+
+@fundamentals_app.command("quality")
+def fundamentals_quality(
+    entity_id: str = typer.Argument(..., help="Entity id, e.g. a CIK"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    periods: int = typer.Option(4, "--periods", help="Maximum quarterly periods"),
+    db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Net margin, margin stability, and restatement flags as filed."""
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    observations = store.query_observations_as_of(entity_id, stamp, ObservationKind.fundamental)
+    if not observations:
+        typer.echo(
+            "error: insufficient data — no fundamental observation filed at or "
+            f"before {stamp.date().isoformat()} for {entity_id}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+    try:
+        analysis = analyze_margins(observations, as_of=stamp, periods=periods)
+        stability = margin_stability(analysis.periods)
+        result = EarningsQuality(
+            entity_id=entity_id,
+            as_of=stamp,
+            periods=analysis.periods,
+            excluded=analysis.excluded,
+            total_periods=analysis.total_periods,
+            stability=stability,
+            restatements=tuple(restatements(observations, as_of=stamp)),
+        )
+    except EarningsInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except EarningsDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(result.to_dict())
+    else:
+        for period in result.periods:
+            typer.echo(
+                f"{period.period_end.isoformat()} "
+                f"revenue {period.revenue:.6f} net_income {period.net_income:.6f} "
+                f"margin {period.margin:.7f} obs {period.observation_id} "
+                f"filed {period.filed.isoformat()}"
+            )
+        suffix = (
+            f"on {len(result.periods)} periods"
+            if not result.excluded
+            else f"on {len(result.periods)} of {result.total_periods} periods"
+        )
+        typer.echo(f"margin_stability {result.stability:.8f} {suffix}")
+        if result.restatements:
+            for item in result.restatements:
+                percent = "n/a" if item.pct_delta is None else f"{item.pct_delta:.4f}%"
+                typer.echo(
+                    f"{item.concept} {item.period_end.isoformat()} "
+                    f"{item.first_value} -> {item.latest_value} "
+                    f"({item.delta}, {percent}) "
+                    f"filed {item.first_filed.isoformat()} -> "
+                    f"{item.latest_filed.isoformat()} "
+                    f"obs {item.first_obs_id} -> {item.latest_obs_id}"
+                )
+        else:
+            typer.echo(f"no restatements filed at or before {stamp.date().isoformat()}")
+        for missing in result.excluded:
+            typer.echo(f"excluded {missing.period_end.isoformat()} {missing.reason}")
+        typer.echo(
+            f"fundamentals {entity_id} as_of "
+            f"{stamp.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} "
+            f"quality_hash {quality_hash(result)}"
+        )
+
+    if result.excluded:
+        first = result.excluded[0]
+        typer.echo(
+            f"error: insufficient data — {first.reason} for {entity_id} "
+            f"{first.period_end.isoformat()}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
