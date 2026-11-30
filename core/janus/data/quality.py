@@ -11,14 +11,13 @@ from ..memory.models import Observation, ObservationKind
 #: ingest latency; move this constant rather than a literal at the call site.
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
 
-CLOCK_CODES = ("tz_naive_timestamp", "published_after_ingest", "future_timestamp")
-
 #: Severity of every check code, in one place: the checks below read their
 #: severity from here, no caller re-declares it, and ``docs/INGESTION.md`` is
 #: kept in step with this mapping by ``tests/test_quality.py``.
 CHECK_SEVERITIES = {
     "duplicate_id": "error",
     "missing_provenance": "error",
+    "missing_published_at": "error",
     "tz_naive_timestamp": "error",
     "published_after_ingest": "warning",
     "future_timestamp": "error",
@@ -150,6 +149,20 @@ def check_observations(
                 )
             )
 
+        if observation.published_at is None:
+            issues.append(
+                QualityIssue(
+                    code="missing_published_at",
+                    severity=CHECK_SEVERITIES["missing_published_at"],
+                    message=(
+                        "published_at is missing, so publication order, the "
+                        "as-of boundary and freshness cannot be trusted"
+                    ),
+                    observation_id=observation.id,
+                    source=observation.source,
+                    entity_id=observation.entity_id,
+                )
+            )
         if published_naive:
             issues.append(
                 QualityIssue(
@@ -178,7 +191,10 @@ def check_observations(
                     entity_id=observation.entity_id,
                 )
             )
-        elif observation.observed_at is not None:
+        elif (
+            observation.observed_at is not None
+            and observation.published_at is not None
+        ):
             skew = observation.published_at - observation.observed_at
             if skew > CLOCK_SKEW_TOLERANCE:
                 issues.append(
@@ -200,6 +216,7 @@ def check_observations(
         if (
             as_of is not None
             and not published_naive
+            and observation.published_at is not None
             and observation.published_at > as_of
         ):
             issues.append(
