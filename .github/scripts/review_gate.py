@@ -134,6 +134,10 @@ def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def evaluate() -> tuple[bool, str]:
+    # No security decision is made here. The one veto lives in `merge_gate.py`
+    # (#193: structured block/clear statements, `SECURITY_LOGINS` clearance
+    # authority, every comment page read). A second prose-based veto here
+    # disagreed with it in both directions and was removed.
     pr_number = os.environ["PR"]
     reviewer = os.environ.get("REVIEWER_LOGIN", "HugoXK-bot")
     pull = _api(f"/pulls/{pr_number}")
@@ -143,6 +147,8 @@ def evaluate() -> tuple[bool, str]:
     if author == reviewer:
         return False, f"reviewer {reviewer} is the PR author; identities must be separate"
 
+    comments = _api(f"/issues/{pr_number}/comments?per_page=100")
+
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
     for review in _newest([row for row in reviews if row["user"]["login"] == reviewer]):
         verdict = bound_verdict(review.get("body") or "", head)
@@ -151,7 +157,6 @@ def evaluate() -> tuple[bool, str]:
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
-    comments = _api(f"/issues/{pr_number}/comments?per_page=100")
     for comment in _newest(
         [row for row in comments if row["user"]["login"] == reviewer]
     ):
