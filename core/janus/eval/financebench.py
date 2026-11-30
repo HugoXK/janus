@@ -107,6 +107,10 @@ def load_financebench(path: Path, *, limit: int = DEFAULT_LIMIT) -> list[Benchma
     if limit < 1:
         raise FinanceBenchError("limit must be a positive integer")
     path = Path(path)
+    if path.is_dir():
+        raise FinanceBenchError(
+            f"dataset path is a directory, expected a JSON file: {path}"
+        )
     if not path.is_file():
         raise FinanceBenchError(f"dataset not found: {path}")
     try:
@@ -145,9 +149,17 @@ def _decimal(value: Any) -> Decimal | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        return Decimal(str(value).strip())
+        parsed = Decimal(str(value).strip())
     except (InvalidOperation, ValueError):
         return None
+    # Decimal("NaN") and Decimal("Infinity") parse, and subtracting either
+    # raises InvalidOperation from the comparison below — an exception that is
+    # not a FinanceBenchError, so a stray NaN in a dataset aborted the run
+    # instead of scoring that item. Falling back to the text rule keeps the
+    # scorer total.
+    if not parsed.is_finite():
+        return None
+    return parsed
 
 
 def normalize_answer(value: Any) -> str:
@@ -194,6 +206,8 @@ def majority_baseline(items: Iterable[BenchmarkItem]) -> dict[str, Any]:
     """
 
     rows = list(items)
+    if not rows:
+        raise FinanceBenchError("cannot choose a baseline for an empty subset")
     counts: dict[str, int] = {}
     values: dict[str, Any] = {}
     for item in rows:

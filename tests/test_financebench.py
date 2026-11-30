@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from janus.cli import app
 from janus.eval.financebench import (
     BenchmarkItem,
+    answer_matches,
     FinanceBenchError,
     FinanceBenchFormatError,
     load_financebench,
@@ -316,3 +317,53 @@ def test_the_fixture_carries_no_third_party_question_text() -> None:
     for row in rows:
         assert row["question"].startswith("Synthetic item:")
         assert "source" not in row and "url" not in row
+
+
+def test_non_finite_numbers_do_not_abort_the_scorer() -> None:
+    # Decimal("NaN") parses, and subtracting it raised InvalidOperation — not a
+    # FinanceBenchError, so the CLI showed a traceback instead of scoring.
+    assert answer_matches("NaN", "NaN") is True
+    assert answer_matches(float("nan"), "NaN") is True
+    # Non-finite values fall through to the text rule, which is why "inf" and
+    # "Infinity" are different strings even though both parse as numbers.
+    assert answer_matches(float("inf"), "inf") is True
+    assert answer_matches(float("inf"), "Infinity") is False
+    assert answer_matches(float("nan"), "1.0") is False
+
+
+def test_score_survives_nan_parsed_from_a_dataset(tmp_path: Path) -> None:
+    dataset = tmp_path / "nan.json"
+    dataset.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "item-nan",
+                    "question": "Synthetic item: what is the value?",
+                    "gold": float("nan"),
+                    "as_of": "2026-02-01T00:00:00+00:00",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    items = load_financebench(dataset)
+    result = score(items, {items[0].id: "NaN"})
+
+    assert result["n"] == 1
+    assert result["correct"] == 1
+
+
+def test_majority_baseline_of_an_empty_subset_is_a_named_error() -> None:
+    with pytest.raises(FinanceBenchError, match="empty"):
+        majority_baseline([])
+
+
+def test_a_directory_is_named_as_a_directory(tmp_path: Path) -> None:
+    with pytest.raises(FinanceBenchError) as error:
+        load_financebench(tmp_path)
+
+    message = str(error.value)
+    assert "directory" in message
+    assert "not found" not in message
+    assert str(tmp_path) in message
