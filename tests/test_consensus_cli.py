@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from types import SimpleNamespace
 
 import pytest
@@ -223,3 +225,49 @@ def test_internal_value_error_is_not_reported_as_a_usage_error(
     output = _text(result)
     assert result.exit_code != 2, output
     assert "Invalid value" not in output
+
+
+def test_filter_miss_and_clock_miss_read_differently(tmp_path) -> None:
+    db = tmp_path / "janus.sqlite"
+    snapshot = tmp_path / "snap.json"
+    snapshot.write_text(
+        json.dumps(
+            {
+                "entity_id": "ACME",
+                "source": "manual",
+                "published_at": "2026-02-10T00:00:00+00:00",
+                "points": [
+                    {
+                        "kind": "estimate",
+                        "metric": "eps",
+                        "period": "2026Q1",
+                        "value": 1.2,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    imported = runner.invoke(
+        app, ["consensus", "import", str(snapshot), "--db", str(db)]
+    )
+    assert imported.exit_code == 0, _text(imported)
+
+    filtered = runner.invoke(
+        app,
+        ["consensus", "show", "ACME", "--as-of", AS_OF, "--period", "2025Q4",
+         "--db", str(db)],
+    )
+    clock = runner.invoke(
+        app,
+        ["consensus", "show", "ACME", "--as-of", "2026-01-01T00:00:00+00:00",
+         "--db", str(db)],
+    )
+
+    filtered_text, clock_text = _text(filtered), _text(clock)
+    assert filtered.exit_code == 1 and clock.exit_code == 1
+    assert "matching period=2025Q4" in filtered_text
+    assert "matching" not in clock_text
+    assert "no published_at point at or before" in clock_text
+    assert filtered_text != clock_text
