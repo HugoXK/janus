@@ -261,6 +261,96 @@ class JanusService:
             for prediction in self.store.list_predictions(thesis_id=thesis_id)
         ]
 
+    def combine_forecasts(
+        self,
+        thesis_id: str,
+        as_of: str | datetime,
+        *,
+        horizon: Optional[str] = None,
+        max_weight: float = 0.5,
+        min_members: int = 2,
+        min_history: int = 10,
+        brier_floor: float = 0.01,
+    ) -> dict[str, Any]:
+        """Combine one thesis's open member forecasts by inverse-Brier weight.
+
+        Members are ``model_version`` values. Only open predictions whose
+        ``as_of`` is at or before the request join the stack; only outcomes
+        resolved at or before the request calibrate the weights.
+        """
+
+        self.require_read("janus_forecast_combine")
+        from ..forecast.combination import (
+            MemberForecast,
+            MemberOutcome,
+            combine_forecasts,
+        )
+
+        stamp = _parse_time(as_of)
+        if self.store.get_thesis(thesis_id) is None:
+            raise KeyError(f"unknown thesis: {thesis_id}")
+
+        members = []
+        skipped = 0
+        excluded = 0
+        for prediction in self.store.list_predictions(
+            thesis_id=thesis_id, open_only=True
+        ):
+            if prediction.as_of.astimezone(timezone.utc) > stamp:
+                excluded += 1
+                continue
+            if horizon is not None and prediction.horizon != horizon:
+                continue
+            if prediction.probability is None:
+                skipped += 1
+                continue
+            members.append(
+                MemberForecast(
+                    member=prediction.model_version,
+                    probability=float(prediction.probability),
+                    as_of=prediction.as_of,
+                    horizon=prediction.horizon,
+                    prediction_id=prediction.id,
+                )
+            )
+
+        history = []
+        for prediction, outcome in self.store.settled_predictions():
+            if outcome.realized_at.astimezone(timezone.utc) > stamp:
+                continue
+            if horizon is not None and prediction.horizon != horizon:
+                continue
+            if (
+                prediction.probability is None
+                or outcome.score is None
+                or float(outcome.score) not in (0.0, 1.0)
+            ):
+                continue
+            history.append(
+                MemberOutcome(
+                    member=prediction.model_version,
+                    probability=float(prediction.probability),
+                    outcome=int(float(outcome.score)),
+                    resolved_at=outcome.realized_at,
+                    prediction_id=prediction.id,
+                )
+            )
+
+        payload = combine_forecasts(
+            members,
+            history,
+            as_of=stamp,
+            max_weight=max_weight,
+            min_members=min_members,
+            min_history=min_history,
+            brier_floor=brier_floor,
+        ).to_dict()
+        payload["thesis_id"] = thesis_id
+        payload["horizon"] = horizon
+        payload["skipped"] = skipped
+        payload["excluded_after_as_of"] = excluded
+        return payload
+
     def settle_forecast(
         self,
         *,
