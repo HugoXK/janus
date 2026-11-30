@@ -45,6 +45,7 @@ TOOLS = [
     "janus_source_spans",
     "janus_source_citation",
     "janus_quality",
+    "janus_conformal",
     "janus_persona_list",
     "janus_beliefbench_run",
     "janus_counterfactual_replay",
@@ -411,6 +412,22 @@ def build_server(
         """Run data-quality checks over one entity's newest as-of observations."""
         return service.quality_report(
             entity_id, as_of, limit=limit, max_age_days=max_age_days
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_conformal(
+        as_of: str,
+        alpha: float = 0.1,
+        min_calibration: int = 20,
+        min_evaluation: int = 10,
+    ) -> dict[str, Any]:
+        """Split-conformal direction sets and intervals from settled forecasts."""
+        return service.conformal_report(
+            as_of,
+            alpha=alpha,
+            min_calibration=min_calibration,
+            min_evaluation=min_evaluation,
         )
 
     @server.resource("janus://entities")
