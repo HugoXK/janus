@@ -11,6 +11,12 @@ from ..analysis.dashboards import build_stock_dashboard
 from ..analysis.feature_store import FeatureStore
 from ..eval.baselines import ConstantBaseline, RandomBaseline
 from ..eval.beliefbench import BeliefBench, Scenario, ScenarioResult
+from ..eval.leakage import (
+    TemporalRow,
+    fuzz_temporal_guard,
+    leaky_guard,
+    published_guard,
+)
 from ..forecast.calibration_service import CalibrationService
 from ..forecast.ledger import PredictionLedger
 from ..forecast.settlement import DirectionOutcomeResolver, SettlementService
@@ -315,6 +321,40 @@ class JanusService:
     def calibrate(self) -> dict[str, Any]:
         self.require_read("janus_calibrate")
         return asdict(CalibrationService.from_store(self.store))
+
+    def leakage_fuzz(
+        self,
+        rows: list[dict[str, Any]],
+        as_of: str | datetime,
+        *,
+        seed: int = 0,
+        leaked: bool = False,
+    ) -> dict[str, Any]:
+        """Run the temporal-leakage attacks against a guard.
+
+        ``rows`` are inline ``TemporalRow`` payloads. ``leaked=True`` runs the
+        deliberately broken guard; a correct suite then reports leaks, which is
+        the negative control for the harness itself.
+        """
+
+        self.require_read("janus_leakage_fuzz")
+        stamp = _parse_time(as_of)
+        parsed = [
+            TemporalRow(
+                row_id=str(entry["row_id"]),
+                key=str(entry["key"]),
+                published_at=_parse_time(entry["published_at"]),
+                value=entry["value"],
+            )
+            for entry in rows
+        ]
+        report = fuzz_temporal_guard(
+            parsed,
+            as_of=stamp,
+            guard=leaky_guard if leaked else published_guard,
+            seed=seed,
+        )
+        return report.to_dict()
 
     def quality_report(
         self,
