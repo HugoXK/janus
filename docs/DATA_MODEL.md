@@ -236,6 +236,39 @@ and an unknown mode is rejected before the query runs.
 `surprise()` scores an actual against the current estimate. Migration v14 adds the
 table with one lookup index and one index per clock. See `docs/CONSENSUS.md`.
 
+## Earnings quality from as-filed fundamentals
+
+`janus fundamentals quality <entity> --as-of <ISO> [--periods N] [--json]` reads
+the `kind=fundamental` observations that `data.sec_edgar` stores and computes
+net margin per quarter, its stability, and restatement flags. The read path
+issues no network request and writes nothing.
+
+**Vintage selection.** For each `(concept, period_end)`, only observations with
+`published_at <= as_of` are candidates and the latest filing wins. A restatement
+filed after `as_of` is therefore invisible: the same stored rows answer
+differently on different clocks. Revenue prefers `Revenues` over
+`RevenueFromContractWithCustomerExcludingAssessedTax` when both exist, and net
+income is `NetIncomeLoss`.
+
+**Metrics.** `margin = net_income / revenue`, reported with the revenue
+observation's id and filing date. `margin_stability` is the population standard
+deviation (`ddof=0`) of margin and requires at least three periods. A period
+with net income but no revenue is printed as `excluded <period_end> Revenues
+missing`, stability reports `on 3 of 4 periods`, and the command exits 3 with
+the named period rather than silently dropping it. A zero revenue is `invalid
+input`, never `inf` or `NaN`.
+
+**Restatements.** Every `(concept, period_end)` with more than one visible
+vintage produces a row with both values, both observation ids, both filing
+dates, the delta, and the percentage delta. Rows are ordered by `(concept,
+period_end, first_filed)`. The footer carries the entity, the `as_of` used, and
+a `quality_hash` over the margin and restatement rows, so a snapshot is
+addressable without re-deriving it.
+
+Accruals, cash conversion, and revision breadth are not computed here: they need
+operating cash flow (`NetCashProvidedByUsedInOperatingActivities`), which
+`DEFAULT_CONCEPTS` does not ingest yet.
+
 ## As-of semantics
 
 There are two questions, and two modes:
