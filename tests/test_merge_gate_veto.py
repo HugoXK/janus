@@ -657,7 +657,7 @@ def test_empty_allowlist_ignores_clearance_from_another_identity(monkeypatch) ->
     # Empty allowlist is fail-closed, not "no clearance at all": the author
     # channel still lifts a label-derived block and the author's own comment
     # block (pinned by the two `test_empty_allowlist_still_lets_the_author_*`
-    # cases above). What it does not do is admit a third identity's clearance,
+    # cases below). What it does not do is admit a third identity's clearance,
     # which is what this case pins — and since a non-author comment block has
     # no label to remove, the recovery is to set SECURITY_LOGINS.
     monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset())
