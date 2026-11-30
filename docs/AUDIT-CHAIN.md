@@ -25,6 +25,13 @@ payload, `prev_hash` and `entry_hash`. `entry_hash` is SHA-256 over the six fiel
 value). `payload_json` is compact, key-sorted JSON (`sort_keys=True`,
 separators `(",", ":")`). The first entry links to `GENESIS = "0" * 64`.
 
+That framing is **part of the on-disk format**, not an implementation detail:
+the same rows hashed with a different framing would look like tampering. The
+store therefore records `chain_format_version = 1` in `audit_meta` (migration
+15), and `verify`, `export` and `verify_export` compare it before hashing.
+Changing the framing requires a new version number, a migration, and a
+compatible reader; a mismatch raises `UnsupportedChainVersionError`.
+
 ## Verification
 
 ```sh
@@ -45,12 +52,60 @@ exceptions, not a boolean:
 | `SourceDriftError` | the live prediction/outcome row (or settlement pointer) differs from the audited payload |
 | `SourceMissingError` | an audited source row was deleted |
 | `CheckpointMismatchError` | the chain no longer matches an exported checkpoint, e.g. the newest rows were truncated |
+| `UnsupportedChainVersionError` | the store or export uses a chain format this build does not read |
+| `DuplicateEntryError` | the same `(kind, ref_id, payload)` event is already chained |
+| `AuditExportError` | an export is missing, over 50 MiB, not JSON, structurally malformed, or has an unknown export version |
 
 `AuditChain.verify_export(path)` verifies an exported file offline, without a
-store. It proves internal consistency of the file and its checkpoint; it cannot
-compare against live rows.
+store. It caps the file at 50 MiB before reading, type-checks the version,
+entries and checkpoint, and raises a typed `AuditError` subclass for malformed
+input instead of `KeyError`/`TypeError`. It proves internal consistency of the
+file and its checkpoint; it cannot compare against live rows.
 
-## as-of and version story
+## Backfill and idempotency
+
+Rows written before migration 9 have no audit entry. `janus audit backfill`
+chains them after the fact:
+
+```sh
+janus audit backfill --db ~/.janus/janus.db --dry-run --json
+janus audit backfill --db ~/.janus/janus.db
+janus audit verify --db ~/.janus/janus.db --require-complete
+```
+
+- **Order.** Candidates are ordered by `(source timestamp, kind, ref_id)`, so
+  two stores with the same rows produce the same chain, independent of SQL
+  iteration order. On a store with encryption at rest the sealed fields carry
+  per-store nonces, so two encrypted stores agree on the order and on the
+  idempotency keys but not on the entry hashes; determinism of the hashes is a
+  property of the plaintext store. `prediction` uses `created_at`; `outcome` uses
+  `realized_at`. A candidate older than the current head is stamped one
+  microsecond after it so `entries(as_of=...)` stays a contiguous prefix; only
+  the attestation time moves, never the audited payload.
+- **Trust boundary.** A backfilled entry attests to the live source row at
+  backfill time, not to what the row said before. History before the backfill
+  has weaker guarantees than a row chained inside the ledger transaction.
+  Back up the database before the first run.
+- **Resumable.** The `backfill_started_at` marker is committed before the first
+  append; every entry is committed individually. An interrupted run leaves a
+  verifiable prefix and a re-run appends only the remaining rows. A completed
+  re-run is a no-op (zero appended, all rows reported as skipped).
+- **Idempotency.** Migration 16 adds `audit_event(event_key, seq, kind,
+  ref_id)`, where `event_key` is the SHA-256 of canonical
+  `(kind, ref_id, plaintext payload)`. A second append of the same event raises
+  `DuplicateEntryError` naming the existing `seq` instead of creating a second
+  entry. The key covers the plaintext event, not the stored body: on an
+  encrypted store every seal draws a fresh nonce, so keying the ciphertext
+  would let the same event through twice. Legacy entries are indexed lazily the
+  first time a store appends — sealed fields are unsealed to rebuild the same
+  key — so a store upgraded from an earlier build gets the guard without
+  re-chaining.
+
+`audit backfill --json` emits `{status, dry_run, appended, skipped, count,
+skipped_count, backfill_started_at, head_seq, head_hash}`; a dry run computes
+the same plan without writing the chain or the marker.
+
+
 
 - `recorded_at` is normalized to UTC and is the time Janus appended the event.
   Predictions use the prediction's `created_at`; outcomes use append time.
@@ -59,10 +114,14 @@ compare against live rows.
   Ordering is sequence order, not timestamp order, so a backdated entry cannot
   punch a gap into an exported prefix. A backdated entry appended after the
   stopping point is excluded until the next export.
-- The export carries `"version": 1`; `verify_export` rejects unknown versions.
-- The chain lives in schema migration **9** (`audit_chain`). Databases created
-  before it are migrated on first open; pre-existing rows are not retroactively
-  hashed.
+- The export carries `"version": 1` and `"chain_format_version": 1`;
+  `verify_export` rejects unknown versions and malformed structure with typed
+  errors.
+- The chain entries live in schema migration **9** (`audit_chain`); the
+  chain-format marker lives in migration **15** (`audit_meta`) and the
+  idempotency index in migration **16** (`audit_event`). Databases created
+  before them are migrated on first open; pre-existing rows stay unaudited
+  until `janus audit backfill` is run.
 
 ## Determinism
 
@@ -89,8 +148,9 @@ wall-clock ordering.
   source row and its audit entry in one transaction, so a failed append rolls
   back both. But a direct `INSERT` through the store, or a row that predates
   migration 9, has no entry; a plain `verify` checks chained rows, not
-  completeness. Use `--require-complete` when the store is expected to contain
-  only ledger-written rows.
+  completeness. Run `janus audit backfill` to chain pre-migration rows, and use
+  `--require-complete` when the store is expected to contain only
+  ledger-written or backfilled rows.
 - **Append-only triggers are defence in depth**, not a security boundary. They
   stop accidental updates and deletes; they do not stop an actor who can run
   arbitrary SQL.

@@ -120,12 +120,14 @@ def vacuum(store: JanusStore) -> None:
 
 
 def _table_names(connection: Any) -> tuple[str, ...]:
+    # Control-plane tables have fixed bookkeeping rows; counting them would
+    # inflate `total_rows` without telling the operator about research data.
     rows = connection.execute(
         """
         SELECT name FROM sqlite_master
         WHERE type = 'table'
           AND name NOT LIKE 'sqlite_%'
-          AND name != 'schema_migrations'
+          AND name NOT IN ('schema_migrations', 'audit_meta', 'audit_event')
         ORDER BY name
         """
     ).fetchall()
