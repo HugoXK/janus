@@ -57,6 +57,84 @@ hyperparameters as well as the coefficients so a run is reproducible. It is a
 baseline, not a trading strategy; there are no transaction costs and no claim of
 alpha.
 
+## Hierarchical pooling
+
+`janus.forecast.hierarchical` is a second, deliberately small model class: a
+logistic likelihood over `rsi_14`, `trend`, and `breadth` whose intercept and
+slopes are global while entity, sector, and regime each carry an offset with a
+shared Gaussian prior. That is partial pooling: a group with four rows borrows
+strength from the pool instead of being trusted on its own, and a group with one
+row does not silently become a point estimate.
+
+The model is fixed by the following choices, and every one of them is visible in
+the artifact rather than inferred:
+
+- Standardization: features are z-scored with the mean and population standard
+  deviation (`ddof=0`) of the fit window.
+- Priors: `b0, b ~ N(0, 100^2)` (precision `1e-4`), and each offset
+  `u_g ~ N(0, tau^2)` with `tau = 1.0` by default and `--tau` to override it. A
+  fixed hyperprior is deliberate; estimating `tau` needs a marginal likelihood.
+  `--tau 0` pins every offset to zero and collapses the two groups onto the same
+  probability, which is the executable definition of full pooling.
+- Fit: MAP by Newton, stopping at `max|delta theta| < 1e-10` and failing after
+  200 iterations instead of returning a number that is not converged.
+- Prediction: `p_up` is `sigmoid(eta_hat)`, the posterior median under the
+  Laplace approximation, with
+  `ci90 = [sigmoid(eta_hat - 1.6448536269514722*sd), sigmoid(eta_hat + 1.6448536269514722*sd)]`
+  and `sd = sqrt(z' Sigma z)`. There is no RNG and no quadrature: the interval
+  only needs `eta ~ N(eta_hat, sd^2)` and a monotone link.
+- A probe whose entity, sector, or regime was not a training level contributes
+  that offset as zero and reports `seen=no`. A new ticker is a fact, not missing
+  data, so this is not an error.
+
+`as_of` is a hard cut. A training row counts only when its outcome existed at
+`as_of`; the fixture convention is `resolved_at = as_of + 30 days`, so a row that
+resolves after the fit date cannot move the estimate. A replay that used such a
+row would be lucky rather than honest. A future `--as-of` is refused with exit
+code 2, matching the ledger's own refusal of a future timestamp.
+
+Rows are sorted by `(as_of, entity, sector, regime, rsi_14, trend, breadth,
+outcome)` before any statistic, the artifact is canonical JSON, and floats are
+rounded to 12 decimals before hashing. Two fits on the same input are
+byte-identical and a shuffled dataset hashes to the same `digest`, so the
+artifact is a reproducible object rather than a log line. `predict` recomputes
+that digest and refuses an artifact whose numbers were edited after the fit.
+
+### Subcommands
+
+- `janus forecast hierarchical fit --dataset <f> --as-of <ISO> --out <f> [--tau 1.0] [--json]`
+  writes the artifact and prints `n_training=59 entities=8 digest=<16 hex>`.
+- `janus forecast hierarchical predict --model <f> --input <f> [--json]` prints
+  one line per probe in input order:
+  `T00 tech risk-on p=0.899000 ci90=[0.655873,0.976509] sd=0.936991 seen=yes`.
+- `janus forecast hierarchical walk-forward --dataset <f> --probes <f> --dates <f> --out <f> [--tau 1.0]`
+  refits once per date and writes JSONL sorted by `(as_of, probe index)`, one
+  line per pair: `{"as_of","entity","p_up","ci90","sd","n_training"}`. Each
+  date's lines are reproduced by fitting that date standalone, so the replay is
+  not a second arithmetic path.
+
+Inputs are JSON. A dataset is
+`{"version":1,"rows":[["<date>","<entity>","<sector>","<regime>",rsi,trend,breadth,outcome], ...]}`;
+probes are `{"rows":[{"entity","sector","regime","features":{...}}]}`; `--dates`
+is a JSON list of ISO timestamps.
+
+### Failure states
+
+Exit 0 is success. Exit 2 is a usage error: a future `as_of`, a negative `--tau`,
+malformed JSON, an unknown dataset or artifact version. Exit 3 is insufficient
+data and names the cause: `hierarchical: fewer than 2 settled rows at as_of ...`,
+`hierarchical: missing feature rsi_14 in row 3`, `hierarchical: constant feature
+breadth in the fit window`. Exit 4 is a numerical failure -- a non-finite
+Hessian, `hierarchical: Newton did not converge in 200 iterations`, or a replay
+mismatch -- and it never degrades into a probability.
+
+The committed check is `tests/fixtures/hier126.json` with
+`tests/test_hierarchical.py`; it pins the three posteriors, the interval widths,
+the `--tau 0` collapse, the `as_of` cut, and the walk-forward replay. The fixture
+is synthetic and the card claims no predictive skill: it checks arithmetic and
+the honesty of the `as_of` rule, not returns. There is no transaction cost, no
+per-horizon pooling, and no calibration layer on top -- those are separate cards.
+
 ## Model registry
 
 A forecast must be reproducible months later, so every fitted model can be
