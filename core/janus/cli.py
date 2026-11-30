@@ -41,6 +41,11 @@ from .memory.retention import (
     apply_retention,
     export_redacted,
 )
+from .memory.retention_schedule import (
+    RetentionScheduleError,
+    load_schedule,
+    run_scheduled_retention,
+)
 from .memory.dead_letter_scrub import (
     RotationRecord,
     apply_scrub,
@@ -1041,6 +1046,62 @@ def retention_apply(
         policy=policy,
         dry_run=dry_run,
     )
+    if as_json:
+        typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"scanned={result.scanned} deleted={result.deleted} kept={result.kept}"
+        )
+
+
+@retention_app.command("run")
+def retention_run(
+    schedule: Optional[Path] = typer.Option(
+        None,
+        "--schedule",
+        help="Schedule file with the maintenance time and policy",
+    ),
+    rule: Optional[list[str]] = typer.Option(
+        None, "--rule", help="SOURCE:KIND:DAYS (repeatable; replaces the file's rules)"
+    ),
+    default_days: Optional[int] = typer.Option(
+        None,
+        "--default-days",
+        help="Fallback max age for unmatched rows (overrides the file)",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Force the cutoff timestamp instead of the run instant"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report without deleting"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Apply the scheduled retention policy once, as an outside scheduler would."""
+
+    try:
+        loaded = load_schedule(schedule)
+        policy = None
+        if rule or default_days is not None:
+            policy = RetentionPolicy(
+                rules=tuple(_retention_rule(item) for item in (rule or [])),
+                default_max_age_days=(
+                    default_days
+                    if default_days is not None
+                    else loaded.default_max_age_days
+                ),
+            )
+        stamp = _stamp_option(as_of) if as_of is not None else None
+        load_settings()
+        result = run_scheduled_retention(
+            _open_store(db),
+            schedule=loaded,
+            now=stamp,
+            dry_run=dry_run,
+            policy=policy,
+        )
+    except RetentionScheduleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
     if as_json:
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
