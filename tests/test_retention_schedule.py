@@ -184,12 +184,18 @@ def test_run_rejects_a_naive_run_instant() -> None:
         )
 
 
-def _write_schedule(path: Path, *, at: str = "03:30") -> None:
-    path.write_text(
-        f'[retention]\nat = "{at}"\ntimezone = "UTC"\n'
-        '[[retention.rules]]\nsource = "rss"\nkind = "news"\ndays = 365\n',
-        encoding="utf-8",
-    )
+def _write_schedule(
+    path: Path,
+    *,
+    at: str = "03:30",
+    days: int = 365,
+    default_days: str | None = None,
+) -> None:
+    body = f'[retention]\nat = "{at}"\ntimezone = "UTC"\n'
+    if default_days is not None:
+        body += f"default_days = {default_days}\n"
+    body += f'[[retention.rules]]\nsource = "rss"\nkind = "news"\ndays = {days}\n'
+    path.write_text(body, encoding="utf-8")
 
 
 def test_cli_run_applies_the_schedule_file(tmp_path: Path, monkeypatch) -> None:
@@ -237,3 +243,72 @@ def test_cli_run_exits_one_on_a_bad_schedule(tmp_path: Path, monkeypatch) -> Non
 
     assert result.exit_code == 1
     assert "HH:MM" in result.stderr
+
+
+def test_cli_run_keeps_the_file_rules_when_only_the_default_is_overridden(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """--default-days overrides the fallback only; the file's rules stay in force."""
+
+    db = tmp_path / "janus.db"
+    schedule = tmp_path / "schedule.toml"
+    _write_schedule(schedule, days=2555)
+    store = JanusStore(db)
+    store.insert_observation(
+        _obs("keepme", published_at=AS_OF - timedelta(days=400))
+    )
+    store.close()
+    monkeypatch.setenv("JANUS_DB", str(db))
+
+    result = runner.invoke(
+        app,
+        [
+            "retention",
+            "run",
+            "--schedule",
+            str(schedule),
+            "--as-of",
+            "2026-02-01T00:00:00+00:00",
+            "--default-days",
+            "365",
+            "--dry-run",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert (payload["deleted"], payload["kept"], payload["dry_run"]) == (0, 1, True)
+    assert payload["deleted_ids"] == []
+
+
+@pytest.mark.parametrize("default", ['"365"', "365.5", "true", "false"])
+def test_load_schedule_rejects_a_non_integer_default_days(
+    tmp_path: Path, default: str
+) -> None:
+    path = tmp_path / "schedule.toml"
+    _write_schedule(path, default_days=default)
+
+    with pytest.raises(RetentionScheduleError) as excinfo:
+        load_schedule(path)
+
+    message = str(excinfo.value)
+    assert "default_days" in message
+    assert "integer" in message
+
+
+def test_cli_run_exits_one_on_a_non_integer_default_days(
+    tmp_path: Path, monkeypatch
+) -> None:
+    db = tmp_path / "janus.db"
+    schedule = tmp_path / "schedule.toml"
+    _write_schedule(schedule, default_days='"365"')
+    monkeypatch.setenv("JANUS_DB", str(db))
+
+    result = runner.invoke(
+        app, ["retention", "run", "--schedule", str(schedule)]
+    )
+
+    assert result.exit_code == 1
+    assert "default_days" in result.stderr
+    assert "integer" in result.stderr

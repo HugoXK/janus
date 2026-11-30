@@ -1083,7 +1083,11 @@ def retention_run(
         policy = None
         if rule or default_days is not None:
             policy = RetentionPolicy(
-                rules=tuple(_retention_rule(item) for item in (rule or [])),
+                rules=(
+                    tuple(_retention_rule(item) for item in rule)
+                    if rule
+                    else loaded.rules
+                ),
                 default_max_age_days=(
                     default_days
                     if default_days is not None

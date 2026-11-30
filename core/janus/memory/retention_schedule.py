@@ -69,11 +69,18 @@ class RetentionSchedule:
             raise RetentionScheduleError(
                 f"unknown retention.timezone {self.timezone!r}: {exc}"
             ) from exc
-        if self.default_max_age_days is not None and self.default_max_age_days < 0:
-            raise RetentionScheduleError(
-                "retention.default_days must be non-negative, "
-                f"got {self.default_max_age_days}"
-            )
+        days = self.default_max_age_days
+        if days is not None:
+            if isinstance(days, bool) or not isinstance(days, int):
+                raise RetentionScheduleError(
+                    "retention.default_days must be an integer number of days, "
+                    f"got {days!r}"
+                )
+            if days < 0:
+                raise RetentionScheduleError(
+                    "retention.default_days must be non-negative, "
+                    f"got {days}"
+                )
 
     @property
     def hour(self) -> int:
