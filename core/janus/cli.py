@@ -790,11 +790,74 @@ def audit_verify(
         "count": report.count,
         "head_seq": report.head_seq,
         "head_hash": report.head_hash,
+        "backfilled": report.backfilled,
     }
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        typer.echo(f"audit chain OK: {report.count} entries, head {report.head_hash[:12]}")
+        marker = " (backfilled)" if report.backfilled else ""
+        typer.echo(
+            f"audit chain OK: {report.count} entries, "
+            f"head {report.head_hash[:12]}{marker}"
+        )
+
+
+@audit_app.command("backfill")
+def audit_backfill(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Plan the backfill without writing the chain"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Chain prediction/outcome rows written before the audit migration.
+
+    Back up the database before the first run. Rows chained here are attested
+    after the fact: their payload is the live source row, but history before
+    the backfill has weaker guarantees than rows chained at write time. The
+    command is idempotent and each entry is committed as it is appended, so an
+    interrupted run resumes without duplicates.
+    """
+
+    load_settings()
+    chain = AuditChain(_open_store(db))
+    try:
+        report = chain.backfill(dry_run=dry_run)
+    except AuditError as exc:
+        typer.echo(f"audit backfill FAILED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    payload = {
+        "status": "ok",
+        "dry_run": report.dry_run,
+        "appended": [
+            {
+                "kind": row.kind,
+                "ref_id": row.ref_id,
+                "seq": row.seq,
+                "recorded_at": row.recorded_at.isoformat(),
+            }
+            for row in report.appended
+        ],
+        "skipped": [
+            {"kind": kind, "ref_id": ref_id} for kind, ref_id in report.skipped
+        ],
+        "count": len(report.appended),
+        "skipped_count": len(report.skipped),
+        "backfill_started_at": report.started_at,
+        "head_seq": report.head_seq,
+        "head_hash": report.head_hash,
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    verb = "would append" if report.dry_run else "appended"
+    typer.echo(
+        f"audit backfill {'dry run' if report.dry_run else 'complete'}: "
+        f"{verb} {len(report.appended)} entries, "
+        f"skipped {len(report.skipped)} already chained; "
+        f"head {report.head_hash[:12]}"
+    )
 
 
 @audit_app.command("export")

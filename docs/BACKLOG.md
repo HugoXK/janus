@@ -18,7 +18,7 @@ JAN-060, and JAN-061 are implemented. JAN-041 and JAN-042 are implemented: DSH
 dock/panels, commands, HTTP panel API, and daily brief cron. See
 `schemas/janus.schema.json`,
 `tests/test_contracts.py`,
-`tests/test_migrations.py`, `tests/test_config.py`,
+`tests/test_migrations.py`, `tests/test_audit_backfill.py`, `tests/test_config.py`,
 `tests/test_asof_hypothesis.py`, `tests/test_tiingo.py`,
 `tests/test_sec_edgar.py`, `tests/test_entities.py`, `tests/test_provenance.py`,
 `tests/test_yfinance.py`, `tests/test_fred.py`, `tests/test_breadth.py`,
