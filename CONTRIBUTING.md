@@ -2,6 +2,10 @@
 
 Thanks for taking a look at Janus.
 
+Repository-level rules that every agent session and contributor reads first —
+including the issue-review attestation format — live in `AGENTS.md`; this file
+covers the code and review workflow.
+
 ## Development
 
 ```bash

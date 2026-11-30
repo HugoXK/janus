@@ -155,6 +155,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Conflicting facts keep both sides and resolve by an audited policy | `tests/test_conflicts.py` |
 | Fundamentals are as-filed, provenance-linked, and event flags cite ids | `tests/test_fundamentals.py` |
 | Snapshot archives are tamper-evident and replay identical features | `tests/test_snapshot_archive.py` |
+| Transcripts are point-in-time, speaker/section-queryable, and error on missing calls | `tests/test_transcripts.py` |
 | Retention deletes only expired rows; redaction is deep and non-mutating | `tests/test_retention.py` |
 | Research reports are deterministic, as-of bounded, and cite sources | `tests/test_report.py` |
 | Retries, dead letters, and replay | `tests/test_scheduler.py` |
@@ -305,7 +306,12 @@ The numbers come from a toy sample. They demonstrate the mechanics, not skill.
 ```bash
 janus brief AAPL --json
 janus snapshot AAPL --as-of 2026-01-02T00:00:00+00:00 --out snap.json
+janus consensus import snapshot.json
+janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
 ```
+
+`consensus` reads take `--mode published|observed` (`published` is the default).
+See [docs/CONSENSUS.md](docs/CONSENSUS.md).
 
 ## Data sources
 

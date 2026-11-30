@@ -77,8 +77,61 @@ the same OS user cannot be told apart from a locally fitted one
 | The SQLite store is readable and writable by any process running as the user | Disclosure of research history; silent tampering with observations, forecasts and reviews | Free-text thesis/prediction/outcome fields are AES-256-GCM sealed under a per-store data key wrapped by the master key (`core/janus/memory/encryption.py`, `store.py`); `janus keys` reports/rotates keys and migrates plaintext rows with a backup | partial | Observation values, features, reviews and model artifacts stay plaintext; a process that can read the environment can read the KEK |
 | Raw source documents in the blob store are readable on a copied disk, sync folder or backup | Licensed or personal payload disclosure | `EncryptedBlobStore` seals contents (`janus1.<key_id>.<nonce>.<ciphertext>`) while keeping the plaintext digest as the path; migration and rotation via `janus keys` (`docs/adr/0005-encryption-at-rest.md`) | implemented | Cache files remain plaintext; blob retention/deletion stays manual |
 | Licensed market data cached on disk can be copied or redistributed | Terms-of-service breach | Documented policy: respect each provider's terms and do not redistribute licensed data (`SECURITY.md`); the repository ignores `*.db`, `/data/` and `*.parquet` (`.gitignore`) | partial | The cache has no provenance or expiry metadata and nothing enforces the policy |
+| Provider credentials echoed in a failed fetch are persisted in the dead-letter row | Credential disclosure from a copied store file, export or backup | `IngestionScheduler._record_dead_letter` masks the error with `logging.redact()` before the INSERT, so the sequential and pooled paths share one masking point (`core/janus/data/scheduler.py`) | implemented | Rows written before this fix are not rewritten; a one-off scrub is a separate decision |
 | Secrets committed to the repository | Credential leak in public history | `gitleaks` runs on every push to `main` and every pull request as a blocking job (`.github/workflows/security.yml:15-25`); `.env`, `*.pem` and `*.key` are ignored (`.gitignore`) | implemented | Pattern-based scanning misses novel secret formats; files copied outside the repository are not scanned |
 | Environment variables (`JANUS_HOME`, `JANUS_CONFIG`, `JANUS_DB`) redirect reads and writes | An actor able to set the environment chooses which store the process opens | None; this is the local CLI configuration contract | not implemented | Accepted for a single-user local tool: the same actor already runs the process |
+
+### Pre-fix dead-letter rows (one-off cleanup)
+
+Before the write-path fix (`core/janus/data/scheduler.py`, #195), every
+`ingestion_dead_letter.error` was stored verbatim, so rows written earlier may
+contain provider credentials (`?api_key=…`, `Authorization: Bearer …`). The same
+holds for **every export, backup, snapshot or copied SQLite file taken while
+those rows existed** — copies are outside the store the command can reach.
+
+A matched credential must be treated as **exposed**:
+
+1. Revoke or rotate it first, recording who rotated, when, and the rotation
+   reference. The scrub refuses to apply without that record in the archived
+   report.
+2. Find and delete or rewrite the copies (exports, backups, snapshots). A scrub
+   of the live database **does not clean a copy taken yesterday**, and nothing
+   in this repository can reach a copy already moved off the machine.
+3. Then run the hygiene pass on the live store:
+   `janus dead-letter scrub --dry-run --out report.json` (deterministic, writes
+   nothing), review the report, and only then
+   `janus dead-letter scrub --apply --report report.json --backup pre-scrub.bak`.
+   Apply takes a SQLite backup, refuses a target that fails
+   `PRAGMA integrity_check`, re-checks the row set inside the write lock,
+   rewrites the reported rows in one transaction, and refuses to report
+   success unless the number of rows actually updated matches the report. The
+   backup restores to the pre-scrub bytes; `janus dead-letter drill` exercises
+   that restore on a scratch store, never on a live database.
+   Read the count as **`0 of N inspected rows`**, not as a bare zero: the
+   report carries `rows_inspected` beside `rows_to_rewrite`, and only the pair
+   distinguishes "inspected and clean" from "invisible to every rule".
+   Delete `pre-scrub.bak` once the restore check passes: it contains the
+   plaintext the scrub removes by design. The dry-run report and the rotation
+   record stay as evidence; the report holds no plaintext, the backup does.
+   The real scrub requires the service stopped, or an exclusive SQLite
+   transaction: `store.locked()` is a thread lock, so a second *process*
+   writing between the in-lock dry-run and the UPDATE would otherwise slip past
+   both guards. Apply takes `BEGIN EXCLUSIVE` for that window and refuses when
+   it cannot get it, rather than degrading. The required second dry-run is a
+   control, not a formality.
+   Same-id content drift is an audit-integrity failure, not a leak: masking is
+   re-derived from the current content, so the secret is still masked; what
+   breaks is that the archived report then describes text that was never
+   masked.
+4. Keep the dry-run report and the rotation record as evidence that the rewrite
+   was the reviewed one. The real-store run is gated on the scrub's own
+   fixtures: no live `--dry-run` or `--apply` until the report-hardening tests
+   (insert-after-check, delete-after-check, unsound backup) are green. The operator runs the apply; a developer branch does
+   not touch a real store.
+
+Masking the value does not undo the disclosure: this section is a statement of
+what is known, where it may still exist, and what an operator must do — it does
+**not** claim those rows are clean.
 
 **Open risks — local data at rest**
 

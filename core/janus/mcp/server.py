@@ -132,7 +132,10 @@ def build_server(
         limit: Optional[int] = None,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        """Return observations that were knowable at ``as_of``."""
+        """Return observations published at or before ``as_of``.
+
+        ``mode="observed"`` answers the same question on the ingest clock.
+        """
         return service.as_of_query(
             entity_id,
             as_of,

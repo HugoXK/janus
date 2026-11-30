@@ -19,7 +19,7 @@ The default store is the configured SQLite database. Tests inject
 
 | Tool | Purpose |
 | --- | --- |
-| `janus_as_of_query` | Read observations that were knowable at an as-of time |
+| `janus_as_of_query` | Read observations published at or before an as-of time |
 | `janus_thesis_create` | Create a thesis with falsifiers |
 | `janus_thesis_list` | List theses |
 | `janus_forecast_create` | Record a forecast before the outcome |
@@ -136,7 +136,7 @@ plugin. It is read-only:
 | `GET /health` | Version and schema version |
 | `GET /openapi.json` | OpenAPI 3.1 contract for the local API |
 | `GET /metrics` | Request counters, error count, per-path counts, uptime |
-| `GET /api/as_of` | Observations knowable at `as_of` |
+| `GET /api/as_of` | Observations published at or before `as_of` |
 | `GET /api/theses` | Theses and falsifiers |
 | `GET /api/forecasts` | Forecast ledger |
 | `GET /api/calibrate` | Calibration report |

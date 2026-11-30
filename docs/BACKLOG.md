@@ -453,6 +453,13 @@ tweet are not the same evidence.
 - The resolution policy is documented and tested.
 - Overrides are auditable.
 
+**Implemented.** Source tiers, dual-value retention, corroboration/recency
+ranking, the tie refusal and the audited override live in
+`core/janus/memory/conflicts.py`. The policy is documented in
+[docs/CONFLICTS.md](CONFLICTS.md) and bound to the code by
+`tests/test_conflicts_docs.py`; the behaviour tests are in
+`tests/test_conflicts.py`.
+
 ### JAN-019 — Provenance traversal API
 
 `area:memory` `type:feature` `priority:P0` `size:M` · **M1** · Depends: JAN-015, JAN-017

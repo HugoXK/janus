@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sqlite3
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -14,6 +15,14 @@ from . import __version__
 from .config import load_settings
 from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
+from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
+from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
+from .eval.financebench import (
+    DEFAULT_LIMIT,
+    FinanceBenchError,
+    load_financebench,
+    run_arm,
+)
 from .demo import run_demo
 from .logging import configure_logging
 from .forecast.registry import (
@@ -31,6 +40,14 @@ from .memory.retention import (
     RetentionRule,
     apply_retention,
     export_redacted,
+)
+from .memory.dead_letter_scrub import (
+    RotationRecord,
+    apply_scrub,
+    dry_run as dead_letter_dry_run,
+    load_report,
+    run_drill,
+    write_report as write_scrub_report,
 )
 from .memory.models import ObservationKind
 from .memory.corporate_actions import CorporateActionLedger
@@ -66,10 +83,16 @@ universe_app = typer.Typer(help="Query point-in-time universe membership.")
 actions_app = typer.Typer(help="Inspect corporate actions and price adjustments.")
 spans_app = typer.Typer(help="Inspect exact source spans and citations.")
 retention_app = typer.Typer(help="Apply retention and export redacted data.")
+deadletter_app = typer.Typer(
+    help="Scrub credentials from dead-letter rows written before the write-path fix."
+)
 mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
 audit_app = typer.Typer(help="Verify and export the tamper-evident audit chain.")
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
+transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
+consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
+eval_app = typer.Typer(help="Score operator-supplied benchmarks; no dataset is committed.")
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -78,10 +101,14 @@ app.add_typer(actions_app, name="actions")
 app.add_typer(keys_app, name="keys")
 app.add_typer(spans_app, name="spans")
 app.add_typer(retention_app, name="retention")
+app.add_typer(deadletter_app, name="dead-letter")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
+app.add_typer(transcript_app, name="transcript")
+app.add_typer(consensus_app, name="consensus")
+app.add_typer(eval_app, name="eval")
 
 
 @app.callback()
@@ -126,7 +153,10 @@ def asof(
     offset: int = typer.Option(0, help="Rows to skip"),
     db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
 ) -> None:
-    """Query observations that were knowable at a point in time."""
+    """Query observations published at or before a point in time.
+
+    ``--mode observed`` answers the same question on the ingest clock instead.
+    """
 
     stamp = _stamp_option(when, "when")
 
@@ -528,6 +558,21 @@ def _stamp_option(value: str, option: str = "--as-of") -> datetime:
 
 def _as_of_option(value: str) -> datetime:
     return _stamp_option(value, "--as-of")
+
+
+_READ_MODES = ("published", "observed")
+
+
+def _consensus_mode(value: str) -> str:
+    """Reject an unknown --mode before any store is opened.
+
+    The store's own rejection happens after `_open_store`, which creates and
+    migrates a SQLite file — a state change for a request that was never valid.
+    """
+
+    if value not in _READ_MODES:
+        raise typer.BadParameter("mode must be 'published' or 'observed'")
+    return value
 
 
 @security_app.command("resolve")
@@ -1004,6 +1049,129 @@ def retention_apply(
         )
 
 
+def _scrub_rotation(
+    rotated_by: Optional[str],
+    rotated_at: Optional[str],
+    rotation_ref: Optional[str],
+) -> Optional[RotationRecord]:
+    given = (rotated_by, rotated_at, rotation_ref)
+    if all(value is None for value in given):
+        return None
+    if any(value is None for value in given):
+        raise typer.BadParameter(
+            "--rotated-by, --rotated-at and --rotation-ref go together"
+        )
+    return RotationRecord(
+        rotated_by=str(rotated_by),
+        rotated_at=str(rotated_at),
+        reference=str(rotation_ref),
+    )
+
+
+@deadletter_app.command("scrub")
+def dead_letter_scrub(
+    apply: bool = typer.Option(
+        False, "--apply", help="Rewrite the reported rows (needs --report and --backup)"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Report every row that would change; writes nothing"
+    ),
+    report: Optional[Path] = typer.Option(
+        None, "--report", help="Archived dry-run report (required with --apply)"
+    ),
+    out: Optional[Path] = typer.Option(
+        None, "--out", help="Write the dry-run report to this path"
+    ),
+    backup_path: Optional[Path] = typer.Option(
+        None, "--backup", help="Backup destination (required with --apply)"
+    ),
+    rotated_by: Optional[str] = typer.Option(
+        None, "--rotated-by", help="Who rotated the exposed credential"
+    ),
+    rotated_at: Optional[str] = typer.Option(
+        None, "--rotated-at", help="When the credential was rotated (ISO 8601)"
+    ),
+    rotation_ref: Optional[str] = typer.Option(
+        None, "--rotation-ref", help="Rotation ticket or reference"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+) -> None:
+    """Report or rewrite credentials persisted in pre-fix dead-letter rows.
+
+    The dry-run writes nothing and is deterministic; its report names every
+    row, the rule that matched and a masked preview. ``--apply`` refuses to run
+    without rotation evidence in the archived report and refuses when the store
+    no longer matches that report. The real store is an Operator action.
+    """
+
+    if dry_run == apply:
+        typer.echo("choose exactly one of --dry-run or --apply", err=True)
+        raise typer.Exit(code=2)
+
+    load_settings()
+    store = _open_store(db)
+    if dry_run:
+        rotation = _scrub_rotation(rotated_by, rotated_at, rotation_ref)
+        result = dead_letter_dry_run(store, rotation=rotation)
+        if out is not None:
+            write_scrub_report(result, out)
+        typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+        return
+
+    if report is None or backup_path is None:
+        typer.echo("--apply needs --report and --backup", err=True)
+        raise typer.Exit(code=2)
+    archived = load_report(report)
+    flags_rotation = _scrub_rotation(rotated_by, rotated_at, rotation_ref)
+    if flags_rotation is not None:
+        if archived.rotation is None:
+            typer.echo(
+                "the archived report carries no rotation evidence; re-run the "
+                "dry-run with --rotated-by/--rotated-at/--rotation-ref",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        if flags_rotation != archived.rotation:
+            typer.echo(
+                "rotation flags do not match the archived report: "
+                f"flags={flags_rotation.to_dict()} "
+                f"report={archived.rotation.to_dict()}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+    try:
+        applied = apply_scrub(
+            store,
+            report=archived,
+            rotation=archived.rotation,
+            backup_path=backup_path,
+        )
+    except (OSError, ValueError) as exc:
+        typer.echo(f"scrub refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(applied.to_dict(), indent=2, sort_keys=True))
+
+
+@deadletter_app.command("drill")
+def dead_letter_drill(
+    out: Optional[Path] = typer.Option(None, "--out", help="Write the drill JSON here"),
+    workdir: Optional[Path] = typer.Option(
+        None, "--workdir", help="Scratch directory (a temp dir is used by default)"
+    ),
+) -> None:
+    """Exercise seed -> scrub -> restore on a scratch store, never a real one."""
+
+    directory = workdir or Path(tempfile.mkdtemp(prefix="janus-dead-letter-drill-"))
+    result = run_drill(directory)
+    payload = result.to_dict()
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    if not result.ok:
+        raise typer.Exit(code=1)
+
+
 @retention_app.command("export")
 def retention_export(
     entity: str = typer.Argument(..., help="Entity id"),
@@ -1272,7 +1440,7 @@ def quality(
         7, "--max-age-days", help="Staleness threshold in days"
     ),
     all_rows: bool = typer.Option(
-        False, "--all", help="Inspect every observation knowable at as-of"
+        False, "--all", help="Inspect every observation published at or before as-of"
     ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
@@ -1450,6 +1618,60 @@ def persona_tournament(
         )
 
 
+@transcript_app.command("import")
+def transcript_import(
+    source: Path = typer.Argument(..., help="Transcript JSON file"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Import one point-in-time earnings-call transcript."""
+
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        call = TranscriptStore(_open_store(db)).import_call(payload)
+    except (json.JSONDecodeError, TranscriptError) as exc:
+        typer.echo(f"error [transcript]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(call.to_dict())
+    else:
+        typer.echo(
+            f"imported {call.id[:12]} entity={call.entity_id} "
+            f"turns={len(call.turns)} published={call.published_at.isoformat()}"
+        )
+
+
+@transcript_app.command("turns")
+def transcript_turns(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (what the world could know) or observed"
+    ),
+    speaker: Optional[str] = typer.Option(None, "--speaker", help="Speaker filter"),
+    section: Optional[str] = typer.Option(None, "--section", help="Section filter"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Return transcript turns for a point in time, by published or observed clock."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        rows = TranscriptStore(_open_store(db)).turns(
+            entity, as_of=stamp, mode=mode, speaker=speaker, section=section
+        )
+    except TranscriptNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json([row.to_dict() for row in rows])
+    else:
+        for row in rows:
+            typer.echo(
+                f"{row.ordinal} {row.speaker} [{row.section}] {row.text[:80]}"
+            )
+
+
 @app.command()
 def migrate(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
@@ -1617,3 +1839,192 @@ def archive_import(
         f"imported observations={counts['observations']} features={counts['features']}"
     )
 
+
+_CONSENSUS_INPUT_ERRORS = ("mode must be 'published' or 'observed'",)
+
+
+def _consensus_call(call):
+    """Run one consensus operation, mapping its errors onto CLI exits.
+
+    Only the known user-input ``ValueError`` becomes a usage error. Anything
+    else is re-raised: a type bug inside the module must not be presented to
+    the user as "Invalid value", with the traceback discarded.
+    """
+
+    try:
+        return call()
+    except ValueError as exc:
+        if str(exc) in _CONSENSUS_INPUT_ERRORS:
+            raise typer.BadParameter(str(exc)) from exc
+        raise
+    except ConsensusError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@consensus_app.command("import")
+def consensus_import(
+    source: Path = typer.Argument(..., help="Snapshot JSON file"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Import one published consensus/guidance snapshot."""
+
+    def load():
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        return ConsensusStore(_open_store(db)).import_snapshot(payload)
+
+    try:
+        points = load()
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        typer.echo(f"error [consensus]: cannot read {source}: {reason}", err=True)
+        raise typer.Exit(code=1) from exc
+    except (json.JSONDecodeError, ConsensusError) as exc:
+        typer.echo(f"error [consensus]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json([point.to_dict() for point in points])
+    else:
+        typer.echo(
+            f"imported {len(points)} consensus point(s) entity={points[0].entity_id}"
+        )
+
+
+@consensus_app.command("show")
+def consensus_show(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    mode: str = typer.Option("published", "--mode", help="published or observed"),
+    metric: Optional[str] = typer.Option(None, "--metric", help="eps or revenue"),
+    kind: Optional[str] = typer.Option(None, "--kind", help="estimate or guidance"),
+    period: Optional[str] = typer.Option(None, "--period", help="e.g. 2026Q1"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show the latest consensus points at an as-of time, on one clock."""
+
+    stamp = _as_of_option(as_of)
+    mode = _consensus_mode(mode)
+    points = _consensus_call(
+        lambda: ConsensusStore(_open_store(db)).require(
+            entity, as_of=stamp, mode=mode, metric=metric, kind=kind, period=period
+        )
+    )
+    if as_json:
+        _emit_json([point.to_dict() for point in points])
+    else:
+        for point in points:
+            typer.echo(
+                f"{point.metric} {point.period} {point.kind} mid={point.midpoint:.6g} "
+                f"published={point.published_at.isoformat()} "
+                f"observed={point.observed_at.isoformat()} mode={mode}"
+            )
+
+
+@consensus_app.command("revision")
+def consensus_revision(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    metric: str = typer.Option(..., "--metric", help="eps or revenue"),
+    period: str = typer.Option(..., "--period", help="e.g. 2026Q1"),
+    kind: str = typer.Option("estimate", "--kind", help="estimate or guidance"),
+    mode: str = typer.Option("published", "--mode", help="published or observed"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show the direction and size of the latest consensus revision."""
+
+    stamp = _as_of_option(as_of)
+    mode = _consensus_mode(mode)
+    result = _consensus_call(
+        lambda: revision(
+            ConsensusStore(_open_store(db)),
+            entity,
+            as_of=stamp,
+            metric=metric,
+            period=period,
+            kind=kind,
+            mode=mode,
+        )
+    )
+    if as_json:
+        _emit_json(result.to_dict())
+    else:
+        pct = f"{result.change_pct:.6g}" if result.change_pct is not None else "-"
+        typer.echo(
+            f"{result.direction} previous={result.previous:.6g} "
+            f"current={result.current:.6g} change={result.change:+.6g} "
+            f"change_pct={pct}"
+        )
+
+
+@consensus_app.command("surprise")
+def consensus_surprise(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    metric: str = typer.Option(..., "--metric", help="eps or revenue"),
+    period: str = typer.Option(..., "--period", help="e.g. 2026Q1"),
+    actual: float = typer.Option(..., "--actual", help="Reported actual"),
+    kind: str = typer.Option("estimate", "--kind", help="estimate or guidance"),
+    mode: str = typer.Option("published", "--mode", help="published or observed"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compare an actual result with the latest consensus estimate."""
+
+    stamp = _as_of_option(as_of)
+    mode = _consensus_mode(mode)
+    result = _consensus_call(
+        lambda: surprise(
+            ConsensusStore(_open_store(db)),
+            entity,
+            as_of=stamp,
+            metric=metric,
+            period=period,
+            actual=actual,
+            kind=kind,
+            mode=mode,
+        )
+    )
+    if as_json:
+        _emit_json(result.to_dict())
+    else:
+        pct = f"{result.surprise_pct:.6g}" if result.surprise_pct is not None else "-"
+        typer.echo(
+            f"{result.direction} actual={result.actual:.6g} "
+            f"estimate={result.estimate:.6g} surprise={result.surprise:+.6g} "
+            f"surprise_pct={pct}"
+        )
+
+
+@eval_app.command("financebench")
+def eval_financebench(
+    dataset: Path = typer.Option(
+        ..., "--dataset", help="Local dataset JSON; benchmark content is never committed"
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, "--limit", help="First N items in the dataset's released order"
+    ),
+    arm: str = typer.Option(
+        "gold", "--arm", help="gold (dataset self-check) or baseline (majority answer)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score an operator-supplied FinanceBench file over the documented subset."""
+
+    try:
+        items = load_financebench(dataset, limit=limit)
+        report = run_arm(items, arm=arm, limit=limit, dataset=str(dataset))
+    except FinanceBenchError as exc:
+        typer.echo(f"error [financebench]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(
+            f"arm={report['arm']} dataset={report['dataset']} limit={report['limit']} "
+            f"n={report['n']} correct={report['correct']} "
+            f"accuracy={report['accuracy']:.4f}"
+        )
+        typer.echo("items: " + ", ".join(report["id_list"]))

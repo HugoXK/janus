@@ -1,0 +1,24 @@
+{
+  "benchmark": "financebench",
+  "release": "synthetic-2026-01",
+  "items": [
+    {
+      "id": "syn-001",
+      "question": "Synthetic item: what revenue does ACME report for 2026Q1?",
+      "gold": "120.5",
+      "as_of": "2026-02-01T00:00:00+00:00"
+    },
+    {
+      "id": "syn-002",
+      "question": "Synthetic item: was ACME's margin higher in 2026Q1 than a year earlier?",
+      "gold": "Higher",
+      "as_of": "2026-02-02T00:00:00+00:00"
+    },
+    {
+      "id": "syn-003",
+      "question": "Synthetic item: how many reportable segments did ACME disclose for 2026?",
+      "gold": "4",
+      "as_of": "2026-02-03T00:00:00+00:00"
+    }
+  ]
+}

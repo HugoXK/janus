@@ -5,8 +5,9 @@ import logging
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 LOGGER_NAME = "janus"
 _CORRELATION: ContextVar[dict[str, Any] | None] = ContextVar(
@@ -35,7 +36,21 @@ _SECRET_ASSIGNMENT = re.compile(
     r"(?i)(?<![A-Za-z0-9])("
     r"api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
     r"client[_-]?secret|private[_-]?key|secret|token|password|passwd"
-    r")(\s*[=:]\s*)([^\s&,;\"'<>]+)"
+    r")(\s*[=:]\s*)(?!\\?[\"'])([^\s&,;\"'<>]+)"
+)
+_QUOTED_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(?<![A-Za-z0-9])"
+    r"(?P<key>api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
+    r"client[_-]?secret|private[_-]?key|secret|token|password|passwd)"
+    r"(?P<key_close>(?:\\?[\"'])?)"
+    r"(?P<sep>\s*[=:]\s*)"
+    r"(?P<esc>\\?)(?P<quote>[\"'])"
+    # The value may contain escaped characters, including an escaped quote.
+    # `.*?` stopped at the first escaped quote, closed the span there, and left
+    # the tail of the value visible (`api_key="***\"cd"`), which is worse than
+    # leaving it unmasked because the line reads as masked.
+    r"(?P<value>(?:\\.|(?!(?P=quote)).)*?)"
+    r"(?P=quote)"
 )
 _SECRET_SHAPE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{8,}"
@@ -50,16 +65,73 @@ def _is_sensitive(key: Any) -> bool:
     return any(marker in text for marker in _SENSITIVE_MARKERS)
 
 
+def _masked(_match: re.Match[str]) -> str:
+    return REDACTED
+
+
+def _mask_url_userinfo(match: re.Match[str]) -> str:
+    return f"{match.group(1)}{REDACTED}@"
+
+
+def _mask_bearer(match: re.Match[str]) -> str:
+    return f"{match.group(1)}{REDACTED}"
+
+
+def _mask_quoted_assignment(match: re.Match[str]) -> str:
+    return (
+        f"{match.group('key')}{match.group('key_close')}{match.group('sep')}"
+        f"{match.group('esc')}{match.group('quote')}{REDACTED}"
+        f"{match.group('quote')}"
+    )
+
+
+def _mask_assignment(match: re.Match[str]) -> str:
+    return f"{match.group(1)}{match.group(2)}{REDACTED}"
+
+
+@dataclass(frozen=True)
+class RedactionRule:
+    """One named masking rule. The single source every scrubber consumes."""
+
+    name: str
+    pattern: re.Pattern[str]
+    replacement: Callable[[re.Match[str]], str]
+
+
+REDACTION_RULES: tuple[RedactionRule, ...] = (
+    RedactionRule("pem_private_key", _PEM_PRIVATE_KEY, _masked),
+    RedactionRule("url_userinfo", _URL_USERINFO, _mask_url_userinfo),
+    RedactionRule("bearer_token", _BEARER_TOKEN, _mask_bearer),
+    RedactionRule(
+        "quoted_secret_assignment", _QUOTED_SECRET_ASSIGNMENT, _mask_quoted_assignment
+    ),
+    RedactionRule("secret_assignment", _SECRET_ASSIGNMENT, _mask_assignment),
+    RedactionRule("secret_shape", _SECRET_SHAPE, _masked),
+)
+
+
+def redaction_rule_names() -> tuple[str, ...]:
+    """Every masking rule name, in the order the rules are applied."""
+
+    return tuple(rule.name for rule in REDACTION_RULES)
+
+
+def scrub_with_rules(text: str) -> tuple[str, tuple[str, ...]]:
+    """Mask ``text`` and report which named rules matched."""
+
+    matched: list[str] = []
+    for rule in REDACTION_RULES:
+        rewritten, hits = rule.pattern.subn(rule.replacement, text)
+        if hits:
+            matched.append(rule.name)
+        text = rewritten
+    return text, tuple(matched)
+
+
 def _scrub_text(text: str) -> str:
     """Mask credential patterns inside free-form text."""
 
-    text = _PEM_PRIVATE_KEY.sub(REDACTED, text)
-    text = _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED}@", text)
-    text = _BEARER_TOKEN.sub(lambda match: f"{match.group(1)}{REDACTED}", text)
-    text = _SECRET_ASSIGNMENT.sub(
-        lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text
-    )
-    return _SECRET_SHAPE.sub(REDACTED, text)
+    return scrub_with_rules(text)[0]
 
 
 def redact(value: Any, *, key: Optional[str] = None) -> Any:
