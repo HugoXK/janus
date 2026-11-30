@@ -78,7 +78,11 @@ stamps `replayed_at` after a successful retry.
 ### Source health
 
 `janus sources health --as-of <ISO> [--json]` scores each source from the
-`ingestion_run` rows at or before the clock. Runs still `running`, and runs with
+`ingestion_run` rows that finished at or before the clock: a run counts only when
+`finished_at` is set and no later than `as_of`. A run that started before the
+clock and finished after it was still in flight, so its counts are facts that did
+not exist at `as_of`; it is skipped exactly like a `running` one. Runs still
+`running`, runs with no `finished_at` or one after the clock, and runs with
 unparseable `counts`, are never scored: a source with no usable completed run is
 reported as `insufficient data`, not `0` or `100`.
 

@@ -128,10 +128,18 @@ def run_from_row(row: Mapping[str, Any]) -> Optional[SourceRun]:
 
 
 def load_runs(store: JanusStore, *, as_of: datetime) -> LoadedRuns:
-    """Read runs at or before ``as_of`` plus every source with observations."""
+    """Read the runs finished at or before ``as_of`` plus every known source.
+
+    A run is countable at the clock only when ``finished_at`` is set and no later
+    than ``as_of``: a run that started before the clock but finished after it was
+    still in flight, so its counts are facts that did not exist at ``as_of``.
+    Those rows are skipped exactly like ``status == "running"`` ones, and the
+    source still shows up (as ``insufficient data`` when nothing else completed).
+    """
 
     _aware(as_of, "as_of")
-    stamp = as_of.astimezone(timezone.utc).isoformat()
+    clock = as_of.astimezone(timezone.utc)
+    stamp = clock.isoformat()
     rows = store.connection.execute(
         """
         SELECT source, started_at, finished_at, status, counts
@@ -156,7 +164,7 @@ def load_runs(store: JanusStore, *, as_of: datetime) -> LoadedRuns:
         if run is None:
             invalid.add(source)
             continue
-        if run.status == "running":
+        if run.status == "running" or run.finished_at is None or run.finished_at > clock:
             continue
         grouped.setdefault(source, []).append(run)
     return LoadedRuns(
