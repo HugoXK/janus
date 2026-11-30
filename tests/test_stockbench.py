@@ -8,11 +8,11 @@ here is written to ``tmp_path``. The adapter reuses #49's shape and scorer; see
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime
 from pathlib import Path
 
 import pytest
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from janus.cli import app
@@ -34,20 +34,6 @@ def _payload(count: int = 3) -> dict[str, object]:
             for index in range(1, count + 1)
         ],
     }
-
-
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
-
-def _plain(text: str) -> str:
-    """Drop SGR escapes: rich paints ``--dataset`` as ``-`` + ``-dataset``.
-
-    On CI the console forces colour, so the option name arrives split by escape
-    codes and a bare substring check misses it; local runs are plain. Stripping
-    first keeps the assertion about what the help lists, not how rich paints it.
-    """
-
-    return _ANSI.sub("", text)
 
 
 def _write(tmp_path: Path, payload: object) -> Path:
@@ -154,17 +140,27 @@ def _section_text() -> str:
     return doc.split("\n## StockBench\n", 1)[1].split("\n## ", 1)[0]
 
 
-def test_cli_lists_stockbench_and_its_options() -> None:
-    runner = CliRunner()
+def test_cli_exposes_stockbench_and_its_options() -> None:
+    """Read the command tree, not the rendered help.
 
-    listing = runner.invoke(app, ["eval", "--help"])
-    assert listing.exit_code == 0, listing.output
-    assert "stockbench" in _plain(listing.output)
+    Rendered help is the wrong contract: when colour is forced rich paints the
+    option long name as two styled runs (``-`` + ``-dataset``) and wraps at the
+    console width, so the same output passes locally and fails on CI. The tree
+    is what the docs promise, and it is width- and colour-independent.
+    """
 
-    detail = runner.invoke(app, ["eval", "stockbench", "--help"])
+    eval_group = get_command(app).commands["eval"]
+    assert "stockbench" in eval_group.commands
+
+    declared = {
+        opt
+        for param in eval_group.commands["stockbench"].params
+        for opt in param.opts
+    }
+    assert declared == {"--dataset", "--limit", "--arm", "--json"}
+
+    detail = CliRunner().invoke(app, ["eval", "stockbench", "--help"])
     assert detail.exit_code == 0, detail.output
-    for option in ("--dataset", "--limit", "--arm", "--json"):
-        assert option in _plain(detail.output)
 
 
 def test_cli_missing_dataset_exits_non_zero_naming_the_path(tmp_path: Path) -> None:
