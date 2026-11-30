@@ -1,14 +1,38 @@
 from __future__ import annotations
 
 import builtins
+import re
 
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from .store import JanusStore
 
+_NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")
+
+
+def normalize_text(text: str) -> str:
+    """The one canonical projection for alias and headline matching.
+
+    Casefolds, maps every run of non-alphanumerics to one space, and trims. A
+    stored alias key and a headline go through this same function, so an index
+    built from ``entity_alias`` matches the adapter's headlines by construction.
+    """
+
+    return _NON_ALNUM_RE.sub(" ", str(text or "").casefold()).strip()
+
 
 def normalize_alias(alias: str) -> str:
+    return normalize_text(alias)
+
+
+def _legacy_normalize_alias(alias: str) -> str:
+    """Read-only compatibility with rows stored before the shared projection.
+
+    Those rows kept punctuation in ``entity_alias.normalized``; new rows use
+    :func:`normalize_text`.
+    """
+
     return " ".join(alias.strip().casefold().split())
 
 
@@ -37,6 +61,7 @@ class EntityAlias:
     alias: str
     entity_id: str
     source: str
+    normalized: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"alias": self.alias, "entity_id": self.entity_id, "source": self.source}
@@ -95,15 +120,23 @@ class EntityGraph:
         return self._row_to_entity(row) if row else None
 
     def resolve(self, alias: str) -> Optional[Entity]:
-        row = self.store.connection.execute(
+        normalized = normalize_alias(alias)
+        row = self._resolve_normalized(normalized)
+        if row is None:
+            legacy = _legacy_normalize_alias(alias)
+            if legacy != normalized:
+                row = self._resolve_normalized(legacy)
+        return self._row_to_entity(row) if row else None
+
+    def _resolve_normalized(self, normalized: str):
+        return self.store.connection.execute(
             """
             SELECT entity.* FROM entity
             JOIN entity_alias ON entity_alias.entity_id = entity.id
             WHERE entity_alias.normalized = ?
             """,
-            (normalize_alias(alias),),
+            (normalized,),
         ).fetchone()
-        return self._row_to_entity(row) if row else None
 
     def list(self, limit: int = 200) -> list[Entity]:
         if limit < 0:
@@ -117,7 +150,8 @@ class EntityGraph:
 
     def aliases(self, entity_id: str) -> builtins.list[EntityAlias]:
         rows = self.store.connection.execute(
-            "SELECT alias, entity_id, source FROM entity_alias WHERE entity_id = ? ORDER BY alias",
+            "SELECT alias, normalized, entity_id, source FROM entity_alias "
+            "WHERE entity_id = ? ORDER BY alias",
             (entity_id,),
         ).fetchall()
         return [
@@ -125,15 +159,16 @@ class EntityGraph:
                 alias=row["alias"],
                 entity_id=row["entity_id"],
                 source=row["source"],
+                normalized=row["normalized"],
             )
             for row in rows
         ]
 
     def all_aliases(self) -> builtins.list[EntityAlias]:
-        """Every alias, ordered by (entity_id, alias) for a stable index build."""
+        """Every alias with its stored normalized key, ordered for a stable build."""
 
         rows = self.store.connection.execute(
-            "SELECT alias, entity_id, source FROM entity_alias "
+            "SELECT alias, normalized, entity_id, source FROM entity_alias "
             "ORDER BY entity_id, alias"
         ).fetchall()
         return [
@@ -141,6 +176,7 @@ class EntityGraph:
                 alias=row["alias"],
                 entity_id=row["entity_id"],
                 source=row["source"],
+                normalized=row["normalized"],
             )
             for row in rows
         ]

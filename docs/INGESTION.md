@@ -23,9 +23,12 @@ GDELT runs two dedup layers before returning, both in
 
 1. **Exact URL** (in the adapter): `sha256(url)[:24]` makes the observation id,
    so the same URL twice in one response is one row.
-2. **Syndication**: articles are grouped by `normalize_headline` (trailing
-   `- <outlet>` suffix stripped, casefolded, punctuation collapsed). The
-   earliest article in a group is the anchor; a later article is folded into
+2. **Syndication**: articles are grouped by `normalize_headline` (casefolded,
+   punctuation collapsed). A trailing `- <outlet>` suffix is stripped only when
+   the tail names a domain/outlet present in the same batch, so a meaningful
+   tail like `... - down 5%` stays in the key; an article with no title is never
+   grouped, so missing metadata cannot delete rows. The earliest article in a
+   group is the anchor; a later article is folded into
    `anchor.value["syndicated_from"]` when its domain differs from the anchor's
    and it is within 48 hours of the *anchor* (inclusive). The anchor keeps its
    id, url, raw_uri and raw_hash; same-domain repeats and anything past the
@@ -37,11 +40,31 @@ boundary match on the normalized headline, every matching entity, sorted) and
 `confidence`: 0.5 base, −0.1 unlinked, +0.1 when at least two outlets
 syndicated the item, clamped to [0, 1] and rounded to two decimals. Pass
 `alias_index=` to `GDELTSource` to enable linking; without it every article is
-`unlinked`. The index maps a normalized alias (casefolded, punctuation collapsed
-the same way as a headline) to an entity id, and `EntityGraph.all_aliases()`
-supplies the rows in `(entity_id, alias)` order so the build is stable. The
-stored row therefore never carries the adapter's old constant 0.5 unless that
-is the calculated value.
+`unlinked`. The stored row therefore never carries the adapter's old constant
+0.5 unless that is the calculated value.
+
+The index and the headline go through one function, `normalize_text` (casefold,
+every run of non-alphanumerics to one space, trim). `link_entities` normalizes
+the mapping it receives, so a hand-written `{alias: entity_id}` dict works as
+well as the graph's rows; `EntityGraph.all_aliases()` exposes the stored
+`normalized` key, which is the natural index key:
+
+```python
+alias_index = {row.normalized: row.entity_id for row in EntityGraph(store).all_aliases()}
+source = GDELTSource(alias_index=alias_index)
+```
+
+**Rows already stored are not re-derived.** This changes what a *new* `fetch`
+returns. Re-fetching a URL replaces that row in place (the id is derived from
+the URL), but rows the new pipeline folds away keep their old ids until
+retention deletes them; nothing re-dedupes or re-enriches them in place.
+`janus retention apply` (see `docs/DATA_MODEL.md`) is the aging path shipped
+here — there is no one-shot backfill.
+
+`ingest_window(as_of, lookback_hours=72)` is the planned entry point for a
+scheduler-driven window: it returns `(as_of - lookback, as_of)` and rejects a
+naive `as_of`. No caller in `core/` wires it yet; the scheduler's
+`run(start, end)` still takes an explicit window.
 
 ## Blob store
 
@@ -118,6 +141,7 @@ daily brief or the scheduler run report.
 ## Tests
 
 - `tests/test_gdelt.py`
+- `tests/test_gdelt_enrich.py`
 - `tests/test_rss.py`
 - `tests/test_scheduler.py`
 - `tests/test_quality.py`

@@ -21,7 +21,10 @@ from janus.memory.entities import Entity, EntityGraph
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 
-ALIAS_INDEX = {"acme corp": "acme-001", "acme": "acme-001"}
+# Deliberately raw, exactly as ``EntityGraph.add_alias`` receives them: the
+# index is normalized inside ``link_entities``, so a hand-built index and the
+# graph's rows must both work.
+ALIAS_INDEX = {"Acme Corp": "acme-001", "Acme": "acme-001"}
 
 
 def _id(url: str) -> str:
@@ -94,10 +97,18 @@ def _fixture() -> list[Observation]:
     ]
 
 
-def test_normalize_headline_strips_the_wire_suffix_and_case() -> None:
+def test_normalize_headline_strips_only_suffixes_naming_a_batch_outlet() -> None:
+    assert (
+        normalize_headline("ACME Corp wins LNG contract - Beta Wire", {"beta"})
+        == "acme corp wins lng contract"
+    )
     assert (
         normalize_headline("ACME Corp wins LNG contract - Beta Wire")
-        == "acme corp wins lng contract"
+        == "acme corp wins lng contract beta wire"
+    )
+    assert (
+        normalize_headline("Acme shares fall - down 5%", {"beta"})
+        == "acme shares fall down 5"
     )
     assert normalize_headline("ACME: Q4 -- results!") == "acme q4 results"
 
@@ -160,6 +171,55 @@ def test_same_domain_pairs_are_never_folded() -> None:
     )
 
     deduped = dedupe_syndicated([second, first])
+
+    assert len(deduped) == 2
+    assert [item.value["syndicated_from"] for item in deduped] == [[], []]
+
+
+def test_untitled_articles_are_kept_as_their_own_rows() -> None:
+    base = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+
+    deduped = dedupe_syndicated(
+        [
+            _obs("https://alpha.example/u1", "", "alpha.example", base),
+            _obs(
+                "https://beta.example/u2",
+                "",
+                "beta.example",
+                base + timedelta(hours=1),
+            ),
+            _obs(
+                "https://gamma.example/u3",
+                "   ",
+                "gamma.example",
+                base + timedelta(hours=2),
+            ),
+        ]
+    )
+
+    assert len(deduped) == 3
+    assert [item.value["syndicated_from"] for item in deduped] == [[], [], []]
+
+
+def test_only_an_outlet_suffix_is_stripped_from_the_dedupe_key() -> None:
+    base = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+
+    deduped = dedupe_syndicated(
+        [
+            _obs(
+                "https://alpha.example/s5",
+                "Acme shares fall - down 5%",
+                "alpha.example",
+                base,
+            ),
+            _obs(
+                "https://beta.example/s3",
+                "Acme shares fall - down 3%",
+                "beta.example",
+                base + timedelta(hours=1),
+            ),
+        ]
+    )
 
     assert len(deduped) == 2
     assert [item.value["syndicated_from"] for item in deduped] == [[], []]
@@ -298,6 +358,51 @@ def _handler(request: httpx.Request) -> httpx.Response:
             ]
         },
     )
+
+
+def test_link_entities_normalizes_the_index_keys() -> None:
+    observation = _obs(
+        "https://alpha.example/n1",
+        "ACME Corp wins",
+        "alpha.example",
+        datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+
+    linked = link_entities([observation], {"Acme Corp": "acme-001"})
+
+    assert linked[0].value["entity_ids"] == ["acme-001"]
+    assert linked[0].value["link_method"] == "alias_in_title"
+
+
+def test_all_aliases_returns_the_stored_normalized_key() -> None:
+    graph = EntityGraph(JanusStore(":memory:"))
+    graph.upsert(Entity(id="acme-001", name="ACME Corp"))
+    graph.add_alias("Acme Corp.", "acme-001")
+
+    assert [
+        (item.alias, item.normalized, item.entity_id) for item in graph.all_aliases()
+    ] == [("Acme Corp.", "acme corp", "acme-001")]
+
+
+def test_entity_graph_index_links_through_the_adapter() -> None:
+    graph = EntityGraph(JanusStore(":memory:"))
+    graph.upsert(Entity(id="acme-001", name="ACME Corp"))
+    graph.add_alias("Acme Corp", "acme-001")
+    alias_index = {item.normalized: item.entity_id for item in graph.all_aliases()}
+
+    source = GDELTSource(
+        client=httpx.Client(transport=httpx.MockTransport(_handler)),
+        alias_index=alias_index,
+    )
+    observations = source.fetch(
+        "ACME",
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 6, tzinfo=timezone.utc),
+    )
+
+    assert [item.value["entity_ids"] for item in observations] == [["acme-001"]]
+    assert observations[0].value["link_method"] == "alias_in_title"
+    assert observations[0].confidence == 0.5
 
 
 def test_fetch_returns_enriched_observations() -> None:

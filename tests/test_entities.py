@@ -51,6 +51,22 @@ def test_alias_can_be_reassigned() -> None:
     assert graph.resolve("tick").id == "new"
 
 
+def test_resolve_still_reads_rows_written_before_the_shared_normalization() -> None:
+    store = JanusStore(":memory:")
+    graph = EntityGraph(store)
+    graph.upsert(Entity(id="acme-001", name="ACME Corp"))
+    # A row written while ``normalized`` kept punctuation, before aliases shared
+    # the headline's text normalization.
+    store.connection.execute(
+        "INSERT INTO entity_alias (alias, normalized, entity_id, source) "
+        "VALUES (?, ?, ?, ?)",
+        ("Acme Corp.", "acme corp.", "acme-001", "manual"),
+    )
+    store.connection.commit()
+
+    assert graph.resolve("Acme Corp.").id == "acme-001"
+
+
 def test_alias_to_unknown_entity_is_rejected() -> None:
     store = JanusStore(":memory:")
     graph = EntityGraph(store)
