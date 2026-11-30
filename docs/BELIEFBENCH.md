@@ -15,7 +15,8 @@ answer using only evidence available at `as_of`.
   "question": "Will AAPL be higher in one month?",
   "resolution": {"outcome": 1},
   "horizon": "1M",
-  "tags": ["mega-cap", "tech"]
+  "tags": ["mega-cap", "tech"],
+  "regime": "risk-on"
 }
 ```
 
@@ -23,6 +24,8 @@ answer using only evidence available at `as_of`.
   otherwise.
 - `resolution.outcome` must be 0 or 1 for scoring.
 - `tags` are optional slices for the report.
+- `regime` is `risk-on`, `risk-off` or `mixed`; it defaults to `mixed` for a
+  hand-built scenario and is required in a pack.
 
 ## Runner
 
@@ -61,6 +64,30 @@ the agent's responsibility and the reason `as_of` is passed explicitly.
 `janus.eval.baselines.run_baselines(bench)` returns `always_up`, `always_down`,
 and `random` reports. A number without a baseline is marketing; every published
 result should name the baseline and the sample.
+
+## The committed pack
+
+`core/janus/eval/packs/beliefbench_core.json` is the corpus every reported number
+is measured on, which is what makes two versions comparable:
+
+- 108 authored scenarios: 5 horizons at 21-22 each, 8 sector tags at 9-18 each,
+  and a regime on every scenario;
+- `provenance.authored: in-repo` and fictional entities, so no third-party
+  benchmark text and no licensed data is committed;
+- ids are unique, and so is `(entity_id, as_of, normalized question)`.
+
+`load_pack(path)` enforces that instead of documenting it. It refuses a pack with
+fewer than 100 scenarios, fewer than 5 horizons or 6 tags, a horizon below 10, a
+tag below 8, a scenario without a regime, a provenance that is not `in-repo`, or
+two scenarios that differ only in question whitespace or case. The message names
+the failing bucket, or both colliding ids, so the fix is one line of data.
+
+```sh
+janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json --json
+```
+
+The report carries `pack_id`, the scenario count, the coverage summary, and one
+report per baseline arm. Scoring is untouched; the pack is loaded data.
 
 ## Rules
 
