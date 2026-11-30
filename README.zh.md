@@ -75,6 +75,7 @@ Janus 是罗马神话里的门神、过渡之神、开端与终结之神，**Jan
 | 公开文案没有收益承诺 | `tests/test_copy.py` |
 | 宽度、regime、行业轮动是确定性的 | `tests/test_breadth.py`、`tests/test_regime.py`、`tests/test_sector.py` |
 | 特征是 point-in-time 且带 hash | `tests/test_features.py` |
+| 源健康度基于实际运行记录，零运行记录不会被伪造为分数 | `tests/test_sources_health.py` |
 | Dashboard contracts 可验证 | `tests/test_dashboards.py` |
 | baseline logistic 模型与 model card | `tests/test_baseline_model.py` |
 | 校准服务（Platt / isotonic） | `tests/test_calibration_service.py` |
