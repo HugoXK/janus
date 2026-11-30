@@ -32,6 +32,7 @@ from .eval.beliefbench import (
 )
 from .eval.baselines import run_baselines
 from .logging import configure_logging
+from .forecast import hierarchical
 from .forecast.registry import (
     ArtifactCorruptError,
     ArtifactNotFoundError,
@@ -82,6 +83,8 @@ model_app = typer.Typer(help="Inspect content-addressed model artifacts.")
 persona_app = typer.Typer(help="Inspect personas and run calibration tournaments.")
 share_app = typer.Typer(help="Approval-first, signed sharing.")
 forecast_app = typer.Typer(help="Create, list, and settle forecasts.")
+hierarchical_app = typer.Typer(help="Partial-pooling hierarchical direction model.")
+forecast_app.add_typer(hierarchical_app, name="hierarchical")
 review_app = typer.Typer(help="Debrief and calibration review.")
 app.add_typer(config_app, name="config")
 app.add_typer(schema_app, name="schema")
@@ -2154,3 +2157,96 @@ def eval_financebench(
             f"accuracy={report['accuracy']:.4f}"
         )
         typer.echo("items: " + ", ".join(report["id_list"]))
+
+
+@hierarchical_app.command("fit")
+def forecast_hierarchical_fit(
+    dataset: str = typer.Option(..., "--dataset", help="Dataset JSON path"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    out: str = typer.Option(..., "--out", help="Artifact JSON path"),
+    tau: float = typer.Option(hierarchical.DEFAULT_TAU, "--tau", help="Offset prior sd"),
+    as_json: bool = typer.Option(False, "--json", help="Emit the artifact"),
+) -> None:
+    """Fit the pooled model on the rows whose outcomes existed at --as-of."""
+
+    try:
+        rows = hierarchical.load_dataset(dataset)
+        stamp = _stamp_option(as_of)
+        hierarchical.ensure_not_future(stamp)
+        model = hierarchical.fit(rows, stamp, tau=tau)
+        payload = hierarchical.to_payload(model)
+        hierarchical.write_artifact(payload, out)
+    except hierarchical.HierarchicalError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"n_training={model.n_training} entities={len(model.levels['entity'])} "
+        f"digest={payload['digest'][:16]}"
+    )
+
+
+@hierarchical_app.command("predict")
+def forecast_hierarchical_predict(
+    model: str = typer.Option(..., "--model", help="Artifact JSON path"),
+    input_path: str = typer.Option(..., "--input", help="Probes JSON path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the posterior median and the 90% interval for each probe."""
+
+    try:
+        loaded = hierarchical.read_artifact(model)
+        probes = hierarchical.load_probes(input_path)
+        results = hierarchical.predict(loaded, probes)
+    except hierarchical.HierarchicalError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+    if as_json:
+        _emit_json(results)
+        return
+    for result in results:
+        seen = all(
+            (
+                result["entity_seen"],
+                result["sector_seen"],
+                result["regime_seen"],
+            )
+        )
+        low, high = result["ci90"]
+        typer.echo(
+            f"{result['entity']} {result['sector']} {result['regime']} "
+            f"p={result['p_up']:.6f} ci90=[{low:.6f},{high:.6f}] "
+            f"sd={result['sd']:.6f} seen={'yes' if seen else 'no'}"
+        )
+
+
+@hierarchical_app.command("walk-forward")
+def forecast_hierarchical_walk_forward(
+    dataset: str = typer.Option(..., "--dataset", help="Dataset JSON path"),
+    probes: str = typer.Option(..., "--probes", help="Probes JSON path"),
+    dates: str = typer.Option(..., "--dates", help="JSON list of timestamps"),
+    out: str = typer.Option(..., "--out", help="JSONL output path"),
+    tau: float = typer.Option(hierarchical.DEFAULT_TAU, "--tau", help="Offset prior sd"),
+) -> None:
+    """Refit at each date and write one JSONL line per (as_of, probe) pair."""
+
+    try:
+        rows = hierarchical.load_dataset(dataset)
+        probe_rows = hierarchical.load_probes(probes)
+        days = hierarchical.load_dates(dates)
+        lines = hierarchical.walk_forward(rows, probe_rows, days, tau=tau)
+        target = Path(out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "".join(
+                json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n"
+                for line in lines
+            ),
+            encoding="utf-8",
+        )
+    except hierarchical.HierarchicalError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+    typer.echo(f"wrote {len(lines)} lines to {out}")
