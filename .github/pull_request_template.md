@@ -42,5 +42,6 @@ Reviewer checklist:
       it only if written after the block by a login in `SECURITY_LOGINS`. The
       allowlist is tested first, and under the default shared login the author's
       login is in it, so the author **can** lift a block posted by another seat.
-      A login outside `SECURITY_LOGINS` lifts nothing, except that the author can
-      retract a block it posted itself or one derived from the label
+      A login outside `SECURITY_LOGINS` lifts nothing, except that an author
+      whose login is outside `SECURITY_LOGINS` can retract a block it posted
+      itself or one derived from the label
