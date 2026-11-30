@@ -75,6 +75,26 @@ timestamp. Migration v12 adds both tables.
 `ingestion_dead_letter` records an entity that exhausted its retries; `replay`
 stamps `replayed_at` after a successful retry.
 
+### Source health
+
+`janus sources health --as-of <ISO> [--json]` scores each source from the
+`ingestion_run` rows at or before the clock. Runs still `running`, and runs with
+unparseable `counts`, are never scored: a source with no usable completed run is
+reported as `insufficient data`, not `0` or `100`.
+
+`score = 100 × (0.5·recency + 0.3·reliability + 0.2·availability)`, where
+`recency` decays linearly from 1 to 0 over 72 hours since the last successful
+(`completed`, zero-failure) run, `reliability = 1 − failed/fetched`, and
+`availability = 1 − failed_runs/total_runs`. `healthy` is ≥ 80, `degraded` ≥ 50,
+`failing` below. The output lists every component so the score is auditable.
+
+`next_poll_interval(score, consecutive_failures)` is the backoff a caller may
+apply: it starts at 300 seconds for a perfect score, grows toward 86 400 seconds
+as the score falls, doubles per consecutive failure (capped at 2⁸), is clamped to
+300–86 400 seconds, and returns integer seconds. Nothing in this slice changes
+the scheduler's cadence; the interval is a pure function for a follow-up call
+site.
+
 ### Model artifacts (files)
 
 Fitted models are not rows. `ModelRegistry` writes one canonical JSON document
