@@ -30,7 +30,10 @@ uv run janus demo
 
 Use `make merge-pr PR=<number>` (or `scripts/merge-pr.sh <number>`). It selects
 the latest run per required check for the PR head and refuses to merge unless
-`tests-ok`, `review-gate`, and `merge-gate` are green. Do not use `gh pr merge`
+`tests-ok`, `review-gate`, and `merge-gate` are green. After that check and
+immediately before merging, it re-runs the security veto
+(`merge_gate.py --veto-only`) so a `security-block` label or comment posted
+after the last gate run still stops the merge. Do not use `gh pr merge`
 directly.
 
 ## Pull requests
