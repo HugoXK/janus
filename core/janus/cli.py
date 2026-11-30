@@ -1774,7 +1774,7 @@ def model_list(
 ) -> None:
     """List stored model artifacts, oldest first."""
 
-    artifacts = ModelRegistry().list()
+    artifacts, skipped = ModelRegistry().list_with_skipped()
     if as_json:
         typer.echo(
             json.dumps(
@@ -1783,6 +1783,13 @@ def model_list(
                 sort_keys=True,
             )
         )
+        if skipped:
+            # A short list must never look complete to a script. The readable
+            # artifacts are still printed; the exit code says the payload is
+            # partial, and the paths are named on stderr.
+            for path in skipped:
+                typer.echo(f"artifact corrupt: {path}", err=True)
+            raise typer.Exit(code=1)
         return
     for artifact in artifacts:
         typer.echo(
