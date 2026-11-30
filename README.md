@@ -131,6 +131,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Public copy has no return promises | `tests/test_copy.py` |
 | Breadth, regime, and sector rotation are deterministic | `tests/test_breadth.py`, `tests/test_regime.py`, `tests/test_sector.py` |
 | Features are point-in-time and hash-addressed | `tests/test_features.py` |
+| Earnings quality selects the vintage visible at `as_of` and flags restatements | `tests/test_earnings.py` |
 | Dashboard contracts validate | `tests/test_dashboards.py` |
 | Baseline logistic model and model card | `tests/test_baseline_model.py` |
 | Calibration service (Platt / isotonic) | `tests/test_calibration_service.py` |
