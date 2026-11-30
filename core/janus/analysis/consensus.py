@@ -43,6 +43,16 @@ class ConsensusHistoryError(ConsensusError):
     """A revision needs at least two points for the same key."""
 
 
+class ConsensusAmbiguousError(ConsensusError):
+    """Two points share the clock stamp a single-value read would answer from.
+
+    Refusing is deliberate: when two snapshots disagree about the same key at
+    the same instant, the answer is not "the larger hash". ``history()`` shows
+    both points; ``latest()``, ``require()`` and ``revision()`` say so instead
+    of rendering one of them as the truth.
+    """
+
+
 @dataclass(frozen=True)
 class Revision:
     """The last change between two consecutive points for one estimate key."""
@@ -370,10 +380,33 @@ class ConsensusStore:
             """,
             params,
         ).fetchall()
-        latest: dict[tuple[str, str, str], ConsensusPoint] = {}
+        grouped: dict[tuple[str, str, str], list[ConsensusPoint]] = {}
         for row in rows:
             point = self._row_to_point(row)
-            latest[(point.kind, point.metric, point.period)] = point
+            grouped.setdefault((point.kind, point.metric, point.period), []).append(
+                point
+            )
+        latest: dict[tuple[str, str, str], ConsensusPoint] = {}
+        ties: list[str] = []
+        for key in sorted(grouped, key=lambda item: (item[1], item[0], item[2])):
+            points = grouped[key]
+            # Only the stamp this read answers from can make the answer
+            # ambiguous; a contradiction a later revision superseded is history,
+            # not a reason to lock the key out of every later as_of.
+            newest = getattr(points[-1], column).isoformat()
+            bucket = [
+                point for point in points if getattr(point, column).isoformat() == newest
+            ]
+            if len({point.id for point in bucket}) > 1:
+                ties.append(
+                    f"ambiguous {column}: {len(bucket)} points for "
+                    f"{bucket[0].entity_id} {bucket[0].metric} {bucket[0].period} "
+                    f"share {newest}"
+                )
+            else:
+                latest[key] = points[-1]
+        if ties:
+            raise ConsensusAmbiguousError("\n".join(ties))
         return sorted(
             latest.values(), key=lambda point: (point.metric, point.kind, point.period)
         )
@@ -412,7 +445,12 @@ class ConsensusStore:
         kind: str = "estimate",
         mode: str = "published",
     ) -> list[ConsensusPoint]:
-        """Every point for one key at or before ``as_of``, oldest first."""
+        """Every point for one key at or before ``as_of``, oldest first.
+
+        Order is the mode's clock, then ``published_at``, then id. A tie on the
+        clock stamp returns **both** points: a list can show the contradiction
+        that a single-value read refuses.
+        """
 
         column = _clock_column(mode)
         stamp = _aware(as_of, "as_of").isoformat()
@@ -466,8 +504,14 @@ def revision(
     points = consensus.history(
         entity_id, as_of=as_of, metric=metric, period=period, kind=kind, mode=mode
     )
+    clock = _clock_column(mode)
+    if len(points) >= 2 and getattr(points[-1], clock) == getattr(points[-2], clock):
+        stamp = getattr(points[-1], clock).isoformat()
+        raise ConsensusAmbiguousError(
+            f"cannot compute a revision for {entity_id} {metric} {period}: "
+            f"last two {clock} points share {stamp}"
+        )
     if len(points) < 2:
-        clock = _clock_column(mode)
         stamp = _aware(as_of, "as_of").isoformat()
         raise ConsensusHistoryError(
             f"need at least two {kind} points for {entity_id} {metric} {period}: "
