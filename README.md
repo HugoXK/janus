@@ -115,6 +115,7 @@ No performance claims yet. The scaffold proves the invariants:
 | --- | --- |
 | Domain contracts and JSON Schema are frozen | `schemas/janus.schema.json`, `tests/test_contracts.py` |
 | Schema migrations are deterministic and idempotent | `tests/test_migrations.py`, `janus migrate` |
+| Audit chain detects rewritten rows and deduplicates appends; pre-migration rows are backfilled | `tests/test_audit_chain.py`, `tests/test_audit_backfill.py`, `janus audit verify`, `janus audit backfill` |
 | Config precedence and doctor are tested | `tests/test_config.py`, `janus config doctor` |
 | Future observations never enter an as-of view | `tests/test_asof.py` |
 | Published and observed query modes, snapshots, pagination | `tests/test_asof.py` |

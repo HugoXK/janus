@@ -127,7 +127,7 @@ def _table_names(connection: Any) -> tuple[str, ...]:
         SELECT name FROM sqlite_master
         WHERE type = 'table'
           AND name NOT LIKE 'sqlite_%'
-          AND name NOT IN ('schema_migrations', 'audit_meta')
+          AND name NOT IN ('schema_migrations', 'audit_meta', 'audit_event')
         ORDER BY name
         """
     ).fetchall()

@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Union
 
@@ -34,6 +34,17 @@ class AuditError(Exception):
 #: stored format. A chain written with a different framing must fail with a
 #: typed incompatibility error, not look like tampering.
 CHAIN_FORMAT_KEY = "chain_format_version"
+
+#: Set once every existing entry has a row in ``audit_event``, so appends on a
+#: pre-migration store get duplicate protection without a full migration.
+EVENT_INDEX_KEY = "event_index_version"
+
+#: The explicit backfill marker. ``started_at`` is written before the first
+#: append and survives an interrupted run; ``completed_at`` is written when no
+#: source row remains unchained.
+BACKFILL_STARTED_KEY = "backfill_started_at"
+BACKFILL_COMPLETED_KEY = "backfill_completed_at"
+BACKFILL_ROWS_KEY = "backfill_rows"
 
 #: Bound on an imported export so a malformed or hostile file cannot exhaust
 #: memory before validation starts. Export files are JSON text; 50 MiB holds a
@@ -79,21 +90,37 @@ class EntryHashError(AuditError):
 class SourceDriftError(AuditError):
     """A source row (prediction/outcome) differs from its audited payload."""
 
-    def __init__(self, kind: str, ref_id: str) -> None:
+    def __init__(self, kind: str, ref_id: str, *, seq: Optional[int] = None) -> None:
         self.kind = kind
         self.ref_id = ref_id
+        self.seq = seq
+        prefix = f"audit entry {seq}: " if seq is not None else ""
         super().__init__(
-            f"audited {kind} {ref_id} differs from the recorded payload"
+            f"{prefix}audited {kind} {ref_id} differs from the recorded payload"
         )
 
 
 class SourceMissingError(AuditError):
     """A source row referenced by the chain no longer exists."""
 
-    def __init__(self, kind: str, ref_id: str) -> None:
+    def __init__(self, kind: str, ref_id: str, *, seq: Optional[int] = None) -> None:
         self.kind = kind
         self.ref_id = ref_id
-        super().__init__(f"audited {kind} {ref_id} is missing")
+        self.seq = seq
+        prefix = f"audit entry {seq}: " if seq is not None else ""
+        super().__init__(f"{prefix}audited {kind} {ref_id} is missing")
+
+
+class DuplicateEntryError(AuditError):
+    """The same event is already chained; appending it again is not a no-op."""
+
+    def __init__(self, kind: str, ref_id: str, seq: int) -> None:
+        self.kind = kind
+        self.ref_id = ref_id
+        self.seq = seq
+        super().__init__(
+            f"duplicate audit event {kind} {ref_id}: already chained at seq {seq}"
+        )
 
 
 class UnchainedRowError(AuditError):
@@ -144,6 +171,27 @@ class AuditReport:
     count: int
     head_seq: int
     head_hash: str
+    backfilled: bool = False
+
+
+@dataclass(frozen=True)
+class BackfillRow:
+    """One source row the backfill chained (or would chain on a dry run)."""
+
+    kind: str
+    ref_id: str
+    seq: int
+    recorded_at: datetime
+
+
+@dataclass(frozen=True)
+class BackfillReport:
+    dry_run: bool
+    appended: tuple[BackfillRow, ...]
+    skipped: tuple[tuple[str, str], ...]
+    started_at: Optional[str]
+    head_seq: int
+    head_hash: str
 
 
 def canonical_json(payload: Mapping[str, Any]) -> str:
@@ -156,6 +204,20 @@ def canonical_json(payload: Mapping[str, Any]) -> str:
         ensure_ascii=False,
         default=str,
     )
+
+
+def _event_key(kind: str, ref_id: str, body: str) -> str:
+    """Idempotency key over ``(kind, ref_id, canonical_payload_hash)``.
+
+    ``body`` is the canonical payload as stored (and, on an encrypted store, as
+    sealed), so the key can be rebuilt for entries written before this table
+    existed without unsealing anything.
+    """
+
+    material = canonical_json(
+        {"kind": kind, "ref_id": ref_id, "payload": json.loads(body)}
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 def prediction_payload(prediction: Prediction) -> dict[str, Any]:
@@ -178,6 +240,15 @@ def _recorded_at_text(value: datetime) -> str:
     if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
         raise ValueError("recorded_at must be timezone-aware")
     return value.astimezone(timezone.utc).isoformat()
+
+
+def _stored_stamp(value: Any) -> datetime:
+    """Parse a source-row timestamp stored by SQLite; naive means UTC."""
+
+    stamp = datetime.fromisoformat(str(value))
+    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
 
 
 class AuditChain:
@@ -227,8 +298,16 @@ class AuditChain:
             raise ValueError(f"unsupported audit kind: {kind}")
         stamp = _recorded_at_text(recorded_at or utcnow())
         body = canonical_json(self._sealed_payload(kind, ref_id, payload))
+        event_key = _event_key(kind, ref_id, body)
 
         with self.store.locked():
+            self._ensure_event_index()
+            duplicate = self.store.connection.execute(
+                "SELECT seq FROM audit_event WHERE event_key = ?", (event_key,)
+            ).fetchone()
+            if duplicate is not None:
+                raise DuplicateEntryError(kind, ref_id, int(duplicate["seq"]))
+
             row = self.store.connection.execute(
                 "SELECT seq, entry_hash FROM audit_entry ORDER BY seq DESC LIMIT 1"
             ).fetchone()
@@ -242,6 +321,13 @@ class AuditChain:
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (seq, kind, ref_id, stamp, body, prev_hash, entry_hash),
+            )
+            self.store.connection.execute(
+                """
+                INSERT INTO audit_event (event_key, seq, kind, ref_id)
+                VALUES (?, ?, ?, ?)
+                """,
+                (event_key, seq, kind, ref_id),
             )
             if commit:
                 self.store.connection.commit()
@@ -277,6 +363,196 @@ class AuditChain:
         """Audit a manual override, e.g. an operator decision on a forecast."""
 
         return self.append("override", ref_id, payload, recorded_at=recorded_at)
+
+    # ------------------------------------------------------------------
+    # Backfill and idempotency
+    # ------------------------------------------------------------------
+    def _meta(self, key: str) -> Optional[str]:
+        row = self.store.connection.execute(
+            "SELECT value FROM audit_meta WHERE key = ?", (key,)
+        ).fetchone()
+        return None if row is None else str(row["value"])
+
+    def _set_meta(self, key: str, value: str) -> None:
+        self.store.connection.execute(
+            "INSERT OR REPLACE INTO audit_meta(key, value) VALUES (?, ?)",
+            (key, value),
+        )
+
+    def _ensure_event_index(self) -> None:
+        """Give pre-existing entries an idempotency key exactly once.
+
+        The key is computed from the stored payload, so no unsealing is needed
+        and a legacy store gets duplicate protection for events that were
+        chained before ``audit_event`` existed.
+        """
+
+        if self._meta(EVENT_INDEX_KEY) == "1":
+            return
+        rows = self.store.connection.execute(
+            "SELECT seq, kind, ref_id, payload FROM audit_entry ORDER BY seq ASC"
+        ).fetchall()
+        for row in rows:
+            self.store.connection.execute(
+                """
+                INSERT OR IGNORE INTO audit_event (event_key, seq, kind, ref_id)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    _event_key(
+                        str(row["kind"]), str(row["ref_id"]), str(row["payload"])
+                    ),
+                    int(row["seq"]),
+                    str(row["kind"]),
+                    str(row["ref_id"]),
+                ),
+            )
+        self._set_meta(EVENT_INDEX_KEY, "1")
+
+    def backfill_started_at(self) -> Optional[str]:
+        return self._meta(BACKFILL_STARTED_KEY)
+
+    def _source_candidates(self) -> tuple[
+        list[tuple[datetime, str, str]], list[tuple[str, str]]
+    ]:
+        audited = {
+            (str(row["kind"]), str(row["ref_id"]))
+            for row in self.store.connection.execute(
+                "SELECT kind, ref_id FROM audit_entry"
+            ).fetchall()
+        }
+        candidates: list[tuple[datetime, str, str]] = []
+        skipped: list[tuple[str, str]] = []
+        for kind, table, column in (
+            ("outcome", "outcome", "realized_at"),
+            ("prediction", "prediction", "created_at"),
+        ):
+            rows = self.store.connection.execute(
+                f"SELECT id, {column} FROM {table}"
+            ).fetchall()
+            for row in rows:
+                ref_id = str(row["id"])
+                if (kind, ref_id) in audited:
+                    skipped.append((kind, ref_id))
+                else:
+                    candidates.append((_stored_stamp(row[column]), kind, ref_id))
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+        skipped.sort()
+        return candidates, skipped
+
+    def _plan_backfill(
+        self,
+    ) -> tuple[list[tuple[datetime, str, str, int]], list[tuple[str, str]], int, str]:
+        candidates, skipped = self._source_candidates()
+        head = self.store.connection.execute(
+            "SELECT seq, recorded_at, entry_hash FROM audit_entry "
+            "ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        if head is None:
+            last: Optional[datetime] = None
+            seq = 0
+            head_hash = self.GENESIS
+        else:
+            last = _stored_stamp(head["recorded_at"])
+            seq = int(head["seq"])
+            head_hash = str(head["entry_hash"])
+
+        planned: list[tuple[datetime, str, str, int]] = []
+        for stamp, kind, ref_id in candidates:
+            # Keep recorded_at strictly increasing so `entries(as_of)` stays a
+            # contiguous prefix. A pre-migration row can be older than the head
+            # or than its predecessor; that only moves the attestation time
+            # forward by a microsecond, never the source payload.
+            if last is not None and stamp <= last:
+                stamp = last + timedelta(microseconds=1)
+            seq += 1
+            planned.append((stamp, kind, ref_id, seq))
+            last = stamp
+        return planned, skipped, seq, head_hash
+
+    def _source_payload(self, kind: str, ref_id: str) -> dict[str, Any]:
+        if kind == "prediction":
+            prediction = self.store.get_prediction(ref_id)
+            if prediction is None:
+                raise SourceMissingError(kind, ref_id)
+            return prediction_payload(prediction)
+        outcome = self.store.get_outcome(ref_id)
+        if outcome is None:
+            raise SourceMissingError(kind, ref_id)
+        return outcome_payload(outcome)
+
+    def backfill(self, *, dry_run: bool = False) -> BackfillReport:
+        """Chain prediction/outcome rows written before the audit migration.
+
+        Ordering is ``(source timestamp, kind, id)``. Each entry is committed as
+        it is appended, so an interrupted run leaves a durable, verifiable
+        prefix and a re-run resumes without a duplicate. ``dry_run`` computes
+        the same plan without writing the chain or the marker.
+        """
+
+        self._require_supported_chain()
+        planned, skipped, head_seq, head_hash = self._plan_backfill()
+        if dry_run:
+            return BackfillReport(
+                dry_run=True,
+                appended=tuple(
+                    BackfillRow(kind, ref_id, seq, stamp)
+                    for stamp, kind, ref_id, seq in planned
+                ),
+                skipped=tuple(skipped),
+                started_at=self._meta(BACKFILL_STARTED_KEY),
+                head_seq=head_seq,
+                head_hash=head_hash,
+            )
+
+        with self.store.locked():
+            self._ensure_event_index()
+            started_at = self._meta(BACKFILL_STARTED_KEY)
+            if started_at is None:
+                started_at = _recorded_at_text(utcnow())
+                self._set_meta(BACKFILL_STARTED_KEY, started_at)
+            self.store.connection.commit()
+
+        appended: list[BackfillRow] = []
+        for stamp, kind, ref_id, _planned_seq in planned:
+            entry = self.append(
+                kind,
+                ref_id,
+                self._source_payload(kind, ref_id),
+                recorded_at=stamp,
+            )
+            appended.append(
+                BackfillRow(kind, ref_id, entry.seq, entry.recorded_at)
+            )
+
+        with self.store.locked():
+            head = self.store.connection.execute(
+                "SELECT seq, entry_hash FROM audit_entry ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            self._set_meta(BACKFILL_COMPLETED_KEY, _recorded_at_text(utcnow()))
+            self._set_meta(
+                BACKFILL_ROWS_KEY,
+                str(
+                    int(
+                        self.store.connection.execute(
+                            "SELECT COUNT(*) FROM audit_entry "
+                            "WHERE kind IN ('prediction', 'outcome')"
+                        ).fetchone()[0]
+                    )
+                ),
+            )
+            self.store.connection.commit()
+            head_seq = 0 if head is None else int(head["seq"])
+            head_hash = self.GENESIS if head is None else str(head["entry_hash"])
+
+        return BackfillReport(
+            dry_run=False,
+            appended=tuple(appended),
+            skipped=tuple(skipped),
+            started_at=started_at,
+            head_seq=head_seq,
+            head_hash=head_hash,
+        )
 
     # ------------------------------------------------------------------
     # Read
@@ -363,6 +639,7 @@ class AuditChain:
             count=len(entries),
             head_seq=head.seq if head is not None else 0,
             head_hash=head.entry_hash if head is not None else self.GENESIS,
+            backfilled=self._meta(BACKFILL_STARTED_KEY) is not None,
         )
 
     def _check_completeness(self, entries: list[AuditEntry]) -> None:
@@ -437,22 +714,22 @@ class AuditChain:
         if entry.kind == "prediction":
             prediction = self.store.get_prediction(entry.ref_id)
             if prediction is None:
-                raise SourceMissingError(entry.kind, entry.ref_id)
+                raise SourceMissingError(entry.kind, entry.ref_id, seq=entry.seq)
             current = prediction_payload(prediction)
         elif entry.kind == "outcome":
             outcome = self.store.get_outcome(entry.ref_id)
             if outcome is None:
-                raise SourceMissingError(entry.kind, entry.ref_id)
+                raise SourceMissingError(entry.kind, entry.ref_id, seq=entry.seq)
             prediction = self.store.get_prediction(outcome.prediction_id)
             if prediction is None or prediction.outcome_id != outcome.id:
-                raise SourceDriftError(entry.kind, entry.ref_id)
+                raise SourceDriftError(entry.kind, entry.ref_id, seq=entry.seq)
             current = outcome_payload(outcome)
         else:
             # Shares and overrides are audited payloads; no live source table
             # exists yet, so the chain itself is the record.
             return
         if canonical_json(current) != canonical_json(self._plain_payload(entry)):
-            raise SourceDriftError(entry.kind, entry.ref_id)
+            raise SourceDriftError(entry.kind, entry.ref_id, seq=entry.seq)
 
     def _check_checkpoint(
         self, entries: list[AuditEntry], checkpoint: AuditCheckpoint
