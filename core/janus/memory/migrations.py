@@ -481,6 +481,18 @@ MIGRATIONS: list[Migration] = [
             ON consensus_point(entity_id, observed_at);
         """,
     ),
+    Migration(
+        version=15,
+        name="audit_chain_version",
+        sql="""
+        CREATE TABLE IF NOT EXISTS audit_meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO audit_meta(key, value)
+            VALUES ('chain_format_version', '1');
+        """,
+    ),
 
 ]
 

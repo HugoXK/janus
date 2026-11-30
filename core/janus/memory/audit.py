@@ -30,6 +30,33 @@ class AuditError(Exception):
     """Base class for audit-chain failures."""
 
 
+#: The on-disk framing — hash inputs and their length prefix — is part of the
+#: stored format. A chain written with a different framing must fail with a
+#: typed incompatibility error, not look like tampering.
+CHAIN_FORMAT_KEY = "chain_format_version"
+
+#: Bound on an imported export so a malformed or hostile file cannot exhaust
+#: memory before validation starts. Export files are JSON text; 50 MiB holds a
+#: very long local chain.
+MAX_EXPORT_BYTES = 50 * 1024 * 1024
+
+
+class UnsupportedChainVersionError(AuditError):
+    """The store or export uses a chain format this build does not read."""
+
+    def __init__(self, found: object, expected: object) -> None:
+        self.found = found
+        self.expected = expected
+        super().__init__(
+            f"unsupported audit chain format version {found!r}; "
+            f"this build reads {expected!r}"
+        )
+
+
+class AuditExportError(AuditError):
+    """An exported chain file is missing, too large, or structurally invalid."""
+
+
 class ChainGapError(AuditError):
     """A sequence number is missing: at least one row was deleted."""
 
@@ -158,9 +185,30 @@ class AuditChain:
 
     GENESIS = "0" * 64
     AUDIT_VERSION = 1
+    CHAIN_FORMAT_VERSION = 1
 
     def __init__(self, store: JanusStore) -> None:
         self.store = store
+
+    def stored_chain_version(self) -> int:
+        """Read the persisted framing version; a missing marker is version 1."""
+
+        row = self.store.connection.execute(
+            "SELECT value FROM audit_meta WHERE key = ?", (CHAIN_FORMAT_KEY,)
+        ).fetchone()
+        if row is None:
+            return self.CHAIN_FORMAT_VERSION
+        try:
+            return int(str(row["value"]))
+        except (TypeError, ValueError):
+            raise UnsupportedChainVersionError(
+                row["value"], self.CHAIN_FORMAT_VERSION
+            ) from None
+
+    def _require_supported_chain(self) -> None:
+        found = self.stored_chain_version()
+        if found != self.CHAIN_FORMAT_VERSION:
+            raise UnsupportedChainVersionError(found, self.CHAIN_FORMAT_VERSION)
 
     # ------------------------------------------------------------------
     # Append
@@ -174,6 +222,7 @@ class AuditChain:
         recorded_at: Optional[datetime] = None,
         commit: bool = True,
     ) -> AuditEntry:
+        self._require_supported_chain()
         if kind not in AUDIT_KINDS:
             raise ValueError(f"unsupported audit kind: {kind}")
         stamp = _recorded_at_text(recorded_at or utcnow())
@@ -280,6 +329,7 @@ class AuditChain:
         require_complete: bool = False,
     ) -> AuditReport:
         with self.store.locked():
+            self._require_supported_chain()
             entries = self.entries()
             expected_seq = 1
             prev_hash = self.GENESIS
@@ -432,10 +482,12 @@ class AuditChain:
         *,
         as_of: Optional[datetime] = None,
     ) -> AuditCheckpoint:
+        self._require_supported_chain()
         entries = self.entries(as_of=as_of)
         checkpoint = self.checkpoint(as_of=as_of)
         payload = {
             "version": self.AUDIT_VERSION,
+            "chain_format_version": self.CHAIN_FORMAT_VERSION,
             "as_of": _recorded_at_text(as_of) if as_of is not None else None,
             "checkpoint": checkpoint.as_dict(),
             "entries": [
@@ -458,47 +510,126 @@ class AuditChain:
 
     @classmethod
     def verify_export(cls, path: Union[str, Path]) -> AuditReport:
-        """Verify an exported chain file without a live store."""
+        """Verify an exported chain file without a live store.
 
+        The file is untrusted: its size is capped before it is read, every
+        structural field is type-checked, and malformed input raises
+        :class:`AuditExportError` instead of a bare ``KeyError``/``TypeError``.
+        """
+
+        target = Path(path)
         try:
-            data = json.loads(Path(path).read_text())
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise AuditError(f"invalid audit export: {exc}") from exc
+            size = target.stat().st_size
+        except OSError as exc:
+            raise AuditExportError(f"cannot read audit export: {exc}") from exc
+        if size > MAX_EXPORT_BYTES:
+            raise AuditExportError(
+                f"audit export is {size} bytes, over the {MAX_EXPORT_BYTES}-byte cap"
+            )
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            raise AuditExportError(f"cannot read audit export: {exc}") from exc
+        if len(raw) > MAX_EXPORT_BYTES:
+            raise AuditExportError(
+                f"audit export grew to {len(raw)} bytes, over the "
+                f"{MAX_EXPORT_BYTES}-byte cap"
+            )
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AuditExportError(f"invalid audit export: {exc}") from exc
         if not isinstance(data, dict):
-            raise AuditError("invalid audit export: top level is not an object")
-        if data.get("version") != cls.AUDIT_VERSION:
-            raise AuditError(f"unsupported audit export version: {data.get('version')}")
-        entries = data.get("entries") or []
+            raise AuditExportError("invalid audit export: top level is not an object")
+
+        version = data.get("version")
+        if version != cls.AUDIT_VERSION:
+            raise AuditExportError(
+                f"unsupported audit export version {version!r}; "
+                f"this build reads {cls.AUDIT_VERSION!r}"
+            )
+        # Exports written before the marker existed are format 1 by definition;
+        # every export this build writes carries the field.
+        chain_version = data.get("chain_format_version", 1)
+        if chain_version != cls.CHAIN_FORMAT_VERSION:
+            raise UnsupportedChainVersionError(
+                chain_version, cls.CHAIN_FORMAT_VERSION
+            )
+
+        entries = data.get("entries")
+        if not isinstance(entries, list):
+            raise AuditExportError("malformed audit export: entries must be a list")
+
+        required = {
+            "seq",
+            "kind",
+            "ref_id",
+            "recorded_at",
+            "payload",
+            "prev_hash",
+            "entry_hash",
+        }
         prev_hash = cls.GENESIS
         expected_seq = 1
-        try:
-            for entry in entries:
-                if entry["seq"] != expected_seq:
-                    raise ChainGapError(expected_seq, entry["seq"])
-                recomputed = cls._hash(
-                    entry["seq"],
-                    entry["kind"],
-                    entry["ref_id"],
-                    entry["recorded_at"],
-                    canonical_json(entry["payload"]),
-                    entry["prev_hash"],
+        for offset, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                raise AuditExportError(
+                    f"malformed audit export: entry {offset} is not an object"
                 )
-                if recomputed != entry["entry_hash"]:
-                    raise EntryHashError(entry["seq"])
-                if entry["prev_hash"] != prev_hash:
-                    raise EntryHashError(entry["seq"], "previous hash does not link")
-                prev_hash = entry["entry_hash"]
-                expected_seq += 1
-        except (KeyError, TypeError, ValueError) as exc:
-            raise AuditError(f"malformed audit export: {exc}") from exc
+            missing = required - set(entry)
+            if missing:
+                raise AuditExportError(
+                    f"malformed audit export: entry {offset} is missing "
+                    + ", ".join(sorted(missing))
+                )
+            seq = entry["seq"]
+            if not isinstance(seq, int) or isinstance(seq, bool):
+                raise AuditExportError(
+                    f"malformed audit export: entry {offset} seq must be an integer"
+                )
+            if not isinstance(entry["payload"], dict):
+                raise AuditExportError(
+                    f"malformed audit export: entry {offset} payload must be an object"
+                )
+            for name in ("kind", "ref_id", "recorded_at", "prev_hash", "entry_hash"):
+                if not isinstance(entry[name], str):
+                    raise AuditExportError(
+                        f"malformed audit export: entry {offset} {name} must be a string"
+                    )
+            if seq != expected_seq:
+                raise ChainGapError(expected_seq, seq)
+            recomputed = cls._hash(
+                seq,
+                entry["kind"],
+                entry["ref_id"],
+                entry["recorded_at"],
+                canonical_json(entry["payload"]),
+                entry["prev_hash"],
+            )
+            if recomputed != entry["entry_hash"]:
+                raise EntryHashError(seq)
+            if entry["prev_hash"] != prev_hash:
+                raise EntryHashError(seq, "previous hash does not link")
+            prev_hash = entry["entry_hash"]
+            expected_seq += 1
 
         stored = data.get("checkpoint")
-        if not isinstance(stored, dict) or not {
-            "count",
-            "head_seq",
-            "head_hash",
-        } <= set(stored):
-            raise AuditError("malformed audit export: checkpoint is missing")
+        if not isinstance(stored, dict):
+            raise AuditExportError("malformed audit export: checkpoint is missing")
+        for name in ("count", "head_seq", "head_hash"):
+            if name not in stored:
+                raise AuditExportError(
+                    f"malformed audit export: checkpoint is missing {name}"
+                )
+        for name in ("count", "head_seq"):
+            if not isinstance(stored[name], int) or isinstance(stored[name], bool):
+                raise AuditExportError(
+                    f"malformed audit export: checkpoint {name} must be an integer"
+                )
+        if not isinstance(stored["head_hash"], str):
+            raise AuditExportError(
+                "malformed audit export: checkpoint head_hash must be a string"
+            )
         actual: dict[str, Any] = {
             "count": len(entries),
             "head_seq": entries[-1]["seq"] if entries else 0,
