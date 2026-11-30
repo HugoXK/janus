@@ -60,6 +60,22 @@ or before the requested time, so a later restatement cannot leak into an earlier
 view. `features_hash` identifies the vector; `source_hash` points at the input
 snapshot.
 
+### `audit_entry` / `audit_meta`
+
+`audit_entry` is the append-only hash chain over recorded events. `seq` is the
+monotonic position, `kind` is one of `prediction`/`outcome`/`share`/`override`,
+`ref_id` points at the source row, `recorded_at` is the event time, `payload` is
+the canonical JSON that was audited, and `prev_hash`/`entry_hash` are the
+SHA-256 links. UPDATE and DELETE are rejected by the `audit_entry_no_update` and
+`audit_entry_no_delete` triggers; the chain only grows. Migration v9 adds the
+table and triggers.
+
+`audit_meta` stores chain-format metadata; `chain_format_version` records the
+hash framing (length-prefixed parts) used by the rows. The framing is part of
+the on-disk format: changing it requires a new version marker and a migration,
+and `AuditChain` raises `UnsupportedChainVersionError` rather than reporting a
+hash mismatch. Migration v15 adds the table and seeds version `1`.
+
 ### `share_request` / `share_audit`
 
 `share_request` stores a pending, approved, or rejected share payload with its
