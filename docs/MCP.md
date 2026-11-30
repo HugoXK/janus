@@ -44,6 +44,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_scenario_tree` | Generate an up/base/down tree with falsifiers |
 | `janus_quantile_forecast` | Empirical 10/50/90 return quantiles |
 | `janus_quality` | Duplicate/provenance/price/staleness checks for one as-of view |
+| `janus_calibration_online` | Decay-weighted Platt recalibration and a recent-vs-reference drift alarm |
 
 ## Resources
 

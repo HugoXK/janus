@@ -181,6 +181,47 @@ a database table, and adding it required no migration.
   It reads the horizon and the thesis's persona id; pass `regime_resolver` to
   add regime slices, or call `report` with explicit metadata.
 
+## Time-decayed online calibration
+
+`janus.forecast.online_calibration` recalibrates on settled forecasts with a
+recency weight instead of treating a two-year-old outcome like yesterday's:
+
+- `weight = 0.5 ** (age_days / half_life_days)` measured back from `as_of`. The
+  default half-life is 90 days; `--half-life-days` sets it explicitly.
+- The fit is a weighted Platt map (`a * logit(p) + b`) solved by Newton with
+  backtracking and a ridge prior centered at the identity (`a=1, b=0`). The
+  prior is what keeps an all-one-class or saturated sample finite; it is echoed
+  in the report.
+- `effective_samples = (Σw)² / Σw²` and the fit fails closed below
+  `min_effective` (default 10). A short or stale sample raises
+  `InsufficientOnlineCalibration` naming the effective size; the service reports
+  `status: "insufficient_data"` rather than returning the prior as a calibrated
+  probability.
+- Only outcomes resolved at or before `as_of` enter. A prediction without a
+  probability or with a non-binary outcome score is counted as `skipped`; an
+  outcome that resolves after `as_of` is counted as `excluded_after_as_of`.
+- `by_regime` fits one map per regime when that slice's effective size clears
+  the minimum, and reports `insufficient_data` with the reason otherwise. The
+  service accepts a `regime_resolver`; without one every sample is
+  `unclassified`, because the ledger does not persist a regime snapshot.
+- The drift alarm compares the recent cohort (`as_of - drift_window_days`) with
+  the older reference cohort. Both need `min_effective` outcomes; otherwise the
+  status is `insufficient_cohorts` with the counts. When both are present,
+  `delta = recent_brier - reference_brier` and `alarm` is `delta > threshold`
+  (default 0.05). This is a cohort heuristic, not a significance test.
+- Samples are sorted by `(resolved_at, prediction_id)` before weighting, so a
+  shuffled input produces the same artifact. The version is
+  `online-platt-v1`.
+
+```sh
+janus calibration --as-of 2026-02-01T00:00:00+00:00 --half-life-days 90 \
+  --min-effective 10 --drift-window-days 180 --drift-threshold 0.05 --json
+```
+
+The CLI exits 1 when the pooled fit is `insufficient_data` and prints the
+weighted Brier before/after plus `alarm=ALARM|ok`. `--json` always emits the full
+report, including provenance prediction ids and the stated limitations.
+
 ## Settlement
 
 `SettlementService` resolves a prediction through a resolver and writes the
