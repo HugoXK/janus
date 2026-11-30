@@ -13,6 +13,19 @@ from ..forecast.calibration import (
 )
 
 
+REGIMES: tuple[str, ...] = ("risk-on", "risk-off", "mixed")
+
+PACK_MIN_SCENARIOS = 100
+PACK_MIN_HORIZONS = 5
+PACK_MIN_SCENARIOS_PER_HORIZON = 10
+PACK_MIN_TAGS = 6
+PACK_MIN_SCENARIOS_PER_TAG = 8
+
+
+class BeliefBenchPackError(ValueError):
+    """A scenario pack is malformed or breaks the coverage rule."""
+
+
 def _require_aware(value: datetime, name: str) -> None:
     if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
         raise ValueError(f"{name} must be timezone-aware")
@@ -30,12 +43,17 @@ class Scenario:
     resolution: dict[str, Any]
     horizon: str = "1M"
     tags: tuple[str, ...] = ()
+    regime: str = "mixed"
 
     def __post_init__(self) -> None:
         _require_aware(self.as_of, "as_of")
         _require_aware(self.resolved_at, "resolved_at")
         if self.resolved_at <= self.as_of:
             raise ValueError("resolved_at must be after as_of")
+        if self.regime not in REGIMES:
+            raise ValueError(
+                f"regime must be one of {', '.join(REGIMES)}, got {self.regime!r}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -47,6 +65,7 @@ class Scenario:
             "resolution": self.resolution,
             "horizon": self.horizon,
             "tags": list(self.tags),
+            "regime": self.regime,
         }
 
     @classmethod
@@ -60,6 +79,7 @@ class Scenario:
             resolution=dict(payload.get("resolution", {})),
             horizon=payload.get("horizon", "1M"),
             tags=tuple(payload.get("tags", ())),
+            regime=payload.get("regime", "mixed"),
         )
 
 
@@ -94,6 +114,8 @@ class BeliefBench:
     """
 
     scenarios: list[Scenario] = field(default_factory=list)
+    pack_id: str = ""
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def add(self, scenario: Scenario) -> None:
         if any(existing.id == scenario.id for existing in self.scenarios):
@@ -228,3 +250,135 @@ class BeliefBench:
             "ece": expected_calibration_error(probabilities, outcomes, bins=bins),
             "n": float(len(probabilities)),
         }
+
+
+def pack_coverage(bench: BeliefBench) -> dict[str, Any]:
+    """Count the pack along the axes the coverage rule measures."""
+
+    horizons: dict[str, int] = {}
+    tags: dict[str, int] = {}
+    regimes: dict[str, int] = {}
+    for scenario in bench.scenarios:
+        horizons[scenario.horizon] = horizons.get(scenario.horizon, 0) + 1
+        for tag in scenario.tags:
+            tags[tag] = tags.get(tag, 0) + 1
+        regimes[scenario.regime] = regimes.get(scenario.regime, 0) + 1
+    return {
+        "scenarios": len(bench.scenarios),
+        "horizons": dict(sorted(horizons.items())),
+        "tags": dict(sorted(tags.items())),
+        "regimes": dict(sorted(regimes.items())),
+    }
+
+
+def _normalized_question(question: str) -> str:
+    return " ".join(question.split()).casefold()
+
+
+def _check_coverage(bench: BeliefBench) -> None:
+    pack = bench.pack_id or "<unnamed pack>"
+    coverage = pack_coverage(bench)
+
+    if coverage["scenarios"] < PACK_MIN_SCENARIOS:
+        raise BeliefBenchPackError(
+            f"pack {pack} has {coverage['scenarios']} scenarios, "
+            f"needs at least {PACK_MIN_SCENARIOS}"
+        )
+
+    horizons = coverage["horizons"]
+    if len(horizons) < PACK_MIN_HORIZONS:
+        raise BeliefBenchPackError(
+            f"pack {pack} covers {len(horizons)} horizons "
+            f"({', '.join(horizons)}), needs at least {PACK_MIN_HORIZONS}"
+        )
+    for horizon, count in horizons.items():
+        if count < PACK_MIN_SCENARIOS_PER_HORIZON:
+            raise BeliefBenchPackError(
+                f"pack {pack} horizon {horizon} has {count} scenarios, "
+                f"needs at least {PACK_MIN_SCENARIOS_PER_HORIZON}"
+            )
+
+    tags = coverage["tags"]
+    if len(tags) < PACK_MIN_TAGS:
+        raise BeliefBenchPackError(
+            f"pack {pack} covers {len(tags)} tags, needs at least {PACK_MIN_TAGS}"
+        )
+    for tag, count in tags.items():
+        if count < PACK_MIN_SCENARIOS_PER_TAG:
+            raise BeliefBenchPackError(
+                f"pack {pack} tag {tag} has {count} scenarios, "
+                f"needs at least {PACK_MIN_SCENARIOS_PER_TAG}"
+            )
+
+    if set(coverage["regimes"]) != set(REGIMES):
+        raise BeliefBenchPackError(
+            f"pack {pack} regimes are {sorted(coverage['regimes'])}, "
+            f"needs one of {', '.join(REGIMES)} on every scenario"
+        )
+
+    seen: dict[tuple[str, datetime, str], str] = {}
+    for scenario in bench.scenarios:
+        key = (
+            scenario.entity_id,
+            scenario.as_of,
+            _normalized_question(scenario.question),
+        )
+        first = seen.get(key)
+        if first is not None:
+            raise BeliefBenchPackError(
+                f"pack {pack} scenarios {first!r} and {scenario.id!r} share the same "
+                "(entity, as_of, normalized question)"
+            )
+        seen[key] = scenario.id
+
+
+def load_pack(path: str | Path) -> BeliefBench:
+    """Load a scenario pack, refusing one that breaks the coverage rule."""
+
+    target = Path(path)
+    try:
+        payload = json.loads(target.read_text())
+    except json.JSONDecodeError as exc:
+        raise BeliefBenchPackError(
+            f"pack {target} is not valid JSON: {exc}"
+        ) from exc
+    except OSError as exc:
+        raise BeliefBenchPackError(f"cannot read pack {target}: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise BeliefBenchPackError(f"pack {target} must be a JSON object")
+
+    pack_id = payload.get("pack_id")
+    if not isinstance(pack_id, str) or not pack_id:
+        raise BeliefBenchPackError(f"pack {target} has no pack_id")
+
+    provenance = payload.get("provenance")
+    if not isinstance(provenance, dict) or not provenance.get("authored"):
+        raise BeliefBenchPackError(f"pack {pack_id} has no provenance.authored field")
+    if provenance["authored"] != "in-repo":
+        raise BeliefBenchPackError(
+            f"pack {pack_id} provenance is {provenance['authored']!r}; "
+            "only in-repo authored scenarios are admitted"
+        )
+
+    items = payload.get("scenarios")
+    if not isinstance(items, list) or not items:
+        raise BeliefBenchPackError(f"pack {pack_id} has no scenarios")
+
+    bench = BeliefBench(pack_id=pack_id, provenance=dict(provenance))
+    for item in items:
+        if not isinstance(item, dict):
+            raise BeliefBenchPackError(f"pack {pack_id} has a non-object scenario")
+        if "regime" not in item:
+            raise BeliefBenchPackError(
+                f"pack {pack_id} scenario {item.get('id', '<no id>')!r} has no regime"
+            )
+        try:
+            bench.add(Scenario.from_dict(item))
+        except (ValueError, KeyError) as exc:
+            raise BeliefBenchPackError(
+                f"pack {pack_id} scenario {item.get('id', '<no id>')!r}: {exc}"
+            ) from exc
+
+    _check_coverage(bench)
+    return bench
