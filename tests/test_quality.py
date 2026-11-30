@@ -408,6 +408,70 @@ def test_clock_issues_follow_the_existing_order() -> None:
     assert codes.index("non_positive_price") < codes.index("published_after_ingest")
 
 
+@pytest.mark.parametrize("as_of", [None, datetime(2026, 1, 1, tzinfo=timezone.utc)])
+def test_clock_missing_published_at_returns_a_report(as_of) -> None:
+    row = _unvalidated_row(published_at=None)
+
+    report = check_observations([row], as_of=as_of)
+
+    assert report.checked == 1
+    assert not report.ok
+
+
+@pytest.mark.parametrize("as_of", [None, datetime(2026, 1, 1, tzinfo=timezone.utc)])
+def test_clock_missing_published_at_is_a_named_error(as_of) -> None:
+    row = _unvalidated_row(published_at=None)
+
+    report = check_observations([row], as_of=as_of)
+
+    assert [issue.code for issue in report.issues] == ["missing_published_at"]
+    issue = report.issues[0]
+    assert issue.severity == "error"
+    assert issue.source == "feed"
+    assert issue.entity_id == "ACME"
+    assert not any(
+        issue.code in {"published_after_ingest", "future_timestamp", "stale_feed"}
+        for issue in report.issues
+    )
+
+
+def test_clock_naive_only_entity_never_enters_the_freshness_map() -> None:
+    as_of = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    naive = _unvalidated_row("naive-only", published_at=datetime(2025, 12, 1, 12, 0))
+
+    naive_only = check_observations([naive], as_of=as_of, max_age_days=7)
+
+    assert [(issue.code, issue.severity) for issue in naive_only.issues] == [
+        ("tz_naive_timestamp", "error")
+    ]
+    assert not any(issue.code == "stale_feed" for issue in naive_only.issues)
+
+    aware = _unvalidated_row(
+        "aware", published_at=datetime(2025, 12, 1, 12, 0, tzinfo=timezone.utc)
+    )
+    with_aware_sibling = check_observations([naive, aware], as_of=as_of, max_age_days=7)
+
+    stale = [issue for issue in with_aware_sibling.issues if issue.code == "stale_feed"]
+    assert len(stale) == 1
+    assert "ACME" in stale[0].message
+
+
+@pytest.mark.parametrize("sources", [("zeta", "alpha"), ("alpha", "zeta")])
+def test_clock_missing_published_at_joins_the_clock_sort(sources) -> None:
+    rows = [
+        _unvalidated_row(f"row-{source}", source=source, published_at=None)
+        for source in sources
+    ]
+
+    report = check_observations(rows)
+
+    assert [
+        issue.source
+        for issue in report.issues
+        if issue.code == "missing_published_at"
+    ] == ["alpha", "zeta"]
+
+
 # --- freshness family: stale attribution, session gaps, global order --------
 
 _FRESH_AS_OF = datetime(2026, 1, 5, tzinfo=timezone.utc)
