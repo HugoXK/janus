@@ -19,6 +19,8 @@ from janus.cli import app
 from janus.memory.audit import (
     BACKFILL_COMPLETED_KEY,
     BACKFILL_STARTED_KEY,
+    _recorded_at_text,
+    canonical_json,
     AuditChain,
     DuplicateEntryError,
     UnchainedRowError,
@@ -220,6 +222,61 @@ def test_duplicate_guard_survives_a_process_restart() -> None:
     # A new chain object over the same store still sees the key.
     with pytest.raises(DuplicateEntryError):
         AuditChain(store).append("override", "p-1", {"reason": "manual"}, recorded_at=T0)
+
+
+def test_duplicate_guard_sees_through_a_fresh_seal_nonce() -> None:
+    """Sealing draws a new nonce, so the key must be over the plaintext."""
+
+    store = JanusStore(":memory:", master_key=b"0123456789abcdef0123456789abcdef")
+    chain = AuditChain(store)
+    payload = {"target": "direction", "probability": 0.5, "horizon": "1M"}
+    first = chain.append("prediction", "pred-sealed", payload, recorded_at=T0)
+
+    with pytest.raises(DuplicateEntryError) as caught:
+        chain.append(
+            "prediction",
+            "pred-sealed",
+            dict(payload),
+            recorded_at=T0 + timedelta(minutes=2),
+        )
+
+    assert caught.value.kind == "prediction"
+    assert caught.value.seq == first.seq
+    assert len(chain.entries()) == 1
+
+
+def test_lazy_index_unseals_legacy_rows_when_building_keys() -> None:
+    """A pre-index store sealed its payloads; the rebuild must unseal to key."""
+
+    store = JanusStore(":memory:", master_key=b"0123456789abcdef0123456789abcdef")
+    chain = AuditChain(store)
+    sealer = store.sealer
+    assert sealer is not None
+    body = canonical_json(
+        {
+            "target": sealer.seal(
+                b"direction", context="audit.prediction:pred-legacy"
+            )
+        }
+    )
+    stamp = _recorded_at_text(T0)
+    entry_hash = chain._hash(1, "prediction", "pred-legacy", stamp, body, chain.GENESIS)
+    store.connection.execute(
+        """
+        INSERT INTO audit_entry
+        (seq, kind, ref_id, recorded_at, payload, prev_hash, entry_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (1, "prediction", "pred-legacy", stamp, body, chain.GENESIS, entry_hash),
+    )
+
+    with pytest.raises(DuplicateEntryError) as caught:
+        chain.append(
+            "prediction", "pred-legacy", {"target": "direction"}, recorded_at=T0
+        )
+
+    assert caught.value.seq == 1
+    assert len(chain.entries()) == 1
 
 
 def test_stats_excludes_the_event_index() -> None:

@@ -18,10 +18,13 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Union
 
 from .models import Outcome, Prediction, utcnow
 from .store import JanusStore
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .encryption import Sealer
 
 AUDIT_KINDS = ("prediction", "outcome", "share", "override")
 
@@ -206,18 +209,48 @@ def canonical_json(payload: Mapping[str, Any]) -> str:
     )
 
 
-def _event_key(kind: str, ref_id: str, body: str) -> str:
-    """Idempotency key over ``(kind, ref_id, canonical_payload_hash)``.
+def _event_key(kind: str, ref_id: str, payload: Mapping[str, Any]) -> str:
+    """Idempotency key over ``(kind, ref_id, canonical plaintext payload)``.
 
-    ``body`` is the canonical payload as stored (and, on an encrypted store, as
-    sealed), so the key can be rebuilt for entries written before this table
-    existed without unsealing anything.
+    The key covers the plaintext event, never the stored body. On an encrypted
+    store every seal draws a fresh nonce, so a key over the ciphertext would
+    never repeat and the duplicate guard would silently allow the same event
+    twice. Rows written before this index existed are unsealed before they are
+    keyed, so a legacy store keeps the same guard.
     """
 
     material = canonical_json(
-        {"kind": kind, "ref_id": ref_id, "payload": json.loads(body)}
+        {"kind": kind, "ref_id": ref_id, "payload": dict(payload)}
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _unsealed_payload(
+    kind: str,
+    ref_id: str,
+    payload: Mapping[str, Any],
+    sealer: Optional[Sealer],
+) -> dict[str, Any]:
+    """Return the plaintext payload of a stored row.
+
+    Plaintext entries written before encryption stay readable: only tokens are
+    unsealed. The ciphertext is bound to ``audit.<kind>:<ref_id>``.
+    """
+
+    plain = dict(payload)
+    if sealer is None:
+        return plain
+    value = plain.get("target")
+    if isinstance(value, str) and sealer.is_sealed(value):
+        plain["target"] = sealer.unseal(
+            value, context=f"audit.{kind}:{ref_id}"
+        ).decode("utf-8")
+    realized = plain.get("realized_value")
+    if isinstance(realized, str) and sealer.is_sealed(realized):
+        plain["realized_value"] = json.loads(
+            sealer.unseal(realized, context=f"audit.{kind}:{ref_id}").decode("utf-8")
+        )
+    return plain
 
 
 def prediction_payload(prediction: Prediction) -> dict[str, Any]:
@@ -298,7 +331,7 @@ class AuditChain:
             raise ValueError(f"unsupported audit kind: {kind}")
         stamp = _recorded_at_text(recorded_at or utcnow())
         body = canonical_json(self._sealed_payload(kind, ref_id, payload))
-        event_key = _event_key(kind, ref_id, body)
+        event_key = _event_key(kind, ref_id, payload)
 
         with self.store.locked():
             self._ensure_event_index()
@@ -382,9 +415,10 @@ class AuditChain:
     def _ensure_event_index(self) -> None:
         """Give pre-existing entries an idempotency key exactly once.
 
-        The key is computed from the stored payload, so no unsealing is needed
-        and a legacy store gets duplicate protection for events that were
-        chained before ``audit_event`` existed.
+        The stored payload is unsealed first, because the key covers the
+        plaintext event: sealing is randomised, so keying the ciphertext would
+        leave the guard inert on an encrypted store. A legacy store still gets
+        duplicate protection for events chained before ``audit_event`` existed.
         """
 
         if self._meta(EVENT_INDEX_KEY) == "1":
@@ -400,7 +434,14 @@ class AuditChain:
                 """,
                 (
                     _event_key(
-                        str(row["kind"]), str(row["ref_id"]), str(row["payload"])
+                        str(row["kind"]),
+                        str(row["ref_id"]),
+                        _unsealed_payload(
+                            str(row["kind"]),
+                            str(row["ref_id"]),
+                            json.loads(str(row["payload"])),
+                            self.store.sealer,
+                        ),
                     ),
                     int(row["seq"]),
                     str(row["kind"]),
@@ -686,29 +727,11 @@ class AuditChain:
         return sealed
 
     def _plain_payload(self, entry: AuditEntry) -> dict[str, Any]:
-        """Unseal a stored payload for the live-source comparison.
+        """Unseal a stored payload for the live-source comparison."""
 
-        Plaintext entries written before encryption stay readable: only tokens
-        are unsealed.
-        """
-
-        payload = dict(entry.payload)
-        sealer = self.store.sealer
-        if sealer is None:
-            return payload
-        value = payload.get("target")
-        if isinstance(value, str) and sealer.is_sealed(value):
-            payload["target"] = sealer.unseal(
-                value, context=f"audit.{entry.kind}:{entry.ref_id}"
-            ).decode("utf-8")
-        realized = payload.get("realized_value")
-        if isinstance(realized, str) and sealer.is_sealed(realized):
-            payload["realized_value"] = json.loads(
-                sealer.unseal(
-                    realized, context=f"audit.{entry.kind}:{entry.ref_id}"
-                ).decode("utf-8")
-            )
-        return payload
+        return _unsealed_payload(
+            entry.kind, entry.ref_id, entry.payload, self.store.sealer
+        )
 
     def _check_source(self, entry: AuditEntry) -> None:
         if entry.kind == "prediction":

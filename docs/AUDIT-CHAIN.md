@@ -75,7 +75,10 @@ janus audit verify --db ~/.janus/janus.db --require-complete
 
 - **Order.** Candidates are ordered by `(source timestamp, kind, ref_id)`, so
   two stores with the same rows produce the same chain, independent of SQL
-  iteration order. `prediction` uses `created_at`; `outcome` uses
+  iteration order. On a store with encryption at rest the sealed fields carry
+  per-store nonces, so two encrypted stores agree on the order and on the
+  idempotency keys but not on the entry hashes; determinism of the hashes is a
+  property of the plaintext store. `prediction` uses `created_at`; `outcome` uses
   `realized_at`. A candidate older than the current head is stamped one
   microsecond after it so `entries(as_of=...)` stays a contiguous prefix; only
   the attestation time moves, never the audited payload.
@@ -89,11 +92,14 @@ janus audit verify --db ~/.janus/janus.db --require-complete
   re-run is a no-op (zero appended, all rows reported as skipped).
 - **Idempotency.** Migration 16 adds `audit_event(event_key, seq, kind,
   ref_id)`, where `event_key` is the SHA-256 of canonical
-  `(kind, ref_id, payload)`. A second append of the same event raises
+  `(kind, ref_id, plaintext payload)`. A second append of the same event raises
   `DuplicateEntryError` naming the existing `seq` instead of creating a second
-  entry. Legacy entries are indexed lazily (from their stored payload) the
-  first time a store appends, so a store upgraded from an earlier build gets
-  the guard without re-hashing or unsealing.
+  entry. The key covers the plaintext event, not the stored body: on an
+  encrypted store every seal draws a fresh nonce, so keying the ciphertext
+  would let the same event through twice. Legacy entries are indexed lazily the
+  first time a store appends — sealed fields are unsealed to rebuild the same
+  key — so a store upgraded from an earlier build gets the guard without
+  re-chaining.
 
 `audit backfill --json` emits `{status, dry_run, appended, skipped, count,
 skipped_count, backfill_started_at, head_seq, head_hash}`; a dry run computes
