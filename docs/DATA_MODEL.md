@@ -75,6 +75,30 @@ timestamp. Migration v12 adds both tables.
 `ingestion_dead_letter` records an entity that exhausted its retries; `replay`
 stamps `replayed_at` after a successful retry.
 
+### Source health
+
+`janus sources health --as-of <ISO> [--json]` scores each source from the
+`ingestion_run` rows that finished at or before the clock: a run counts only when
+`finished_at` is set and no later than `as_of`. A run that started before the
+clock and finished after it was still in flight, so its counts are facts that did
+not exist at `as_of`; it is skipped exactly like a `running` one. Runs still
+`running`, runs with no `finished_at` or one after the clock, and runs with
+unparseable `counts`, are never scored: a source with no usable completed run is
+reported as `insufficient data`, not `0` or `100`.
+
+`score = 100 × (0.5·recency + 0.3·reliability + 0.2·availability)`, where
+`recency` decays linearly from 1 to 0 over 72 hours since the last successful
+(`completed`, zero-failure) run, `reliability = 1 − failed/fetched`, and
+`availability = 1 − failed_runs/total_runs`. `healthy` is ≥ 80, `degraded` ≥ 50,
+`failing` below. The output lists every component so the score is auditable.
+
+`next_poll_interval(score, consecutive_failures)` is the backoff a caller may
+apply: it starts at 300 seconds for a perfect score, grows toward 86 400 seconds
+as the score falls, doubles per consecutive failure (capped at 2⁸), is clamped to
+300–86 400 seconds, and returns integer seconds. Nothing in this slice changes
+the scheduler's cadence; the interval is a pure function for a follow-up call
+site.
+
 ### Model artifacts (files)
 
 Fitted models are not rows. `ModelRegistry` writes one canonical JSON document
@@ -211,6 +235,39 @@ and an unknown mode is rejected before the query runs.
 `revision()` compares the last two points on the same clock and
 `surprise()` scores an actual against the current estimate. Migration v14 adds the
 table with one lookup index and one index per clock. See `docs/CONSENSUS.md`.
+
+## Earnings quality from as-filed fundamentals
+
+`janus fundamentals quality <entity> --as-of <ISO> [--periods N] [--json]` reads
+the `kind=fundamental` observations that `data.sec_edgar` stores and computes
+net margin per quarter, its stability, and restatement flags. The read path
+issues no network request and writes nothing.
+
+**Vintage selection.** For each `(concept, period_end)`, only observations with
+`published_at <= as_of` are candidates and the latest filing wins. A restatement
+filed after `as_of` is therefore invisible: the same stored rows answer
+differently on different clocks. Revenue prefers `Revenues` over
+`RevenueFromContractWithCustomerExcludingAssessedTax` when both exist, and net
+income is `NetIncomeLoss`.
+
+**Metrics.** `margin = net_income / revenue`, reported with the revenue
+observation's id and filing date. `margin_stability` is the population standard
+deviation (`ddof=0`) of margin and requires at least three periods. A period
+with net income but no revenue is printed as `excluded <period_end> Revenues
+missing`, stability reports `on 3 of 4 periods`, and the command exits 3 with
+the named period rather than silently dropping it. A zero revenue is `invalid
+input`, never `inf` or `NaN`.
+
+**Restatements.** Every `(concept, period_end)` with more than one visible
+vintage produces a row with both values, both observation ids, both filing
+dates, the delta, and the percentage delta. Rows are ordered by `(concept,
+period_end, first_filed)`. The footer carries the entity, the `as_of` used, and
+a `quality_hash` over the margin and restatement rows, so a snapshot is
+addressable without re-deriving it.
+
+Accruals, cash conversion, and revision breadth are not computed here: they need
+operating cash flow (`NetCashProvidedByUsedInOperatingActivities`), which
+`DEFAULT_CONCEPTS` does not ingest yet.
 
 ## As-of semantics
 
