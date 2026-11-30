@@ -798,3 +798,96 @@ def test_a_superseded_tie_does_not_lock_the_key_out() -> None:
         "ACME", as_of=april, metric="eps", period="2026Q1"
     )
     assert len(history) == 3
+
+
+def test_filter_miss_names_the_filter_not_the_clock() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    payload = _payload()
+    payload["published_at"] = "2026-02-10T00:00:00+00:00"
+    consensus.import_snapshot(payload)
+
+    later = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    with pytest.raises(ConsensusNotFoundError) as filtered:
+        consensus.require("ACME", as_of=later, period="2025Q4")
+    with pytest.raises(ConsensusNotFoundError) as invalid:
+        consensus.require("ACME", as_of=later, metric="nope")
+    with pytest.raises(ConsensusNotFoundError) as clock:
+        consensus.require("ACME", as_of=datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+    filtered_message = str(filtered.value)
+    assert "matching period=2025Q4" in filtered_message
+    assert "matching metric=nope" in str(invalid.value)
+    # The same entity and as_of, so only the cause can differ.
+    assert filtered_message != str(clock.value)
+    assert "no published_at point at or before" in str(clock.value)
+    assert "matching" not in str(clock.value)
+
+
+def test_filter_miss_lists_every_filter_it_was_given() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    payload = _payload()
+    payload["published_at"] = "2026-02-10T00:00:00+00:00"
+    consensus.import_snapshot(payload)
+
+    with pytest.raises(ConsensusNotFoundError) as error:
+        consensus.require(
+            "ACME",
+            as_of=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            metric="revenue",
+            kind="guidance",
+            period="2026Q1",
+        )
+
+    message = str(error.value)
+    # revenue 2026Q1 exists as an estimate, but not as guidance; the message
+    # must name the filters that excluded it rather than the timestamp.
+    assert "matching kind=guidance metric=revenue period=2026Q1" in message
+    assert "no published_at point at or before" not in message
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2025Q4\nsecond line", "period=2025Q4\\nsecond line"),
+        ("a\x85b", "period=a\\x85b"),
+        ("a\u2028b", "period=a\\u2028b"),
+        ("a\u2029b", "period=a\\u2029b"),
+    ],
+)
+def test_filter_value_cannot_forge_a_second_line(
+    value: str, expected: str
+) -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    payload = _payload()
+    payload["published_at"] = "2026-02-10T00:00:00+00:00"
+    consensus.import_snapshot(payload)
+
+    with pytest.raises(ConsensusNotFoundError) as error:
+        consensus.require(
+            "ACME", as_of=datetime(2026, 3, 1, tzinfo=timezone.utc), period=value
+        )
+
+    message = str(error.value)
+    assert len(message.splitlines()) == 1
+    # Visible, not stripped: a stripped separator would read as a different value.
+    assert expected in message
+
+
+def test_filter_miss_stays_a_not_found_when_the_diagnostic_read_is_ambiguous() -> None:
+    # The diagnostic unfiltered read can itself fail; the empty read must still
+    # raise what it always raised, not an error about a key the filter excluded.
+    consensus = ConsensusStore(_tie_store())
+
+    with pytest.raises(ConsensusNotFoundError) as error:
+        consensus.require("ACME", as_of=AS_OF, metric="nope")
+
+    # Base behaviour for the empty case: ConsensusNotFoundError, and the
+    # diagnostic's own failure does not replace it with an error about a key
+    # the caller's filter excluded.
+    message = str(error.value)
+    assert "no published_at point at or before" in message
+    assert "ambiguous" not in message
+    assert "matching" not in message
