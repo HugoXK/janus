@@ -105,3 +105,35 @@ uv run janus eval financebench --dataset tests/fixtures/financebench-mini.json -
 
 The fixture is synthetic and exercises parse → as-of stamp → score → report in
 CI. The real dataset is operator-supplied and never enters CI.
+
+## StockBench
+
+StockBench items are scored by the QA harness, and the adapter says so in one
+place a test can read:
+
+```python
+from janus.eval.stockbench import HARNESS  # HARNESS = "qa"
+```
+
+Why `qa`: the operator-supplied JSON has #49's `(id, question, gold, as_of)`
+shape, and answer match is the one number this repository can reproduce offline
+and deterministically. The forecast harness would need a probability and a
+runner that no StockBench arm supplies, so it would publish a figure nobody
+produced; the 1.0 / 0.0 self-check this card asks for is accuracy, not a Brier
+score. An item that is a time-series outcome rather than a question has no
+defined answer arm here, so it is not scored by this adapter.
+
+```python
+from pathlib import Path
+from janus.eval.stockbench import evaluate
+
+report = evaluate(Path("/path/to/stockbench.json"), arm="gold", limit=50)
+```
+
+The report carries `dataset`, `harness`, `arm`, `limit`, `n`, `correct`,
+`accuracy`, the sorted `id_list` of scored ids, and `excluded`: the ids the
+subset rule left out of the first 50. StockBench content is never committed; a
+missing path raises with the path in the message, and a dataset that parses to
+no items is an error rather than a 0% score. `tests/test_stockbench.py` asserts
+that this section names the same value as the constant, so the doc and the code
+cannot drift.
