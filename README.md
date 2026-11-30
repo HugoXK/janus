@@ -136,6 +136,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Earnings quality selects the vintage visible at `as_of` and flags restatements | `tests/test_earnings.py` |
 | Source health scores observed runs and never fabricates a zero-run source | `tests/test_sources_health.py` |
 | Liquidity/ADV, spread, impact and capacity are explicit as-of numbers | `tests/test_liquidity.py`, `janus liquidity` |
+| Feature drift, coverage, and freshness gate a promotion verdict | `tests/test_drift.py` |
 | Dashboard contracts validate | `tests/test_dashboards.py` |
 | Baseline logistic model and model card | `tests/test_baseline_model.py` |
 | Calibration service (Platt / isotonic) | `tests/test_calibration_service.py` |

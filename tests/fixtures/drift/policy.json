@@ -1,0 +1,7 @@
+{
+  "psi_max": 0.2,
+  "ks_max": 0.3,
+  "coverage_min": 0.9,
+  "max_age_hours": 24,
+  "universe_size": 20
+}

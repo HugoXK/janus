@@ -24,6 +24,18 @@ from .brief.schedule import (
     load_brief_schedule,
     run_scheduled_brief,
 )
+from .analysis.drift import (
+    DriftDataError,
+    DriftInputError,
+    DriftPolicyError,
+    blocked_lines,
+    drift_hash,
+    evaluate,
+    iso_z,
+    load_policy,
+    load_rows_csv,
+    metric_line,
+)
 from .analysis.earnings import (
     EarningsDataError,
     EarningsInputError,
@@ -159,6 +171,8 @@ eval_app = typer.Typer(
 )
 briefs_app = typer.Typer(help="Run the scheduled daily brief once.")
 app.add_typer(briefs_app, name="briefs")
+features_app = typer.Typer(help="Feature catalog queries and drift SLO gates.")
+app.add_typer(features_app, name="features")
 sources_app = typer.Typer(help="Inspect ingestion-source health.")
 app.add_typer(sources_app, name="sources")
 macro_app = typer.Typer(help="Point-in-time macro release calendar and vintage graph.")
@@ -3272,4 +3286,51 @@ def fundamentals_quality(
             f"{first.period_end.isoformat()}",
             err=True,
         )
+        raise typer.Exit(code=3)
+
+
+@features_app.command("slo")
+def features_slo(
+    policy: Path = typer.Option(..., "--policy", help="Drift policy JSON"),
+    input_path: Path = typer.Option(
+        ..., "--input", help="Rows CSV with feature,version,entity_id,as_of,value"
+    ),
+    as_of: str = typer.Option(..., "--as-of", help="Reporting clock and window bound"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Evaluate feature drift, coverage, and freshness against a policy."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        drift_policy, policy_hash = load_policy(policy)
+        rows = load_rows_csv(input_path)
+        report = evaluate(rows, drift_policy, as_of=stamp)
+    except DriftPolicyError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except DriftInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except DriftDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(report.to_dict())
+    else:
+        for pair in report.pairs:
+            typer.echo(metric_line(pair))
+        for line in blocked_lines(report):
+            typer.echo(line)
+        typer.echo(f"policy {policy} sha256={policy_hash}")
+        typer.echo(f"as_of {iso_z(report.as_of)}")
+        for pair in report.pairs:
+            typer.echo(
+                f"window {pair.feature} {pair.version} "
+                f"baseline {iso_z(pair.baseline_as_of)} n={pair.baseline_count} "
+                f"current {iso_z(pair.current_as_of)} n={pair.current_count}"
+            )
+        typer.echo(f"drift_hash {drift_hash(report)}")
+
+    if report.breached:
         raise typer.Exit(code=3)
