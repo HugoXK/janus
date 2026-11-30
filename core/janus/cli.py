@@ -1526,6 +1526,90 @@ def conformal(
 
 
 @app.command()
+def calibration(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    half_life_days: float = typer.Option(
+        90.0, "--half-life-days", help="Weight halves every N days"
+    ),
+    min_effective: float = typer.Option(
+        10.0, "--min-effective", help="Minimum effective sample size"
+    ),
+    drift_window_days: float = typer.Option(
+        180.0, "--drift-window-days", help="Recent cohort window in days"
+    ),
+    drift_threshold: float = typer.Option(
+        0.05, "--drift-threshold", help="Brier delta that raises the alarm"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Decay-weighted recalibration and a recent-vs-reference drift alarm."""
+
+    stamp = _as_of_option(as_of)
+    if half_life_days <= 0.0:
+        raise typer.BadParameter("--half-life-days must be positive")
+    if min_effective <= 0.0:
+        raise typer.BadParameter("--min-effective must be positive")
+    if drift_window_days <= 0.0:
+        raise typer.BadParameter("--drift-window-days must be positive")
+    if drift_threshold < 0.0:
+        raise typer.BadParameter("--drift-threshold must be non-negative")
+
+    payload = _service(db).online_calibration_report(
+        stamp,
+        half_life_days=half_life_days,
+        min_effective=min_effective,
+        drift_window_days=drift_window_days,
+        drift_threshold=drift_threshold,
+    )
+    if as_json:
+        _emit_json(payload)
+    else:
+        drift = payload["drift"]
+        alarm = "ALARM" if drift["alarm"] else "ok"
+        typer.echo(
+            f"calibration as_of={payload['as_of']} "
+            f"half_life={payload['half_life_days']:g}d "
+            f"samples={payload['samples']} skipped={payload['skipped']} "
+            f"excluded_after_as_of={payload['excluded_after_as_of']}"
+        )
+        pooled = payload["pooled"]
+        if pooled is None:
+            typer.echo("pooled: insufficient_data")
+        else:
+            typer.echo(
+                f"pooled: effective={pooled['effective_samples']:.2f} "
+                f"a={pooled['a']:.4f} b={pooled['b']:.4f} "
+                f"weighted_brier={pooled['weighted_brier_before']:.4f}"
+                f"->{pooled['weighted_brier_after']:.4f}"
+            )
+        regimes = payload["by_regime"]
+        for regime in regimes:
+            section = regimes[regime]
+            if section["status"] != "ok":
+                typer.echo(
+                    f"regime {regime}: insufficient_data "
+                    f"samples={section['samples']} "
+                    f"effective={section['effective_samples']:.2f}"
+                )
+                continue
+            fitted = section["calibration"]
+            typer.echo(
+                f"regime {regime}: effective={section['effective_samples']:.2f} "
+                f"a={fitted['a']:.4f} b={fitted['b']:.4f}"
+            )
+        delta = drift["delta"]
+        delta_text = "n/a" if delta is None else f"{delta:.4f}"
+        typer.echo(
+            f"drift: status={drift['status']} recent={drift['recent_samples']} "
+            f"reference={drift['reference_samples']} delta={delta_text} "
+            f"threshold={drift['threshold']:.2f} alarm={alarm}"
+        )
+    if payload["status"] != "ok":
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def report(
     entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
