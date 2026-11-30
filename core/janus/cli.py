@@ -18,6 +18,12 @@ from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
+from .eval.financebench import (
+    DEFAULT_LIMIT,
+    FinanceBenchError,
+    load_financebench,
+    run_arm,
+)
 from .demo import run_demo
 from .eval.beliefbench import (
     BeliefBenchPackError,
@@ -93,7 +99,9 @@ audit_app = typer.Typer(help="Verify and export the tamper-evident audit chain."
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
 transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
 consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
-eval_app = typer.Typer(help="Run lookahead-free evaluation harnesses over committed packs.")
+eval_app = typer.Typer(
+    help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
+)
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -2051,3 +2059,33 @@ def eval_beliefbench(
             f"directional_accuracy={report.directional_accuracy:.6g} "
             f"citation_coverage={report.citation_coverage:.6g}"
         )
+@eval_app.command("financebench")
+def eval_financebench(
+    dataset: Path = typer.Option(
+        ..., "--dataset", help="Local dataset JSON; benchmark content is never committed"
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, "--limit", help="First N items in the dataset's released order"
+    ),
+    arm: str = typer.Option(
+        "gold", "--arm", help="gold (dataset self-check) or baseline (majority answer)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score an operator-supplied FinanceBench file over the documented subset."""
+
+    try:
+        items = load_financebench(dataset, limit=limit)
+        report = run_arm(items, arm=arm, limit=limit, dataset=str(dataset))
+    except FinanceBenchError as exc:
+        typer.echo(f"error [financebench]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(
+            f"arm={report['arm']} dataset={report['dataset']} limit={report['limit']} "
+            f"n={report['n']} correct={report['correct']} "
+            f"accuracy={report['accuracy']:.4f}"
+        )
+        typer.echo("items: " + ", ".join(report["id_list"]))
