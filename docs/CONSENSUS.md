@@ -102,7 +102,8 @@ janus consensus surprise ACME --as-of ... --metric eps --period 2026Q1 --actual 
 `show`, `revision` and `surprise` take `--mode published|observed`; the default
 is `published`. An `--as-of` without a timezone offset is rejected rather than
 assumed UTC, an unknown mode is a usage error, and an empty result on the chosen
-clock exits 1 with that clock named in the message.
+clock exits 1; the message names the clock when the timestamp is the reason,
+and the filters that excluded the data when the data was there.
 
 ## Ties are refused, not decided by a hash
 
