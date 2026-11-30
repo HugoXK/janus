@@ -106,6 +106,50 @@ uv run janus eval financebench --dataset tests/fixtures/financebench-mini.json -
 The fixture is synthetic and exercises parse → as-of stamp → score → report in
 CI. The real dataset is operator-supplied and never enters CI.
 
+## BeliefBench contamination and the reproducibility manifest
+
+A BeliefBench score is refused unless its pack passes four structural
+contamination conditions, and `--json` output requires a manifest that records
+the run. Each hit is reported as `(scenario_id, condition, offending_field)`:
+
+- `answer-in-evidence` — the resolution value's normalized text appears as a
+  substring of an `evidence` entry. It applies when the scenario declares
+  `resolution.answer`; a bare binary outcome has no answer text to search for.
+- `answer-in-question` — the question before the `?` contains the resolution
+  word (`up`/`down`, matched as a whole word) or the numeric answer.
+- `overlapping-conflict` — two scenarios share `(entity_id, metric)` and their
+  half-open `[as_of, resolved_at)` windows overlap while their answers disagree.
+  Both scenarios are reported, each naming the other in its `field`.
+- `post-as-of-import` — an `evidence` entry has `observed_at` after the
+  scenario's `as_of`.
+
+`load_pack` raises `BeliefBenchPackError` naming every triple when a pack has a
+hit. `tests/fixtures/beliefbench_contamination/` holds one failing and one
+passing fixture per condition, and `tests/test_beliefbench_contamination.py`
+asserts the exact triple. The committed 100+ pack must produce an empty report,
+and the test runs that report rather than describing it.
+
+```sh
+janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json \
+  --manifest beliefbench.manifest.json --json
+```
+
+The manifest records `pack_sha256` over the pack file bytes, `scenario_count`,
+sorted `scenario_ids`, the SHA-256 of `beliefbench.py` and `baselines.py`, the
+CLI version, the subset rule in force, and the exact command. Two runs over the
+same pack write byte-identical manifests; changing one byte of the pack changes
+`pack_sha256`. Writing over a manifest whose bytes differ prints that the
+previous scores are **not comparable** before replacing the record. `--json`
+without `--manifest` exits non-zero and names the missing record, so a number
+cannot be published without the manifest that makes it reproducible.
+
+The rule is structural and can produce false negatives: a paraphrase of the
+answer in evidence, or an answer derived numerically in a way the pack does not
+state, passes. Condition 3 applies only to scenarios that declare a `metric`.
+There is no audit of an external model's training data — that cannot be observed
+from this repository — and the absence is a stated limitation, not a clean bill
+of health. The manifest proves comparability, not correctness.
+
 ## StockBench
 
 StockBench items are scored by the QA harness, and the adapter says so in one
