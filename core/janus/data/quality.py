@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, Optional
 
 from ..memory.models import Observation, ObservationKind
@@ -34,11 +34,39 @@ def _session_date(value: date) -> date:
     return date(value.year, value.month, value.day)
 
 
+def _utc_date(value: datetime) -> date:
+    """The UTC date of an instant, independent of the caller's offset."""
+
+    return value.astimezone(timezone.utc).date()
+
+
 def _is_naive(value: Optional[datetime]) -> bool:
     return value is not None and (
         value.tzinfo is None or value.tzinfo.utcoffset(value) is None
     )
 
+
+def _order_key(observation: Observation) -> tuple[object, ...]:
+    """A total order over rows, safe for naive and missing timestamps.
+
+    ``published_at`` is required by the model but a hand-written row can carry a
+    naive value, and comparing an aware value with a naive one raises. The flag
+    keeps those groups apart while the ISO text makes each group deterministic;
+    the remaining fields are the identity the report already uses.
+    """
+
+    stamp = observation.published_at
+    if stamp is None:
+        return (0, "", observation.id, observation.source, observation.entity_id)
+    if _is_naive(stamp):
+        return (1, stamp.isoformat(), observation.id, observation.source, observation.entity_id)
+    return (
+        2,
+        stamp.astimezone(timezone.utc).isoformat(),
+        observation.id,
+        observation.source,
+        observation.entity_id,
+    )
 
 
 @dataclass(frozen=True)
@@ -82,7 +110,8 @@ def check_observations(
     the trading calendar is the caller's input, not this module's. An entity
     with no price observation on one of those dates is a ``missing_session``
     error; dates after ``as_of`` are not judged, and repeating a date does not
-    repeat the issue. Sessions are compared on the UTC date of ``published_at``.
+    repeat the issue. The session cut is the UTC date of ``as_of``; sessions are
+    compared on the UTC date of ``published_at``.
     """
 
     issues: list[QualityIssue] = []
@@ -90,7 +119,9 @@ def check_observations(
     latest_prices: dict[str, Observation] = {}
     priced_dates: dict[str, set[date]] = {}
 
-    for observation in observations:
+    # One canonical iteration order: duplicate-id attribution, tie-breaks and
+    # the report must be a function of the row multiset, not of caller order.
+    for observation in sorted(observations, key=_order_key):
         published_naive = _is_naive(observation.published_at)
 
         if observation.id in seen:
@@ -200,22 +231,24 @@ def check_observations(
             )
 
         if observation.kind is ObservationKind.price:
+            stamp = observation.published_at
             previous = latest_prices.get(observation.entity_id)
-            # Tie-break equal stamps on the row id: "latest" must not depend on
-            # the order the caller handed us the observations in.
-            if (
-                not published_naive
-                and observation.published_at is not None
-                and (
-                    previous is None
-                    or (observation.published_at, observation.id)
-                    > (previous.published_at, previous.id)
+            # Tie-break equal stamps on the row identity: "latest" must not
+            # depend on the order the caller handed us the observations in.
+            if not published_naive and stamp is not None and (
+                previous is None
+                or (stamp, observation.id, observation.source, observation.entity_id)
+                > (
+                    previous.published_at,
+                    previous.id,
+                    previous.source,
+                    previous.entity_id,
                 )
             ):
                 latest_prices[observation.entity_id] = observation
-            if not published_naive and observation.published_at is not None:
+            if not published_naive and stamp is not None:
                 priced_dates.setdefault(observation.entity_id, set()).add(
-                    observation.published_at.date()
+                    _utc_date(stamp)
                 )
             close = observation.value.get("close")
             if close is None:
@@ -280,7 +313,7 @@ def check_observations(
     if expected_sessions is not None:
         sessions = sorted({_session_date(day) for day in expected_sessions})
         if as_of is not None:
-            cutoff_date = as_of.date()
+            cutoff_date = _utc_date(as_of)
             sessions = [day for day in sessions if day <= cutoff_date]
         for entity_id, covered in priced_dates.items():
             for day in sessions:

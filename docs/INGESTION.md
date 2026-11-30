@@ -161,6 +161,7 @@ Coverage is judged per entity, as the card defines it: a `missing_session` needs
 the entity to have no price observation at all on that date, whichever source
 provided it; dates after `as_of` are not judged, and repeating a date does not
 repeat the issue. Non-price observations never satisfy a session.
+The session cut is the UTC date of `as_of`; a session date is the UTC date of `published_at`.
 
 `Observation` refuses a naive timestamp at construction (`core/janus/memory/models.py`),
 so `tz_naive_timestamp` fires only for a row that reached the check without the
