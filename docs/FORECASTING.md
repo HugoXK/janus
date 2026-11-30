@@ -187,6 +187,50 @@ a database table, and adding it required no migration.
   It reads the horizon and the thesis's persona id; pass `regime_resolver` to
   add regime slices, or call `report` with explicit metadata.
 
+## Conformal prediction
+
+`janus.forecast.conformal` adds split-conformal direction sets and return
+intervals on top of settled forecasts. The guarantee is distribution-free and
+finite-sample: with `n` exchangeable calibration samples, the prediction set
+contains the true label with probability at least `1 - alpha` on a new exchangeable
+point. That exchangeability assumption is the limitation, so the report also
+shows empirical coverage on a held-out time slice, per horizon and regime.
+
+- Direction: nonconformity is `1 - p(up)` for an up outcome and `p(up)` for a
+  down outcome. A probe returns the labels whose conformal p-value is greater
+  than `alpha`, the `p_values` themselves, and `calibration_size`.
+- Intervals: the nonconformity is `|actual - point|`; the half width is the
+  `ceil((n + 1)(1 - alpha))`-th smallest residual, and `predict(point)` returns
+  `point +/- half_width`. A point forecast without a `0.5` quantile, or a
+  realized value without an explicit return or start/end price, is skipped and
+  counted rather than imputed.
+- `alpha` must be strictly between 0 and 1, and the calibration set must have
+  `ceil((n + 1)(1 - alpha)) <= n` samples. A short set raises
+  `InsufficientCalibration`; the service reports `status: "insufficient_data"`
+  naming the count and the minimum instead of returning a weak bound.
+- `as_of` is a hard cut on `realized_at`. A sample without a resolution time is
+  an explicit error, because an as-of calibration cannot place it in time; a
+  sample that resolves after `as_of` is excluded, not silently included.
+- Samples are ordered by `(resolved_at, prediction_id)` before the split; the
+  first `n - evaluation` calibrate and the tail evaluates. Scores are sorted, so
+  a shuffled input produces the same calibration and the same prediction set.
+  The artifact carries `version: "conformal-v1"` and refuses an unknown version.
+
+`JanusService.conformal_report` builds both sections from settled predictions
+and returns the calibration and evaluation prediction ids as provenance. The
+CLI and MCP surfaces share it:
+
+```sh
+janus conformal --as-of 2026-02-01T00:00:00+00:00 --alpha 0.1 --json
+```
+
+Text mode prints one line per section and exits 1 when both sections are
+`insufficient_data`; `--json` always emits the full report. The default is
+`--min-calibration 20 --min-evaluation 10`, so a store with fewer than 30
+settled predictions says so rather than fabricating coverage. This is research
+tooling: coverage is a property of the calibration sample, not a claim that a
+forecast is profitable, and there is no execution path.
+
 ## Settlement
 
 `SettlementService` resolves a prediction through a resolver and writes the
