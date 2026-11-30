@@ -69,11 +69,35 @@ naive `as_of`. No caller in `core/` wires it yet; the scheduler's
 ## Blob store
 
 Raw documents are stored by SHA-256 in `core/janus/data/blob.py`. Identical
-payloads share one file; `put_json` canonicalizes before hashing. `metrics()`
-reports blob count and bytes, `verify()` detects tampering, and
-`gc(store)` deletes only blobs that no observation references through
-`raw_hash`. Deleting one observation therefore cannot orphan a blob still used
-by another. The CLI exposes `janus blob metrics` and `janus blob gc`.
+payloads share one file; `put_json` canonicalizes before hashing. `put()` writes
+to a temporary sibling and renames it onto the digest path, so a crash cannot
+leave a truncated file at a digest another process may read; a `put()` that
+finds an already-corrupt file with the same digest rewrites it. `metrics()`
+reports blob count and bytes, `verify()` detects tampering, and `gc(store)`
+deletes only blobs that no observation references through `raw_hash`. Deleting
+one observation therefore cannot orphan a blob still used by another. The CLI
+exposes `janus blob metrics` and `janus blob gc`.
+
+GC has two safety rules:
+
+- **Grace window.** A blob whose mtime is within `BLOB_GC_GRACE` (5 minutes) of
+  the scan is `skipped`, not deleted. Ingest writes the blob before the
+  observation row that references it, so a GC in that window would otherwise
+  delete a file that is about to become referenced. The window is a bound on
+  that gap, not a guarantee: **stop ingest before a real `janus blob gc`**.
+- **Vanished files.** A path that disappears between the directory scan and its
+  `stat`/`unlink` is counted as `vanished` and does not abort the run.
+
+`janus blob gc --dry-run` is distinguishable from a real run in both output
+forms: the JSON carries `"dry_run": true`, `deleted`/`bytes_freed` stay zero,
+and the candidates appear as `would_delete`/`would_free`; the text line adds
+`dry_run=true would_delete=… would_free=…`. Only 64-character lowercase hex
+names in a matching two-character parent directory are considered blobs, so a
+stray file is neither counted nor deleted.
+
+`LocalBlobStore.delete(digest, store)` refuses with `BlobReferencedError` while
+any observation still names the digest; use `janus blob gc` for reference-safe
+removal.
 
 ## Scheduler
 

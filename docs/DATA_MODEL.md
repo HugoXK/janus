@@ -148,7 +148,11 @@ naive `--as-of` so a destructive cutoff cannot silently use the host time zone.
 
 Retention deletes observation rows but leaves their content-addressed blobs on
 disk. Run `janus blob gc` afterwards when the raw documents were meant to age
-out as well.
+out as well. Stop ingestion first: GC skips blobs modified inside
+`BLOB_GC_GRACE`, but that window is a guard against the write-then-reference
+gap, not a substitute for quiescing the writer. Use `janus blob gc --dry-run`
+(dry-run is marked in both text and JSON) to preview `would_delete`/`would_free`
+before deleting.
 
 ### Running retention on a schedule
 
