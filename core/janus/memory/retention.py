@@ -39,8 +39,17 @@ class RetentionPolicy:
     default_max_age_days: Optional[int] = None
 
     def __post_init__(self) -> None:
-        if self.default_max_age_days is not None and self.default_max_age_days < 0:
-            raise ValueError("default_max_age_days must be non-negative")
+        days = self.default_max_age_days
+        if days is not None:
+            if isinstance(days, bool) or not isinstance(days, int):
+                raise ValueError(
+                    "default_max_age_days must be an integer number of days, "
+                    f"got {days!r}"
+                )
+            if days < 0:
+                raise ValueError(
+                    f"default_max_age_days must be non-negative, got {days}"
+                )
 
     def max_age_for(self, observation: Observation) -> Optional[int]:
         for rule in self.rules:

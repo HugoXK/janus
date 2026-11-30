@@ -312,3 +312,86 @@ def test_cli_run_exits_one_on_a_non_integer_default_days(
     assert result.exit_code == 1
     assert "default_days" in result.stderr
     assert "integer" in result.stderr
+
+
+def _write_rule(path: Path, rules: str) -> None:
+    path.write_text(
+        f'[retention]\nat = "03:30"\ntimezone = "UTC"\n{rules}', encoding="utf-8"
+    )
+
+
+def test_load_schedule_rejects_a_non_string_rule_source(tmp_path: Path) -> None:
+    path = tmp_path / "schedule.toml"
+    _write_rule(
+        path, '[[retention.rules]]\nsource = 3\nkind = "news"\ndays = 30\n'
+    )
+
+    with pytest.raises(RetentionScheduleError) as excinfo:
+        load_schedule(path)
+
+    message = str(excinfo.value)
+    assert "retention.rules[0]" in message
+    assert "source" in message
+    assert "3" in message
+
+
+@pytest.mark.parametrize("kind", ["3", "3.5", "true"])
+def test_load_schedule_rejects_a_non_string_rule_kind(
+    tmp_path: Path, kind: str
+) -> None:
+    path = tmp_path / "schedule.toml"
+    _write_rule(
+        path, f'[[retention.rules]]\nsource = "rss"\nkind = {kind}\ndays = 30\n'
+    )
+
+    with pytest.raises(RetentionScheduleError) as excinfo:
+        load_schedule(path)
+
+    message = str(excinfo.value)
+    assert "retention.rules[0]" in message
+    assert "kind" in message
+    assert "string" in message
+
+
+def test_load_schedule_rejects_a_kind_that_is_not_an_observation_kind(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "schedule.toml"
+    _write_rule(
+        path, '[[retention.rules]]\nsource = "rss"\nkind = "News"\ndays = 30\n'
+    )
+
+    with pytest.raises(RetentionScheduleError) as excinfo:
+        load_schedule(path)
+
+    message = str(excinfo.value)
+    assert "retention.rules[0]" in message
+    assert "kind" in message
+    assert "News" in message
+    assert "news" in message
+
+
+def test_load_schedule_names_the_offending_rule_index(tmp_path: Path) -> None:
+    path = tmp_path / "schedule.toml"
+    _write_rule(
+        path,
+        '[[retention.rules]]\nsource = "rss"\nkind = "news"\ndays = 30\n'
+        '[[retention.rules]]\nsource = "rss"\nkind = "News"\ndays = 30\n',
+    )
+
+    with pytest.raises(RetentionScheduleError) as excinfo:
+        load_schedule(path)
+
+    assert "retention.rules[1]" in str(excinfo.value)
+
+
+def test_load_schedule_keeps_the_documented_wildcard_kind(tmp_path: Path) -> None:
+    path = tmp_path / "schedule.toml"
+    _write_rule(
+        path, '[[retention.rules]]\nsource = "rss"\nkind = "*"\ndays = 30\n'
+    )
+
+    schedule = load_schedule(path)
+
+    assert schedule.rules[0].kind == "*"
+    assert schedule.rules[0].matches(_obs("a", kind=ObservationKind.price)) is True

@@ -305,3 +305,13 @@ def test_retention_cli_rejects_naive_as_of(tmp_path, monkeypatch) -> None:
     )
     assert exported.exit_code != 0
     assert "timezone offset" in exported.output
+
+
+@pytest.mark.parametrize("days", [False, True, "7", 7.5])
+def test_policy_rejects_non_integer_default_days(days) -> None:
+    with pytest.raises(ValueError) as excinfo:
+        RetentionPolicy(default_max_age_days=days)
+
+    message = str(excinfo.value)
+    assert "integer number of days" in message
+    assert repr(days) in message
