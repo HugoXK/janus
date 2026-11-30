@@ -1,10 +1,30 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import date, datetime, timedelta
+from typing import Any, Iterable, Optional
 
 from ..memory.models import Observation, ObservationKind
+
+# A close/reverse split is recognizable when the adjacent-close ratio lands on
+# one of these factors. A move inside ``SPLIT_RATIO_TOLERANCE`` of a factor is
+# reported; everything else is treated as an ordinary price move.
+SPLIT_RATIOS = (1.5, 2.0, 3.0, 4.0, 5.0, 10.0, 20.0, 100.0)
+SPLIT_RATIO_TOLERANCE = 0.02
+
+# Tiingo rows carry ``splitFactor`` and ``divCash``. A dividend recorded as a
+# price is a row whose only price is the dividend itself: no close, or a close
+# equal to the dividend cash.
+DIVIDEND_EQUALITY_TOLERANCE = 1e-9
+
+# Outliers use a robust z-score over the entity's own trailing window. The
+# median absolute deviation is scaled by 1.4826 so the scale is comparable to a
+# standard deviation for normal data.
+OUTLIER_WINDOW = 20
+OUTLIER_MIN_SAMPLE = 10
+OUTLIER_MAD_THRESHOLD = 3.5
+MAD_SCALE = 1.4826
 
 
 @dataclass(frozen=True)
@@ -144,4 +164,231 @@ def check_observations(
                     )
                 )
 
-    return QualityReport(checked=len(observations), issues=tuple(issues))
+    issues.extend(_split_issues(observations))
+    issues.extend(_dividend_issues(observations))
+    issues.extend(_outlier_issues(observations))
+
+    ordered = tuple(
+        sorted(
+            issues,
+            key=lambda issue: (
+                issue.source,
+                issue.entity_id,
+                issue.code,
+                issue.observation_id,
+                issue.message,
+            ),
+        )
+    )
+    return QualityReport(checked=len(observations), issues=ordered)
+
+
+@dataclass(frozen=True)
+class _PricePoint:
+    observation: Observation
+    close: Optional[float]
+    split_factor: Optional[float]
+    dividend: Optional[float]
+
+    @property
+    def day(self) -> date:
+        return self.observation.published_at.date()
+
+
+def _number(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _price_groups(
+    observations: Iterable[Observation],
+) -> dict[tuple[str, str], list[_PricePoint]]:
+    groups: dict[tuple[str, str], list[_PricePoint]] = {}
+    for observation in observations:
+        if observation.kind is not ObservationKind.price:
+            continue
+        payload = observation.value
+        groups.setdefault((observation.source, observation.entity_id), []).append(
+            _PricePoint(
+                observation=observation,
+                close=_number(payload.get("close")),
+                split_factor=_number(payload.get("splitFactor")),
+                dividend=_number(payload.get("divCash"))
+                if payload.get("divCash") is not None
+                else _number(payload.get("dividend")),
+            )
+        )
+    for points in groups.values():
+        points.sort(key=lambda point: (point.observation.published_at, point.observation.id))
+    return groups
+
+
+def _declared_split(point: _PricePoint) -> bool:
+    return point.split_factor is not None and abs(point.split_factor - 1.0) > 1e-9
+
+
+def _match_split(ratio: float) -> Optional[float]:
+    for candidate in SPLIT_RATIOS:
+        if abs(ratio / candidate - 1.0) <= SPLIT_RATIO_TOLERANCE:
+            return candidate
+        if abs(ratio * candidate - 1.0) <= SPLIT_RATIO_TOLERANCE:
+            return 1.0 / candidate
+    return None
+
+
+def _split_issues(observations: Iterable[Observation]) -> list[QualityIssue]:
+    issues: list[QualityIssue] = []
+    for (source, entity_id), points in _price_groups(observations).items():
+        declared = {
+            point.day for point in points if _declared_split(point) and point.close is not None
+        }
+        for previous, current in zip(points, points[1:]):
+            if previous.close is None or current.close is None:
+                continue
+            ratio = previous.close / current.close
+            factor = _match_split(ratio)
+            if factor is None:
+                continue
+            if previous.day in declared or current.day in declared:
+                continue
+            issues.append(
+                QualityIssue(
+                    code="unadjusted_split",
+                    severity="warning",
+                    message=(
+                        f"{entity_id} close {previous.close:g} -> "
+                        f"{current.close:g} between {previous.day.isoformat()} and "
+                        f"{current.day.isoformat()} matches a {factor:g}x split, "
+                        f"but no splitFactor was recorded"
+                    ),
+                    observation_id=current.observation.id,
+                    source=source,
+                    entity_id=entity_id,
+                )
+            )
+    return issues
+
+
+def _dividend_issues(observations: Iterable[Observation]) -> list[QualityIssue]:
+    issues: list[QualityIssue] = []
+    for (source, entity_id), points in _price_groups(observations).items():
+        dividends = [point for point in points if (point.dividend or 0.0) > 0.0]
+        genuine = [
+            point
+            for point in dividends
+            if point.close is not None
+            and point.dividend is not None
+            and point.close > 0.0
+            and abs(point.close - point.dividend) > DIVIDEND_EQUALITY_TOLERANCE
+        ]
+        if not genuine:
+            continue
+        first_dividend = genuine[0]
+        for point in dividends:
+            amount = point.dividend or 0.0
+            if point.close is None:
+                recorded = "no close"
+            elif abs(point.close - amount) <= DIVIDEND_EQUALITY_TOLERANCE:
+                recorded = f"close {point.close:g}"
+            else:
+                continue
+            issues.append(
+                QualityIssue(
+                    code="dividend_as_price",
+                    severity="warning",
+                    message=(
+                        f"{entity_id} has a price observation on "
+                        f"{point.day.isoformat()} with {recorded} and "
+                        f"divCash {amount:g}; a genuine dividend was "
+                        f"recorded on {first_dividend.day.isoformat()}"
+                    ),
+                    observation_id=point.observation.id,
+                    source=source,
+                    entity_id=entity_id,
+                )
+            )
+    return issues
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def _outlier_issues(observations: Iterable[Observation]) -> list[QualityIssue]:
+    issues: list[QualityIssue] = []
+    for (source, entity_id), points in _price_groups(observations).items():
+        closes = [point for point in points if point.close is not None and point.close > 0.0]
+        values = [float(point.close) for point in closes if point.close is not None]
+        if len(closes) <= OUTLIER_MIN_SAMPLE:
+            if len(closes) >= 2:
+                issues.append(
+                    QualityIssue(
+                        code="insufficient_sample",
+                        severity="warning",
+                        message=(
+                            f"{entity_id} has {len(closes)} price observations, "
+                            f"fewer than the {OUTLIER_MIN_SAMPLE + 1} needed for "
+                            f"the outlier window"
+                        ),
+                        observation_id=closes[0].observation.id,
+                        source=source,
+                        entity_id=entity_id,
+                    )
+                )
+            continue
+
+        dispersion_reported = False
+        for index, point in enumerate(closes):
+            window = values[max(0, index - OUTLIER_WINDOW) : index]
+            value = values[index]
+            if len(window) < OUTLIER_MIN_SAMPLE:
+                continue
+            centre = _median(window)
+            deviation = _median([abs(item - centre) for item in window])
+            scale = MAD_SCALE * deviation
+            if scale <= 0.0:
+                if not dispersion_reported:
+                    issues.append(
+                        QualityIssue(
+                            code="insufficient_sample",
+                            severity="warning",
+                            message=(
+                                f"{entity_id} trailing window has zero dispersion; "
+                                f"no outlier bound can be estimated"
+                            ),
+                            observation_id=point.observation.id,
+                            source=source,
+                            entity_id=entity_id,
+                        )
+                    )
+                    dispersion_reported = True
+                continue
+            z_score = abs(value - centre) / scale
+            if z_score > OUTLIER_MAD_THRESHOLD:
+                lower = centre - OUTLIER_MAD_THRESHOLD * scale
+                upper = centre + OUTLIER_MAD_THRESHOLD * scale
+                issues.append(
+                    QualityIssue(
+                        code="outlier_price",
+                        severity="warning",
+                        message=(
+                            f"{entity_id} close {value:g} on "
+                            f"{point.day.isoformat()} is {z_score:.2f} robust "
+                            f"standard deviations from the trailing median; "
+                            f"bound [{lower:.6g}, {upper:.6g}]"
+                        ),
+                        observation_id=point.observation.id,
+                        source=source,
+                        entity_id=entity_id,
+                    )
+                )
+    return issues
