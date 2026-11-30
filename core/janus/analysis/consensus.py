@@ -28,10 +28,28 @@ class ConsensusFormatError(ConsensusError):
 class ConsensusNotFoundError(ConsensusError):
     """No consensus point exists for the entity at or before the requested as_of."""
 
-    def __init__(self, entity_id: str, as_of: datetime, mode: str) -> None:
+    def __init__(
+        self,
+        entity_id: str,
+        as_of: datetime,
+        mode: str,
+        filters: Optional[Mapping[str, str]] = None,
+    ) -> None:
         self.entity_id = entity_id
         self.as_of = as_of
         self.mode = mode
+        self.filters = dict(filters or {})
+        if self.filters:
+            # Data exists, the filters excluded it: naming the clock would send
+            # the reader to change --as-of instead of the filter.
+            matching = " ".join(
+                f"{name}={value}" for name, value in sorted(self.filters.items())
+            )
+            super().__init__(
+                f"no consensus for {entity_id} at {as_of.isoformat()} "
+                f"matching {matching}: no such point at or before that time"
+            )
+            return
         clock = _clock_column(mode)
         super().__init__(
             f"no consensus for {entity_id}: no {clock} point at or before "
@@ -445,7 +463,21 @@ class ConsensusStore:
             period=period,
         )
         if not points:
-            raise ConsensusNotFoundError(entity_id, _aware(as_of, "as_of"), mode)
+            stamp = _aware(as_of, "as_of")
+            filters = {
+                name: value
+                for name, value in (
+                    ("metric", metric),
+                    ("kind", kind),
+                    ("period", period),
+                )
+                if value is not None
+            }
+            # Only call a read a filter miss when the same query without the
+            # filters would have answered; otherwise the stamp is the reason.
+            if filters and self.latest(entity_id, as_of=stamp, mode=mode):
+                raise ConsensusNotFoundError(entity_id, stamp, mode, filters)
+            raise ConsensusNotFoundError(entity_id, stamp, mode)
         return points
 
     def history(
