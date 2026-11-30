@@ -34,6 +34,7 @@ def test_fresh_store_has_the_current_schema() -> None:
     assert "source_span" in _tables(store._conn)
     assert "audit_entry" in _tables(store._conn)
     assert "audit_meta" in _tables(store._conn)
+    assert "audit_event" in _tables(store._conn)
     assert "mcp_approval" in _tables(store._conn)
     assert "mcp_audit" in _tables(store._conn)
     assert "encryption_key" in _tables(store._conn)
@@ -51,14 +52,14 @@ def test_fresh_store_has_the_current_schema() -> None:
 
 def test_migrations_are_idempotent() -> None:
     connection = sqlite3.connect(":memory:")
-    assert apply_migrations(connection) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    assert apply_migrations(connection) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     assert apply_migrations(connection) == []
     assert current_version(connection) == LATEST_VERSION
 
 
 def test_dry_run_does_not_write() -> None:
     connection = sqlite3.connect(":memory:")
-    assert apply_migrations(connection, dry_run=True) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    assert apply_migrations(connection, dry_run=True) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     assert current_version(connection) == 0
     assert "observation" not in _tables(connection)
     assert "schema_migrations" not in _tables(connection)
@@ -86,4 +87,5 @@ def test_applied_versions_are_recorded() -> None:
         (13, "transcripts"),
         (14, "consensus"),
         (15, "audit_chain_version"),
+        (16, "audit_event_key"),
     ]
