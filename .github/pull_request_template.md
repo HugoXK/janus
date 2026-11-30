@@ -32,3 +32,11 @@ Reviewer checklist:
 - [ ] Point-in-time rules are preserved (no future data, no overwriting as-filed facts)
 - [ ] No financial advice or return promises in copy
 - [ ] Merge only after `tests-ok`, `review-gate`, and `merge-gate` are green
+- [ ] The verdict names the current head as the adjacent full 40-character SHA
+      (`Verdict: PASS at <sha>`); a short prefix, a bare `commit_id`, or a SHA on
+      another line does not bind
+- [ ] No live `security-block` stands on this PR, as the one structured check in
+      `merge_gate.py` reads it: the label, or a `Security-block:` /
+      `<!-- security-block -->` statement; a clearance written after it by a
+      login in `SECURITY_LOGINS` lifts it, and the author cannot lift a block
+      posted by another seat

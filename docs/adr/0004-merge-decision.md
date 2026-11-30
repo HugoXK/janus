@@ -21,8 +21,29 @@ success even when the latest `tests-ok` run had failed.
    run per required context for the current head and refuses to merge unless
    `tests-ok`, `review-gate`, and `merge-gate` are all successful.
 2. `merge_gate.py` also selects the latest `tests-ok` run instead of any run.
-3. `review_gate.py` orders reviews by `submitted_at` before choosing the latest.
-4. Branch protection with the same required checks remains the only server-side
+3. `review_gate.py` binds a verdict to exactly one head: the token adjacent to
+   the verdict phrase must be the full 40-character head SHA, on the same line,
+   outside fenced blocks and `>` quotes. Two weaker bindings are gone: a
+   review's `commit_id` (GitHub re-attaches it when the branch advances, so an
+   old approval reports the new head) and the 7-character prefix anywhere in a
+   comment (mineable at 2**28 work, and matched by any prose quoting the short
+   SHA). There is no fallback path.
+4. A live `security-block` is a veto, and it has exactly **one** implementation,
+   in `merge_gate.py` (#193). It outranks a bound verdict, because a machine veto
+   that an approval can outvote is advisory. Both of its sources are structured
+   statements — the `security-block` label, and a comment whose first line is
+   `Security-block:` / `Security-clear:`, or which carries the
+   `<!-- security-block -->` / `<!-- security-clear -->` marker, or the
+   line-anchored `Security: BLOCK at …` / `Security: no blocker at …`. Prose
+   never vetoes and never lifts: with a single shared author login, a prose block
+   has no recovery path, which fails closed into a wedge rather than safety.
+   Clearance is bounded twice: it must be written **after** the block, and only
+   a login in `SECURITY_LOGINS` (or the author, retracting a block in its own
+   name or a label-derived one) may write it. Comments are read across every
+   page, and a label whose `labeled` event cannot be located still blocks.
+   `review_gate.py` makes no security decision; it once carried a second,
+   prose-based veto, and the two gates disagreed in both directions.
+5. Branch protection with the same required checks remains the only server-side
    enforcement; it requires a public repository or GitHub Pro.
 
 ## Consequences
@@ -30,5 +51,12 @@ success even when the latest `tests-ok` run had failed.
 - `make merge-pr PR=<number>` replaces manual `gh pr merge`.
 - A stale failure from an earlier event cannot hide a newer success, and a newer
   failure cannot be hidden by an older success.
+- A stale PASS or an approval on a superseded commit can no longer satisfy the
+  gate, and a `security-block` cannot be outvoted by an approval. A PR that a
+  reviewer merely discusses — including one that says no block is open — is not
+  vetoed, because only a structured statement counts.
+- One veto implementation means one rule to reason about. A future change to the
+  veto semantics belongs in `merge_gate.py`; adding a second path in
+  `review_gate.py` is the defect this ADR exists to prevent.
 - A direct `gh pr merge` can still bypass the script; the pre-push guard and the
   ADR make that an explicit process violation, not an accident.
