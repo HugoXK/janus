@@ -113,6 +113,21 @@ naming the key, the clock and the shared stamp. Keeping the row with the larger
 content hash would be deterministic and arbitrary: a hash is not a rule, and a
 caller cannot tell that the answer they received was one of two.
 
+The refusal is scoped to the stamp that actually decides the read, not to every
+stamp in the window:
+
+- `latest()` and `require()` refuse only when the **newest** stamp of the key is
+  shared. A contradiction a later revision superseded is history, and it does
+  not lock the key out of every later `as_of`.
+- `revision()` refuses when the **previous** slot is contested — when more than
+  one point in the window shares the stamp of the second-to-last point. The
+  message names the key, the contested stamp, how many candidates share it and
+  the change each candidate would produce, so the caller sees the size of the
+  ambiguity instead of receiving one of its members. A contested stamp older
+  than the previous slot cannot change the answer and does not refuse.
+- A pair whose **last two** points share a stamp still raises the older message
+  about that pair; the two conditions are reported separately.
+
 ## Storage and cost
 
 - File-based import only: no vendor API and no scraping, so the free core path

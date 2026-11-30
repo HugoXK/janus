@@ -44,12 +44,14 @@ class ConsensusHistoryError(ConsensusError):
 
 
 class ConsensusAmbiguousError(ConsensusError):
-    """Two points share the clock stamp a single-value read would answer from.
+    """A clock stamp that decides a read is shared by disagreeing points.
 
     Refusing is deliberate: when two snapshots disagree about the same key at
     the same instant, the answer is not "the larger hash". ``history()`` shows
     both points; ``latest()``, ``require()`` and ``revision()`` say so instead
-    of rendering one of them as the truth.
+    of rendering one of them as the truth. ``revision()`` refuses the same way
+    when the stamp of the *previous* slot is contested, because that choice
+    would also be arbitrary.
     """
 
 
@@ -131,6 +133,17 @@ def _sign(delta: float) -> int:
     if delta < -REVISION_EPSILON:
         return -1
     return 0
+
+
+def _format_change(value: float) -> str:
+    """Render a change with a fixed precision and no trailing zeros.
+
+    The message must be identical whichever order the tied points were imported
+    in, and float subtraction leaves noise (``0.09999999999999987``) that would
+    otherwise leak into the text.
+    """
+
+    return f"{value:.6f}".rstrip("0").rstrip(".") or "0"
 
 
 def _clock_column(mode: str) -> str:
@@ -518,6 +531,24 @@ def revision(
             f"only {len(points)} {clock} point at or before {stamp}"
         )
     previous, current = points[-2], points[-1]
+    # `history()` orders by the clock, then published_at, then id: id is a
+    # display tie-break, not a decision rule. If another point in the window
+    # shares the stamp `previous` answers from, the previous value was being
+    # chosen by that tie-break — refuse instead, and say how large the
+    # ambiguity is.
+    previous_stamp = getattr(previous, clock)
+    contested = [
+        point for point in points if getattr(point, clock) == previous_stamp
+    ]
+    if len(contested) > 1:
+        changes = sorted(current.midpoint - point.midpoint for point in contested)
+        rendered = ", ".join(_format_change(change) for change in changes)
+        raise ConsensusAmbiguousError(
+            f"cannot compute a revision for {entity_id} {metric} {period}: "
+            f"{len(contested)} points share {previous_stamp.isoformat()} as the "
+            f"previous {clock} stamp, so the previous value is ambiguous "
+            f"(candidate changes: {rendered})"
+        )
     change = current.midpoint - previous.midpoint
     direction = {1: "up", -1: "down", 0: "flat"}[_sign(change)]
     change_pct = (
