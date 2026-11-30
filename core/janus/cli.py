@@ -40,6 +40,7 @@ from .eval.financebench import (
     load_financebench,
     run_arm,
 )
+from .eval.finben import evaluate as evaluate_finben
 from .demo import run_demo
 from .eval.beliefbench import (
     BeliefBenchPackError,
@@ -2175,6 +2176,37 @@ def eval_financebench(
             f"arm={report['arm']} dataset={report['dataset']} limit={report['limit']} "
             f"n={report['n']} correct={report['correct']} "
             f"accuracy={report['accuracy']:.4f}"
+        )
+        typer.echo("items: " + ", ".join(report["id_list"]))
+
+
+@eval_app.command("finben")
+def eval_finben(
+    dataset: Path = typer.Option(
+        ..., "--dataset", help="Local dataset JSON; benchmark content is never committed"
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, "--limit", help="First N items in the dataset's released order"
+    ),
+    arm: str = typer.Option(
+        "gold", "--arm", help="gold (dataset self-check) or baseline (majority answer)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score an operator-supplied FinBen file over the documented subset."""
+
+    try:
+        report = evaluate_finben(dataset, arm=arm, limit=limit)
+    except FinanceBenchError as exc:
+        typer.echo(f"error [finben]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(
+            f"arm={report['arm']} dataset={report['dataset']} limit={report['limit']} "
+            f"n={report['n']} correct={report['correct']} "
+            f"accuracy={report['accuracy']:.4f} excluded={report['excluded']}"
         )
         typer.echo("items: " + ", ".join(report["id_list"]))
 
