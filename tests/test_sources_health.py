@@ -193,6 +193,57 @@ def test_negative_age_is_an_error() -> None:
         health_score([run], as_of=CLOCK)
 
 
+def _inflight_store(path: Path, *, failed: int) -> Path:
+    store = JanusStore(path)
+    _run_row(
+        store,
+        "run-busy",
+        "busy",
+        "2026-02-08T21:00:00+00:00",
+        "2026-02-08T22:00:00+00:00",
+        "completed",
+        fetched=100,
+    )
+    _run_row(
+        store,
+        "run-busy-inflight",
+        "busy",
+        "2026-02-09T23:00:00+00:00",
+        "2026-02-10T01:00:00+00:00",
+        "completed",
+        fetched=100,
+        failed=failed,
+    )
+    return path
+
+
+INFLIGHT_AS_OF = "2026-02-10T00:30:00Z"
+
+
+def test_inflight_run_at_the_clock_does_not_break_the_report(tmp_path: Path) -> None:
+    path = _inflight_store(tmp_path / "janus.db", failed=0)
+    result = _invoke(path, "--as-of", INFLIGHT_AS_OF, "--json")
+
+    assert result.exit_code == 0, result.output
+    payload = {row["source"]: row for row in json.loads(result.output)}
+    busy = payload["busy"]
+    assert busy["score"] is not None
+    assert busy["status"] == "healthy"
+
+
+def test_inflight_failures_do_not_enter_the_score(tmp_path: Path) -> None:
+    path = _inflight_store(tmp_path / "janus.db", failed=100)
+    result = _invoke(path, "--as-of", INFLIGHT_AS_OF, "--json")
+
+    assert result.exit_code == 0, result.output
+    busy = json.loads(result.output)[0]
+    assert busy["source"] == "busy"
+    assert busy["failure_count"] == 0
+    assert busy["error_rate"] == 0.0
+    assert busy["availability"] == 1.0
+    assert busy["score"] == pytest.approx(81.59722222222223)
+
+
 def test_determinism_across_insertion_order(tmp_path: Path) -> None:
     first = _seed(tmp_path / "one.db")
     second = JanusStore(tmp_path / "two.db")
