@@ -1,0 +1,107 @@
+# Evaluation: external QA benchmarks
+
+Two kinds of evaluation live in Janus and they answer different questions.
+
+- **BeliefBench** (`docs/BELIEFBENCH.md`) scores probabilities against resolved
+  as-of scenarios: it is the forecast harness.
+- **FinanceBench** (this page) scores answers against an operator-supplied
+  question set: it is a QA benchmark, where an answer is either right or wrong.
+
+`core/janus/eval/beliefbench.py` is untouched by QA scoring. A Brier score over
+probabilities cannot be reused for answer match without pretending the two
+measure the same thing, so the QA path is a separate module
+(`core/janus/eval/financebench.py`) and a separate CLI command.
+
+## No benchmark content is committed
+
+Benchmark files are third-party licensed data. **This repository commits none of
+them.** The adapter reads a path the operator supplies:
+
+```sh
+janus eval financebench --dataset /path/to/financebench.json --json
+```
+
+If the path is missing the command exits non-zero and names the path; it never
+falls back to a bundled copy, a download, or an empty result. A dataset that
+parses to no items is an error, not a 0% score.
+
+The only committed file is `tests/fixtures/financebench-mini.json`: three
+synthetic items with the marker text `Synthetic item:` and no external source or
+URL fields. `tests/test_financebench.py` asserts that it is the only
+`financebench` file under `tests/fixtures` and that every question in it is
+synthetic.
+
+## The subset rule
+
+The scored subset is **the first 50 items in the dataset's released order**, no
+filtering by outcome, difficulty or answer type:
+
+```sh
+janus eval financebench --dataset /path/to/financebench.json --limit 50 --json
+```
+
+`--limit` defaults to 50 and is echoed in the report, so a published number
+always states the slice it came from. The report also carries `id_list`: the
+sorted ids of the scored items. A report without `id_list` is invalid — that is
+what makes "no cherry-picked subset" checkable instead of promised, and sorting
+it means two runs over the same file are byte-identical and comparable across
+versions. If a dataset release reorders items, the change shows up in the id
+list, which is why the ids matter and the row order is not trusted silently.
+
+The dataset JSON is either a list of items or an object with an `items` list.
+Each item needs:
+
+```json
+{
+  "id": "syn-001",
+  "question": "Synthetic item: what revenue does ACME report for 2026Q1?",
+  "gold": "120.5",
+  "as_of": "2026-02-01T00:00:00+00:00"
+}
+```
+
+`id` is a non-empty string and must be unique in the file; `question` is a
+non-empty string; `gold` is a string or a number; `as_of` is a timezone-aware
+ISO-8601 timestamp — a naive one is refused rather than assumed UTC.
+
+## The scoring rule
+
+Normalized exact match:
+
+1. Both sides are normalised: surrounding whitespace stripped, internal runs of
+   whitespace collapsed to one space, then casefolded. `"Higher"`, `" higher "`
+   and `"HIGHER"` are the same answer.
+2. If both sides parse as decimals, they are compared numerically with an
+   absolute tolerance of `1e-6`. `"120.5"`, `120.50` and `"120.500000"` are the
+   same answer; `1.2000001` matches `1.2` and `1.201` does not.
+3. A non-numeric answer never matches a numeric gold (or the reverse): `"4"`
+   matches gold `4`, `"Higher"` does not.
+
+Only the answer is compared. No partial credit, no fuzzy matching beyond the
+rules above; a looser rule is how a benchmark quietly starts agreeing with
+itself.
+
+## Arms
+
+Every report names the arm it scored. Two arms are defined:
+
+- `--arm gold` (default) — the **self-check**: the dataset's own answers are
+  scored against the scorer. It must be `1.0`. If the scorer cannot reproduce
+  the dataset's answers, no number produced by it below that means anything.
+- `--arm baseline` — the **majority-answer baseline**: the subset's most common
+  gold answer (ties go to the lexicographically smallest normalised answer) is
+  applied to every item. Deterministic, and the number a real answerer has to
+  beat.
+
+There is no Janus answer path for these items on `main`, so no "Janus vs
+baseline" number is published. That is a later card, once an answerer exists;
+recording it here keeps the absence explicit instead of implied.
+
+## Reproducing
+
+```sh
+uv run janus eval financebench --dataset tests/fixtures/financebench-mini.json --json
+```
+
+The fixture is synthetic and exercises parse → as-of stamp → score → report in
+CI. The real dataset is operator-supplied and never enters CI.
