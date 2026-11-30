@@ -11,7 +11,7 @@ client; the user is responsible for the terms of the source they configure.
 | yfinance | Yahoo Finance prices | Unofficial, no key | Delayed/unofficial; fallback only; respect Yahoo's terms |
 | SEC EDGAR | Filings, XBRL facts | Public, no key | Set a descriptive `User-Agent`; 10 req/s; public domain |
 | FRED / ALFRED | Macro series, vintages | API key | Attribution: Federal Reserve Bank of St. Louis |
-| GDELT | Global news events | Public, no key | Noisy; attribution to the GDELT Project |
+| GDELT | Global news events | Public, no key | Noisy; syndication folded, not counted twice; attribution to the GDELT Project |
 | RSS / IR | Company and publisher feeds | Public | Respect robots.txt and publisher terms |
 
 ## Rules

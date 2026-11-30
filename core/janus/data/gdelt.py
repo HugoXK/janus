@@ -11,6 +11,7 @@ import httpx
 from ..memory.models import Observation, ObservationKind
 from .base import DataSource, DataUnavailable
 from .cache import HttpCache
+from .gdelt_enrich import enrich
 
 
 class GDELTSource(DataSource):
@@ -29,11 +30,13 @@ class GDELTSource(DataSource):
         client: Optional[httpx.Client] = None,
         cache: Optional[HttpCache] = None,
         min_interval: float = 0.0,
+        alias_index: Optional[dict[str, str]] = None,
     ) -> None:
         self._client = client
         self._owns_client = client is None
         self.cache = cache
         self.min_interval = min_interval
+        self.alias_index = dict(alias_index or {})
         self._last_request = 0.0
 
     @property
@@ -98,7 +101,9 @@ class GDELTSource(DataSource):
                 ).hexdigest(),
                 raw_uri=url,
             )
-        return sorted(observations.values(), key=lambda item: (item.published_at, item.id))
+        # Enrich before returning so a stored row always carries the links, the
+        # syndication record and the derived confidence, never the constants.
+        return enrich(observations.values(), self.alias_index)
 
     def _wait(self) -> None:
         if self.min_interval <= 0:
