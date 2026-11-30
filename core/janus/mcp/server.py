@@ -46,6 +46,7 @@ TOOLS = [
     "janus_source_citation",
     "janus_quality",
     "janus_conformal",
+    "janus_calibration_online",
     "janus_persona_list",
     "janus_beliefbench_run",
     "janus_counterfactual_replay",
@@ -435,6 +436,24 @@ def build_server(
             alpha=alpha,
             min_calibration=min_calibration,
             min_evaluation=min_evaluation,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_calibration_online(
+        as_of: str,
+        half_life_days: float = 90.0,
+        min_effective: float = 10.0,
+        drift_window_days: float = 180.0,
+        drift_threshold: float = 0.05,
+    ) -> dict[str, Any]:
+        """Decay-weighted calibration and a recent-vs-reference drift alarm."""
+        return service.online_calibration_report(
+            as_of,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+            drift_window_days=drift_window_days,
+            drift_threshold=drift_threshold,
         )
 
     @server.resource("janus://entities")

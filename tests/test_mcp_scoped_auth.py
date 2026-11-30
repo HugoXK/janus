@@ -496,6 +496,9 @@ READ_INVOCATIONS = {
     "janus_calibrate": lambda service: service.calibrate(),
     "janus_quality": lambda service: service.quality_report("ACME", _READ_AS_OF),
     "janus_conformal": lambda service: service.conformal_report(_READ_AS_OF),
+    "janus_calibration_online": lambda service: service.online_calibration_report(
+        _READ_AS_OF
+    ),
     "janus_bundle_verify": lambda service: service.bundle_verify("missing-bundle"),
     "janus_entity_resolve": lambda service: service.resolve_entity("ACME"),
     "janus_entity_show": lambda service: service.get_entity("ent-1"),

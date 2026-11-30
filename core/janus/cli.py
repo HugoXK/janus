@@ -784,11 +784,74 @@ def audit_verify(
         "count": report.count,
         "head_seq": report.head_seq,
         "head_hash": report.head_hash,
+        "backfilled": report.backfilled,
     }
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     else:
-        typer.echo(f"audit chain OK: {report.count} entries, head {report.head_hash[:12]}")
+        marker = " (backfilled)" if report.backfilled else ""
+        typer.echo(
+            f"audit chain OK: {report.count} entries, "
+            f"head {report.head_hash[:12]}{marker}"
+        )
+
+
+@audit_app.command("backfill")
+def audit_backfill(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Plan the backfill without writing the chain"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Chain prediction/outcome rows written before the audit migration.
+
+    Back up the database before the first run. Rows chained here are attested
+    after the fact: their payload is the live source row, but history before
+    the backfill has weaker guarantees than rows chained at write time. The
+    command is idempotent and each entry is committed as it is appended, so an
+    interrupted run resumes without duplicates.
+    """
+
+    load_settings()
+    chain = AuditChain(_open_store(db))
+    try:
+        report = chain.backfill(dry_run=dry_run)
+    except AuditError as exc:
+        typer.echo(f"audit backfill FAILED: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    payload = {
+        "status": "ok",
+        "dry_run": report.dry_run,
+        "appended": [
+            {
+                "kind": row.kind,
+                "ref_id": row.ref_id,
+                "seq": row.seq,
+                "recorded_at": row.recorded_at.isoformat(),
+            }
+            for row in report.appended
+        ],
+        "skipped": [
+            {"kind": kind, "ref_id": ref_id} for kind, ref_id in report.skipped
+        ],
+        "count": len(report.appended),
+        "skipped_count": len(report.skipped),
+        "backfill_started_at": report.started_at,
+        "head_seq": report.head_seq,
+        "head_hash": report.head_hash,
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    verb = "would append" if report.dry_run else "appended"
+    typer.echo(
+        f"audit backfill {'dry run' if report.dry_run else 'complete'}: "
+        f"{verb} {len(report.appended)} entries, "
+        f"skipped {len(report.skipped)} already chained; "
+        f"head {report.head_hash[:12]}"
+    )
 
 
 @audit_app.command("export")
@@ -1523,6 +1586,90 @@ def conformal(
                 f"alpha={calibration['alpha']:.2f}{width}"
             )
     if payload["status"] == "insufficient_data":
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def calibration(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    half_life_days: float = typer.Option(
+        90.0, "--half-life-days", help="Weight halves every N days"
+    ),
+    min_effective: float = typer.Option(
+        10.0, "--min-effective", help="Minimum effective sample size"
+    ),
+    drift_window_days: float = typer.Option(
+        180.0, "--drift-window-days", help="Recent cohort window in days"
+    ),
+    drift_threshold: float = typer.Option(
+        0.05, "--drift-threshold", help="Brier delta that raises the alarm"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Decay-weighted recalibration and a recent-vs-reference drift alarm."""
+
+    stamp = _as_of_option(as_of)
+    if half_life_days <= 0.0:
+        raise typer.BadParameter("--half-life-days must be positive")
+    if min_effective <= 0.0:
+        raise typer.BadParameter("--min-effective must be positive")
+    if drift_window_days <= 0.0:
+        raise typer.BadParameter("--drift-window-days must be positive")
+    if drift_threshold < 0.0:
+        raise typer.BadParameter("--drift-threshold must be non-negative")
+
+    payload = _service(db).online_calibration_report(
+        stamp,
+        half_life_days=half_life_days,
+        min_effective=min_effective,
+        drift_window_days=drift_window_days,
+        drift_threshold=drift_threshold,
+    )
+    if as_json:
+        _emit_json(payload)
+    else:
+        drift = payload["drift"]
+        alarm = "ALARM" if drift["alarm"] else "ok"
+        typer.echo(
+            f"calibration as_of={payload['as_of']} "
+            f"half_life={payload['half_life_days']:g}d "
+            f"samples={payload['samples']} skipped={payload['skipped']} "
+            f"excluded_after_as_of={payload['excluded_after_as_of']}"
+        )
+        pooled = payload["pooled"]
+        if pooled is None:
+            typer.echo("pooled: insufficient_data")
+        else:
+            typer.echo(
+                f"pooled: effective={pooled['effective_samples']:.2f} "
+                f"a={pooled['a']:.4f} b={pooled['b']:.4f} "
+                f"weighted_brier={pooled['weighted_brier_before']:.4f}"
+                f"->{pooled['weighted_brier_after']:.4f}"
+            )
+        regimes = payload["by_regime"]
+        for regime in regimes:
+            section = regimes[regime]
+            if section["status"] != "ok":
+                typer.echo(
+                    f"regime {regime}: insufficient_data "
+                    f"samples={section['samples']} "
+                    f"effective={section['effective_samples']:.2f}"
+                )
+                continue
+            fitted = section["calibration"]
+            typer.echo(
+                f"regime {regime}: effective={section['effective_samples']:.2f} "
+                f"a={fitted['a']:.4f} b={fitted['b']:.4f}"
+            )
+        delta = drift["delta"]
+        delta_text = "n/a" if delta is None else f"{delta:.4f}"
+        typer.echo(
+            f"drift: status={drift['status']} recent={drift['recent_samples']} "
+            f"reference={drift['reference_samples']} delta={delta_text} "
+            f"threshold={drift['threshold']:.2f} alarm={alarm}"
+        )
+    if payload["status"] != "ok":
         raise typer.Exit(code=1)
 
 

@@ -498,6 +498,73 @@ class JanusService:
             "intervals": intervals,
         }
 
+    def online_calibration_report(
+        self,
+        as_of: str | datetime,
+        *,
+        half_life_days: float = 90.0,
+        min_effective: float = 10.0,
+        drift_window_days: float = 180.0,
+        drift_threshold: float = 0.05,
+        regime_resolver: Optional[Callable[[Any], Optional[str]]] = None,
+    ) -> dict[str, Any]:
+        """Decay-weighted Platt calibration plus a recent-vs-reference drift alarm.
+
+        Only outcomes resolved at or before ``as_of`` with a binary score enter
+        the fit. A prediction without a probability or a binary outcome score is
+        counted as ``skipped``; an outcome that resolves after ``as_of`` is
+        counted as ``excluded_after_as_of`` rather than silently dropped.
+        """
+
+        self.require_read("janus_calibration_online")
+        from ..forecast.online_calibration import (
+            OnlineSample,
+            calibrate_online,
+        )
+
+        stamp = _parse_time(as_of)
+        samples = []
+        skipped = 0
+        excluded = 0
+        for prediction, outcome in self.store.settled_predictions():
+            realized = outcome.realized_at.astimezone(timezone.utc)
+            if realized > stamp:
+                excluded += 1
+                continue
+            probability = prediction.probability
+            score = outcome.score
+            if (
+                probability is None
+                or score is None
+                or float(score) not in (0.0, 1.0)
+            ):
+                skipped += 1
+                continue
+            regime = ""
+            if regime_resolver is not None:
+                regime = regime_resolver(prediction) or ""
+            samples.append(
+                OnlineSample(
+                    probability=float(probability),
+                    outcome=int(float(score)),
+                    resolved_at=realized,
+                    regime=regime,
+                    prediction_id=prediction.id,
+                )
+            )
+
+        payload = calibrate_online(
+            samples,
+            as_of=stamp,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+            drift_window_days=drift_window_days,
+            drift_threshold=drift_threshold,
+        ).to_dict()
+        payload["skipped"] = skipped
+        payload["excluded_after_as_of"] = excluded
+        return payload
+
     def quality_report(
         self,
         entity_id: str,

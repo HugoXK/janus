@@ -45,6 +45,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_quantile_forecast` | Empirical 10/50/90 return quantiles |
 | `janus_quality` | Duplicate/provenance/price/staleness checks for one as-of view |
 | `janus_conformal` | Split-conformal direction sets and return intervals from settled forecasts |
+| `janus_calibration_online` | Decay-weighted Platt recalibration and a recent-vs-reference drift alarm |
 | `janus_bundle_verify` | Recompute a research bundle's hashes and embedded snapshot |
 
 ## Resources
