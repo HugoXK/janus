@@ -1462,6 +1462,70 @@ def review_calibration(
 
 
 @app.command()
+def conformal(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    alpha: float = typer.Option(
+        0.1, "--alpha", help="Miscoverage rate; coverage level is 1 - alpha"
+    ),
+    min_calibration: int = typer.Option(
+        20, "--min-calibration", help="Minimum calibration samples"
+    ),
+    min_evaluation: int = typer.Option(
+        10, "--min-evaluation", help="Minimum held-out evaluation samples"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Split-conformal direction sets and intervals from settled forecasts."""
+
+    stamp = _as_of_option(as_of)
+    if not 0.0 < alpha < 1.0:
+        raise typer.BadParameter("--alpha must be strictly between 0 and 1")
+    if min_calibration < 1 or min_evaluation < 1:
+        raise typer.BadParameter(
+            "--min-calibration and --min-evaluation must be positive"
+        )
+
+    payload = _service(db).conformal_report(
+        stamp,
+        alpha=alpha,
+        min_calibration=min_calibration,
+        min_evaluation=min_evaluation,
+    )
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(
+            f"conformal as_of={payload['as_of']} alpha={payload['alpha']:.2f} "
+            f"status={payload['status']} eligible={payload['eligible_settled']}"
+        )
+        for key, label in (("direction", "direction"), ("intervals", "intervals")):
+            section = payload[key]
+            if section["status"] != "ok":
+                typer.echo(
+                    f"{label}: insufficient_data "
+                    f"samples={section['samples']} need={section['required']} "
+                    f"skipped={section['skipped']}"
+                )
+                continue
+            evaluation = section["evaluation"]
+            calibration = section["calibration"]
+            width = (
+                f" half_width={calibration['half_width']:.4f}"
+                if "half_width" in calibration
+                else ""
+            )
+            typer.echo(
+                f"{label}: calibration={calibration['n']} "
+                f"evaluation={evaluation['n']} "
+                f"coverage={evaluation['coverage']:.4f} "
+                f"alpha={calibration['alpha']:.2f}{width}"
+            )
+    if payload["status"] == "insufficient_data":
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def report(
     entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),

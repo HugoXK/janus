@@ -35,6 +35,37 @@ def _dump(model: Any) -> dict[str, Any]:
     return model.model_dump(mode="json")
 
 
+def _quantile_center(quantiles: dict[str, float]) -> Optional[float]:
+    """Return the 0.5 quantile, tolerating ``"0.5"`` and ``"0.50"`` keys."""
+
+    for key, value in quantiles.items():
+        try:
+            level = float(key)
+        except (TypeError, ValueError):
+            continue
+        if abs(level - 0.5) <= 1e-9 and value is not None:
+            return float(value)
+    return None
+
+
+def _realized_return(realized: dict[str, Any]) -> Optional[float]:
+    """Read a realized return, either explicit or from start/end prices."""
+
+    if realized.get("return") is not None:
+        try:
+            return float(realized["return"])
+        except (TypeError, ValueError):
+            return None
+    try:
+        start = float(realized["start_price"])
+        end = float(realized["end_price"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if start <= 0.0:
+        return None
+    return (end - start) / start
+
+
 class JanusService:
     """The transport-independent surface behind MCP and the CLI.
 
@@ -315,6 +346,150 @@ class JanusService:
     def calibrate(self) -> dict[str, Any]:
         self.require_read("janus_calibrate")
         return asdict(CalibrationService.from_store(self.store))
+
+    def conformal_report(
+        self,
+        as_of: str | datetime,
+        *,
+        alpha: float = 0.1,
+        min_calibration: int = 20,
+        min_evaluation: int = 10,
+    ) -> dict[str, Any]:
+        """Split-conformal direction sets and intervals from settled forecasts.
+
+        Predictions are ordered by ``(resolved_at, prediction_id)``; the first
+        slice calibrates and the held-out tail evaluates empirical coverage. A
+        slice that is too short is reported as ``insufficient_data`` naming the
+        counts, and a too-small alpha fails closed in the calibrator.
+        """
+
+        self.require_read("janus_conformal")
+        from ..forecast.conformal import (
+            CONFORMAL_VERSION,
+            ConformalError,
+            DirectionSample,
+            IntervalSample,
+            evaluate_direction,
+            evaluate_interval,
+            fit_direction,
+            fit_interval,
+            split_samples,
+        )
+
+        stamp = _parse_time(as_of)
+        settled = [
+            (prediction, outcome)
+            for prediction, outcome in self.store.settled_predictions()
+            if outcome.realized_at.astimezone(timezone.utc) <= stamp
+        ]
+        settled.sort(key=lambda pair: (pair[1].realized_at, pair[0].id))
+
+        direction_samples = []
+        interval_samples = []
+        skipped_direction = 0
+        skipped_interval = 0
+        for prediction, outcome in settled:
+            if (
+                prediction.target in {"direction", "up"}
+                and prediction.probability is not None
+                and outcome.score is not None
+                and float(outcome.score) in (0.0, 1.0)
+            ):
+                direction_samples.append(
+                    DirectionSample(
+                        probability_up=float(prediction.probability),
+                        outcome=int(float(outcome.score)),
+                        horizon=prediction.horizon,
+                        regime="",
+                        prediction_id=prediction.id,
+                        resolved_at=outcome.realized_at,
+                    )
+                )
+            else:
+                skipped_direction += 1
+
+            center = _quantile_center(prediction.quantiles)
+            actual = _realized_return(outcome.realized_value)
+            if center is not None and actual is not None:
+                interval_samples.append(
+                    IntervalSample(
+                        point=center,
+                        actual=actual,
+                        horizon=prediction.horizon,
+                        regime="",
+                        prediction_id=prediction.id,
+                        resolved_at=outcome.realized_at,
+                    )
+                )
+            else:
+                skipped_interval += 1
+
+        def _section(
+            kind: str,
+            samples: list[Any],
+            skipped: int,
+            fit: Callable[..., Any],
+            evaluate: Callable[..., Any],
+        ) -> dict[str, Any]:
+            try:
+                calibration_samples, evaluation_samples = split_samples(
+                    samples,
+                    min_calibration=min_calibration,
+                    min_evaluation=min_evaluation,
+                )
+                model = fit(calibration_samples, alpha=alpha, as_of=stamp)
+                coverage = evaluate(model, evaluation_samples)
+            except ConformalError as exc:
+                return {
+                    "status": "insufficient_data",
+                    "samples": len(samples),
+                    "required": min_calibration + min_evaluation,
+                    "skipped": skipped,
+                    "reason": str(exc),
+                }
+            return {
+                "status": "ok",
+                "calibration": model.to_dict(),
+                "evaluation": coverage.to_dict(),
+                "skipped": skipped,
+                "provenance": {
+                    "calibration_ids": [
+                        sample.prediction_id for sample in calibration_samples
+                    ],
+                    "evaluation_ids": [
+                        sample.prediction_id for sample in evaluation_samples
+                    ],
+                },
+                "kind": kind,
+            }
+
+        direction = _section(
+            "direction", direction_samples, skipped_direction, fit_direction, evaluate_direction
+        )
+        intervals = _section(
+            "interval", interval_samples, skipped_interval, fit_interval, evaluate_interval
+        )
+        statuses = {direction["status"], intervals["status"]}
+        if statuses == {"ok"}:
+            status = "ok"
+        elif "ok" in statuses:
+            status = "partial"
+        else:
+            status = "insufficient_data"
+
+        return {
+            "as_of": stamp.isoformat(),
+            "alpha": float(alpha),
+            "version": CONFORMAL_VERSION,
+            "status": status,
+            "eligible_settled": len(settled),
+            "evaluation_policy": (
+                "ordered by (resolved_at, prediction_id); first "
+                "n-evaluation calibrate, tail evaluates"
+            ),
+            "direction": direction,
+            "intervals": intervals,
+        }
 
     def quality_report(
         self,
