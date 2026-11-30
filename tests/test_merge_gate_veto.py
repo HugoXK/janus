@@ -653,9 +653,13 @@ def test_comment_claiming_both_does_not_count_as_clearance(monkeypatch) -> None:
     assert merge_gate.security_veto("15", AUTHOR) is not None
 
 
-def test_empty_allowlist_means_no_comment_lift(monkeypatch) -> None:
-    # The fail-open shape the old dead constant invited: a control that looks
-    # configured but is not. Empty allowlist = no comment clearance at all.
+def test_empty_allowlist_ignores_clearance_from_another_identity(monkeypatch) -> None:
+    # Empty allowlist is fail-closed, not "no clearance at all": the author
+    # channel still lifts a label-derived block and the author's own comment
+    # block (pinned by the two `test_empty_allowlist_still_lets_the_author_*`
+    # cases below). What it does not do is admit a third identity's clearance,
+    # which is what this case pins — and since a non-author comment block has
+    # no label to remove, the recovery is to set SECURITY_LOGINS.
     monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset())
     _install(
         monkeypatch,
@@ -664,6 +668,63 @@ def test_empty_allowlist_means_no_comment_lift(monkeypatch) -> None:
             _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", "janus-security")
         ],
         timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+def test_empty_allowlist_still_lets_the_author_lift_a_label_block(monkeypatch) -> None:
+    # A label-derived block carries no posting login, so `cleared_after` is
+    # called with `block_login=None`; the author channel — the only one left
+    # with an empty allowlist — reaches it. This is the #47 recovery path (a
+    # seat sets the label and cannot also post a comment block) and it has to
+    # survive an unset or empty SECURITY_LOGINS.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset())
+    _install(
+        monkeypatch,
+        labels=["security-block"],
+        comments=[_comment("Security-clear: " + HEAD, "2026-11-29T00:10:00Z", AUTHOR)],
+        timeline=[_labelled("security-block", "2026-11-29T00:00:00Z")],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_empty_allowlist_still_lets_the_author_lift_its_own_comment_block(
+    monkeypatch,
+) -> None:
+    # A comment block records its posting login, so this call reaches
+    # `cleared_after(blocking[0], blocking[2])` with `block_login == author`.
+    # The author channel admits exactly that case even with the allowlist empty.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset())
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment("Security-block: " + HEAD, "2026-11-29T00:10:00Z", AUTHOR),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", AUTHOR),
+        ],
+        timeline=[],
+    )
+    assert merge_gate.security_veto("15", AUTHOR) is None
+
+
+def test_empty_allowlist_denies_the_author_a_block_another_identity_posted(
+    monkeypatch,
+) -> None:
+    # The author channel is bounded: `block_login` is neither None nor the
+    # author and the allowlist is empty, so nothing is eligible and the block
+    # stands. An outsider's comment block has no label to remove, which is why
+    # the recovery is to set SECURITY_LOGINS rather than to post a clear.
+    monkeypatch.setattr(merge_gate, "SECURITY_LOGINS", frozenset())
+    _install(
+        monkeypatch,
+        labels=[],
+        comments=[
+            _comment(
+                "Security-block: " + HEAD, "2026-11-29T00:10:00Z", DISTINCT_SECURITY
+            ),
+            _comment("Security-clear: " + HEAD, "2026-11-29T00:20:00Z", AUTHOR),
+        ],
+        timeline=[],
     )
     assert merge_gate.security_veto("15", AUTHOR) is not None
 

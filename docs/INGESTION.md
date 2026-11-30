@@ -125,7 +125,23 @@ Current checks:
 - future `published_at` (`error`);
 - non-positive close (`error`);
 - missing numeric close (`warning`);
-- stale price feed (`warning`).
+- stale price feed (`warning`);
+- naive `published_at` or `observed_at` (`tz_naive_timestamp`, `error`);
+- `published_at` more than `CLOCK_SKEW_TOLERANCE` after `observed_at`
+  (`published_after_ingest`, `warning`); a skew inside the tolerance, or an
+  ingest that follows publication, is not reported.
+
+The three clock codes — `tz_naive_timestamp`, `published_after_ingest`,
+`future_timestamp` — carry `source` and `entity_id` and are ordered by
+`(source, entity_id, code, observation_id)`. That order is applied to the clock
+family alone and appended after the other codes, so the order the rest of the
+report has always come out in does not move. `CLOCK_SKEW_TOLERANCE` is a single
+module constant (5 minutes), not a per-call argument.
+
+`Observation` refuses a naive timestamp at construction (`core/janus/memory/models.py`),
+so `tz_naive_timestamp` fires only for a row that reached the check without the
+model — a legacy row or one written by hand. It is a guard, not an ingest gate:
+new observations cannot be naive.
 
 Two price families run over each `(source, entity_id)` series, ordered by
 `published_at`:
@@ -153,8 +169,9 @@ One outlier family runs over each entity's own trailing window:
 
 The threshold and window are module constants (`OUTLIER_WINDOW`,
 `OUTLIER_MIN_SAMPLE`, `OUTLIER_MAD_THRESHOLD`) so a test fails if either changes
-silently. All issues are sorted by `(source, entity_id, code)`, making the
-report byte-stable across input orderings.
+silently. The price-family issues are sorted by `(source, entity_id, code)` and
+appended after the existing codes, so their rows are byte-stable across input
+orderings without moving the historical report order.
 
 The checks fail closed on provenance and price errors. Feed the report into the
 daily brief or the scheduler run report.
@@ -163,6 +180,11 @@ daily brief or the scheduler run report.
 
 - Store `published_at` (when the world could know) and `observed_at` (when we
   ingested).
+- `published_at` is the authoritative clock for `as-of`: `janus_as_of_query`
+  defaults to `mode="published"` and keeps rows with `published_at <= as_of`.
+  `observed_at` is our own ingest clock; `mode="observed"` filters on it instead.
+  The quality check compares the two so a publisher clock that runs ahead of ours
+  becomes visible instead of silently widening what an `as-of` query can see.
 - Never fill a missing price with a later value.
 - For macro, prefer ALFRED vintages.
 - For filings, keep as-filed facts and do not overwrite them with restatements.

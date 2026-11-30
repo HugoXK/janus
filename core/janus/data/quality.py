@@ -26,6 +26,17 @@ OUTLIER_MIN_SAMPLE = 10
 OUTLIER_MAD_THRESHOLD = 3.5
 MAD_SCALE = 1.4826
 
+#: How far ``published_at`` may sit after ``observed_at`` before the pair is
+#: reported as clock skew. Between plausible publisher clock drift and our own
+#: ingest latency; move this constant rather than a literal at the call site.
+CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
+
+CLOCK_CODES = ("tz_naive_timestamp", "published_after_ingest", "future_timestamp")
+
+
+def _is_naive(value: Optional[datetime]) -> bool:
+    return value is not None and (value.tzinfo is None or value.tzinfo.utcoffset(value) is None)
+
 
 @dataclass(frozen=True)
 class QualityIssue:
@@ -64,10 +75,13 @@ def check_observations(
     """Fail closed on provenance and price errors; warn on stale feeds."""
 
     issues: list[QualityIssue] = []
+    clock_issues: list[QualityIssue] = []
     seen: set[str] = set()
     latest_prices: dict[str, datetime] = {}
 
     for observation in observations:
+        published_naive = _is_naive(observation.published_at)
+
         if observation.id in seen:
             issues.append(
                 QualityIssue(
@@ -93,8 +107,53 @@ def check_observations(
                 )
             )
 
-        if as_of is not None and observation.published_at > as_of:
-            issues.append(
+        if published_naive:
+            clock_issues.append(
+                QualityIssue(
+                    code="tz_naive_timestamp",
+                    severity="error",
+                    message=(
+                        "published_at is timezone-naive, so its as-of boundary cannot be trusted"
+                    ),
+                    observation_id=observation.id,
+                    source=observation.source,
+                    entity_id=observation.entity_id,
+                )
+            )
+        elif _is_naive(observation.observed_at):
+            clock_issues.append(
+                QualityIssue(
+                    code="tz_naive_timestamp",
+                    severity="error",
+                    message=(
+                        "observed_at is timezone-naive, so the ingest clock cannot be trusted"
+                    ),
+                    observation_id=observation.id,
+                    source=observation.source,
+                    entity_id=observation.entity_id,
+                )
+            )
+        elif observation.observed_at is not None:
+            skew = observation.published_at - observation.observed_at
+            if skew > CLOCK_SKEW_TOLERANCE:
+                clock_issues.append(
+                    QualityIssue(
+                        code="published_after_ingest",
+                        severity="warning",
+                        message=(
+                            f"published_at is {skew} after observed_at "
+                            f"({observation.published_at.isoformat()} > "
+                            f"{observation.observed_at.isoformat()}), "
+                            f"tolerance {CLOCK_SKEW_TOLERANCE}"
+                        ),
+                        observation_id=observation.id,
+                        source=observation.source,
+                        entity_id=observation.entity_id,
+                    )
+                )
+
+        if as_of is not None and not published_naive and observation.published_at > as_of:
+            clock_issues.append(
                 QualityIssue(
                     code="future_timestamp",
                     severity="error",
@@ -107,7 +166,7 @@ def check_observations(
 
         if observation.kind is ObservationKind.price:
             previous = latest_prices.get(observation.entity_id)
-            if previous is None or observation.published_at > previous:
+            if not published_naive and (previous is None or observation.published_at > previous):
                 latest_prices[observation.entity_id] = observation.published_at
             close = observation.value.get("close")
             if close is None:
@@ -164,23 +223,35 @@ def check_observations(
                     )
                 )
 
-    issues.extend(_split_issues(observations))
-    issues.extend(_dividend_issues(observations))
-    issues.extend(_outlier_issues(observations))
-
-    ordered = tuple(
-        sorted(
-            issues,
-            key=lambda issue: (
-                issue.source,
-                issue.entity_id,
-                issue.code,
-                issue.observation_id,
-                issue.message,
-            ),
+    # The clock family is sorted on its own and appended, so the order the other
+    # codes have always come out in does not move for public `janus quality` output.
+    clock_issues.sort(
+        key=lambda issue: (
+            issue.source,
+            issue.entity_id,
+            issue.code,
+            issue.observation_id,
         )
     )
-    return QualityReport(checked=len(observations), issues=ordered)
+    issues.extend(clock_issues)
+
+    price_issues = [
+        *_split_issues(observations),
+        *_dividend_issues(observations),
+        *_outlier_issues(observations),
+    ]
+    price_issues.sort(
+        key=lambda issue: (
+            issue.source,
+            issue.entity_id,
+            issue.code,
+            issue.observation_id,
+            issue.message,
+        )
+    )
+    issues.extend(price_issues)
+
+    return QualityReport(checked=len(observations), issues=tuple(issues))
 
 
 @dataclass(frozen=True)

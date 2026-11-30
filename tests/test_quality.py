@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from janus.data.quality import check_observations
+import pytest
+
+from janus.data.quality import CLOCK_SKEW_TOLERANCE, check_observations
 from janus.memory.models import Observation, ObservationKind
 
 
@@ -341,5 +343,193 @@ def test_issue_order_is_byte_stable_across_input_orderings() -> None:
     backward = check_observations(list(reversed(observations)))
 
     assert forward.issues == backward.issues
-    keys = [(item.source, item.entity_id, item.code) for item in forward.issues]
+    price_codes = {
+        "unadjusted_split",
+        "dividend_as_price",
+        "outlier_price",
+        "insufficient_sample",
+    }
+    keys = [
+        (item.source, item.entity_id, item.code)
+        for item in forward.issues
+        if item.code in price_codes
+    ]
     assert keys == sorted(keys)
+
+
+# --- clock family: publisher clock vs ingest clock -------------------------
+
+_CLOCK_BASE = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def _clock_row(
+    obs_id: str = "clock-1",
+    *,
+    entity_id: str = "ACME",
+    source: str = "feed",
+    published_at: datetime | None = None,
+    observed_at: datetime | None = None,
+    close: float = 100.0,
+) -> Observation:
+    return Observation(
+        id=obs_id,
+        entity_id=entity_id,
+        kind=ObservationKind.price,
+        source=source,
+        published_at=published_at or _CLOCK_BASE,
+        observed_at=observed_at or _CLOCK_BASE,
+        value={"close": close},
+        raw_hash=f"hash:{obs_id}",
+    )
+
+
+def _unvalidated_row(obs_id: str = "clock-1", **overrides) -> Observation:
+    """Build a row the way a legacy or hand-written store row would arrive.
+
+    ``Observation`` refuses naive timestamps at construction (``UtcModel``), so a
+    row that reaches this check with one did not come through the model. The
+    clock checks must still name it instead of crashing.
+    """
+
+    fields = {
+        "id": obs_id,
+        "entity_id": "ACME",
+        "kind": ObservationKind.price,
+        "source": "feed",
+        "published_at": _CLOCK_BASE,
+        "observed_at": _CLOCK_BASE,
+        "value": {"close": 100.0},
+        "raw_hash": f"hash:{obs_id}",
+    }
+    fields.update(overrides)
+    return Observation.model_construct(**fields)
+
+
+def test_clock_naive_published_at_is_an_error() -> None:
+    row = _unvalidated_row(published_at=datetime(2026, 1, 1, 12, 0))
+    report = check_observations([row])
+
+    issues = [issue for issue in report.errors if issue.code == "tz_naive_timestamp"]
+    assert len(issues) == 1
+    assert issues[0].source == "feed"
+    assert issues[0].entity_id == "ACME"
+    assert "published_at" in issues[0].message
+    assert not any(issue.code == "published_after_ingest" for issue in report.issues)
+
+
+def test_clock_naive_observed_at_is_an_error() -> None:
+    row = _unvalidated_row(observed_at=datetime(2026, 1, 1, 12, 0))
+    report = check_observations([row])
+
+    issues = [issue for issue in report.errors if issue.code == "tz_naive_timestamp"]
+    assert len(issues) == 1
+    assert "observed_at" in issues[0].message
+    assert "published_at" not in issues[0].message
+
+
+def test_clock_naive_timestamp_is_refused_by_the_model() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as excinfo:
+        Observation(
+            id="naive",
+            entity_id="ACME",
+            kind=ObservationKind.price,
+            source="feed",
+            published_at=datetime(2026, 1, 1, 12, 0),
+            value={"close": 100.0},
+            raw_hash="hash:naive",
+        )
+    assert "published_at must be timezone-aware" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "observed_offset",
+    [
+        timedelta(0),
+        CLOCK_SKEW_TOLERANCE - timedelta(seconds=1),
+        CLOCK_SKEW_TOLERANCE,
+    ],
+)
+def test_clock_skew_within_tolerance_is_clean(observed_offset) -> None:
+    row = _clock_row(observed_at=_CLOCK_BASE - observed_offset)
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.issues] == []
+
+
+def test_clock_skew_beyond_tolerance_is_a_warning() -> None:
+    observed_at = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(seconds=1)
+    row = _clock_row(observed_at=observed_at)
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.warnings] == ["published_after_ingest"]
+    assert report.errors == ()
+    issue = report.warnings[0]
+    assert issue.source == "feed"
+    assert issue.entity_id == "ACME"
+    assert "published_at" in issue.message and "observed_at" in issue.message
+    assert str(CLOCK_SKEW_TOLERANCE + timedelta(seconds=1)) in issue.message
+
+
+def test_clock_ingest_after_publication_is_clean() -> None:
+    row = _clock_row(observed_at=_CLOCK_BASE + timedelta(hours=1))
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.issues] == []
+
+
+def test_clock_missing_observed_at_skips_the_skew_check() -> None:
+    row = _unvalidated_row(observed_at=None)
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.issues] == []
+
+
+def test_clock_family_is_sorted_by_source_entity_and_code() -> None:
+    later = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(minutes=1)
+    rows = [
+        _unvalidated_row(
+            "zeta-row",
+            source="zeta",
+            entity_id="B",
+            published_at=datetime(2026, 1, 1, 12, 0),
+        ),
+        _clock_row("alpha-z", source="alpha", entity_id="Z", observed_at=later),
+        _clock_row("alpha-a", source="alpha", entity_id="A", observed_at=later),
+    ]
+    report = check_observations(rows)
+
+    clock = [
+        (issue.source, issue.entity_id, issue.code)
+        for issue in report.issues
+        if issue.code in {"tz_naive_timestamp", "published_after_ingest", "future_timestamp"}
+    ]
+    assert clock == [
+        ("alpha", "A", "published_after_ingest"),
+        ("alpha", "Z", "published_after_ingest"),
+        ("zeta", "B", "tz_naive_timestamp"),
+    ]
+
+
+def test_clock_family_ties_break_on_observation_id() -> None:
+    later = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(minutes=1)
+    rows = [
+        _clock_row("row-b", observed_at=later),
+        _clock_row("row-a", observed_at=later),
+    ]
+    report = check_observations(rows)
+
+    ids = [
+        issue.observation_id for issue in report.issues if issue.code == "published_after_ingest"
+    ]
+    assert ids == ["row-a", "row-b"]
+
+
+def test_clock_issues_follow_the_existing_order() -> None:
+    later = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(minutes=1)
+    row = _clock_row("skewed", observed_at=later, close=-1)
+    report = check_observations([row])
+
+    codes = [issue.code for issue in report.issues]
+    assert codes.index("non_positive_price") < codes.index("published_after_ingest")
