@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from janus.data.quality import check_observations
+import pytest
+
+from janus.data.quality import CLOCK_SKEW_TOLERANCE, check_observations
 from janus.memory.models import Observation, ObservationKind
 
 
@@ -81,8 +83,13 @@ def test_stale_feed_is_per_entity() -> None:
         as_of=datetime(2026, 1, 5, tzinfo=timezone.utc),
         max_age_days=7,
     )
-    stale_ids = {issue.observation_id for issue in report.warnings if issue.code == "stale_feed"}
-    assert stale_ids == {"STALE"}
+    stale_issues = [
+        issue for issue in report.warnings if issue.code == "stale_feed"
+    ]
+    assert [(issue.entity_id, issue.observation_id) for issue in stale_issues] == [
+        ("STALE", "stale")
+    ]
+    assert stale_issues[0].source == "test"
 
 
 def test_issues_carry_source_and_entity() -> None:
@@ -219,3 +226,420 @@ def test_quality_cli_rejects_naive_as_of(tmp_path) -> None:
     assert result.exit_code == 2
     combined = result.output + getattr(result, "stderr", "")
     assert "timezone offset" in combined
+
+
+# --- clock family: publisher clock vs ingest clock -------------------------
+
+_CLOCK_BASE = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def _clock_row(
+    obs_id: str = "clock-1",
+    *,
+    entity_id: str = "ACME",
+    source: str = "feed",
+    published_at: datetime | None = None,
+    observed_at: datetime | None = None,
+    close: float = 100.0,
+) -> Observation:
+    return Observation(
+        id=obs_id,
+        entity_id=entity_id,
+        kind=ObservationKind.price,
+        source=source,
+        published_at=published_at or _CLOCK_BASE,
+        observed_at=observed_at or _CLOCK_BASE,
+        value={"close": close},
+        raw_hash=f"hash:{obs_id}",
+    )
+
+
+def _unvalidated_row(obs_id: str = "clock-1", **overrides) -> Observation:
+    """Build a row the way a legacy or hand-written store row would arrive.
+
+    ``Observation`` refuses naive timestamps at construction (``UtcModel``), so a
+    row that reaches this check with one did not come through the model. The
+    clock checks must still name it instead of crashing.
+    """
+
+    fields = {
+        "id": obs_id,
+        "entity_id": "ACME",
+        "kind": ObservationKind.price,
+        "source": "feed",
+        "published_at": _CLOCK_BASE,
+        "observed_at": _CLOCK_BASE,
+        "value": {"close": 100.0},
+        "raw_hash": f"hash:{obs_id}",
+    }
+    fields.update(overrides)
+    return Observation.model_construct(**fields)
+
+
+def test_clock_naive_published_at_is_an_error() -> None:
+    row = _unvalidated_row(published_at=datetime(2026, 1, 1, 12, 0))
+    report = check_observations([row])
+
+    issues = [issue for issue in report.errors if issue.code == "tz_naive_timestamp"]
+    assert len(issues) == 1
+    assert issues[0].source == "feed"
+    assert issues[0].entity_id == "ACME"
+    assert "published_at" in issues[0].message
+    assert not any(issue.code == "published_after_ingest" for issue in report.issues)
+
+
+def test_clock_naive_observed_at_is_an_error() -> None:
+    row = _unvalidated_row(observed_at=datetime(2026, 1, 1, 12, 0))
+    report = check_observations([row])
+
+    issues = [issue for issue in report.errors if issue.code == "tz_naive_timestamp"]
+    assert len(issues) == 1
+    assert "observed_at" in issues[0].message
+    assert "published_at" not in issues[0].message
+
+
+def test_clock_naive_timestamp_is_refused_by_the_model() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as excinfo:
+        Observation(
+            id="naive",
+            entity_id="ACME",
+            kind=ObservationKind.price,
+            source="feed",
+            published_at=datetime(2026, 1, 1, 12, 0),
+            value={"close": 100.0},
+            raw_hash="hash:naive",
+        )
+    assert "published_at must be timezone-aware" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "observed_offset",
+    [
+        timedelta(0),
+        CLOCK_SKEW_TOLERANCE - timedelta(seconds=1),
+        CLOCK_SKEW_TOLERANCE,
+    ],
+)
+def test_clock_skew_within_tolerance_is_clean(observed_offset) -> None:
+    row = _clock_row(observed_at=_CLOCK_BASE - observed_offset)
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.issues] == []
+
+
+def test_clock_skew_beyond_tolerance_is_a_warning() -> None:
+    observed_at = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(seconds=1)
+    row = _clock_row(observed_at=observed_at)
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.warnings] == ["published_after_ingest"]
+    assert report.errors == ()
+    issue = report.warnings[0]
+    assert issue.source == "feed"
+    assert issue.entity_id == "ACME"
+    assert "published_at" in issue.message and "observed_at" in issue.message
+    assert str(CLOCK_SKEW_TOLERANCE + timedelta(seconds=1)) in issue.message
+
+
+def test_clock_ingest_after_publication_is_clean() -> None:
+    row = _clock_row(observed_at=_CLOCK_BASE + timedelta(hours=1))
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.issues] == []
+
+
+def test_clock_missing_observed_at_skips_the_skew_check() -> None:
+    row = _unvalidated_row(observed_at=None)
+    report = check_observations([row])
+
+    assert [issue.code for issue in report.issues] == []
+
+
+def test_clock_family_is_sorted_by_source_entity_and_code() -> None:
+    later = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(minutes=1)
+    rows = [
+        _unvalidated_row(
+            "zeta-row",
+            source="zeta",
+            entity_id="B",
+            published_at=datetime(2026, 1, 1, 12, 0),
+        ),
+        _clock_row("alpha-z", source="alpha", entity_id="Z", observed_at=later),
+        _clock_row("alpha-a", source="alpha", entity_id="A", observed_at=later),
+    ]
+    report = check_observations(rows)
+
+    clock = [
+        (issue.source, issue.entity_id, issue.code)
+        for issue in report.issues
+        if issue.code in {"tz_naive_timestamp", "published_after_ingest", "future_timestamp"}
+    ]
+    assert clock == [
+        ("alpha", "A", "published_after_ingest"),
+        ("alpha", "Z", "published_after_ingest"),
+        ("zeta", "B", "tz_naive_timestamp"),
+    ]
+
+
+def test_clock_family_ties_break_on_observation_id() -> None:
+    later = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(minutes=1)
+    rows = [
+        _clock_row("row-b", observed_at=later),
+        _clock_row("row-a", observed_at=later),
+    ]
+    report = check_observations(rows)
+
+    ids = [
+        issue.observation_id
+        for issue in report.issues
+        if issue.code == "published_after_ingest"
+    ]
+    assert ids == ["row-a", "row-b"]
+
+
+def test_clock_issues_follow_the_existing_order() -> None:
+    later = _CLOCK_BASE - CLOCK_SKEW_TOLERANCE - timedelta(minutes=1)
+    row = _clock_row("skewed", observed_at=later, close=-1)
+    report = check_observations([row])
+
+    codes = [issue.code for issue in report.issues]
+    assert codes.index("non_positive_price") < codes.index("published_after_ingest")
+
+
+# --- freshness family: stale attribution, session gaps, global order --------
+
+_FRESH_AS_OF = datetime(2026, 1, 5, tzinfo=timezone.utc)
+_SESSIONS = [date(2026, 1, 2), date(2026, 1, 3), date(2026, 1, 4)]
+
+
+def _price_row(
+    obs_id: str,
+    *,
+    entity_id: str = "ACME",
+    source: str = "fixture-src",
+    published_at: datetime,
+    close: float = 100.0,
+    kind: ObservationKind = ObservationKind.price,
+) -> Observation:
+    return Observation(
+        id=obs_id,
+        entity_id=entity_id,
+        kind=kind,
+        source=source,
+        published_at=published_at,
+        value={"close": close},
+        raw_hash=f"hash:{obs_id}",
+    )
+
+
+def _session_rows(*days: int) -> list[Observation]:
+    return [
+        _price_row(
+            f"px-{day}",
+            published_at=datetime(2026, 1, day, 21, tzinfo=timezone.utc),
+        )
+        for day in days
+    ]
+
+
+def test_stale_feed_names_source_entity_and_age() -> None:
+    stale = _price_row(
+        "px-old", published_at=datetime(2025, 12, 1, tzinfo=timezone.utc)
+    )
+    report = check_observations([stale], as_of=_FRESH_AS_OF, max_age_days=7)
+
+    issue = next(item for item in report.warnings if item.code == "stale_feed")
+    assert issue.severity == "warning"
+    assert issue.source == "fixture-src"
+    assert issue.entity_id == "ACME"
+    assert issue.observation_id == "px-old"
+    assert "ACME" in issue.message
+    assert "fixture-src" in issue.message
+    assert "35 days" in issue.message
+
+
+def test_fresh_price_produces_no_stale_feed() -> None:
+    fresh = _price_row(
+        "px-new", published_at=datetime(2026, 1, 4, tzinfo=timezone.utc)
+    )
+    report = check_observations([fresh], as_of=_FRESH_AS_OF, max_age_days=7)
+
+    assert [item.code for item in report.issues] == []
+
+
+def test_stale_feed_attributes_the_latest_price_row() -> None:
+    rows = [
+        _price_row(
+            "px-late",
+            source="feed-late",
+            published_at=datetime(2025, 12, 20, tzinfo=timezone.utc),
+        ),
+        _price_row(
+            "px-early",
+            source="feed-early",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+        ),
+    ]
+    report = check_observations(rows, as_of=_FRESH_AS_OF, max_age_days=7)
+
+    issue = next(item for item in report.warnings if item.code == "stale_feed")
+    assert (issue.observation_id, issue.source) == ("px-late", "feed-late")
+
+
+def test_missing_session_names_the_absent_date() -> None:
+    report = check_observations(
+        _session_rows(2, 4),
+        as_of=_FRESH_AS_OF,
+        expected_sessions=_SESSIONS,
+    )
+
+    gaps = [item for item in report.issues if item.code == "missing_session"]
+    assert len(gaps) == 1
+    assert gaps[0].severity == "error"
+    assert gaps[0].source == "fixture-src"
+    assert gaps[0].entity_id == "ACME"
+    assert "2026-01-03" in gaps[0].message
+
+
+def test_missing_session_passes_when_every_date_is_present() -> None:
+    report = check_observations(
+        _session_rows(2, 3, 4),
+        as_of=_FRESH_AS_OF,
+        expected_sessions=_SESSIONS,
+    )
+
+    assert not any(item.code == "missing_session" for item in report.issues)
+
+
+def test_missing_session_does_not_judge_sessions_after_as_of() -> None:
+    report = check_observations(
+        _session_rows(2),
+        as_of=_FRESH_AS_OF,
+        expected_sessions=[date(2026, 1, 2), date(2026, 1, 9)],
+    )
+
+    assert not any(item.code == "missing_session" for item in report.issues)
+
+
+def test_missing_session_is_one_issue_per_date_when_dates_repeat() -> None:
+    report = check_observations(
+        _session_rows(2),
+        as_of=_FRESH_AS_OF,
+        expected_sessions=[date(2026, 1, 3), date(2026, 1, 3)],
+    )
+
+    gaps = [item for item in report.issues if item.code == "missing_session"]
+    assert len(gaps) == 1
+
+
+def test_missing_session_counts_only_price_observations() -> None:
+    news = _price_row(
+        "news-1",
+        published_at=datetime(2026, 1, 3, 12, tzinfo=timezone.utc),
+        kind=ObservationKind.news,
+    )
+    report = check_observations(
+        _session_rows(2, 4) + [news],
+        as_of=_FRESH_AS_OF,
+        expected_sessions=_SESSIONS,
+    )
+
+    gaps = [item for item in report.issues if item.code == "missing_session"]
+    assert len(gaps) == 1
+    assert "2026-01-03" in gaps[0].message
+
+
+def test_missing_session_judges_entity_coverage_not_one_feed() -> None:
+    """The card defines a gap as "an entity with no price observation on an
+    expected date", so another source covering the date covers the entity."""
+
+    rows = _session_rows(2, 4) + [
+        _price_row(
+            "px-alt",
+            source="feed-alt",
+            published_at=datetime(2026, 1, 3, 21, tzinfo=timezone.utc),
+        )
+    ]
+    report = check_observations(
+        rows,
+        as_of=_FRESH_AS_OF,
+        expected_sessions=_SESSIONS,
+    )
+
+    assert not any(item.code == "missing_session" for item in report.issues)
+
+
+def test_report_order_is_independent_of_input_order() -> None:
+    rows = [
+        _price_row(
+            "px-b",
+            entity_id="B",
+            source="s2",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+        ),
+        _price_row(
+            "px-a",
+            entity_id="A",
+            source="s1",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+        ),
+        _price_row(
+            "px-c",
+            entity_id="A",
+            source="s1",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+            close=-1,
+        ),
+        _price_row(
+            "px-a",
+            entity_id="A",
+            source="s1",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+        ),
+        _price_row(
+            "news-1",
+            entity_id="A",
+            source="s1",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+            kind=ObservationKind.news,
+        ),
+    ]
+    permutations = [
+        rows,
+        list(reversed(rows)),
+        [rows[2], rows[0], rows[4], rows[3], rows[1]],
+    ]
+    rendered = [
+        [
+            (item.code, item.source, item.entity_id, item.observation_id)
+            for item in check_observations(
+                order, as_of=_FRESH_AS_OF, expected_sessions=_SESSIONS
+            ).issues
+        ]
+        for order in permutations
+    ]
+
+    key_order = sorted(
+        rendered[0], key=lambda item: (item[1], item[2], item[0], item[3])
+    )
+    assert rendered[0] == key_order
+    assert rendered[0] == rendered[1] == rendered[2]
+
+
+def test_ingestion_docs_list_every_code_with_its_severity() -> None:
+    from pathlib import Path
+    import re
+
+    from janus.data.quality import CHECK_SEVERITIES
+
+    docs = (Path(__file__).resolve().parents[1] / "docs" / "INGESTION.md").read_text(
+        encoding="utf-8"
+    )
+    section = docs.split("## Quality checks", 1)[1].split("\n## ", 1)[0]
+    documented = set(
+        re.findall(r"\|\s*`([a-z_]+)`\s*\|\s*`(error|warning)`\s*\|", section)
+    )
+
+    assert documented == set(CHECK_SEVERITIES.items())
