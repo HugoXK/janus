@@ -37,10 +37,15 @@ success even when the latest `tests-ok` run had failed.
    line-anchored `Security: BLOCK at …` / `Security: no blocker at …`. Prose
    never vetoes and never lifts: with a single shared author login, a prose block
    has no recovery path, which fails closed into a wedge rather than safety.
-   Clearance is bounded twice: it must be written **after** the block, and only
-   a login in `SECURITY_LOGINS` (or the author, retracting a block in its own
-   name or a label-derived one) may write it. Comments are read across every
-   page, and a label whose `labeled` event cannot be located still blocks.
+   Clearance is bounded twice: it must be written **after** the block, and it is
+   admitted by one of two channels: a login in `SECURITY_LOGINS`, or the author
+   for a block in its own name or a label-derived one. The allowlist is tested
+   first, so when the author's login is itself in `SECURITY_LOGINS` — the
+   default, `HugoXK` — the author lifts any block, including one another seat
+   posted; the author-only channel, which cannot reach a block a different login
+   posted, applies only to authors outside the allowlist. Comments are read
+   across every page, and a label whose `labeled` event cannot be located still
+   blocks.
    `review_gate.py` makes no security decision; it once carried a second,
    prose-based veto, and the two gates disagreed in both directions.
 5. Branch protection with the same required checks remains the only server-side
