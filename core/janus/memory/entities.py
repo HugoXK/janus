@@ -129,6 +129,22 @@ class EntityGraph:
             for row in rows
         ]
 
+    def all_aliases(self) -> builtins.list[EntityAlias]:
+        """Every alias, ordered by (entity_id, alias) for a stable index build."""
+
+        rows = self.store.connection.execute(
+            "SELECT alias, entity_id, source FROM entity_alias "
+            "ORDER BY entity_id, alias"
+        ).fetchall()
+        return [
+            EntityAlias(
+                alias=row["alias"],
+                entity_id=row["entity_id"],
+                source=row["source"],
+            )
+            for row in rows
+        ]
+
     @staticmethod
     def _row_to_entity(row) -> Entity:
         return Entity(

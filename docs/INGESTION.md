@@ -12,11 +12,36 @@ publication time.
 | `YFinanceSource` | Yahoo prices | Unofficial fallback |
 | `SECEdgarSource` | Filings and XBRL | Authoritative, as-filed facts |
 | `FREDSource` | Macro series | ALFRED vintages |
-| `GDELTSource` | Global news articles | Noisy, exact-URL dedup |
+| `GDELTSource` | Global news articles | Noisy; exact-URL + syndication dedup |
 | `RSSSource` | RSS 2.0 / Atom | TTL cache, canonical URL dedup |
 
 Adapters return `Observation` objects. They never write to the store directly;
 the scheduler owns persistence.
+
+GDELT runs two dedup layers before returning, both in
+`core/janus/data/gdelt_enrich.py` and both pure over the article list:
+
+1. **Exact URL** (in the adapter): `sha256(url)[:24]` makes the observation id,
+   so the same URL twice in one response is one row.
+2. **Syndication**: articles are grouped by `normalize_headline` (trailing
+   `- <outlet>` suffix stripped, casefolded, punctuation collapsed). The
+   earliest article in a group is the anchor; a later article is folded into
+   `anchor.value["syndicated_from"]` when its domain differs from the anchor's
+   and it is within 48 hours of the *anchor* (inclusive). The anchor keeps its
+   id, url, raw_uri and raw_hash; same-domain repeats and anything past the
+   window survive as their own rows with an empty `syndicated_from`.
+
+The same pass sets `value["entity_ids"]` from the `entity_alias` table (word
+boundary match on the normalized headline, every matching entity, sorted) and
+`value["link_method"]` to `alias_in_title` or `unlinked`, then derives
+`confidence`: 0.5 base, −0.1 unlinked, +0.1 when at least two outlets
+syndicated the item, clamped to [0, 1] and rounded to two decimals. Pass
+`alias_index=` to `GDELTSource` to enable linking; without it every article is
+`unlinked`. The index maps a normalized alias (casefolded, punctuation collapsed
+the same way as a headline) to an entity id, and `EntityGraph.all_aliases()`
+supplies the rows in `(entity_id, alias)` order so the build is stable. The
+stored row therefore never carries the adapter's old constant 0.5 unless that
+is the calculated value.
 
 ## Blob store
 
