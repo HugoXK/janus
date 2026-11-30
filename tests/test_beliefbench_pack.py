@@ -15,6 +15,7 @@ from janus.eval.beliefbench import (
     PACK_MIN_SCENARIOS_PER_TAG,
     REGIMES,
     BeliefBenchPackError,
+    ScenarioResult,
     load_pack,
     pack_coverage,
 )
@@ -227,3 +228,34 @@ def test_cli_refuses_a_broken_pack_with_rc_1(tmp_path) -> None:
 
     assert result.exit_code == 1
     assert "needs at least 100" in result.output
+
+
+def test_repeated_tag_in_one_scenario_does_not_satisfy_the_tag_rule(tmp_path) -> None:
+    payload = _payload(120)
+    # Move every real "tech" scenario out, then pad the rule with repeats.
+    # Eight slots from two scenarios is not eight scenarios.
+    for scenario in payload["scenarios"]:
+        if scenario["tags"] == ["tech"]:
+            scenario["tags"] = ["energy"]
+    for scenario in payload["scenarios"][:2]:
+        scenario["tags"] = ["tech"] * 4
+    path = _write(tmp_path, payload)
+
+    with pytest.raises(BeliefBenchPackError) as error:
+        load_pack(path)
+
+    message = str(error.value)
+    assert "tag tech" in message
+    assert f"needs at least {PACK_MIN_SCENARIOS_PER_TAG}" in message
+
+
+def test_by_tag_counts_a_repeated_tag_scenario_once(tmp_path) -> None:
+    payload = _payload(120)
+    payload["scenarios"][0]["tags"] = ["tech", "tech"]
+    path = _write(tmp_path, payload)
+
+    bench = load_pack(path)
+    report = bench.run(lambda scenario: ScenarioResult(scenario.id, 0.5, 1.0))
+
+    assert report.n == 120
+    assert report.by_tag["tech"]["n"] == 20.0

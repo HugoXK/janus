@@ -78,9 +78,10 @@ is measured on, which is what makes two versions comparable:
 
 `load_pack(path)` enforces that instead of documenting it. It refuses a pack with
 fewer than 100 scenarios, fewer than 5 horizons or 6 tags, a horizon below 10, a
-tag below 8, a scenario without a regime, a provenance that is not `in-repo`, or
-two scenarios that differ only in question whitespace or case. The message names
-the failing bucket, or both colliding ids, so the fix is one line of data.
+tag below 8 scenarios (a tag repeated inside one scenario counts once), a
+scenario without a regime, a provenance that is not `in-repo`, or two scenarios
+that differ only in question whitespace or case. The message names the failing
+bucket, or both colliding ids, so the fix is one line of data.
 
 ```sh
 janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json --json

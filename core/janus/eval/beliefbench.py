@@ -46,6 +46,9 @@ class Scenario:
     regime: str = "mixed"
 
     def __post_init__(self) -> None:
+        # A tag is a label, not a slot: a repeat inside one scenario must not pad
+        # the per-tag coverage rule or weight that scenario twice in `by_tag`.
+        object.__setattr__(self, "tags", tuple(dict.fromkeys(self.tags)))
         _require_aware(self.as_of, "as_of")
         _require_aware(self.resolved_at, "resolved_at")
         if self.resolved_at <= self.as_of:
