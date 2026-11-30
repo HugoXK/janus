@@ -223,107 +223,44 @@ def test_single_pass_comment_at_head_is_still_green(monkeypatch) -> None:
     assert "comment" in detail
 
 
-# --- the security-block veto ---------------------------------------------
+# --- no second security door ----------------------------------------------
+#
+# The one veto lives in `.github/scripts/merge_gate.py` (#193): structured
+# `Security-block:`/`Security-clear:` statements, an explicit clearance
+# allowlist, and every comment page read. This gate carried a prose-based veto
+# of its own for one revision; the two disagreed in both directions — prose
+# created blocks out of comments that denied one, and a block written under the
+# shared `HugoXK` login was invisible here. The prose path was removed, and
+# these tests pin the removal so it cannot come back by accident.
 
 
-def _comment(body: str, *, login: str = "HugoXK-bot", created: str = "2026-11-29T00:00:00Z") -> dict:
-    return {
-        "user": {"login": login},
-        "body": body,
-        "created_at": created,
-    }
+def _comment(
+    body: str, *, login: str = "HugoXK-bot", created: str = "2026-11-29T00:00:00Z"
+) -> dict:
+    return {"user": {"login": login}, "body": body, "created_at": created}
 
 
-def test_open_security_block_vetoes_a_bound_pass(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        "security-block stands: the redaction at this head is unchanged",
+        "Security-block: the redaction at this head is unchanged",
+        "No security-block is open on this head.",
+        "security-block cleared at this head",
+    ],
+)
+def test_a_security_comment_never_decides_this_gate(monkeypatch, body: str) -> None:
     _install(
         monkeypatch,
-        comments=[
-            _comment(f"Verdict: PASS at {HEAD}"),
-            _comment("security-block stands: the redaction at this head is unchanged"),
-        ],
-    )
-    ok, detail = review_gate.evaluate()
-    assert ok is False, detail
-    assert "security-block" in detail
-
-
-def test_security_block_vetoes_an_approved_review_too(monkeypatch) -> None:
-    _install(
-        monkeypatch,
-        reviews=[_review(f"Verdict: PASS at {HEAD}")],
-        comments=[_comment("security-block stands at this head")],
-    )
-    ok, detail = review_gate.evaluate()
-    assert ok is False, detail
-    assert "security-block" in detail
-
-
-def test_cleared_security_block_lifts_the_veto(monkeypatch) -> None:
-    _install(
-        monkeypatch,
-        comments=[
-            _comment("security-block stands at this head", created="2026-11-29T00:00:00Z"),
-            _comment("security-block cleared at this head", created="2026-11-29T01:00:00Z"),
-            _comment(f"Verdict: PASS at {HEAD}", created="2026-11-29T02:00:00Z"),
-        ],
+        comments=[_comment(body), _comment(f"Verdict: PASS at {HEAD}")],
     )
     ok, detail = review_gate.evaluate()
     assert ok is True, detail
+    assert "security-block" not in detail
 
 
-def test_author_cannot_lift_their_own_security_block(monkeypatch) -> None:
-    _install(
-        monkeypatch,
-        comments=[
-            _comment("security-block cleared at this head", login="HugoXK", created="2026-11-29T01:00:00Z"),
-            _comment(f"Verdict: PASS at {HEAD}", created="2026-11-29T02:00:00Z"),
-        ],
-    )
-    ok, detail = review_gate.evaluate()
-    # The author's clearing line never counts, so no veto exists, but the PASS is
-    # still the reviewer's and binds — the protection is that the author cannot
-    # silence a veto that someone else raised.
-    assert ok is True, detail
+def test_this_gate_no_longer_owns_a_veto() -> None:
+    """The single door is the structured one in `merge_gate.py`."""
 
-    _install(
-        monkeypatch,
-        comments=[
-            _comment("security-block stands at this head", login="HugoXK-bot", created="2026-11-29T01:00:00Z"),
-            _comment("security-block cleared at this head", login="HugoXK", created="2026-11-29T02:00:00Z"),
-            _comment(f"Verdict: PASS at {HEAD}", created="2026-11-29T03:00:00Z"),
-        ],
-    )
-    ok, detail = review_gate.evaluate()
-    assert ok is False, detail
-    assert "security-block" in detail
-
-
-def test_prose_mention_of_security_block_does_not_veto(monkeypatch) -> None:
-    # A reviewer commenting *about* the veto (inline code, quotes, fences) must
-    # not trip it; only a real statement of an open block does.
-    _install(
-        monkeypatch,
-        comments=[
-            _comment(f"Verdict: PASS at {HEAD}"),
-            _comment("The new `security-block` check in review_gate.py looks right."),
-            _comment("> security-block\n\nquoted from elsewhere, not a live veto"),
-            _comment("```\nsecurity-block\n```\nfenced example"),
-        ],
-    )
-    ok, detail = review_gate.evaluate()
-    assert ok is True, detail
-
-
-def test_negated_clearance_does_not_lift_the_veto(monkeypatch) -> None:
-    for line in (
-        "security-block is NOT cleared",
-        "security-block stands; it is not cleared",
-        "security-block cannot be cleared until the redaction is value-level",
-    ):
-        _install(
-            monkeypatch,
-            comments=[_comment(line), _comment(f"Verdict: PASS at {HEAD}")],
-        )
-        ok, detail = review_gate.evaluate()
-        assert ok is False, f"{line!r} lifted the veto: {detail}"
-        assert "security-block" in detail
+    assert not hasattr(review_gate, "security_veto")
+    assert not hasattr(review_gate, "_lifts_veto")

@@ -35,6 +35,8 @@ Reviewer checklist:
 - [ ] The verdict names the current head as the adjacent full 40-character SHA
       (`Verdict: PASS at <sha>`); a short prefix, a bare `commit_id`, or a SHA on
       another line does not bind
-- [ ] No open `security-block` comment stands on this PR (a live veto fails
-      `review-gate` even when a bound verdict exists, and the author cannot lift
-      their own veto)
+- [ ] No live `security-block` stands on this PR, as the one structured check in
+      `merge_gate.py` reads it: the label, or a `Security-block:` /
+      `<!-- security-block -->` statement; a clearance written after it by a
+      login in `SECURITY_LOGINS` lifts it, and the author cannot lift a block
+      posted by another seat
