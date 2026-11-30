@@ -44,6 +44,7 @@ TOOL_SCOPES: dict[str, str] = {
     "janus_thesis_list": READ,
     "janus_forecast_create": WRITE,
     "janus_forecast_list": READ,
+    "janus_forecast_combine": READ,
     "janus_forecast_settle": WRITE,
     "janus_review_debrief": WRITE,
     "janus_calibrate": READ,

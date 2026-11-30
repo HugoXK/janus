@@ -24,6 +24,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_thesis_list` | List theses |
 | `janus_forecast_create` | Record a forecast before the outcome |
 | `janus_forecast_list` | List forecasts |
+| `janus_forecast_combine` | Inverse-Brier weighted stack of a thesis's open forecasts |
 | `janus_forecast_settle` | Resolve a P(up) forecast against prices |
 | `janus_review_debrief` | Attribution, calibration, and lessons |
 | `janus_calibrate` | Calibration report over settled predictions |
