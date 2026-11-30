@@ -175,6 +175,13 @@ touched, and a policy with no rules and no default exits 1 instead of treating
 and leaves every row in place. The configured time and zone document when the
 external scheduler should fire; they are validated here, not enforced.
 
+Rule values are typed, not coerced. A rule's `source` and `kind` must be
+strings, `kind` must name a known observation kind (`price`, `fundamental`,
+`news`, `macro`, `filing`, `sentiment`) or the `*` wildcard, and both `days`
+and `default_days` must be non-negative integers. A rule that could never match
+is refused at load time with its rule index and the offending value, rather
+than silently keeping its rows forever.
+
 ## Maintenance
 
 `core/janus/memory/maintenance.py` wraps `PRAGMA integrity_check`,
