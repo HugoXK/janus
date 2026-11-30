@@ -155,6 +155,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Conflicting facts keep both sides and resolve by an audited policy | `tests/test_conflicts.py` |
 | Fundamentals are as-filed, provenance-linked, and event flags cite ids | `tests/test_fundamentals.py` |
 | Snapshot archives are tamper-evident and replay identical features | `tests/test_snapshot_archive.py` |
+| Research bundles hash the snapshot, model, forecasts, and report | `tests/test_bundle.py`, `janus bundle verify` |
 | Transcripts are point-in-time, speaker/section-queryable, and error on missing calls | `tests/test_transcripts.py` |
 | Retention deletes only expired rows; redaction is deep and non-mutating | `tests/test_retention.py` |
 | Research reports are deterministic, as-of bounded, and cite sources | `tests/test_report.py` |

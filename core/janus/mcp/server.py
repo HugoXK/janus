@@ -54,6 +54,7 @@ TOOLS = [
     "janus_mcp_approval_decide",
     "janus_scenario_tree",
     "janus_quantile_forecast",
+    "janus_bundle_verify",
 ]
 
 RESOURCES = [
@@ -412,6 +413,12 @@ def build_server(
         return service.quality_report(
             entity_id, as_of, limit=limit, max_age_days=max_age_days
         )
+
+    @server.tool()
+    @_guarded
+    def janus_bundle_verify(path: str) -> dict[str, Any]:
+        """Verify a research bundle's manifest, files, and embedded snapshot."""
+        return service.bundle_verify(path)
 
     @server.resource("janus://entities")
     @_guarded_json

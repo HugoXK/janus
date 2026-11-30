@@ -11,6 +11,7 @@ from ..analysis.dashboards import build_stock_dashboard
 from ..analysis.feature_store import FeatureStore
 from ..eval.baselines import ConstantBaseline, RandomBaseline
 from ..eval.beliefbench import BeliefBench, Scenario, ScenarioResult
+from ..eval.bundle import verify_bundle
 from ..forecast.calibration_service import CalibrationService
 from ..forecast.ledger import PredictionLedger
 from ..forecast.settlement import DirectionOutcomeResolver, SettlementService
@@ -315,6 +316,12 @@ class JanusService:
     def calibrate(self) -> dict[str, Any]:
         self.require_read("janus_calibrate")
         return asdict(CalibrationService.from_store(self.store))
+
+    def bundle_verify(self, path: str) -> dict[str, Any]:
+        """Verify a research bundle's manifest, files, and embedded snapshot."""
+
+        self.require_read("janus_bundle_verify")
+        return verify_bundle(Path(path)).to_dict()
 
     def quality_report(
         self,
