@@ -25,7 +25,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..logging import log_event
-from .models import Observation
+from .models import Observation, ObservationKind
 from .retention import (
     RetentionPolicy,
     RetentionResult,
@@ -40,6 +40,7 @@ DEFAULT_SCHEDULE_PATH = Path("config/schedule.toml")
 _AT_RE = re.compile(r"^(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d)$")
 _RULE_KEYS = {"source", "kind", "days"}
 _SCHEDULE_KEYS = {"at", "timezone", "default_days", "rules"}
+_KINDS = {member.value for member in ObservationKind}
 
 
 class RetentionScheduleError(ValueError):
@@ -129,11 +130,24 @@ def _rule_from_entry(index: int, entry: Any, origin: str) -> RetentionRule:
             f"{origin}: retention.rules[{index}].days must be a non-negative "
             f"integer, got {days!r}"
         )
-    return RetentionRule(
-        source=str(entry["source"]),
-        kind=str(entry["kind"]),
-        max_age_days=days,
-    )
+    source = entry["source"]
+    if not isinstance(source, str):
+        raise RetentionScheduleError(
+            f"{origin}: retention.rules[{index}].source must be a string, "
+            f"got {source!r}"
+        )
+    kind = entry["kind"]
+    if not isinstance(kind, str):
+        raise RetentionScheduleError(
+            f"{origin}: retention.rules[{index}].kind must be a string, "
+            f"got {kind!r}"
+        )
+    if kind != "*" and kind not in _KINDS:
+        raise RetentionScheduleError(
+            f"{origin}: retention.rules[{index}].kind must be one of "
+            f"{', '.join(sorted(_KINDS))} or '*', got {kind!r}"
+        )
+    return RetentionRule(source=source, kind=kind, max_age_days=days)
 
 
 def load_schedule(path: Optional[Path] = None) -> RetentionSchedule:
