@@ -5,6 +5,7 @@ import math
 import os
 import sqlite3
 import tempfile
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -18,6 +19,12 @@ from .data.blob import LocalBlobStore
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
 from .demo import run_demo
+from .eval.beliefbench import (
+    BeliefBenchPackError,
+    load_pack,
+    pack_coverage,
+)
+from .eval.baselines import run_baselines
 from .logging import configure_logging
 from .forecast.registry import (
     ArtifactCorruptError,
@@ -86,6 +93,7 @@ audit_app = typer.Typer(help="Verify and export the tamper-evident audit chain."
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
 transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
 consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
+eval_app = typer.Typer(help="Run lookahead-free evaluation harnesses over committed packs.")
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -101,6 +109,7 @@ app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
+app.add_typer(eval_app, name="eval")
 
 
 @app.callback()
@@ -1987,4 +1996,58 @@ def consensus_surprise(
             f"{result.direction} actual={result.actual:.6g} "
             f"estimate={result.estimate:.6g} surprise={result.surprise:+.6g} "
             f"surprise_pct={pct}"
+        )
+
+
+@eval_app.command("beliefbench")
+def eval_beliefbench(
+    pack: Path = typer.Option(
+        Path("core/janus/eval/packs/beliefbench_core.json"),
+        "--pack",
+        help="Scenario pack JSON",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Run the baseline arms over a scenario pack and report its coverage."""
+
+    try:
+        bench = load_pack(pack)
+    except BeliefBenchPackError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    reports = run_baselines(bench)
+    coverage = pack_coverage(bench)
+    data = {
+        "pack_id": bench.pack_id,
+        "scenarios": coverage["scenarios"],
+        "coverage": {
+            "horizons": coverage["horizons"],
+            "tags": coverage["tags"],
+            "regimes": coverage["regimes"],
+        },
+        "baselines": {
+            name: asdict(report) for name, report in sorted(reports.items())
+        },
+    }
+    if as_json:
+        _emit_json(data)
+        return
+    typer.echo(f"pack {data['pack_id']}: {data['scenarios']} scenarios")
+    typer.echo(
+        "horizons "
+        + " ".join(f"{name}={count}" for name, count in coverage["horizons"].items())
+    )
+    typer.echo(
+        "tags " + " ".join(f"{name}={count}" for name, count in coverage["tags"].items())
+    )
+    typer.echo(
+        "regimes "
+        + " ".join(f"{name}={count}" for name, count in coverage["regimes"].items())
+    )
+    for name, report in sorted(reports.items()):
+        typer.echo(
+            f"{name}: n={report.n} brier={report.brier:.6g} ece={report.ece:.6g} "
+            f"directional_accuracy={report.directional_accuracy:.6g} "
+            f"citation_coverage={report.citation_coverage:.6g}"
         )
