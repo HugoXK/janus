@@ -189,11 +189,13 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     structured block comments. The newest blocking signal decides.
 
     Clearance has two channels, and both are bounded. `SECURITY_LOGINS` is the
-    allowlist: an allowlisted login that is not the author lifts any block, and
-    an empty allowlist lifts nothing at all, so a missing configuration fails
-    closed instead of open. The PR author is a separate channel and not a member
-    of that allowlist: it lifts only a block the same login posted, or one
-    derived from the label, and never a block an allowlisted identity posted.
+    allowlist and it is tested first: an allowlisted login lifts any block,
+    including one another login posted, and including the author's own when the
+    author's login is itself allowlisted (the default, ``HugoXK``). An empty
+    allowlist lifts nothing at all, so a missing configuration fails closed
+    instead of open. The author-only channel is for logins outside the
+    allowlist: it lifts a block the same login posted, or one derived from the
+    label, and never a block an allowlisted identity posted.
 
     Fail-closed governs missing and ambiguous data: a `security-block` label
     whose `labeled` event cannot be located still blocks; a comment naming both

@@ -36,12 +36,11 @@ Reviewer checklist:
       (`Verdict: PASS at <sha>`); a short prefix, a bare `commit_id`, or a SHA on
       another line does not bind
 - [ ] No live `security-block` stands on this PR, as the one structured check in
-      `merge_gate.py` reads it (contract: ADR 0004 §4): the label, or a
+      `merge_gate.py` reads it (contract: ADR 0004, Decision 4): the label, or a
       `Security-block:` / `<!-- security-block -->` statement. A `Security-clear:`
       / `<!-- security-clear -->` / `Security: no blocker at …` statement lifts
-      it only if written after the block by a login in `SECURITY_LOGINS`. The
-      allowlist is tested first, and under the default shared login the author's
+      it only if written after the block by a login in `SECURITY_LOGINS`, or by
+      the author for a block it posted itself or one derived from the label. The
+      allowlist is tested first: under the default shared login the author's
       login is in it, so the author **can** lift a block posted by another seat.
-      A login outside `SECURITY_LOGINS` lifts nothing, except that an author
-      whose login is outside `SECURITY_LOGINS` can retract a block it posted
-      itself or one derived from the label
+      A login in neither channel lifts nothing.
