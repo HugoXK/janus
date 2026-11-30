@@ -488,6 +488,59 @@ def test_malformed_lockfile_fails_closed(tmp_path: Path) -> None:
     assert not output.exists()
 
 
+# The pyproject fail-closed paths (#80). Each assertion uses a stable substring of
+# the generator's own message ("pyproject not found", "invalid TOML", "missing
+# [project]") rather than a copied sentence, and checks the output file directly,
+# so a refactor cannot turn a loud failure into an empty SBOM CI still accepts.
+
+
+def test_missing_pyproject_fails_closed(tmp_path: Path) -> None:
+    _, lock = _copy_inputs(tmp_path)
+    missing = tmp_path / "nope" / "pyproject.toml"
+    output = tmp_path / "sbom.json"
+
+    result = _run(
+        "--pyproject", str(missing), "--lock", str(lock), "--output", str(output)
+    )
+
+    assert result.returncode != 0
+    assert "pyproject not found" in result.stderr
+    assert str(missing) in result.stderr
+    assert not output.exists()
+
+
+def test_malformed_pyproject_fails_closed(tmp_path: Path) -> None:
+    pyproject, lock = _copy_inputs(tmp_path)
+    pyproject.write_text("[project\n", encoding="utf-8")
+    output = tmp_path / "sbom.json"
+
+    result = _run(
+        "--pyproject", str(pyproject), "--lock", str(lock), "--output", str(output)
+    )
+
+    assert result.returncode != 0
+    assert "invalid TOML" in result.stderr
+    assert str(pyproject) in result.stderr
+    assert not output.exists()
+
+
+def test_pyproject_without_a_project_table_fails_closed(tmp_path: Path) -> None:
+    pyproject, lock = _copy_inputs(tmp_path)
+    pyproject.write_text(
+        '[build-system]\nrequires = ["setuptools"]\n', encoding="utf-8"
+    )
+    output = tmp_path / "sbom.json"
+
+    result = _run(
+        "--pyproject", str(pyproject), "--lock", str(lock), "--output", str(output)
+    )
+
+    assert result.returncode != 0
+    assert "missing [project]" in result.stderr
+    assert str(pyproject) in result.stderr
+    assert not output.exists()
+
+
 # AC6 of #81 -----------------------------------------------------------------
 # These feed deliberately broken documents to the same checker the real assertion
 # uses, so "the assertion is derived now" can never quietly mean "the assertion is
