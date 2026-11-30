@@ -64,6 +64,12 @@ Each item needs:
 non-empty string; `gold` is a string or a number; `as_of` is a timezone-aware
 ISO-8601 timestamp — a naive one is refused rather than assumed UTC.
 
+Uniqueness is a property of the file, not of the scored subset: `load_financebench()`
+checks every row's `id` (and that every row is an object) before it keeps the
+first `limit` items, so the same file is accepted or refused regardless of
+`--limit`. The other fields are validated only for the items that are scored;
+a malformed `question` or `gold` beyond the cut is not read.
+
 ## The scoring rule
 
 Normalized exact match:

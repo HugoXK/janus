@@ -114,6 +114,26 @@ def test_duplicate_ids_are_refused(tmp_path: Path) -> None:
     assert rows[0]["id"] in str(error.value)
 
 
+def test_duplicate_id_after_the_limit_is_still_refused(tmp_path: Path) -> None:
+    rows = _dataset(5)
+    rows[4]["id"] = rows[0]["id"]
+    path = _write(tmp_path, rows)
+
+    with pytest.raises(FinanceBenchFormatError, match="duplicate item id"):
+        load_financebench(path, limit=2)
+    with pytest.raises(FinanceBenchFormatError, match="duplicate item id"):
+        load_financebench(path, limit=50)
+
+
+def test_non_object_row_after_the_limit_is_refused(tmp_path: Path) -> None:
+    rows: list[object] = _dataset(3)
+    rows.append("not an object")
+    path = _write(tmp_path, rows)
+
+    with pytest.raises(FinanceBenchFormatError, match="must be a JSON object"):
+        load_financebench(path, limit=1)
+
+
 def test_naive_as_of_is_refused(tmp_path: Path) -> None:
     rows = _dataset(1)
     rows[0]["as_of"] = "2026-02-01T00:00:00"
