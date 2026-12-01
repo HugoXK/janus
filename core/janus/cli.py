@@ -88,6 +88,7 @@ from .eval.leakage import (
 )
 from .logging import configure_logging
 from .forecast import hierarchical
+from .forecast.risk import RiskCard, RiskError, RiskStore
 from .forecast.registry import (
     ArtifactCorruptError,
     ArtifactNotFoundError,
@@ -169,6 +170,7 @@ consensus_app = typer.Typer(help="Import and query consensus estimates and guida
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
+risk_app = typer.Typer(help="Write and approve model risk cards.")
 briefs_app = typer.Typer(help="Run the scheduled daily brief once.")
 app.add_typer(briefs_app, name="briefs")
 features_app = typer.Typer(help="Feature catalog queries and drift SLO gates.")
@@ -193,6 +195,7 @@ app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
 app.add_typer(eval_app, name="eval")
+app.add_typer(risk_app, name="risk")
 fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings quality.")
 app.add_typer(fundamentals_app, name="fundamentals")
 
@@ -3346,3 +3349,80 @@ def features_slo(
 
     if report.breached:
         raise typer.Exit(code=3)
+
+@risk_app.command("write")
+def risk_write(
+    file: Path = typer.Option(..., "--file", help="Risk card JSON path"),
+    expect_digest: Optional[str] = typer.Option(
+        None,
+        "--expect-digest",
+        help="Current digest required to replace a different card",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Validate and persist a model risk card without a silent overwrite."""
+
+    try:
+        payload = json.loads(file.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        typer.echo(f"risk: card not found: {file}", err=True)
+        raise typer.Exit(code=1) from exc
+    except json.JSONDecodeError as exc:
+        typer.echo(f"risk: card is not valid JSON: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if not isinstance(payload, dict):
+        typer.echo("risk: card must be a JSON object", err=True)
+        raise typer.Exit(code=1)
+    try:
+        card = RiskCard.from_dict(payload)
+        record = RiskStore().save(card, expected_digest=expect_digest)
+    except (RiskError, KeyError, TypeError) as exc:
+        typer.echo(f"risk: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        _emit_json(record.card.to_dict())
+        return
+    typer.echo(
+        f"wrote {card.artifact_id} digest={card.digest} version={card.version} "
+        f"approvals={len(record.approvals)}"
+    )
+
+
+@risk_app.command("approve")
+def risk_approve(
+    artifact_id: str = typer.Argument(..., help="Model artifact id"),
+    reviewer: str = typer.Option(..., "--reviewer", help="Reviewer identity"),
+    decision: str = typer.Option(..., "--decision", help="approve or reject"),
+    rationale: str = typer.Option(..., "--rationale", help="Why this decision"),
+    as_of: str = typer.Option(..., "--as-of", help="Approval timestamp"),
+    approval_id: Optional[str] = typer.Option(
+        None, "--approval-id", help="Explicit approval id"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Append an approval or rejection to a model card's audit chain."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        record = RiskStore().approve(
+            artifact_id,
+            reviewer=reviewer,
+            decision=decision,
+            rationale=rationale,
+            as_of=stamp,
+            approval_id=approval_id,
+        )
+    except RiskError as exc:
+        typer.echo(f"risk: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        _emit_json(record.to_dict())
+        return
+    latest = record.approvals[-1]
+    typer.echo(
+        f"{artifact_id} decision={latest.decision} reviewer={latest.reviewer} "
+        f"as_of={latest.as_of.isoformat()} digest={latest.digest} "
+        f"chain={len(record.approvals)}"
+    )
