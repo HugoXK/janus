@@ -32,6 +32,7 @@ TOOLS = [
     "janus_thesis_list",
     "janus_forecast_create",
     "janus_forecast_list",
+    "janus_forecast_combine",
     "janus_forecast_settle",
     "janus_review_debrief",
     "janus_calibrate",
@@ -47,6 +48,7 @@ TOOLS = [
     "janus_quality",
     "janus_conformal",
     "janus_calibration_online",
+    "janus_liquidity",
     "janus_persona_list",
     "janus_beliefbench_run",
     "janus_counterfactual_replay",
@@ -57,6 +59,7 @@ TOOLS = [
     "janus_scenario_tree",
     "janus_quantile_forecast",
     "janus_bundle_verify",
+    "janus_leakage_fuzz",
 ]
 
 RESOURCES = [
@@ -201,6 +204,28 @@ def build_server(
     def janus_forecast_list(thesis_id: Optional[str] = None) -> list[dict[str, Any]]:
         """List forecasts, optionally for one thesis."""
         return service.list_forecasts(thesis_id=thesis_id)
+
+    @server.tool()
+    @_guarded
+    def janus_forecast_combine(
+        thesis_id: str,
+        as_of: str,
+        horizon: Optional[str] = None,
+        max_weight: float = 0.5,
+        min_members: int = 2,
+        min_history: int = 10,
+        brier_floor: float = 0.01,
+    ) -> dict[str, Any]:
+        """Combine a thesis's open forecasts by inverse-Brier weight."""
+        return service.combine_forecasts(
+            thesis_id,
+            as_of,
+            horizon=horizon,
+            max_weight=max_weight,
+            min_members=min_members,
+            min_history=min_history,
+            brier_floor=brier_floor,
+        )
 
     @server.tool()
     @_guarded
@@ -424,6 +449,17 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_leakage_fuzz(
+        rows: list[dict[str, Any]],
+        as_of: str,
+        seed: int = 0,
+        leaked: bool = False,
+    ) -> dict[str, Any]:
+        """Attack a point-in-time guard with future, restated, duplicate, and shuffled rows."""
+        return service.leakage_fuzz(rows, as_of, seed=seed, leaked=leaked)
+
+    @server.tool()
+    @_guarded
     def janus_conformal(
         as_of: str,
         alpha: float = 0.1,
@@ -454,6 +490,26 @@ def build_server(
             min_effective=min_effective,
             drift_window_days=drift_window_days,
             drift_threshold=drift_threshold,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_liquidity(
+        entity_id: str,
+        as_of: str,
+        window: int = 20,
+        participation_rates: Optional[list[float]] = None,
+        source: Optional[str] = None,
+        max_staleness_days: int = 5,
+    ) -> dict[str, Any]:
+        """Compute as-of ADV, spread proxies, impact and position capacity."""
+        return service.liquidity_profile(
+            entity_id,
+            as_of,
+            window=window,
+            participation_rates=participation_rates,
+            source=source,
+            max_staleness_days=max_staleness_days,
         )
 
     @server.resource("janus://entities")

@@ -181,6 +181,37 @@ a database table, and adding it required no migration.
   It reads the horizon and the thesis's persona id; pass `regime_resolver` to
   add regime slices, or call `report` with explicit metadata.
 
+## Forecast combination
+
+`janus.forecast.combination` stacks the open forecasts of one thesis instead of
+trusting a single model:
+
+- Members are `model_version` values. Each member's weight is proportional to
+  `1 / max(brier, brier_floor)` over its settled outcomes, so a model that was
+  right more often earns more say.
+- `max_weight` (default `0.5`) caps any single member. When a member hits the
+  cap, its excess is redistributed across the uncapped members in proportion to
+  their raw weights. A stack whose member count makes the cap infeasible (`cap *
+  members < 1`) is refused rather than silently diluted.
+- `min_members` (default 2) and `min_history` (default 10) fail closed: a member
+  with too few settled outcomes raises `InsufficientCombinationHistory` naming
+  the count, so a fresh model cannot borrow credibility from one lucky call.
+- Only outcomes resolved at or before `as_of` set a weight, and only open
+  forecasts stamped at or before `as_of` join the stack. A forecast dated after
+  the query is a look-ahead and is excluded.
+- Members are sorted by name and the payload hashed, so the same members and
+  history produce the same `digest`. The result is a weighted probability with
+  every member's id, weight, Brier, and sample count; it is not written to the
+  ledger and claims no out-of-sample skill.
+
+```sh
+janus forecast combine <thesis-id> --as-of 2026-02-01T00:00:00+00:00 \
+  --max-weight 0.5 --min-members 2 --min-history 10 --json
+```
+
+The cap limits concentration, not correlation: two members that read the same
+signal can still move together, and the report says so.
+
 ## Conformal prediction
 
 `janus.forecast.conformal` adds split-conformal direction sets and return

@@ -7,11 +7,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import pandas as pd
+
 from ..analysis.dashboards import build_stock_dashboard
 from ..analysis.feature_store import FeatureStore
 from ..eval.baselines import ConstantBaseline, RandomBaseline
 from ..eval.beliefbench import BeliefBench, Scenario, ScenarioResult
 from ..eval.bundle import verify_bundle
+from ..eval.leakage import (
+    TemporalRow,
+    fuzz_temporal_guard,
+    leaky_guard,
+    published_guard,
+)
 from ..forecast.calibration_service import CalibrationService
 from ..forecast.ledger import PredictionLedger
 from ..forecast.settlement import DirectionOutcomeResolver, SettlementService
@@ -34,6 +42,15 @@ def _parse_time(value: datetime | str) -> datetime:
 
 def _dump(model: Any) -> dict[str, Any]:
     return model.model_dump(mode="json")
+
+
+def _price_field(value: dict[str, Any], *names: str) -> Any:
+    """Pick the first present alias from an OHLCV observation payload."""
+
+    for name in names:
+        if value.get(name) is not None:
+            return value[name]
+    return None
 
 
 def _quantile_center(quantiles: dict[str, float]) -> Optional[float]:
@@ -262,6 +279,96 @@ class JanusService:
             for prediction in self.store.list_predictions(thesis_id=thesis_id)
         ]
 
+    def combine_forecasts(
+        self,
+        thesis_id: str,
+        as_of: str | datetime,
+        *,
+        horizon: Optional[str] = None,
+        max_weight: float = 0.5,
+        min_members: int = 2,
+        min_history: int = 10,
+        brier_floor: float = 0.01,
+    ) -> dict[str, Any]:
+        """Combine one thesis's open member forecasts by inverse-Brier weight.
+
+        Members are ``model_version`` values. Only open predictions whose
+        ``as_of`` is at or before the request join the stack; only outcomes
+        resolved at or before the request calibrate the weights.
+        """
+
+        self.require_read("janus_forecast_combine")
+        from ..forecast.combination import (
+            MemberForecast,
+            MemberOutcome,
+            combine_forecasts,
+        )
+
+        stamp = _parse_time(as_of)
+        if self.store.get_thesis(thesis_id) is None:
+            raise KeyError(f"unknown thesis: {thesis_id}")
+
+        members = []
+        skipped = 0
+        excluded = 0
+        for prediction in self.store.list_predictions(
+            thesis_id=thesis_id, open_only=True
+        ):
+            if prediction.as_of.astimezone(timezone.utc) > stamp:
+                excluded += 1
+                continue
+            if horizon is not None and prediction.horizon != horizon:
+                continue
+            if prediction.probability is None:
+                skipped += 1
+                continue
+            members.append(
+                MemberForecast(
+                    member=prediction.model_version,
+                    probability=float(prediction.probability),
+                    as_of=prediction.as_of,
+                    horizon=prediction.horizon,
+                    prediction_id=prediction.id,
+                )
+            )
+
+        history = []
+        for prediction, outcome in self.store.settled_predictions():
+            if outcome.realized_at.astimezone(timezone.utc) > stamp:
+                continue
+            if horizon is not None and prediction.horizon != horizon:
+                continue
+            if (
+                prediction.probability is None
+                or outcome.score is None
+                or float(outcome.score) not in (0.0, 1.0)
+            ):
+                continue
+            history.append(
+                MemberOutcome(
+                    member=prediction.model_version,
+                    probability=float(prediction.probability),
+                    outcome=int(float(outcome.score)),
+                    resolved_at=outcome.realized_at,
+                    prediction_id=prediction.id,
+                )
+            )
+
+        payload = combine_forecasts(
+            members,
+            history,
+            as_of=stamp,
+            max_weight=max_weight,
+            min_members=min_members,
+            min_history=min_history,
+            brier_floor=brier_floor,
+        ).to_dict()
+        payload["thesis_id"] = thesis_id
+        payload["horizon"] = horizon
+        payload["skipped"] = skipped
+        payload["excluded_after_as_of"] = excluded
+        return payload
+
     def settle_forecast(
         self,
         *,
@@ -353,6 +460,39 @@ class JanusService:
 
         self.require_read("janus_bundle_verify")
         return verify_bundle(Path(path)).to_dict()
+    def leakage_fuzz(
+        self,
+        rows: list[dict[str, Any]],
+        as_of: str | datetime,
+        *,
+        seed: int = 0,
+        leaked: bool = False,
+    ) -> dict[str, Any]:
+        """Run the temporal-leakage attacks against a guard.
+
+        ``rows`` are inline ``TemporalRow`` payloads. ``leaked=True`` runs the
+        deliberately broken guard; a correct suite then reports leaks, which is
+        the negative control for the harness itself.
+        """
+
+        self.require_read("janus_leakage_fuzz")
+        stamp = _parse_time(as_of)
+        parsed = [
+            TemporalRow(
+                row_id=str(entry["row_id"]),
+                key=str(entry["key"]),
+                published_at=_parse_time(entry["published_at"]),
+                value=entry["value"],
+            )
+            for entry in rows
+        ]
+        report = fuzz_temporal_guard(
+            parsed,
+            as_of=stamp,
+            guard=leaky_guard if leaked else published_guard,
+            seed=seed,
+        )
+        return report.to_dict()
 
     def conformal_report(
         self,
@@ -602,6 +742,123 @@ class JanusService:
             "errors": [asdict(issue) for issue in report.errors],
             "warnings": [asdict(issue) for issue in report.warnings],
         }
+
+    def liquidity_profile(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        *,
+        window: int = 20,
+        participation_rates: Optional[list[float]] = None,
+        source: Optional[str] = None,
+        max_staleness_days: int = 5,
+        impact_coefficient: float = 0.5,
+    ) -> dict[str, Any]:
+        """Compute an as-of liquidity/capacity profile from stored price bars.
+
+        The newest bar must be within ``max_staleness_days`` of ``as_of``; a
+        short history, a stale frame or a missing OHLCV field raises a typed
+        ``LiquidityError`` instead of returning a partial number.
+        """
+
+        self.require_read("janus_liquidity")
+        from ..analysis.liquidity import (
+            LiquidityConfig,
+            LiquidityInputError,
+            liquidity_profile,
+        )
+
+        stamp = _parse_time(as_of)
+        rows = self.store.query_observations_as_of(
+            entity_id,
+            stamp,
+            kind=ObservationKind.price,
+            mode="published",
+        )
+        if source is not None:
+            rows = [row for row in rows if row.source == source]
+        if not rows:
+            raise LiquidityInputError(
+                f"no price observations for {entity_id} at or before "
+                f"{stamp.isoformat()}"
+            )
+
+        records: list[dict[str, float]] = []
+        stamps = []
+        identifiers = []
+        source_names = []
+        for observation in rows:
+            value = observation.value
+            close = _price_field(value, "adjClose", "adj_close", "close")
+            high = _price_field(value, "adjHigh", "high")
+            low = _price_field(value, "adjLow", "low")
+            volume = _price_field(value, "adjVolume", "volume")
+            missing = [
+                name
+                for name, field_value in (
+                    ("close", close),
+                    ("high", high),
+                    ("low", low),
+                    ("volume", volume),
+                )
+                if field_value is None
+            ]
+            if missing:
+                raise LiquidityInputError(
+                    f"price observation {observation.id} is missing "
+                    + ", ".join(missing)
+                )
+            try:
+                numeric = (
+                    float(close),
+                    float(high),
+                    float(low),
+                    float(volume),
+                )
+            except (TypeError, ValueError) as exc:
+                raise LiquidityInputError(
+                    f"price observation {observation.id} has a non-numeric "
+                    "close/high/low/volume"
+                ) from exc
+            records.append(
+                {
+                    "close": numeric[0],
+                    "high": numeric[1],
+                    "low": numeric[2],
+                    "volume": numeric[3],
+                }
+            )
+            stamps.append(observation.published_at)
+            identifiers.append(observation.id)
+            source_names.append(observation.source)
+
+        index = pd.DatetimeIndex(stamps)
+        frame = pd.DataFrame(records, index=index)
+        provenance = pd.Series(identifiers, index=index, dtype="object")
+        sources = pd.Series(source_names, index=index, dtype="object")
+
+        config = LiquidityConfig(
+            adv_window=window,
+            min_observations=max(3, int(round(window * 0.75))),
+            max_staleness_days=max_staleness_days,
+            impact_coefficient=impact_coefficient,
+            participation_rates=(
+                tuple(participation_rates)
+                if participation_rates is not None
+                else (0.01, 0.05, 0.10)
+            ),
+        )
+        report = liquidity_profile(
+            frame,
+            as_of=stamp,
+            config=config,
+            provenance=provenance,
+            sources=sources,
+        )
+        payload = report.to_dict()
+        payload["entity_id"] = entity_id
+        payload["source"] = source
+        return payload
 
     def provenance_trace(self, observation_id: str) -> dict[str, Any]:
         self.require_read("janus_provenance_trace")

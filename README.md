@@ -134,16 +134,19 @@ No performance claims yet. The scaffold proves the invariants:
 | Features are point-in-time and hash-addressed | `tests/test_features.py` |
 | Earnings quality selects the vintage visible at `as_of` and flags restatements | `tests/test_earnings.py` |
 | Source health scores observed runs and never fabricates a zero-run source | `tests/test_sources_health.py` |
+| Liquidity/ADV, spread, impact and capacity are explicit as-of numbers | `tests/test_liquidity.py`, `janus liquidity` |
 | Dashboard contracts validate | `tests/test_dashboards.py` |
 | Baseline logistic model and model card | `tests/test_baseline_model.py` |
 | Calibration service (Platt / isotonic) | `tests/test_calibration_service.py` |
 | Conformal direction sets and intervals keep finite-sample coverage | `tests/test_conformal.py`, `janus conformal` |
 | Time-decayed recalibration reports effective size and a drift alarm | `tests/test_online_calibration.py`, `janus calibration` |
+| Forecast combination weights settled members and caps concentration | `tests/test_combination.py`, `janus forecast combine` |
 | Settlement resolves direction and prevents double settlement | `tests/test_settlement.py` |
 | Debrief attribution sums to one | `tests/test_debrief.py` |
 | Persona weighting changes evidence ranking | `tests/test_persona_weighting.py` |
 | MCP service round-trip | `tests/test_mcp_service.py` |
 | BeliefBench runner and baselines | `tests/test_beliefbench.py` |
+| Temporal leakage suite catches future, restated, duplicate, and shuffled rows | `tests/test_leakage.py`, `janus eval leakage` |
 | GDELT and RSS map to observations | `tests/test_gdelt.py`, `tests/test_rss.py` |
 | Retries, dead letters, replay, and contained store failures | `tests/test_scheduler.py` |
 | Review/persona tools are exposed via CLI and MCP | `tests/test_review_interface.py` |
@@ -183,7 +186,7 @@ matches a taste profile. The numbers are a smoke test, not a benchmark.
 | --- | --- | --- |
 | **Memory** | Bitemporal store, published/observed modes, snapshots, entity graph, provenance | Dedup, retention, snapshot export |
 | **Foresight** | Prediction ledger, baseline logistic model, calibration service, settlement | Quantiles, scenarios, model registry |
-| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, regime, sector RRG, feature store, dashboard contracts | DSH panels and the full UI |
+| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, regime, sector RRG, liquidity/capacity, feature store, dashboard contracts | DSH panels and the full UI |
 | **Review** | Debrief and attribution baseline | Counterfactual replay |
 | **Taste** | 10-question profile, master priors, persona-conditioned evidence ranking | Persona evolution |
 | **Interface** | CLI, MCP server, DSH plugin panel/command descriptors | DSH UI wiring, approvals, cron |

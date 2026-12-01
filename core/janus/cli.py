@@ -49,6 +49,13 @@ from .eval.beliefbench import (
 )
 from .eval.baselines import run_baselines
 from .eval.bundle import BundleError, create_bundle, verify_bundle
+from .eval.leakage import (
+    LeakageError,
+    fuzz_temporal_guard,
+    leaky_guard,
+    load_temporal_rows,
+    published_guard,
+)
 from .logging import configure_logging
 from .forecast import hierarchical
 from .forecast.registry import (
@@ -1444,6 +1451,69 @@ def forecast_create(
         typer.echo(f"forecast {payload['id']} p={payload['probability']}")
 
 
+@forecast_app.command("combine")
+def forecast_combine(
+    thesis_id: str = typer.Argument(..., help="Thesis id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    horizon: Optional[str] = typer.Option(None, "--horizon", help="Only this horizon"),
+    max_weight: float = typer.Option(
+        0.5, "--max-weight", help="Cap on any single member's weight"
+    ),
+    min_members: int = typer.Option(
+        2, "--min-members", help="Minimum number of members"
+    ),
+    min_history: int = typer.Option(
+        10, "--min-history", help="Settled outcomes required per member"
+    ),
+    brier_floor: float = typer.Option(
+        0.01, "--brier-floor", help="Lower bound for the inverse-Brier weight"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Combine a thesis's member forecasts by calibrated weight."""
+
+    stamp = _as_of_option(as_of)
+    if not 0.0 < max_weight <= 1.0:
+        raise typer.BadParameter("--max-weight must be in (0, 1]")
+    if min_members < 1:
+        raise typer.BadParameter("--min-members must be positive")
+    if min_history < 1:
+        raise typer.BadParameter("--min-history must be positive")
+    if brier_floor <= 0.0:
+        raise typer.BadParameter("--brier-floor must be positive")
+
+    try:
+        payload = _service(db).combine_forecasts(
+            thesis_id,
+            stamp,
+            horizon=horizon,
+            max_weight=max_weight,
+            min_members=min_members,
+            min_history=min_history,
+            brier_floor=brier_floor,
+        )
+    except (KeyError, ValueError) as exc:
+        typer.echo(f"combine: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"combined p={payload['probability']:.6f} "
+        f"effective={payload['effective_members']:.2f} "
+        f"digest={payload['digest'][:16]}"
+    )
+    for member in payload["members"]:
+        capped = " capped" if member["capped"] else ""
+        typer.echo(
+            f"- {member['member']} weight={member['weight']:.4f} "
+            f"p={member['probability']:.4f} brier={member['brier']:.4f} "
+            f"samples={member['samples']}{capped}"
+        )
+
+
 @forecast_app.command("settle")
 def forecast_settle(
     prediction_id: str = typer.Argument(..., help="Prediction id"),
@@ -1743,6 +1813,78 @@ def quality(
     )
     for issue in payload["errors"] + payload["warnings"]:
         typer.echo(f"- {issue['severity']}: {issue['code']} {issue['message']}")
+
+
+@app.command()
+def liquidity(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    window: int = typer.Option(20, "--window", help="ADV window in trading days"),
+    participation: Optional[str] = typer.Option(
+        None,
+        "--participation",
+        help="Comma-separated participation rates, e.g. 0.01,0.05,0.10",
+    ),
+    source: Optional[str] = typer.Option(
+        None, "--source", help="Only use price observations from this source"
+    ),
+    max_staleness_days: int = typer.Option(
+        5, "--max-staleness-days", help="Reject a newest bar older than this"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compute as-of ADV, spread proxies, impact and position capacity."""
+
+    stamp = _as_of_option(as_of)
+    rates: Optional[list[float]] = None
+    if participation is not None:
+        try:
+            rates = [float(item) for item in participation.split(",") if item.strip()]
+        except ValueError as exc:
+            raise typer.BadParameter(
+                "--participation must be comma-separated numbers"
+            ) from exc
+        if not rates:
+            raise typer.BadParameter("--participation cannot be empty")
+
+    from .mcp.service import JanusService
+
+    try:
+        payload = JanusService(_open_store(db)).liquidity_profile(
+            entity,
+            stamp,
+            window=window,
+            participation_rates=rates,
+            source=source,
+            max_staleness_days=max_staleness_days,
+        )
+    except ValueError as exc:
+        typer.echo(f"liquidity: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True, default=str))
+        return
+    typer.echo(
+        f"{entity} as_of={payload['as_of']} adv=${payload['adv_usd']:,.0f} "
+        f"latest=${payload['latest_dollar_volume_usd']:,.0f} "
+        f"turnover={payload['turnover_ratio']:.2f}x "
+        f"spread_hl={payload['spread_high_low']:.4f} "
+        f"spread_roll={payload['spread_roll']:.4f} "
+        f"vol_daily={payload['volatility_daily']:.4f}"
+    )
+    for band in payload["capacity_bands"]:
+        typer.echo(
+            f"- {band['participation_rate']:.1%} of ADV -> "
+            f"${band['max_notional_usd']:,.0f}, "
+            f"impact {band['impact_bps']:.2f} bps"
+        )
+    typer.echo(
+        f"provenance: {payload['observations']} bars "
+        f"({payload['first_published_at']}..{payload['last_published_at']}) "
+        f"from {', '.join(payload['sources']) or '-'}"
+    )
 
 
 @app.command()
@@ -2406,6 +2548,54 @@ def eval_financebench(
             f"accuracy={report['accuracy']:.4f}"
         )
         typer.echo("items: " + ", ".join(report["id_list"]))
+
+
+@eval_app.command("leakage")
+def eval_leakage(
+    fixture: Path = typer.Option(
+        ..., "--fixture", help="JSON fixture with a rows list"
+    ),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    seed: int = typer.Option(0, "--seed", help="Shuffle seed"),
+    leaked: bool = typer.Option(
+        False,
+        "--leaked",
+        help="Run the deliberately broken guard; the suite must report leaks",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Attack a point-in-time guard with future, restated, duplicate, and shuffled rows."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        rows = load_temporal_rows(fixture)
+        report = fuzz_temporal_guard(
+            rows,
+            as_of=stamp,
+            guard=leaky_guard if leaked else published_guard,
+            seed=seed,
+        )
+    except LeakageError as exc:
+        typer.echo(f"leakage: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    payload = report.to_dict()
+    if as_json:
+        _emit_json(payload)
+    else:
+        for attack in payload["attacks"]:
+            state = "ok" if attack["passed"] else "LEAK"
+            typer.echo(f"{attack['attack']}: {state} ({attack['detail']})")
+        typer.echo(
+            f"rows={payload['rows']} attacks={len(payload['attacks'])} "
+            f"ok={str(payload['ok']).lower()} digest={payload['digest'][:16]}"
+        )
+    if not report.ok:
+        leaked_ids = ", ".join(report.leaked) or "none"
+        typer.echo(
+            f"leakage: guard failed the suite; leaked rows: {leaked_ids}", err=True
+        )
+        raise typer.Exit(code=1)
 
 
 @eval_app.command("finben")
