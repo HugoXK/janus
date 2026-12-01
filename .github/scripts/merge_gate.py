@@ -16,8 +16,10 @@ an author launder another seat's block.
 
 This is defence in depth, not the operative enforcement point: a comment or a
 label change fires no `pull_request` event, so no run lands on the head and the
-required contexts keep their previous conclusions. The gate that actually stops
-a merge is `check-verdict.sh` at merge time; it reads the same two sources.
+required contexts keep their previous conclusions. `scripts/merge-pr.sh`
+therefore re-runs this module in `--veto-only` mode after it has read the cached
+required checks and immediately before `gh pr merge`, so a live veto is re-read
+even when the gate itself did not run.
 """
 
 from __future__ import annotations
@@ -305,7 +307,43 @@ def _tests_ok(head: str) -> bool:
     )
 
 
+def _veto_only_pr(argv: list[str]) -> Optional[str]:
+    """Return the PR number for ``--veto-only``, or ``None`` for a normal run.
+
+    The wrapper calls this mode *after* it has read the cached required checks
+    and immediately before `gh pr merge`, so a veto posted after the gate last
+    ran is re-read instead of trusting a stale green conclusion.
+    """
+
+    if "--veto-only" not in argv:
+        return None
+    try:
+        index = argv.index("--pr")
+        value = argv[index + 1]
+    except (ValueError, IndexError):
+        print("--veto-only requires --pr <number>", file=sys.stderr)
+        sys.exit(1)
+    if not value.isdigit() or int(value) < 1:
+        print(f"--pr must be a positive PR number, got {value!r}", file=sys.stderr)
+        sys.exit(1)
+    return value
+
+
 def main() -> None:
+    veto_pr = _veto_only_pr(sys.argv[1:])
+    if veto_pr is not None:
+        try:
+            pull = _api(f"/pulls/{veto_pr}")
+            veto = security_veto(veto_pr, pull["user"]["login"])
+        except Exception as exc:  # noqa: BLE001 - a veto must fail closed
+            print(f"merge veto: could not evaluate: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if veto is not None:
+            print(veto)
+            sys.exit(1)
+        print("merge veto: clear")
+        return
+
     ok, detail = evaluate()
     if not ok:
         print(detail)
