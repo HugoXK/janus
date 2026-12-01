@@ -124,6 +124,46 @@ as the score falls, doubles per consecutive failure (capped at 2⁸), is clamped
 the scheduler's cadence; the interval is a pure function for a follow-up call
 site.
 
+### Macro releases and vintages (#113)
+
+A macro value is stored as an observation whose `kind` is `macro` and whose
+`entity_id` is the series id (`fred.py` writes `series_id`, `date` and `value`
+into the payload). With an ALFRED vintage, one row exists per vintage: its
+`published_at` is the vintage date, so several values for one (series, period)
+coexist and are told apart by when the world could know them. `janus macro` is
+the read surface over those rows and ingests nothing.
+
+`janus macro calendar --from <date> --to <date> --as-of <ISO> [--series <id>]
+[--json]` lists the releases in the range, one row per stored observation:
+`series_id`, `release_date` (the vintage's UTC date), `period` (the row's own
+date), `value`, `unit` and the `observation_id` it was read from. Rows are ordered
+by `(release_date, series_id, observation_id)` and a `--series` that has no
+release in the range prints an explicit
+`insufficient data — no observation for <series> on <date>` line instead of
+disappearing; an empty range prints one `insufficient data — no observations
+between <from> and <to>` line and still exits 0.
+
+`janus macro vintages <series_id> --period <date> --as-of <ISO> [--json]` prints
+one row per vintage of that `(series, period)` in `published_at` order —
+`published_at`, `period`, `value`, `revision` (the delta against the previous
+vintage **of the same period**, `—` for the first) and `observation_id` — then
+`value_in_force`, the number in force at `as_of`. `--period` is required because
+the chain identity is `(series, period)`: one ALFRED pull writes a row per
+reference period at a single `published_at`, so a chain keyed on the series alone
+would report the month-over-month change as a revision. A vintage published after
+`as_of` is absent, not zero, and an `as_of` earlier than every stored vintage
+prints the explicit insufficient-data line naming the period and exits 0. An
+unknown series exits non-zero naming the series.
+
+Both commands take `--mode published|observed`, defaulting to `published`: the
+filtered time column is `published_at` (what the world could have known) or
+`observed_at` (what this system had ingested). The two differ for a backfilled
+`fred` pull, whose rows carry a past `published_at` and an ingest-time
+`observed_at`; the default keeps every existing answer unchanged.
+
+Both commands are pure reads of the store at `as_of`; the same store and the same
+boundary render byte-identically on a rerun.
+
 ### Model artifacts (files)
 
 Fitted models are not rows. `ModelRegistry` writes one canonical JSON document
