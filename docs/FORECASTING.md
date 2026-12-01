@@ -57,6 +57,84 @@ hyperparameters as well as the coefficients so a run is reproducible. It is a
 baseline, not a trading strategy; there are no transaction costs and no claim of
 alpha.
 
+## Hierarchical pooling
+
+`janus.forecast.hierarchical` is a second, deliberately small model class: a
+logistic likelihood over `rsi_14`, `trend`, and `breadth` whose intercept and
+slopes are global while entity, sector, and regime each carry an offset with a
+shared Gaussian prior. That is partial pooling: a group with four rows borrows
+strength from the pool instead of being trusted on its own, and a group with one
+row does not silently become a point estimate.
+
+The model is fixed by the following choices, and every one of them is visible in
+the artifact rather than inferred:
+
+- Standardization: features are z-scored with the mean and population standard
+  deviation (`ddof=0`) of the fit window.
+- Priors: `b0, b ~ N(0, 100^2)` (precision `1e-4`), and each offset
+  `u_g ~ N(0, tau^2)` with `tau = 1.0` by default and `--tau` to override it. A
+  fixed hyperprior is deliberate; estimating `tau` needs a marginal likelihood.
+  `--tau 0` pins every offset to zero and collapses the two groups onto the same
+  probability, which is the executable definition of full pooling.
+- Fit: MAP by Newton, stopping at `max|delta theta| < 1e-10` and failing after
+  200 iterations instead of returning a number that is not converged.
+- Prediction: `p_up` is `sigmoid(eta_hat)`, the posterior median under the
+  Laplace approximation, with
+  `ci90 = [sigmoid(eta_hat - 1.6448536269514722*sd), sigmoid(eta_hat + 1.6448536269514722*sd)]`
+  and `sd = sqrt(z' Sigma z)`. There is no RNG and no quadrature: the interval
+  only needs `eta ~ N(eta_hat, sd^2)` and a monotone link.
+- A probe whose entity, sector, or regime was not a training level contributes
+  that offset as zero and reports `seen=no`. A new ticker is a fact, not missing
+  data, so this is not an error.
+
+`as_of` is a hard cut. A training row counts only when its outcome existed at
+`as_of`; the fixture convention is `resolved_at = as_of + 30 days`, so a row that
+resolves after the fit date cannot move the estimate. A replay that used such a
+row would be lucky rather than honest. A future `--as-of` is refused with exit
+code 2, matching the ledger's own refusal of a future timestamp.
+
+Rows are sorted by `(as_of, entity, sector, regime, rsi_14, trend, breadth,
+outcome)` before any statistic, the artifact is canonical JSON, and floats are
+rounded to 12 decimals before hashing. Two fits on the same input are
+byte-identical and a shuffled dataset hashes to the same `digest`, so the
+artifact is a reproducible object rather than a log line. `predict` recomputes
+that digest and refuses an artifact whose numbers were edited after the fit.
+
+### Subcommands
+
+- `janus forecast hierarchical fit --dataset <f> --as-of <ISO> --out <f> [--tau 1.0] [--json]`
+  writes the artifact and prints `n_training=59 entities=8 digest=<16 hex>`.
+- `janus forecast hierarchical predict --model <f> --input <f> [--json]` prints
+  one line per probe in input order:
+  `T00 tech risk-on p=0.899000 ci90=[0.655873,0.976509] sd=0.936991 seen=yes`.
+- `janus forecast hierarchical walk-forward --dataset <f> --probes <f> --dates <f> --out <f> [--tau 1.0]`
+  refits once per date and writes JSONL sorted by `(as_of, probe index)`, one
+  line per pair: `{"as_of","entity","p_up","ci90","sd","n_training"}`. Each
+  date's lines are reproduced by fitting that date standalone, so the replay is
+  not a second arithmetic path.
+
+Inputs are JSON. A dataset is
+`{"version":1,"rows":[["<date>","<entity>","<sector>","<regime>",rsi,trend,breadth,outcome], ...]}`;
+probes are `{"rows":[{"entity","sector","regime","features":{...}}]}`; `--dates`
+is a JSON list of ISO timestamps.
+
+### Failure states
+
+Exit 0 is success. Exit 2 is a usage error: a future `as_of`, a negative `--tau`,
+malformed JSON, an unknown dataset or artifact version. Exit 3 is insufficient
+data and names the cause: `hierarchical: fewer than 2 settled rows at as_of ...`,
+`hierarchical: missing feature rsi_14 in row 3`, `hierarchical: constant feature
+breadth in the fit window`. Exit 4 is a numerical failure -- a non-finite
+Hessian, `hierarchical: Newton did not converge in 200 iterations`, or a replay
+mismatch -- and it never degrades into a probability.
+
+The committed check is `tests/fixtures/hier126.json` with
+`tests/test_hierarchical.py`; it pins the three posteriors, the interval widths,
+the `--tau 0` collapse, the `as_of` cut, and the walk-forward replay. The fixture
+is synthetic and the card claims no predictive skill: it checks arithmetic and
+the honesty of the `as_of` rule, not returns. There is no transaction cost, no
+per-horizon pooling, and no calibration layer on top -- those are separate cards.
+
 ## Model registry
 
 A forecast must be reproducible months later, so every fitted model can be
@@ -102,6 +180,122 @@ a database table, and adding it required no migration.
 - `from_store` over settled predictions, so the report is built from the ledger.
   It reads the horizon and the thesis's persona id; pass `regime_resolver` to
   add regime slices, or call `report` with explicit metadata.
+
+## Forecast combination
+
+`janus.forecast.combination` stacks the open forecasts of one thesis instead of
+trusting a single model:
+
+- Members are `model_version` values. Each member's weight is proportional to
+  `1 / max(brier, brier_floor)` over its settled outcomes, so a model that was
+  right more often earns more say.
+- `max_weight` (default `0.5`) caps any single member. When a member hits the
+  cap, its excess is redistributed across the uncapped members in proportion to
+  their raw weights. A stack whose member count makes the cap infeasible (`cap *
+  members < 1`) is refused rather than silently diluted.
+- `min_members` (default 2) and `min_history` (default 10) fail closed: a member
+  with too few settled outcomes raises `InsufficientCombinationHistory` naming
+  the count, so a fresh model cannot borrow credibility from one lucky call.
+- Only outcomes resolved at or before `as_of` set a weight, and only open
+  forecasts stamped at or before `as_of` join the stack. A forecast dated after
+  the query is a look-ahead and is excluded.
+- Members are sorted by name and the payload hashed, so the same members and
+  history produce the same `digest`. The result is a weighted probability with
+  every member's id, weight, Brier, and sample count; it is not written to the
+  ledger and claims no out-of-sample skill.
+
+```sh
+janus forecast combine <thesis-id> --as-of 2026-02-01T00:00:00+00:00 \
+  --max-weight 0.5 --min-members 2 --min-history 10 --json
+```
+
+The cap limits concentration, not correlation: two members that read the same
+signal can still move together, and the report says so.
+
+## Conformal prediction
+
+`janus.forecast.conformal` adds split-conformal direction sets and return
+intervals on top of settled forecasts. The guarantee is distribution-free and
+finite-sample: with `n` exchangeable calibration samples, the prediction set
+contains the true label with probability at least `1 - alpha` on a new exchangeable
+point. That exchangeability assumption is the limitation, so the report also
+shows empirical coverage on a held-out time slice, per horizon and regime.
+
+- Direction: nonconformity is `1 - p(up)` for an up outcome and `p(up)` for a
+  down outcome. A probe returns the labels whose conformal p-value is greater
+  than `alpha`, the `p_values` themselves, and `calibration_size`.
+- Intervals: the nonconformity is `|actual - point|`; the half width is the
+  `ceil((n + 1)(1 - alpha))`-th smallest residual, and `predict(point)` returns
+  `point +/- half_width`. A point forecast without a `0.5` quantile, or a
+  realized value without an explicit return or start/end price, is skipped and
+  counted rather than imputed.
+- `alpha` must be strictly between 0 and 1, and the calibration set must have
+  `ceil((n + 1)(1 - alpha)) <= n` samples. A short set raises
+  `InsufficientCalibration`; the service reports `status: "insufficient_data"`
+  naming the count and the minimum instead of returning a weak bound.
+- `as_of` is a hard cut on `realized_at`. A sample without a resolution time is
+  an explicit error, because an as-of calibration cannot place it in time; a
+  sample that resolves after `as_of` is excluded, not silently included.
+- Samples are ordered by `(resolved_at, prediction_id)` before the split; the
+  first `n - evaluation` calibrate and the tail evaluates. Scores are sorted, so
+  a shuffled input produces the same calibration and the same prediction set.
+  The artifact carries `version: "conformal-v1"` and refuses an unknown version.
+
+`JanusService.conformal_report` builds both sections from settled predictions
+and returns the calibration and evaluation prediction ids as provenance. The
+CLI and MCP surfaces share it:
+
+```sh
+janus conformal --as-of 2026-02-01T00:00:00+00:00 --alpha 0.1 --json
+```
+
+Text mode prints one line per section and exits 1 when both sections are
+`insufficient_data`; `--json` always emits the full report. The default is
+`--min-calibration 20 --min-evaluation 10`, so a store with fewer than 30
+settled predictions says so rather than fabricating coverage. This is research
+tooling: coverage is a property of the calibration sample, not a claim that a
+forecast is profitable, and there is no execution path.
+
+## Time-decayed online calibration
+
+`janus.forecast.online_calibration` recalibrates on settled forecasts with a
+recency weight instead of treating a two-year-old outcome like yesterday's:
+
+- `weight = 0.5 ** (age_days / half_life_days)` measured back from `as_of`. The
+  default half-life is 90 days; `--half-life-days` sets it explicitly.
+- The fit is a weighted Platt map (`a * logit(p) + b`) solved by Newton with
+  backtracking and a ridge prior centered at the identity (`a=1, b=0`). The
+  prior is what keeps an all-one-class or saturated sample finite; it is echoed
+  in the report.
+- `effective_samples = (Σw)² / Σw²` and the fit fails closed below
+  `min_effective` (default 10). A short or stale sample raises
+  `InsufficientOnlineCalibration` naming the effective size; the service reports
+  `status: "insufficient_data"` rather than returning the prior as a calibrated
+  probability.
+- Only outcomes resolved at or before `as_of` enter. A prediction without a
+  probability or with a non-binary outcome score is counted as `skipped`; an
+  outcome that resolves after `as_of` is counted as `excluded_after_as_of`.
+- `by_regime` fits one map per regime when that slice's effective size clears
+  the minimum, and reports `insufficient_data` with the reason otherwise. The
+  service accepts a `regime_resolver`; without one every sample is
+  `unclassified`, because the ledger does not persist a regime snapshot.
+- The drift alarm compares the recent cohort (`as_of - drift_window_days`) with
+  the older reference cohort. Both need `min_effective` outcomes; otherwise the
+  status is `insufficient_cohorts` with the counts. When both are present,
+  `delta = recent_brier - reference_brier` and `alarm` is `delta > threshold`
+  (default 0.05). This is a cohort heuristic, not a significance test.
+- Samples are sorted by `(resolved_at, prediction_id)` before weighting, so a
+  shuffled input produces the same artifact. The version is
+  `online-platt-v1`.
+
+```sh
+janus calibration --as-of 2026-02-01T00:00:00+00:00 --half-life-days 90 \
+  --min-effective 10 --drift-window-days 180 --drift-threshold 0.05 --json
+```
+
+The CLI exits 1 when the pooled fit is `insufficient_data` and prints the
+weighted Brier before/after plus `alarm=ALARM|ok`. `--json` always emits the full
+report, including provenance prediction ids and the stated limitations.
 
 ## Settlement
 
