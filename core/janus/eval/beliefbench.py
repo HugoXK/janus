@@ -31,7 +31,7 @@ CONTAMINATION_CONDITIONS: tuple[str, ...] = (
     POST_AS_OF_IMPORT,
 )
 
-MANIFEST_SCHEMA_VERSION = 1
+MANIFEST_SCHEMA_VERSION = 2
 SUBSET_RULE = "all scenarios in the pack, coverage rule v1"
 
 PACK_MIN_SCENARIOS = 100
@@ -605,13 +605,24 @@ def _module_sha256(name: str) -> str:
 
 
 def build_manifest(
-    pack_path: str | Path, bench: BeliefBench, *, command: str
+    pack_path: str | Path,
+    bench: BeliefBench,
+    *,
+    command: str,
+    snapshot: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """The record that makes a published score reproducible byte-for-byte."""
+    """The record that makes a published score reproducible byte-for-byte.
+
+    ``snapshot`` is the verified archive lineage when the run was pinned to one:
+    ``snapshot_path``, ``snapshot_hash`` and ``as_of``, all from the single
+    verification read. It belongs in the manifest and not only on stdout — a
+    record that cannot name the archive it scored leaves the replay guarantee
+    unexecutable from the artifact, which is the one thing this file exists for.
+    """
 
     if not command.strip():
         raise ValueError("command must be a non-empty string")
-    return {
+    manifest: dict[str, Any] = {
         "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
         "pack": str(pack_path),
         "pack_sha256": pack_sha256(pack_path),
@@ -625,6 +636,13 @@ def build_manifest(
         },
         "command": command,
     }
+    if snapshot is not None:
+        manifest["snapshot"] = {
+            "snapshot_path": str(snapshot["snapshot_path"]),
+            "snapshot_hash": snapshot["snapshot_hash"],
+            "as_of": snapshot["as_of"],
+        }
+    return manifest
 
 
 def manifest_bytes(manifest: dict[str, Any]) -> bytes:

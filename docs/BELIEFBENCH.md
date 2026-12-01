@@ -112,25 +112,35 @@ in `docs/EVAL.md`. Scoring is untouched; the pack is loaded data.
 
 A pack run can be pinned to a frozen store with `--snapshot <archive-dir>`, an
 archive written by `janus archive export`. The archive is verified before any
-scenario runs; the run then records the lineage of the data it scored:
+scenario runs; the run then records the lineage of the data it named:
 
 | Field | Value |
 | --- | --- |
-| `snapshot_path` | the archive directory the run used |
+| `snapshot_path` | the archive directory as it was typed — relative stays relative |
 | `snapshot_hash` | the manifest's content hash |
 | `as_of` | the archive's export timestamp |
 
 `snapshot_hash` and `as_of` come from the same verification read, so a run
 cannot record a hash from one manifest and a timestamp from another. Text output
-prints all three on one `snapshot … as_of=… hash=…` line, and `--json` puts them
-under a `snapshot` object; the two agree.
+prints all three on one `snapshot … as_of=… hash=…` line, `--json` puts them
+under a `snapshot` object, and both agree.
 
-The replay guarantee: an archive whose hash and `as_of` match a recorded run
-rebuilds the same rows, so re-running the pack against it reproduces the same
-scores. A missing or tampered archive exits 1 — `missing manifest.json`, or the
-first bad member (`hash mismatch: observations.json`) — and writes no result
-file. The archive's format, compression, and import path are unchanged; this
-uses them as-is.
+The same three values are written into the manifest: a `snapshot` object beside
+`pack_sha256`, and `--snapshot <archive-dir>` inside the recorded `command`.
+That is the point of the flag — two runs over two different archives produce
+different manifests, so a published score names the exact data it scored and the
+recorded command can be replayed as written. The manifest schema version moves
+to `2` for this; a version-`1` manifest is still readable and simply has no
+`snapshot` object.
+
+The replay guarantee is about the **record**, not the arithmetic: the archive is
+verified and named, and the runner does not read it — `run_baselines` takes only
+the pack, so the scores are archive-independent by construction. What the
+archive pins is which stored rows the run was about, and what a matching hash
+and `as_of` let a reader rebuild. A missing or tampered archive exits 1 —
+`missing manifest.json`, or the first bad member (`hash mismatch:
+observations.json`) — and writes no result file. The archive's format,
+compression, and import path are unchanged; this uses them as-is.
 
 ## Rules
 

@@ -169,6 +169,14 @@ previous scores are **not comparable** before replacing the record. `--json`
 without `--manifest` exits non-zero and names the missing record, so a number
 cannot be published without the manifest that makes it reproducible.
 
+`manifest_schema_version` is `2`. Version `2` adds an optional `snapshot` object
+(`snapshot_path`, `snapshot_hash`, `as_of`) for a run pinned with `--snapshot`,
+and `--snapshot <archive-dir>` is part of the recorded `command`. The bump is
+deliberate: under version `1` the command fully determined the score, and two
+runs over two different archives wrote identical manifests. A version-`1`
+manifest stays readable — it simply carries no `snapshot` object — and a reading
+tool must not infer that an absent `snapshot` means the run used no archive.
+
 The rule is structural and can produce false negatives: a paraphrase of the
 answer in evidence, or an answer derived numerically in a way the pack does not
 state, passes. Condition 3 applies only to scenarios that declare a `metric`.

@@ -2702,14 +2702,22 @@ def _snapshot_lineage(snapshot: Path) -> dict[str, str]:
     }
 
 
-def _beliefbench_command(pack: Path, manifest: Path, as_json: bool) -> str:
+def _beliefbench_command(
+    pack: Path, manifest: Path, as_json: bool, snapshot: Path | None = None
+) -> str:
     """The normalized invocation recorded in the manifest.
 
     Built from the option values rather than ``sys.argv`` so two runs of the
     same pack record the same command under a test runner and a shell alike.
+
+    ``--snapshot`` is part of it: the archive is what pins the data, so a
+    recorded command that omits it replays a different run whenever a second
+    archive exists.
     """
 
     command = f"janus eval beliefbench --pack {pack} --manifest {manifest}"
+    if snapshot is not None:
+        command = f"{command} --snapshot {snapshot}"
     return f"{command} --json" if as_json else command
 
 
@@ -2766,8 +2774,10 @@ def eval_beliefbench(
     if lineage is not None:
         data["snapshot"] = lineage
     if manifest is not None:
-        command = _beliefbench_command(pack, manifest, as_json)
-        if write_manifest(manifest, build_manifest(pack, bench, command=command)):
+        command = _beliefbench_command(pack, manifest, as_json, snapshot)
+        if write_manifest(
+            manifest, build_manifest(pack, bench, command=command, snapshot=lineage)
+        ):
             typer.echo(
                 f"manifest {manifest} differs from the previous record; "
                 "the earlier scores are not comparable",

@@ -162,12 +162,50 @@ def test_beliefbench_records_the_snapshot_lineage(tmp_path: Path) -> None:
     assert snapshot["as_of"] == ARCHIVE_AS_OF.isoformat()
     assert snapshot["snapshot_path"] == str(archive)
 
+    # The durable record, not just stdout: the written manifest must name the
+    # archive and the flag that selected it, or a published score cannot say
+    # which data it scored and the recorded command replays a different run.
+    written = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert written["manifest_schema_version"] == 2
+    assert written["snapshot"] == snapshot
+    assert f"--snapshot {archive}" in written["command"]
+
     text = CliRunner().invoke(
         app, ["eval", "beliefbench", "--pack", str(PACK), "--snapshot", str(archive)]
     )
     assert text.exit_code == 0, text.output
     for value in snapshot.values():
         assert value in text.output
+
+
+def test_beliefbench_manifest_differs_between_two_archives(tmp_path: Path) -> None:
+    """Two archives must not write the same record; that was blocking finding B1."""
+
+    manifests = []
+    for name in ("a", "b"):
+        archive = _archive(tmp_path / name)
+        manifest_path = tmp_path / f"{name}.json"
+        run = CliRunner().invoke(
+            app,
+            [
+                "eval",
+                "beliefbench",
+                "--pack",
+                str(PACK),
+                "--snapshot",
+                str(archive),
+                "--manifest",
+                str(manifest_path),
+                "--json",
+            ],
+        )
+        assert run.exit_code == 0, run.output
+        manifests.append(json.loads(manifest_path.read_text(encoding="utf-8")))
+
+    assert manifests[0]["snapshot"] != manifests[1]["snapshot"]
+    assert manifests[0]["command"] != manifests[1]["command"]
+    # The scores themselves stay archive-independent; only the record names it.
+    assert manifests[0]["scenario_ids"] == manifests[1]["scenario_ids"]
 
 
 def test_beliefbench_refuses_a_tampered_or_missing_snapshot(tmp_path: Path) -> None:
@@ -196,9 +234,23 @@ def test_beliefbench_refuses_a_tampered_or_missing_snapshot(tmp_path: Path) -> N
     assert "hash mismatch: observations.json" in tampered.output
     assert not manifest_path.exists()
 
+    # The missing-archive case gets its own --manifest path: checking the path
+    # the tampered run used could never have existed, so it proved nothing.
+    missing_manifest = tmp_path / "gone.json"
     missing = CliRunner().invoke(
-        app, ["eval", "beliefbench", "--pack", str(PACK), "--snapshot", str(tmp_path / "gone")]
+        app,
+        [
+            "eval",
+            "beliefbench",
+            "--pack",
+            str(PACK),
+            "--snapshot",
+            str(tmp_path / "gone"),
+            "--manifest",
+            str(missing_manifest),
+            "--json",
+        ],
     )
     assert missing.exit_code == 1, missing.output
     assert "missing manifest.json" in missing.output
-    assert not manifest_path.exists()
+    assert not missing_manifest.exists()
