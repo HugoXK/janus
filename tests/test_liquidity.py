@@ -268,6 +268,35 @@ def test_cli_json_payload_matches_the_service(tmp_path: Path) -> None:
     assert payload["sources"] == ["tiingo"]
 
 
+def test_cli_json_is_byte_identical_across_two_runs(tmp_path: Path) -> None:
+    """Two runs over the same store at the same as-of must emit identical bytes."""
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    start = date(2026, 1, 1)
+    for offset in range(20):
+        store.insert_observation(
+            _observation("ACME", start + timedelta(days=offset), 100.0 + offset)
+        )
+    store.close()
+
+    args = [
+        "liquidity",
+        "ACME",
+        "--as-of",
+        AS_OF.isoformat(),
+        "--db",
+        str(db),
+        "--json",
+    ]
+    first = runner.invoke(app, args)
+    second = runner.invoke(app, args)
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert first.stdout == second.stdout
+    json.loads(first.stdout)
+
+
 def test_cli_naive_as_of_is_rejected_before_opening_the_store(tmp_path: Path) -> None:
     db = tmp_path / "janus.db"
 
