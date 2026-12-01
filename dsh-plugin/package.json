@@ -22,7 +22,9 @@
     "build": "tsc -p tsconfig.json",
     "check": "node --check index.js && node --check client.js && node --check cron.js",
     "dev": "tsc -w -p tsconfig.json",
-    "test": "node --test cron.test.js"
+    "pretest": "tsc -p tsconfig.json",
+    "test": "node --test cron.test.js test/panel-render.test.js",
+    "render:fixtures": "tsc -p tsconfig.json && node dist/demo.js"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.0.1-rc.1"

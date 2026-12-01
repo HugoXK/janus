@@ -164,6 +164,40 @@ requires `entity_id` and reads the latest feature materialization at or before
 `as_of`; market and sector routes return an explicit `not_materialized` payload
 with a hint until those features exist.
 
+## Panel renderers
+
+`dsh-plugin/src/panel-render.ts` turns a panel descriptor plus whatever the
+resource returned into a `PanelView` with one explicit state per row:
+
+| State | When | What the panel shows |
+| --- | --- | --- |
+| `loading` | before the read resolves | `Loading janus://<panel>` |
+| `ok` | a dashboard payload | sections with values, `as_of`/`features_hash` footer |
+| `ok` + `empty` | a valid payload with nothing in it | `No data for janus://<panel>` |
+| `not_materialized` | `payload.status == "not_materialized"` | `Not materialized: janus://<panel>` plus the payload's hint |
+| `error` | a rejected read, invalid JSON, or a malformed payload | `Failed to read janus://<panel>: <reason>` |
+
+`renderPanel(descriptor, payload)` is pure: same descriptor and payload produce
+the same bytes, and it never reads a clock. `renderFrom(descriptor, read)`
+performs exactly one read and converts a rejection into `error`, so no branch
+leaves the panel blank. Three components consume the view — `market`, `sector`
+and `stock` from `panelComponents` — and each renders to plain lines, which is
+what the headless tests assert.
+
+### Fixture demo (no network, no store)
+
+```bash
+cd dsh-plugin
+npm run render:fixtures              # ok panels from fixtures/panels.json
+npm run render:fixtures -- --not-materialized
+node dist/demo.js --file fixtures/panels.json   # same, explicit path
+```
+
+The fixture reader is a map lookup over `dsh-plugin/fixtures/panels.json`; an
+unknown `janus://` URI throws instead of falling back to a request, and the test
+stubs `fetch` to fail if anything tried to use it. `npm test` renders all three
+panels from that file and asserts zero network calls.
+
 ## Notes
 
 - The server is read/write only through explicit tools; resources are read-only.
