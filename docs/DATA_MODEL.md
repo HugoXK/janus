@@ -108,6 +108,15 @@ reported as `insufficient data`, not `0` or `100`.
 `availability = 1 − failed_runs/total_runs`. `healthy` is ≥ 80, `degraded` ≥ 50,
 `failing` below. The output lists every component so the score is auditable.
 
+A completed run that fetched nothing (`counts.fetched == 0`, `counts.failed == 0`)
+is **not** evidence of health: it shows the feed answered, not that it carried a
+row. It never counts as a successful run, so it cannot reset
+`last_success_age_hours` and cannot improve `recency`; that judgement is reported
+as `empty_feed=true` in both the text row and the `--json` record rather than
+being folded into the score. A source whose only completed runs are empty is
+reported as `insufficient data` with `empty_feed=true` — not `healthy`, and not a
+fabricated middle score.
+
 `next_poll_interval(score, consecutive_failures)` is the backoff a caller may
 apply: it starts at 300 seconds for a perfect score, grows toward 86 400 seconds
 as the score falls, doubles per consecutive failure (capped at 2⁸), is clamped to

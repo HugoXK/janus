@@ -50,6 +50,11 @@ class SourceHealth:
     recency: Optional[float]
     reliability: Optional[float]
     availability: Optional[float]
+    # True when at least one completed run of this source fetched nothing. Such
+    # a run proves the feed answered, not that it carried anything, so it never
+    # counts as a success; the flag keeps that judgement visible in the record
+    # instead of hiding it in the score.
+    empty_feed: bool = False
 
     @property
     def scored(self) -> bool:
@@ -66,6 +71,7 @@ class SourceHealth:
             "recency": self.recency,
             "reliability": self.reliability,
             "availability": self.availability,
+            "empty_feed": self.empty_feed,
         }
 
 
@@ -174,7 +180,7 @@ def load_runs(store: JanusStore, *, as_of: datetime) -> LoadedRuns:
     )
 
 
-def insufficient_health(source: str) -> SourceHealth:
+def insufficient_health(source: str, *, empty_feed: bool = False) -> SourceHealth:
     """The explicit no-record state; never a 100 or a 0."""
 
     return SourceHealth(
@@ -187,6 +193,7 @@ def insufficient_health(source: str) -> SourceHealth:
         recency=None,
         reliability=None,
         availability=None,
+        empty_feed=empty_feed,
     )
 
 
@@ -220,11 +227,33 @@ def health_score(
     for run in records:
         if run.finished_at is not None:
             _aware(run.finished_at, f"{run.source} finished_at")
+    # A completed run that fetched nothing is not a success: it proves the feed
+    # answered, not that it carried a row. Counted as one, an empty run reset
+    # ``last_success_age`` and scored a source that delivered nothing at 99.3 or
+    # 100, so an empty run landing now could repair an otherwise-degraded source.
+    empty_runs = [
+        run
+        for run in records
+        if run.status == "completed"
+        and run.failed == 0
+        and run.fetched == 0
+        and run.finished_at is not None
+    ]
     successes = [
         run.finished_at
         for run in records
-        if run.status == "completed" and run.failed == 0 and run.finished_at is not None
+        if run.status == "completed"
+        and run.failed == 0
+        and run.fetched > 0
+        and run.finished_at is not None
     ]
+    empty_feed = bool(empty_runs)
+    # Nothing but empty runs: there is no evidence to score, so the explicit
+    # insufficient state stays reachable instead of a fabricated middle score.
+    if not successes and empty_feed and all(
+        run.status == "completed" and run.failed == 0 for run in records
+    ):
+        return insufficient_health(name, empty_feed=True)
     last_success = max(successes) if successes else None
     if last_success is not None and last_success > clock:
         raise SourceHealthError(
@@ -265,6 +294,7 @@ def health_score(
         recency=recency,
         reliability=reliability,
         availability=availability,
+        empty_feed=empty_feed,
     )
 
 
