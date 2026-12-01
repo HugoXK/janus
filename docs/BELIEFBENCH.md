@@ -108,6 +108,30 @@ The report carries `pack_id`, the scenario count, the coverage summary, the
 `--manifest`; the manifest and the four contamination conditions are described
 in `docs/EVAL.md`. Scoring is untouched; the pack is loaded data.
 
+## Snapshot lineage
+
+A pack run can be pinned to a frozen store with `--snapshot <archive-dir>`, an
+archive written by `janus archive export`. The archive is verified before any
+scenario runs; the run then records the lineage of the data it scored:
+
+| Field | Value |
+| --- | --- |
+| `snapshot_path` | the archive directory the run used |
+| `snapshot_hash` | the manifest's content hash |
+| `as_of` | the archive's export timestamp |
+
+`snapshot_hash` and `as_of` come from the same verification read, so a run
+cannot record a hash from one manifest and a timestamp from another. Text output
+prints all three on one `snapshot … as_of=… hash=…` line, and `--json` puts them
+under a `snapshot` object; the two agree.
+
+The replay guarantee: an archive whose hash and `as_of` match a recorded run
+rebuilds the same rows, so re-running the pack against it reproduces the same
+scores. A missing or tampered archive exits 1 — `missing manifest.json`, or the
+first bad member (`hash mismatch: observations.json`) — and writes no result
+file. The archive's format, compression, and import path are unchanged; this
+uses them as-is.
+
 ## Rules
 
 1. No future data: the runner must respect `scenario.as_of`.

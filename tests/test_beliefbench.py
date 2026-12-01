@@ -2,11 +2,19 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from janus.cli import app
 from janus.eval.baselines import run_baselines
 from janus.eval.beliefbench import BeliefBench, Scenario, ScenarioResult
+from janus.memory.snapshot_archive import export_snapshot
+from janus.memory.store import JanusStore
+
+ARCHIVE_AS_OF = datetime(2026, 2, 1, tzinfo=timezone.utc)
+PACK = Path("core/janus/eval/packs/beliefbench_core.json")
 
 
 def _scenario(
@@ -120,3 +128,77 @@ def test_runner_validation() -> None:
                 outcome=2.0,
             )
         )
+
+
+def _archive(tmp_path: Path) -> Path:
+    archive = tmp_path / "snap"
+    export_snapshot(JanusStore(":memory:"), archive, as_of=ARCHIVE_AS_OF, parquet=False)
+    return archive
+
+
+def test_beliefbench_records_the_snapshot_lineage(tmp_path: Path) -> None:
+    archive = _archive(tmp_path)
+    manifest_path = tmp_path / "run.json"
+    expected = json.loads((archive / "manifest.json").read_text(encoding="utf-8"))
+
+    run = CliRunner().invoke(
+        app,
+        [
+            "eval",
+            "beliefbench",
+            "--pack",
+            str(PACK),
+            "--snapshot",
+            str(archive),
+            "--manifest",
+            str(manifest_path),
+            "--json",
+        ],
+    )
+
+    assert run.exit_code == 0, run.output
+    snapshot = json.loads(run.output)["snapshot"]
+    assert snapshot["snapshot_hash"] == expected["snapshot_hash"]
+    assert snapshot["as_of"] == ARCHIVE_AS_OF.isoformat()
+    assert snapshot["snapshot_path"] == str(archive)
+
+    text = CliRunner().invoke(
+        app, ["eval", "beliefbench", "--pack", str(PACK), "--snapshot", str(archive)]
+    )
+    assert text.exit_code == 0, text.output
+    for value in snapshot.values():
+        assert value in text.output
+
+
+def test_beliefbench_refuses_a_tampered_or_missing_snapshot(tmp_path: Path) -> None:
+    archive = _archive(tmp_path)
+    observations = archive / "observations.json"
+    observations.write_text(observations.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    manifest_path = tmp_path / "run.json"
+
+    tampered = CliRunner().invoke(
+        app,
+        [
+            "eval",
+            "beliefbench",
+            "--pack",
+            str(PACK),
+            "--snapshot",
+            str(archive),
+            "--manifest",
+            str(manifest_path),
+            "--json",
+        ],
+    )
+
+    assert tampered.exit_code == 1, tampered.output
+    assert "snapshot verification failed" in tampered.output
+    assert "hash mismatch: observations.json" in tampered.output
+    assert not manifest_path.exists()
+
+    missing = CliRunner().invoke(
+        app, ["eval", "beliefbench", "--pack", str(PACK), "--snapshot", str(tmp_path / "gone")]
+    )
+    assert missing.exit_code == 1, missing.output
+    assert "missing manifest.json" in missing.output
+    assert not manifest_path.exists()
