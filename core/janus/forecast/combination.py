@@ -257,8 +257,11 @@ def combine_forecasts(
                 f"{forecast.as_of.isoformat()} > {stamp.isoformat()}"
             )
         if forecast.member in chosen:
+            first = chosen[forecast.member]
             raise InvalidCombinationInput(
-                f"duplicate member in stack: {forecast.member}"
+                f"duplicate member in stack: {forecast.member} "
+                f"(predictions {first.prediction_id or '<unknown>'} and "
+                f"{forecast.prediction_id or '<unknown>'})"
             )
         chosen[forecast.member] = forecast
 

@@ -399,3 +399,38 @@ def test_cli_naive_as_of_is_rejected_before_opening_the_store(tmp_path: Path) ->
     assert result.exit_code != 0
     assert "must include a timezone offset" in result.output
     assert not db.exists()
+
+
+
+def _case_samples(case: str) -> list[OnlineSample]:
+    if case == "empty":
+        return []
+    if case == "after_as_of":
+        return [_sample(0.6, 1, -1.0)]  # resolved after as_of
+    return [_sample(0.7, 1, 5.0), _sample(0.4, 0, 3.0), _sample(0.6, 1, 1.0)]
+
+@pytest.mark.parametrize("bad", [-5.0, 0.0, float("nan"), float("inf")])
+@pytest.mark.parametrize("case", ["empty", "after_as_of", "populated"])
+def test_half_life_is_validated_before_the_as_of_cut(bad: float, case: str) -> None:
+    # The fit only runs on a non-empty selection, so an invalid half-life used
+    # to be echoed back into the report instead of refused — including on the
+    # "no data yet" path, which must not double as a validation bypass.
+    with pytest.raises(InvalidOnlineSample) as excinfo:
+        calibrate_online(_case_samples(case), as_of=AS_OF, half_life_days=bad)
+    assert "half_life_days" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("bad", [-5.0, 0.0, float("nan"), float("inf")])
+@pytest.mark.parametrize("case", ["empty", "after_as_of", "populated"])
+def test_min_effective_is_validated_before_the_as_of_cut(bad: float, case: str) -> None:
+    with pytest.raises(InvalidOnlineSample) as excinfo:
+        calibrate_online(_case_samples(case), as_of=AS_OF, min_effective=bad)
+    assert "min_effective" in str(excinfo.value)
+
+
+def test_an_empty_selection_still_reports_no_data_rather_than_an_error() -> None:
+    report = calibrate_online(_case_samples("after_as_of"), as_of=AS_OF)
+    assert report.samples == 0
+    assert report.pooled is None
+    assert report.by_regime == {}
+    assert report.excluded_after_as_of == 1

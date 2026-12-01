@@ -30,6 +30,19 @@ from ..thesis.tracker import ThesisTracker
 from .auth import AuthorizationError, Authorizer
 
 
+def _member_key(model_version: str, horizon: str) -> str:
+    """The stack member is one ``(model, horizon)`` pair, not one model.
+
+    A model routinely forecasts several horizons of the same thesis. Keying the
+    stack by ``model_version`` alone made those collide, so the tool answered
+    ``duplicate member`` (or, with ``--horizon``, fell under ``min_members``)
+    for the normal case. The Brier history is keyed the same way, so a model's
+    calibration is measured per horizon instead of pooled across them.
+    """
+
+    return f"{model_version}:{horizon}"
+
+
 def _parse_time(value: datetime | str) -> datetime:
     if isinstance(value, datetime):
         stamp = value
@@ -324,7 +337,7 @@ class JanusService:
                 continue
             members.append(
                 MemberForecast(
-                    member=prediction.model_version,
+                    member=_member_key(prediction.model_version, prediction.horizon),
                     probability=float(prediction.probability),
                     as_of=prediction.as_of,
                     horizon=prediction.horizon,
@@ -336,6 +349,12 @@ class JanusService:
         for prediction, outcome in self.store.settled_predictions():
             if outcome.realized_at.astimezone(timezone.utc) > stamp:
                 continue
+            # The member loop above refuses a forecast made after the cut; the
+            # history loop has to agree, or a prediction created after `as_of`
+            # but settled with a backdated `realized_at` calibrates the weights
+            # with information that did not exist yet.
+            if prediction.as_of.astimezone(timezone.utc) > stamp:
+                continue
             if horizon is not None and prediction.horizon != horizon:
                 continue
             if (
@@ -346,7 +365,7 @@ class JanusService:
                 continue
             history.append(
                 MemberOutcome(
-                    member=prediction.model_version,
+                    member=_member_key(prediction.model_version, prediction.horizon),
                     probability=float(prediction.probability),
                     outcome=int(float(outcome.score)),
                     resolved_at=outcome.realized_at,

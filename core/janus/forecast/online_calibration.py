@@ -439,6 +439,12 @@ def calibrate_online(
     """Fit pooled and regime-specific decayed calibration plus a drift alarm."""
 
     stamp = _aware(as_of, "as_of")
+    # Validate the knobs before the cut. Neither the pooled fit nor any regime
+    # fit runs on an empty selection, so an invalid half-life used to be echoed
+    # straight back into the report (`half_life_days=-5`) as if it were a real
+    # parameter, while `min_effective` was rejected only when a sample survived.
+    half_life_days = _positive(half_life_days, "half_life_days")
+    min_effective = _positive(min_effective, "min_effective")
     selected, excluded = _select_as_of(samples, stamp)
 
     pooled: Optional[WeightedCalibration] = None
