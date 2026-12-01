@@ -612,3 +612,71 @@ def test_cli_verify_fails_on_tampering(
     )
     assert verify.exit_code == 1
     assert "ok=False" in verify.output
+
+
+def test_a_cut_before_the_first_transition_reports_creation_status(
+    tmp_path: Path,
+) -> None:
+    """A query about a time before the first transition must not leak the head."""
+
+    store = JanusStore(":memory:")
+    thesis = _thesis(store)
+    _observation(store, "obs-1", published_at=T1 - timedelta(days=1))
+    lifecycle = ThesisLifecycle(store, root=tmp_path)
+    lifecycle.transition(
+        thesis.id,
+        status="weakened",
+        reason="guidance cut",
+        evidence=["obs-1"],
+        as_of=T1,
+    )
+
+    before = lifecycle.report(thesis.id, as_of=THESIS_AS_OF + timedelta(days=10))
+
+    assert before.history == ()
+    assert before.status is ThesisStatus.active
+    assert before.since == thesis.as_of
+
+
+def test_a_rejected_append_leaves_no_partial_log(tmp_path: Path) -> None:
+    """Both rejections must happen before the file and the row change."""
+
+    store = JanusStore(":memory:")
+    thesis = _thesis(store)
+    _observation(store, "obs-1", published_at=T1 - timedelta(days=1))
+    lifecycle = ThesisLifecycle(store, root=tmp_path)
+    first = lifecycle.transition(
+        thesis.id,
+        status="weakened",
+        reason="guidance cut",
+        evidence=["obs-1"],
+        as_of=T1,
+        transition_id="t1",
+    )
+    head = first.head_digest
+
+    with pytest.raises(LifecycleIntegrityError, match="moves backwards in time"):
+        lifecycle.transition(
+            thesis.id,
+            status="broken",
+            reason="late",
+            evidence=["obs-1"],
+            as_of=T1 - timedelta(days=1),
+            expected_digest=head,
+        )
+    with pytest.raises(LifecycleIntegrityError, match="duplicate transition id: t1"):
+        lifecycle.transition(
+            thesis.id,
+            status="broken",
+            reason="again",
+            evidence=["obs-1"],
+            as_of=T2,
+            transition_id="t1",
+            expected_digest=head,
+        )
+
+    state = lifecycle.load(thesis.id)
+    assert [item.transition_id for item in state.transitions] == ["t1"]
+    assert state.head_digest == head
+    assert store.get_thesis(thesis.id).status is ThesisStatus.weakened
+    assert lifecycle.report(thesis.id, as_of=T2).status is ThesisStatus.weakened

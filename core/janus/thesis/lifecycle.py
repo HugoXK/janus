@@ -488,13 +488,34 @@ class ThesisLifecycle:
             as_of=stamp,
             supersedes=state.head_digest,
         )
-        self._write(
-            LifecycleState(
-                thesis_id=thesis_id,
-                transitions=state.transitions + (transition,),
+        # Validate the candidate against the stored chain *before* it reaches the
+        # file. `load()` would catch these on the next read, but by then the bad
+        # transition is already persisted and the only recovery is hand-editing
+        # the JSON — a rejected append must leave no partial log (S1 AC2).
+        if any(item.transition_id == transition.transition_id for item in state.transitions):
+            raise LifecycleIntegrityError(
+                f"duplicate transition id: {transition.transition_id}"
             )
+        if head is not None and transition.as_of < head.as_of:
+            raise LifecycleIntegrityError(
+                f"transition {transition.transition_id} moves backwards in time"
+            )
+        next_state = LifecycleState(
+            thesis_id=thesis_id,
+            transitions=state.transitions + (transition,),
         )
-        self.store.update_thesis_status(thesis_id, new_status)
+        # The log is written first so a row status can never name a transition
+        # the log does not have; if the row update then fails, put the previous
+        # log back rather than leaving the two out of step.
+        self._write(next_state)
+        try:
+            self.store.update_thesis_status(thesis_id, new_status)
+        except Exception:
+            if state.transitions:
+                self._write(state)
+            else:
+                self._path(thesis_id).unlink(missing_ok=True)
+            raise
         return self.report(thesis_id, as_of=stamp)
 
     def report(self, thesis_id: str, *, as_of: datetime | str) -> StatusReport:
@@ -513,6 +534,14 @@ class ThesisLifecycle:
             status = latest.status
             since = latest.as_of
             head_digest = latest.digest
+        elif state.transitions:
+            # A cut before the first transition: the thesis still had the status
+            # the first transition left, which `transition()` pins to the row's
+            # creation status. Answering with `thesis.status` here would leak the
+            # future through a query about the past.
+            status = state.transitions[0].from_status
+            since = thesis.as_of
+            head_digest = ""
         else:
             status = thesis.status
             since = thesis.as_of
