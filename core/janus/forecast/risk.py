@@ -30,7 +30,6 @@ RISK_VERSION = "model-risk-v1"
 DECISIONS = ("approve", "reject")
 DIRECTIONS = ("higher_is_worse", "lower_is_worse")
 
-DEFAULT_MIN_SAMPLES = 30
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -179,9 +178,12 @@ class RiskCard:
         metrics = [item.metric for item in self.thresholds]
         if len(set(metrics)) != len(metrics):
             raise InvalidRiskCard("threshold metrics must be unique")
-        if int(self.monitoring_window_days) < 1:
+        if isinstance(self.monitoring_window_days, bool) or not isinstance(
+            self.monitoring_window_days, int
+        ):
+            raise InvalidRiskCard("monitoring_window_days must be an integer")
+        if self.monitoring_window_days < 1:
             raise InvalidRiskCard("monitoring_window_days must be positive")
-        object.__setattr__(self, "monitoring_window_days", int(self.monitoring_window_days))
         if not isinstance(self.notes, str):
             raise InvalidRiskCard("notes must be a string")
         if self.version != RISK_VERSION:
@@ -213,33 +215,69 @@ class RiskCard:
 
     @classmethod
     def from_dict(cls, payload: Any) -> "RiskCard":
+        """Build a card from stored or submitted JSON, naming the bad field.
+
+        Every rejection is an ``InvalidRiskCard`` with a dotted path, so a
+        caller never sees a bare ``ValueError``/``TypeError`` from a card it did
+        not write. Values are not coerced: a list where a string belongs is a
+        typed error, not a silent rewrite that changes the digest of what was
+        submitted.
+        """
+
         if not isinstance(payload, dict):
             raise InvalidRiskCard("card must be an object")
-        try:
-            thresholds = tuple(
+        for name in ("artifact_id", "owner", "as_of", "validation", "limitations"):
+            if name not in payload:
+                raise InvalidRiskCard(f"card is missing {name}")
+
+        raw_thresholds = payload.get("thresholds")
+        if not isinstance(raw_thresholds, (list, tuple)):
+            raise InvalidRiskCard("card.thresholds must be a list of threshold objects")
+        thresholds: list[RiskThreshold] = []
+        for index, item in enumerate(raw_thresholds):
+            if not isinstance(item, dict):
+                raise InvalidRiskCard(f"card.thresholds[{index}] must be an object")
+            for name in ("metric", "warn", "fail"):
+                if name not in item:
+                    raise InvalidRiskCard(f"card.thresholds[{index}] is missing {name}")
+            thresholds.append(
                 RiskThreshold(
-                    metric=str(item["metric"]),
+                    metric=item["metric"],
                     warn=item["warn"],
                     fail=item["fail"],
-                    direction=str(item.get("direction", "higher_is_worse")),
+                    direction=item.get("direction", "higher_is_worse"),
                 )
-                for item in payload["thresholds"]
             )
-            limitations = tuple(str(item) for item in payload["limitations"])
-            return cls(
-                artifact_id=str(payload["artifact_id"]),
-                owner=str(payload["owner"]),
-                as_of=_aware(payload["as_of"], "card as_of"),
-                validation=dict(payload["validation"]),
-                limitations=limitations,
-                thresholds=thresholds,
-                monitoring_window_days=int(payload.get("monitoring_window_days", 30)),
-                notes=str(payload.get("notes", "")),
-                version=str(payload.get("version", RISK_VERSION)),
-                digest=str(payload.get("digest", "")),
-            )
-        except (KeyError, TypeError) as exc:
-            raise InvalidRiskCard(f"card is missing {exc}") from exc
+
+        raw_limitations = payload["limitations"]
+        if not isinstance(raw_limitations, (list, tuple)):
+            raise InvalidRiskCard("card.limitations must be a list of strings")
+        limitations: list[str] = []
+        for index, item in enumerate(raw_limitations):
+            if not isinstance(item, str):
+                raise InvalidRiskCard(f"card.limitations[{index}] must be a string")
+            limitations.append(item)
+
+        raw_validation = payload["validation"]
+        if not isinstance(raw_validation, dict):
+            raise InvalidRiskCard("card.validation must be an object")
+
+        window = payload.get("monitoring_window_days", 30)
+        if isinstance(window, bool) or not isinstance(window, int):
+            raise InvalidRiskCard("card.monitoring_window_days must be an integer")
+
+        return cls(
+            artifact_id=payload["artifact_id"],
+            owner=payload["owner"],
+            as_of=_aware(payload["as_of"], "card as_of"),
+            validation=dict(raw_validation),
+            limitations=tuple(limitations),
+            thresholds=tuple(thresholds),
+            monitoring_window_days=window,
+            notes=payload.get("notes", ""),
+            version=payload.get("version", RISK_VERSION),
+            digest=payload.get("digest", ""),
+        )
 
 
 @dataclass(frozen=True)
@@ -361,7 +399,12 @@ class RiskStore:
             raise RiskIntegrityError(f"invalid risk card JSON: {exc}") from exc
         if not isinstance(payload, dict) or payload.get("risk_version") != RISK_VERSION:
             raise RiskIntegrityError("unsupported risk card version")
-        card = RiskCard.from_dict(payload.get("card"))
+        try:
+            card = RiskCard.from_dict(payload.get("card"))
+        except RiskError as exc:
+            raise RiskIntegrityError(
+                f"card does not match its stored content: {exc}"
+            ) from exc
         raw_approvals = payload.get("approvals")
         if not isinstance(raw_approvals, list):
             raise RiskIntegrityError("approvals must be a list")
@@ -369,7 +412,14 @@ class RiskStore:
         previous = ""
         seen: set[str] = set()
         for entry in raw_approvals:
-            approval = Approval.from_dict(entry)
+            try:
+                approval = Approval.from_dict(entry)
+            except RiskError as exc:
+                named = entry.get("approval_id") if isinstance(entry, dict) else None
+                prefix = f"approval {named}" if named else "approval"
+                raise RiskIntegrityError(
+                    f"{prefix} does not match its stored content: {exc}"
+                ) from exc
             if approval.artifact_id != card.artifact_id:
                 raise RiskIntegrityError(
                     f"approval {approval.approval_id} belongs to "
@@ -440,7 +490,6 @@ class RiskStore:
         rationale: str,
         as_of: datetime,
         approval_id: Optional[str] = None,
-        min_samples: int = DEFAULT_MIN_SAMPLES,
     ) -> RiskRecord:
         record = self.load(artifact_id)
         stamp = _aware(as_of, "approval as_of")
@@ -449,7 +498,10 @@ class RiskStore:
                 f"approval as_of {stamp.isoformat()} predates the card as_of "
                 f"{record.card.as_of.isoformat()}"
             )
-        if reviewer.strip() == record.card.owner:
+        # Identity here is unauthenticated free text, so compare it the way a
+        # reader would: casing and surrounding space cannot make two spellings
+        # of one name into two people.
+        if reviewer.strip().casefold() == record.card.owner.casefold():
             raise InvalidApproval("reviewer must not be the card owner")
         identifier = approval_id or f"approval-{len(record.approvals) + 1}"
         if any(item.approval_id == identifier for item in record.approvals):

@@ -170,7 +170,7 @@ consensus_app = typer.Typer(help="Import and query consensus estimates and guida
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
-risk_app = typer.Typer(help="Write and approve model risk cards.")
+risk_app = typer.Typer(help="Write, approve and verify model risk cards.")
 briefs_app = typer.Typer(help="Run the scheduled daily brief once.")
 app.add_typer(briefs_app, name="briefs")
 features_app = typer.Typer(help="Feature catalog queries and drift SLO gates.")
@@ -3426,3 +3426,30 @@ def risk_approve(
         f"as_of={latest.as_of.isoformat()} digest={latest.digest} "
         f"chain={len(record.approvals)}"
     )
+
+
+@risk_app.command("verify")
+def risk_verify(
+    artifact_id: str = typer.Argument(..., help="Model artifact id"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Check a stored card and its approval chain, naming a broken entry."""
+
+    ok, errors, digest = RiskStore().verify(artifact_id)
+    if as_json:
+        _emit_json(
+            {
+                "artifact_id": artifact_id,
+                "ok": ok,
+                "errors": list(errors),
+                "digest": digest,
+            }
+        )
+        if not ok:
+            raise typer.Exit(code=1)
+        return
+    if not ok:
+        for message in errors:
+            typer.echo(f"risk: {message}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"ok {artifact_id} digest={digest}")

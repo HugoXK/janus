@@ -1,8 +1,10 @@
-"""Model risk scorecard and approval workflow tests (#135).
+"""Model risk scorecard and approval chain tests (#135, S1).
 
-Every test starts from a validated card, then checks that a promotion verdict is
-only reachable with a written card, an independent approval, and monitoring that
-has not breached its fail threshold.
+Every test starts from a validated card and checks one S1 guarantee: the card
+digest is recomputed on load, the approval chain links each entry to the
+previous digest, the owner cannot approve their own card, and `risk verify`
+names a broken record instead of trusting it. Promotion verdicts and monitoring
+evaluation are S2.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from janus.forecast.risk import (
     RISK_VERSION,
     InvalidApproval,
     RiskCard,
+    RiskIntegrityError,
     RiskStore,
     RiskThreshold,
 )
@@ -233,3 +236,112 @@ def test_cli_refuses_a_silent_overwrite_without_the_digest(
     )
     assert replaced.exit_code == 0, replaced.output
     assert json.loads(replaced.stdout)["notes"] == "revised"
+
+
+def test_cli_verify_prints_the_digest_and_refuses_a_tampered_chain(
+    tmp_path: Path, home: Path
+) -> None:
+    card = _card()
+    path = _write_card(tmp_path, card)
+    assert runner.invoke(app, ["risk", "write", "--file", str(path)]).exit_code == 0
+    approved = runner.invoke(
+        app,
+        [
+            "risk",
+            "approve",
+            card.artifact_id,
+            "--reviewer",
+            "bob",
+            "--decision",
+            "approve",
+            "--rationale",
+            "validated offline",
+            "--as-of",
+            APPROVED_AT.isoformat(),
+        ],
+    )
+    assert approved.exit_code == 0, approved.output
+
+    store = RiskStore(Path(home) / "home" / "risk")
+    record_digest = store.load(card.artifact_id).digest
+    verified = runner.invoke(app, ["risk", "verify", card.artifact_id])
+    assert verified.exit_code == 0, verified.output
+    assert f"ok {card.artifact_id} digest={record_digest}" in verified.stdout
+
+    stored = Path(home) / "home" / "risk" / f"{card.artifact_id}.json"
+    payload = json.loads(stored.read_text(encoding="utf-8"))
+    payload["card"]["owner"] = "mallory"
+    stored.write_text(json.dumps(payload), encoding="utf-8")
+
+    broken = runner.invoke(app, ["risk", "verify", card.artifact_id])
+    assert broken.exit_code == 1, broken.output
+    assert "does not match its stored content" in broken.output
+    assert "digest does not match its content" in broken.output
+
+    with pytest.raises(RiskIntegrityError, match="digest does not match its content"):
+        store.load(card.artifact_id)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "named"),
+    [
+        ("monitoring_window_days", "abc", "monitoring_window_days"),
+        ("thresholds", None, "thresholds"),
+        ("limitations", [1], "limitations[0]"),
+    ],
+)
+def test_a_malformed_card_field_is_a_typed_error(
+    tmp_path: Path, home: Path, field: str, value: object, named: str
+) -> None:
+    payload = _card().to_dict()
+    payload.pop("digest", None)
+    payload[field] = value
+    path = tmp_path / "broken.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    written = runner.invoke(app, ["risk", "write", "--file", str(path)])
+    assert written.exit_code == 1, written.output
+    assert named in written.output, written.output
+    assert not isinstance(written.exception, ValueError)
+    assert not isinstance(written.exception, TypeError)
+
+
+def test_an_approval_before_the_card_as_of_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.save(_card())
+
+    with pytest.raises(InvalidApproval, match="predates the card"):
+        store.approve(
+            "logit-2026-01-02",
+            reviewer="bob",
+            decision="approve",
+            rationale="early",
+            as_of=CARD_AS_OF - timedelta(days=1),
+        )
+
+
+def test_the_digest_does_not_depend_on_the_store_root(tmp_path: Path) -> None:
+    first = RiskStore(tmp_path / "one")
+    second = RiskStore(tmp_path / "two")
+    card = _card()
+    first.save(card)
+    second.save(card)
+
+    assert first.load(card.artifact_id).card.digest == card.digest
+    assert second.load(card.artifact_id).card.digest == card.digest
+
+
+def test_the_owner_cannot_approve_their_own_card_whatever_the_case(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    store.save(_card())
+
+    with pytest.raises(InvalidApproval, match="owner"):
+        store.approve(
+            "logit-2026-01-02",
+            reviewer="Alice",
+            decision="approve",
+            rationale="same person, different casing",
+            as_of=APPROVED_AT,
+        )
