@@ -492,6 +492,10 @@ READ_INVOCATIONS = {
     "janus_version": lambda service: service.require_read("janus_version"),
     "janus_as_of_query": lambda service: service.as_of_query("ACME", _READ_AS_OF),
     "janus_thesis_list": lambda service: service.list_theses(),
+    "janus_thesis_status": lambda service: service.thesis_status(
+        "missing", _READ_AS_OF
+    ),
+    "janus_thesis_verify": lambda service: service.thesis_verify("missing"),
     "janus_forecast_list": lambda service: service.list_forecasts(),
     "janus_calibrate": lambda service: service.calibrate(),
     "janus_quality": lambda service: service.quality_report("ACME", _READ_AS_OF),
