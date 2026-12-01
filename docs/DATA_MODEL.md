@@ -346,6 +346,41 @@ Accruals, cash conversion, and revision breadth are not computed here: they need
 operating cash flow (`NetCashProvidedByUsedInOperatingActivities`), which
 `DEFAULT_CONCEPTS` does not ingest yet.
 
+## Feature drift and the SLO gate
+
+`janus features slo --policy <policy.json> --input <rows.csv> --as-of <ISO>` reads
+rows with the `feature_value` shape (`feature,version,entity_id,as_of,value`) and
+computes four signals per `(feature, version)`:
+
+- `psi` — Population Stability Index. Bin edges are the reference window's
+  quantiles at `k/5` for `k = 1..4`; bins are right-closed (`(-inf, e1]`,
+  `(e1, e2]`, …, `(e4, +inf)`). Each window's share is clamped up to `1e-6`
+  before `Σ (cur - ref) · ln(cur/ref)`, so an empty bin is a large finite
+  number, never `inf`.
+- `ks` — the two-sample Kolmogorov–Smirnov statistic on the empirical CDFs. No
+  p-value is computed; thresholds come from the policy.
+- `coverage` — distinct entities in the current window over the policy's
+  declared `universe_size`.
+- `age_hours` — hours between the current window and the reporting clock.
+
+A window is the set of rows sharing `(feature, version, as_of)`. The **current**
+window is the latest one at or before `--as-of`; the **baseline** is the
+earliest window before it. `--as-of` is therefore both the window selector and
+the freshness clock, and the same rows produce a different verdict on a
+different clock. A baseline with fewer than ten values is refused: quantile
+edges over four points are not a distribution.
+
+The policy has exactly `psi_max`, `ks_max`, `coverage_min`, `max_age_hours`, and
+`universe_size`; a missing or unknown key is an error. Breaches are reported as
+`promotion blocked — <feature> <version> (...)` and the command exits 3. The
+footer names the policy path and its SHA-256, the `as_of` used, each pair's
+baseline and current stamps with row counts, and a `drift_hash` over the sorted
+metrics, so a verdict can be cited without pasting the input.
+
+Promotion itself is not implemented here: `main` has no promotion command, so
+wiring the verdict into one is a separate change. This module is read-only,
+pure, and does not touch the store.
+
 ## As-of semantics
 
 There are two questions, and two modes:
