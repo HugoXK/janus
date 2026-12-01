@@ -7,6 +7,7 @@ that a bundle either reproduces byte-for-byte or fails with a named error.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -176,6 +177,30 @@ def test_tampering_with_the_bundle_identity_is_detected(tmp_path: Path) -> None:
     result = verify_bundle(out)
     assert result.ok is False
     assert "bundle id mismatch" in result.errors
+
+
+def test_symlinked_entry_is_refused(tmp_path: Path) -> None:
+    out = _bundle(tmp_path)
+    outside = tmp_path / "outside-report.json"
+    outside.write_bytes((out / "report.json").read_bytes())
+    (out / "report.json").unlink()
+    os.symlink(outside, out / "report.json")
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert "symlinked entry in manifest: report.json" in result.errors
+
+
+def test_entry_behind_a_symlinked_directory_is_refused(tmp_path: Path) -> None:
+    out = _bundle(tmp_path)
+    models = out / "models"
+    moved = tmp_path / "moved-models"
+    models.rename(moved)
+    os.symlink(moved, models)
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert any(error.startswith("entry escapes bundle: models/") for error in result.errors)
 
 
 def test_missing_files_and_manifest_are_explicit(tmp_path: Path) -> None:

@@ -373,6 +373,7 @@ def verify_bundle(path: Path) -> BundleVerification:
     if not isinstance(manifest, dict):
         return BundleVerification(False, ("manifest must be an object",), "")
     errors: list[str] = []
+    root = target.resolve()
     if manifest.get("bundle_version") != BUNDLE_VERSION:
         errors.append(
             f"unsupported bundle_version: {manifest.get('bundle_version')!r}"
@@ -397,6 +398,13 @@ def verify_bundle(path: Path) -> BundleVerification:
         seen.add(name)
         roles.add(str(entry.get("role", "")))
         candidate = target / name
+        if candidate.is_symlink():
+            errors.append(f"symlinked entry in manifest: {name}")
+            continue
+        resolved = candidate.resolve()
+        if resolved != root and root not in resolved.parents:
+            errors.append(f"entry escapes bundle: {name}")
+            continue
         if not candidate.exists():
             errors.append(f"missing file: {name}")
             continue
