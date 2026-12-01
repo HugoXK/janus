@@ -12,8 +12,16 @@ covers the code and review workflow.
 uv sync --extra dev
 uv run pytest
 uv run ruff check .
+uv run janus schema check
 uv run janus demo
+uv build
 ```
+
+The last line is the packaging gate: it must pass on a prepared lane worktree,
+which carries local-only `*.local.md` symlinks at the build root. Those links
+are never part of the sdist (`[tool.hatch.build.targets.sdist]` excludes them),
+and `tests/test_packaging_build_root.py` proves the build still works when they
+are present.
 
 ## Principles
 
