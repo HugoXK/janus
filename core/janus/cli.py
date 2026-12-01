@@ -51,8 +51,11 @@ from .eval.investorbench import evaluate as evaluate_investorbench
 from .demo import run_demo
 from .eval.beliefbench import (
     BeliefBenchPackError,
+    build_manifest,
+    contamination_report,
     load_pack,
     pack_coverage,
+    write_manifest,
 )
 from .eval.baselines import run_baselines
 from .eval.bundle import BundleError, create_bundle, verify_bundle
@@ -2525,6 +2528,17 @@ def consensus_surprise(
         )
 
 
+def _beliefbench_command(pack: Path, manifest: Path, as_json: bool) -> str:
+    """The normalized invocation recorded in the manifest.
+
+    Built from the option values rather than ``sys.argv`` so two runs of the
+    same pack record the same command under a test runner and a shell alike.
+    """
+
+    command = f"janus eval beliefbench --pack {pack} --manifest {manifest}"
+    return f"{command} --json" if as_json else command
+
+
 @eval_app.command("beliefbench")
 def eval_beliefbench(
     pack: Path = typer.Option(
@@ -2532,7 +2546,12 @@ def eval_beliefbench(
         "--pack",
         help="Scenario pack JSON",
     ),
-    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+    manifest: Optional[Path] = typer.Option(
+        None,
+        "--manifest",
+        help="Write the reproducibility manifest to this path",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON; requires --manifest"),
 ) -> None:
     """Run the baseline arms over a scenario pack and report its coverage."""
 
@@ -2541,6 +2560,14 @@ def eval_beliefbench(
     except BeliefBenchPackError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
+
+    if as_json and manifest is None:
+        typer.echo(
+            "--json requires --manifest: a published score must carry the record "
+            "that makes it reproducible",
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
     reports = run_baselines(bench)
     coverage = pack_coverage(bench)
@@ -2552,8 +2579,18 @@ def eval_beliefbench(
             "tags": coverage["tags"],
             "regimes": coverage["regimes"],
         },
+        "contamination": [hit.to_dict() for hit in contamination_report(bench)],
         "baselines": {name: asdict(report) for name, report in sorted(reports.items())},
     }
+    if manifest is not None:
+        command = _beliefbench_command(pack, manifest, as_json)
+        if write_manifest(manifest, build_manifest(pack, bench, command=command)):
+            typer.echo(
+                f"manifest {manifest} differs from the previous record; "
+                "the earlier scores are not comparable",
+                err=True,
+            )
+        data["manifest"] = str(manifest)
     if as_json:
         _emit_json(data)
         return
