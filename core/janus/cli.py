@@ -18,6 +18,12 @@ from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
+from .brief.schedule import (
+    BriefRunError,
+    BriefScheduleError,
+    load_brief_schedule,
+    run_scheduled_brief,
+)
 from .analysis.earnings import (
     EarningsDataError,
     EarningsInputError,
@@ -141,6 +147,8 @@ consensus_app = typer.Typer(help="Import and query consensus estimates and guida
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
+briefs_app = typer.Typer(help="Run the scheduled daily brief once.")
+app.add_typer(briefs_app, name="briefs")
 sources_app = typer.Typer(help="Inspect ingestion-source health.")
 app.add_typer(sources_app, name="sources")
 app.add_typer(share_app, name="share")
@@ -418,6 +426,38 @@ def brief(
     typer.echo(
         f"brier={calibration.get('brier')} ece={calibration.get('ece')} n={calibration.get('n')}"
     )
+
+
+@briefs_app.command("run")
+def briefs_run(
+    schedule: Optional[Path] = typer.Option(
+        None, "--schedule", help="Schedule file with the local time and zone"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Force the run instant instead of the clock"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Render the configured briefs once, as an outside scheduler would."""
+
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    try:
+        loaded = load_brief_schedule(schedule)
+        load_settings()
+        run = run_scheduled_brief(_open_store(db), schedule=loaded, now=stamp)
+    except BriefScheduleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    except BriefRunError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(run.to_dict())
+        return
+    typer.echo(f"brief run as_of={run.as_of.isoformat()} entities={len(run.entities)}")
+    typer.echo(f"wrote {run.output}")
+    typer.echo(f"log {run.log_path}")
 
 
 @app.command()
