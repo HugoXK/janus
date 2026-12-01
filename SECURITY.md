@@ -33,8 +33,10 @@ store broker credentials in V1.
 - **npm** development dependencies are pinned by
   `dsh-plugin/package-lock.json` (lockfileVersion 3), and the SBOM records
   those resolved versions.
-- **GitHub Actions** are pinned to major tags (`actions/checkout@v4`,
-  `astral-sh/setup-uv@v3`, and so on).
+- **GitHub Actions** are pinned by full 40-character commit SHA, with the tag
+  it was resolved from in a trailing comment (`# v7`). `dependabot.yml` bumps
+  the SHA and keeps that comment. The rule and its reason are stated in
+  `.github/workflows/secret-canary.yml`; a moving major tag is not accepted.
 - **Updates** are owned by dependabot (`.github/dependabot.yml`): pip at `/`,
   npm at `/dsh-plugin`, and GitHub Actions at `/`, weekly, with
   `open-pull-requests-limit: 5` per ecosystem. That is a ceiling, not the
