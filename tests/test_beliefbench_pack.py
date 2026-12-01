@@ -201,9 +201,19 @@ def test_core_pack_carries_no_third_party_text() -> None:
         assert scenario["entity_id"].isupper()
 
 
-def test_cli_runs_the_pack_and_reports_coverage() -> None:
+def test_cli_runs_the_pack_and_reports_coverage(tmp_path) -> None:
+    manifest = tmp_path / "manifest.json"
     result = CliRunner().invoke(
-        app, ["eval", "beliefbench", "--pack", str(PACK), "--json"]
+        app,
+        [
+            "eval",
+            "beliefbench",
+            "--pack",
+            str(PACK),
+            "--manifest",
+            str(manifest),
+            "--json",
+        ],
     )
 
     assert result.exit_code == 0, result.output
@@ -211,6 +221,9 @@ def test_cli_runs_the_pack_and_reports_coverage() -> None:
     committed = json.loads(PACK.read_text())["scenarios"]
     assert payload["pack_id"] == "beliefbench-core-v1"
     assert payload["scenarios"] == len(committed)
+    assert payload["contamination"] == []
+    assert payload["manifest"] == str(manifest)
+    assert manifest.exists()
     assert payload["coverage"]["horizons"] == {
         horizon: sum(1 for case in committed if case["horizon"] == horizon)
         for horizon in {case["horizon"] for case in committed}

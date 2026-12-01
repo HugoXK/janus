@@ -13,19 +13,33 @@ answer using only evidence available at `as_of`.
   "as_of": "2026-02-01T00:00:00+00:00",
   "resolved_at": "2026-03-01T00:00:00+00:00",
   "question": "Will AAPL be higher in one month?",
-  "resolution": {"outcome": 1},
+  "resolution": {"outcome": 1, "answer": "up"},
   "horizon": "1M",
   "tags": ["mega-cap", "tech"],
-  "regime": "risk-on"
+  "regime": "risk-on",
+  "metric": "direction",
+  "evidence": [
+    {
+      "text": "The 10-K filed before the as-of date.",
+      "observed_at": "2026-01-15T00:00:00+00:00"
+    }
+  ]
 }
 ```
 
 - `resolved_at` must be strictly after `as_of`; the constructor rejects
   otherwise.
-- `resolution.outcome` must be 0 or 1 for scoring.
+- `resolution.outcome` must be 0 or 1 for scoring. `resolution.answer` is the
+  optional normalized answer text or number; the contamination rule uses it,
+  and a bare outcome falls back to the word `up`/`down`.
 - `tags` are optional slices for the report.
 - `regime` is `risk-on`, `risk-off` or `mixed`; it defaults to `mixed` for a
   hand-built scenario and is required in a pack.
+- `metric` is optional. It is the `(entity_id, metric)` key for the
+  overlapping-window condition; scenarios without one are not paired.
+- `evidence` entries are strings or `{"text", "observed_at"}` objects.
+  `observed_at` is when the document could have been known and is what makes
+  the post-as-of import check possible.
 
 ## Runner
 
@@ -80,15 +94,19 @@ is measured on, which is what makes two versions comparable:
 fewer than 100 scenarios, fewer than 5 horizons or 6 tags, a horizon below 10, a
 tag below 8 scenarios (a tag repeated inside one scenario counts once), a
 scenario without a regime, a provenance that is not `in-repo`, or two scenarios
-that differ only in question whitespace or case. The message names the failing
+that differ only in question whitespace or case. It also refuses any hit from the
+four contamination conditions in `docs/EVAL.md`. The message names the failing
 bucket, or both colliding ids, so the fix is one line of data.
 
 ```sh
-janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json --json
+janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json \
+  --manifest beliefbench.manifest.json --json
 ```
 
-The report carries `pack_id`, the scenario count, the coverage summary, and one
-report per baseline arm. Scoring is untouched; the pack is loaded data.
+The report carries `pack_id`, the scenario count, the coverage summary, the
+(empty) contamination report, and one report per baseline arm. `--json` needs
+`--manifest`; the manifest and the four contamination conditions are described
+in `docs/EVAL.md`. Scoring is untouched; the pack is loaded data.
 
 ## Rules
 
