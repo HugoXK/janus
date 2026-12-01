@@ -127,17 +127,31 @@ def vacuum(store: JanusStore) -> None:
         store.connection.commit()
 
 
+#: Tables that hold bookkeeping rows rather than research data.
+#:
+#: ``stats()`` reports research rows only, so counting these would inflate
+#: ``total_rows`` without telling an operator anything about the corpus. The
+#: set lives here, once: ``_table_names()`` builds its exclusion list from it,
+#: and a test pins the two together, so a new control-plane table is added in
+#: one place and cannot silently be counted as research data.
+CONTROL_PLANE_TABLES: tuple[str, ...] = (
+    "schema_migrations",
+    "audit_meta",
+    "audit_event",
+)
+
+
 def _table_names(connection: Any) -> tuple[str, ...]:
-    # Control-plane tables have fixed bookkeeping rows; counting them would
-    # inflate `total_rows` without telling the operator about research data.
+    placeholders = ", ".join("?" for _ in CONTROL_PLANE_TABLES)
     rows = connection.execute(
-        """
+        f"""
         SELECT name FROM sqlite_master
         WHERE type = 'table'
           AND name NOT LIKE 'sqlite_%'
-          AND name NOT IN ('schema_migrations', 'audit_meta', 'audit_event')
+          AND name NOT IN ({placeholders})
         ORDER BY name
-        """
+        """,
+        CONTROL_PLANE_TABLES,
     ).fetchall()
     return tuple(str(row[0]) for row in rows)
 

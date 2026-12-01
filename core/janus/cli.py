@@ -70,6 +70,7 @@ from .forecast.registry import (
 )
 from .memory.maintenance import backup, integrity_check, stats, vacuum
 from .memory.audit import AuditChain, AuditError
+from .memory.encryption import EncryptionError
 from .memory.entities import EntityGraph
 from .memory.migrations import apply_migrations, current_version
 from .memory.retention import (
@@ -800,7 +801,9 @@ def audit_verify(
     try:
         expected = AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
         report = chain.verify(checkpoint=expected, require_complete=require_complete)
-    except AuditError as exc:
+    except (AuditError, EncryptionError) as exc:
+        # A sealed payload that no longer decrypts is a chain failure, not a
+        # crash: the entry is unreadable, which is exactly what INVALID means.
         typer.echo(f"audit chain INVALID: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
@@ -842,7 +845,9 @@ def audit_backfill(
     chain = AuditChain(_open_store(db))
     try:
         report = chain.backfill(dry_run=dry_run)
-    except AuditError as exc:
+    except (AuditError, EncryptionError) as exc:
+        # Same reason as ``audit verify``: a decrypt failure while reading a
+        # legacy row is a failed backfill, reported, not a traceback.
         typer.echo(f"audit backfill FAILED: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
