@@ -43,6 +43,13 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["core/janus"]
 
+# A lane worktree keeps local-only symlinks at the build root (PLAYBOOK.local.md,
+# TEAMS.local.md) pointing outside the project. The sdist writer copies them
+# verbatim and the tarball validator then refuses the archive ("unsafe
+# symbolic-link target: is absolute"), so the build must not ship them (#293).
+[tool.hatch.build.targets.sdist]
+exclude = ["*.local.md"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
