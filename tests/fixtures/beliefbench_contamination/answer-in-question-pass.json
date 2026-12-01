@@ -1,0 +1,25 @@
+{
+  "pack_id": "answer-in-question-pass",
+  "provenance": {
+    "authored": "in-repo",
+    "note": "Minimal contamination fixture; authored here, no third-party text."
+  },
+  "scenarios": [
+    {
+      "id": "bb-contam-question-clean",
+      "entity_id": "ACME",
+      "as_of": "2024-01-01T00:00:00+00:00",
+      "resolved_at": "2024-03-01T00:00:00+00:00",
+      "question": "Will Acme trade higher before Friday?",
+      "resolution": {
+        "outcome": 1,
+        "answer": "up"
+      },
+      "horizon": "1M",
+      "tags": [
+        "tech"
+      ],
+      "regime": "mixed"
+    }
+  ]
+}

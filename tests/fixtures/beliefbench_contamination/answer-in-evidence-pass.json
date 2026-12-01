@@ -1,0 +1,31 @@
+{
+  "pack_id": "answer-in-evidence-pass",
+  "provenance": {
+    "authored": "in-repo",
+    "note": "Minimal contamination fixture; authored here, no third-party text."
+  },
+  "scenarios": [
+    {
+      "id": "bb-contam-evidence-clean",
+      "entity_id": "ACME",
+      "as_of": "2024-01-01T00:00:00+00:00",
+      "resolved_at": "2024-03-01T00:00:00+00:00",
+      "question": "Will Acme report revenue above plan?",
+      "resolution": {
+        "outcome": 1,
+        "answer": "120.5"
+      },
+      "horizon": "1M",
+      "tags": [
+        "tech"
+      ],
+      "regime": "mixed",
+      "evidence": [
+        {
+          "text": "The quarter closed above plan.",
+          "observed_at": "2023-12-01T00:00:00+00:00"
+        }
+      ]
+    }
+  ]
+}
