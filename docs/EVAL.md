@@ -227,6 +227,25 @@ from janus.eval.stockbench import evaluate
 report = evaluate(Path("/path/to/stockbench.json"), arm="gold", limit=50)
 ```
 
+
+The same entry point is the `janus eval stockbench` subcommand, with the
+FinanceBench option surface:
+
+```sh
+uv run janus eval stockbench --dataset /path/to/stockbench.json --limit 50 \
+  --arm baseline --json
+```
+
+A missing or empty dataset exits non-zero and names the path; it never prints a
+0% score. `--arm baseline` scores the subset's most common gold answer, not the
+gold map.
+
+`load_stockbench` builds every row before the limit is applied: a malformed
+`question`, `gold`, or `as_of` after the first `limit` aborts the run, unlike
+`load_financebench`, which validates the file but builds `question`/`gold`/
+`as_of` fields only for the scored subset. Both loaders validate ids for the
+whole file, so a duplicate id past the limit aborts either one.
+
 The report carries `dataset`, `harness`, `arm`, `limit`, `n`, `correct`,
 `accuracy`, the sorted `id_list` of scored ids, and `excluded`: the ids the
 subset rule left out of the first 50. StockBench content is never committed; a

@@ -104,6 +104,11 @@ def run_arm(
     instead of falling through to a default, so a flip cannot ship silently.
     """
 
+    if HARNESS not in HARNESSES:
+        raise FinanceBenchError(
+            f"HARNESS={HARNESS!r} is not one of HARNESSES {HARNESSES}; "
+            "the value has to name a harness the dataset vocabulary admits"
+        )
     if HARNESS != "qa":
         raise FinanceBenchError(
             f"HARNESS={HARNESS!r} is not implemented in this adapter; implement "
