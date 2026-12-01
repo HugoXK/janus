@@ -6,7 +6,7 @@ import os
 import sqlite3
 import tempfile
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -34,6 +34,7 @@ from .data.health import (
     insufficient_health,
     load_runs,
 )
+from .data.macro import load_macro_observations, macro_calendar, macro_vintages
 from .eval.financebench import (
     DEFAULT_LIMIT,
     FinanceBenchError,
@@ -142,6 +143,8 @@ eval_app = typer.Typer(
 )
 sources_app = typer.Typer(help="Inspect ingestion-source health.")
 app.add_typer(sources_app, name="sources")
+macro_app = typer.Typer(help="Point-in-time macro release calendar and vintage graph.")
+app.add_typer(macro_app, name="macro")
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -2743,6 +2746,119 @@ def sources_health(
         return
     for item in health:
         typer.echo(_health_line(item))
+@macro_app.command("calendar")
+def macro_calendar_command(
+    start: str = typer.Option(..., "--from", help="First release date, inclusive (YYYY-MM-DD)"),
+    end: str = typer.Option(..., "--to", help="Last release date, inclusive (YYYY-MM-DD)"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    series: Optional[list[str]] = typer.Option(
+        None, "--series", help="Series expected in the range; each absent one gets a line"
+    ),
+    db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Which macro releases were stored for a range, and where each value came from."""
+
+    try:
+        first = date.fromisoformat(start)
+        last = date.fromisoformat(end)
+    except ValueError as exc:
+        typer.echo(f"error: --from/--to must be YYYY-MM-DD ({exc})", err=True)
+        raise typer.Exit(code=2) from exc
+    if first > last:
+        typer.echo("error: --from must not be after --to", err=True)
+        raise typer.Exit(code=2)
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    calendar = macro_calendar(
+        load_macro_observations(store, as_of=stamp),
+        start=first,
+        end=last,
+        series=series or (),
+    )
+    if as_json:
+        _emit_json(
+            {
+                "as_of": stamp.isoformat(),
+                "from": first.isoformat(),
+                "to": last.isoformat(),
+                "rows": [row.to_dict() for row in calendar.rows],
+                "gaps": list(calendar.gaps),
+            }
+        )
+        return
+    for row in calendar.rows:
+        typer.echo(
+            f"{row.series_id} release_date={row.release_date} "
+            f"period={row.period if row.period is not None else 'n/a'} "
+            f"value={row.value:g} unit={row.unit or 'n/a'} "
+            f"observation_id={row.observation_id}"
+        )
+    for gap in calendar.gaps:
+        typer.echo(gap)
+
+
+@macro_app.command("vintages")
+def macro_vintages_command(
+    series_id: str = typer.Argument(..., help="Macro series id, e.g. CPIAUCSL"),
+    period: Optional[str] = typer.Option(None, "--period", help="Only vintages of this period"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """The revision history of one series as it was known at a point in time."""
+
+    wanted: Optional[date] = None
+    if period is not None:
+        try:
+            wanted = date.fromisoformat(period)
+        except ValueError as exc:
+            typer.echo(f"error: --period must be YYYY-MM-DD ({exc})", err=True)
+            raise typer.Exit(code=2) from exc
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    known = store.connection.execute(
+        "SELECT 1 FROM observation WHERE kind = ? AND entity_id = ? LIMIT 1",
+        ("macro", series_id),
+    ).fetchone()
+    if known is None:
+        typer.echo(f"error: unknown macro series {series_id}", err=True)
+        raise typer.Exit(code=1)
+
+    points = macro_vintages(
+        load_macro_observations(store, as_of=stamp, series_id=series_id),
+        series_id=series_id,
+        period=wanted,
+    )
+    if not points:
+        typer.echo(
+            f"insufficient data — no vintages for {series_id} at or before "
+            f"{stamp.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+        )
+        return
+    value_in_force = points[-1].value
+    if as_json:
+        _emit_json(
+            {
+                "series_id": series_id,
+                "as_of": stamp.isoformat(),
+                "value_in_force": value_in_force,
+                "vintages": [point.to_dict() for point in points],
+            }
+        )
+        return
+    for point in points:
+        typer.echo(
+            f"{point.series_id} published_at="
+            f"{point.published_at.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+            f"period={point.period if point.period is not None else 'n/a'} "
+            f"value={point.value:g} revision={point.render_revision()} "
+            f"observation_id={point.observation_id}"
+        )
+    typer.echo(f"value_in_force={value_in_force:g}")
+
+
 @eval_app.command("investorbench")
 def eval_investorbench(
     dataset: Path = typer.Option(
