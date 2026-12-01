@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 
@@ -261,6 +262,20 @@ def test_macro_docs_name_both_commands() -> None:
     assert "value_in_force" in docs
 
 
+def _plain(output: str) -> str:
+    """Drop ANSI escapes and Rich's box glyphs before comparing rendered text.
+
+    Typer renders a usage error through Rich, which boxes and wraps it at the
+    console width; a substring assertion on the raw output therefore passes at a
+    wide terminal and fails in CI. Removing the box characters and collapsing
+    whitespace tests the message, not the terminal.
+    """
+
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    text = "".join(char for char in text if char not in "│╭╮╰╯─")
+    return " ".join(text.split())
+
+
 def test_macro_vintages_requires_period(tmp_path: Path) -> None:
     """The chain identity is (series, period), so omitting the period is refused."""
 
@@ -268,7 +283,7 @@ def test_macro_vintages_requires_period(tmp_path: Path) -> None:
     result = _invoke(path, "vintages", SERIES, "--as-of", "2026-04-01T00:00:00Z")
 
     assert result.exit_code == 2, result.output
-    assert "--period" in result.output
+    assert "--period" in _plain(result.output)
 
 
 def test_macro_vintages_do_not_mix_reference_periods(tmp_path: Path) -> None:
