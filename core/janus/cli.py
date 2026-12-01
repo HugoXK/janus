@@ -1501,7 +1501,11 @@ def thesis_transition(
 
     stamp = _as_of_option(as_of)
     if not evidence:
-        raise typer.BadParameter("at least one --evidence observation id is required")
+        # A plain stderr line, not a ``typer.BadParameter``: Typer renders that
+        # through rich, which wraps the sentence inside a box at the console
+        # width, so the message a caller (and a test) reads is not stable.
+        typer.echo("at least one --evidence observation id is required", err=True)
+        raise typer.Exit(code=2)
     try:
         payload = _service(db).thesis_transition(
             thesis_id,
