@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -19,6 +20,20 @@ runner = CliRunner()
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SETTLED = T0 + timedelta(days=30)
 OUTER = {"0.10": -0.02, "0.90": 0.02}
+
+
+def _plain(output: str) -> str:
+    """Drop ANSI escapes and Rich's box glyphs before comparing rendered text.
+
+    Typer prints a usage error through Rich, which styles the option name as
+    separate spans, so ``--min-n`` can arrive in pieces and a raw substring
+    assertion fails in CI while passing locally. Same helper as
+    ``tests/test_macro.py:265``.
+    """
+
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    text = "".join(char for char in text if char not in "│╭╮╰╯─")
+    return " ".join(text.split())
 
 
 def _seed(path: Path) -> tuple[JanusStore, str]:
@@ -85,7 +100,7 @@ def test_coverage_matches_the_pinned_wilson_fixture(tmp_path, monkeypatch) -> No
     result = runner.invoke(app, ["forecast", "coverage", "--json"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    stat = payload["by_level"]["0.10-0.90"]
+    stat = payload["by_level"]["0.100000-0.900000"]
     assert stat["n"] == 5
     assert stat["hits"] == 3
     assert stat["coverage"] == 0.6
@@ -96,7 +111,7 @@ def test_coverage_matches_the_pinned_wilson_fixture(tmp_path, monkeypatch) -> No
     assert payload["rows_examined"] == 5
     assert payload["rows_used"] == 5
     assert payload["skipped"] == []
-    assert payload["by_horizon"]["1M"]["0.10-0.90"]["n"] == 5
+    assert payload["by_horizon"]["1M"]["0.100000-0.900000"]["n"] == 5
     # Every input to the statistic travels in the panel, so it can be redone.
     assert payload["tolerance"] == 0.05
     assert payload["wilson_z"] == 1.959963984540054
@@ -104,7 +119,7 @@ def test_coverage_matches_the_pinned_wilson_fixture(tmp_path, monkeypatch) -> No
     overridden = runner.invoke(app, ["forecast", "coverage", "--min-n", "5", "--json"])
     assert overridden.exit_code == 0, overridden.output
     assert (
-        json.loads(overridden.output)["by_level"]["0.10-0.90"]["verdict"] == "off"
+        json.loads(overridden.output)["by_level"]["0.100000-0.900000"]["verdict"] == "off"
     )
 
 
@@ -129,7 +144,67 @@ def test_unpriceable_rows_are_skipped_not_dropped(tmp_path, monkeypatch) -> None
     assert payload["skipped"] == [
         {"prediction_id": bare, "reason": "missing_price_pair"}
     ]
-    assert payload["by_level"]["0.10-0.90"]["n"] == 5
+    assert payload["by_level"]["0.100000-0.900000"]["n"] == 5
+
+
+def test_one_level_is_one_tally_however_the_key_is_spelled(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "janus.db"
+    store, thesis_id = _seed(path)
+    for quantiles in (
+        OUTER,
+        {"0.1": -0.02, "0.9": 0.02},
+        {"٠.١": -0.02, "٠.٩": 0.02},
+    ):
+        _settle(store, _record(store, thesis_id, quantiles=quantiles), 100.0, 101.0)
+    monkeypatch.setenv("JANUS_DB", str(path))
+
+    result = runner.invoke(app, ["forecast", "coverage", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert set(payload["by_level"]) == {"0.100000-0.900000"}
+    assert payload["by_level"]["0.100000-0.900000"]["n"] == 3
+
+
+def test_a_padded_legacy_key_cannot_add_a_line_to_the_text_report(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "janus.db"
+    store, thesis_id = _seed(path)
+    _settle(store, _record(store, thesis_id, quantiles=OUTER), 100.0, 101.0)
+    padded = _record(store, thesis_id, quantiles={"0.1\n": -0.02, "0.9": 0.02})
+    _settle(store, padded, 100.0, 101.0)
+    monkeypatch.setenv("JANUS_DB", str(path))
+
+    result = runner.invoke(app, ["forecast", "coverage"])
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert lines[1].startswith("0.100000-0.900000 n=2")
+
+
+def test_legacy_rows_the_validator_would_refuse_are_skipped(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "janus.db"
+    store, thesis_id = _seed(path)
+    duplicate = _record(store, thesis_id, quantiles={"0.1": -0.02, "1e-1": 0.02})
+    _settle(store, duplicate, 100.0, 101.0)
+    non_monotone = _record(store, thesis_id, quantiles={"0.10": 0.02, "0.90": -0.02})
+    _settle(store, non_monotone, 100.0, 101.0)
+    monkeypatch.setenv("JANUS_DB", str(path))
+
+    result = runner.invoke(app, ["forecast", "coverage", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["rows_examined"] == 2
+    assert payload["rows_used"] == 0
+    assert payload["by_level"] == {}
+    assert {entry["prediction_id"]: entry["reason"] for entry in payload["skipped"]} == {
+        duplicate: "duplicate_quantile_level",
+        non_monotone: "non_monotone_quantile_value",
+    }
 
 
 def test_each_level_pair_is_counted_on_its_own(tmp_path, monkeypatch) -> None:
@@ -143,11 +218,11 @@ def test_each_level_pair_is_counted_on_its_own(tmp_path, monkeypatch) -> None:
     result = runner.invoke(app, ["forecast", "coverage", "--json"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert set(payload["by_level"]) == {"0.05-0.95", "0.10-0.90"}
-    assert payload["by_level"]["0.10-0.90"]["n"] == 5
-    assert payload["by_level"]["0.05-0.95"]["n"] == 1
-    assert payload["by_level"]["0.05-0.95"]["hits"] == 1
-    assert payload["by_level"]["0.05-0.95"]["nominal"] == 0.9
+    assert set(payload["by_level"]) == {"0.050000-0.950000", "0.100000-0.900000"}
+    assert payload["by_level"]["0.100000-0.900000"]["n"] == 5
+    assert payload["by_level"]["0.050000-0.950000"]["n"] == 1
+    assert payload["by_level"]["0.050000-0.950000"]["hits"] == 1
+    assert payload["by_level"]["0.050000-0.950000"]["nominal"] == 0.9
 
 
 def test_the_report_is_byte_identical_and_order_free(tmp_path, monkeypatch) -> None:
@@ -184,13 +259,13 @@ def test_horizon_filter_narrows_the_report(tmp_path, monkeypatch) -> None:
     payload = json.loads(result.output)
     assert payload["rows_used"] == 5
     assert set(payload["by_horizon"]) == {"1M"}
-    assert payload["by_level"]["0.10-0.90"]["n"] == 5
+    assert payload["by_level"]["0.100000-0.900000"]["n"] == 5
 
     mixed = runner.invoke(app, ["forecast", "coverage", "--json"])
     mixed_payload = json.loads(mixed.output)
-    assert mixed_payload["by_level"]["0.10-0.90"]["n"] == 6
-    assert mixed_payload["by_horizon"]["1M"]["0.10-0.90"]["n"] == 5
-    assert mixed_payload["by_horizon"]["1W"]["0.10-0.90"]["n"] == 1
+    assert mixed_payload["by_level"]["0.100000-0.900000"]["n"] == 6
+    assert mixed_payload["by_horizon"]["1M"]["0.100000-0.900000"]["n"] == 5
+    assert mixed_payload["by_horizon"]["1W"]["0.100000-0.900000"]["n"] == 1
 
 
 def test_as_of_cannot_see_a_forecast_stamped_later(tmp_path, monkeypatch) -> None:
@@ -232,7 +307,7 @@ def test_as_of_cannot_see_a_forecast_stamped_later(tmp_path, monkeypatch) -> Non
         app, ["forecast", "coverage", "--as-of", "2026-02-15T00:00:00", "--json"]
     )
     assert naive.exit_code == 2
-    assert "timezone offset" in naive.output
+    assert "timezone offset" in _plain(naive.output)
 
 
 def test_an_empty_ledger_is_a_clean_zero(tmp_path, monkeypatch) -> None:
@@ -253,7 +328,7 @@ def test_an_empty_ledger_is_a_clean_zero(tmp_path, monkeypatch) -> None:
 
     bad = runner.invoke(app, ["forecast", "coverage", "--min-n", "0"])
     assert bad.exit_code == 2
-    assert "--min-n" in bad.output
+    assert "--min-n" in _plain(bad.output)
 
 
 @pytest.mark.parametrize(
@@ -265,6 +340,9 @@ def test_an_empty_ledger_is_a_clean_zero(tmp_path, monkeypatch) -> None:
         '{"0.10": 0.02, "0.90": -0.02}',  # decreasing with the level
         '{"0": -0.02, "1": 0.02}',  # levels outside (0, 1)
         '{"p50": -0.02, "0.90": 0.02}',  # unparseable level key
+        '{"0.10\\n": -0.02, "0.90": 0.02}',  # a key carrying a newline
+        '{" 0.10 ": -0.02, "0.90": 0.02}',  # a padded key
+        '{"0.1": true, "0.9": 2}',  # float(True) would store a 100% return
     ],
 )
 def test_create_refuses_quantiles_it_cannot_judge(
@@ -295,7 +373,7 @@ def test_create_refuses_quantiles_it_cannot_judge(
         ],
     )
     assert result.exit_code == 2, (quantiles, result.output)
-    assert "quantiles" in result.output
+    assert "quantiles" in _plain(result.output)
     assert store.list_predictions() == []
 
 
@@ -346,9 +424,7 @@ def test_list_honours_an_as_of_cut(tmp_path, monkeypatch) -> None:
     path = tmp_path / "janus.db"
     store, thesis_id = _seed(path)
     _record(store, thesis_id, quantiles=OUTER, as_of=T0)
-    _record(
-        store, thesis_id, quantiles=OUTER, as_of=T0 + timedelta(days=40)
-    )
+    _record(store, thesis_id, quantiles=OUTER, as_of=T0 + timedelta(days=40))
     monkeypatch.setenv("JANUS_DB", str(path))
 
     cut = runner.invoke(
@@ -363,7 +439,7 @@ def test_list_honours_an_as_of_cut(tmp_path, monkeypatch) -> None:
 
     naive = runner.invoke(app, ["forecast", "list", "--as-of", "2026-02-01T00:00:00"])
     assert naive.exit_code == 2
-    assert "timezone offset" in naive.output
+    assert "timezone offset" in _plain(naive.output)
 
 
 def test_the_service_refuses_the_same_quantiles_as_the_cli(tmp_path) -> None:

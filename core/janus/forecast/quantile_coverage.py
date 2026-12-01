@@ -33,12 +33,23 @@ def validate_quantiles(
 
     pairs: list[tuple[float, float]] = []
     for key, value in quantiles.items():
+        # A padded key would carry its whitespace into a label; refuse it here
+        # rather than let it split a report line later.
+        if isinstance(key, str) and key != key.strip():
+            raise ValueError(
+                f"quantiles level {key!r} must not carry surrounding whitespace"
+            )
         try:
             level = float(key)
         except (TypeError, ValueError):
             raise ValueError(f"quantiles level {key!r} is not a number") from None
         if not math.isfinite(level) or not 0.0 < level < 1.0:
             raise ValueError(f"quantiles level {key!r} must be in (0, 1)")
+        # float(True) is 1.0, so a boolean would otherwise store a 100% return.
+        if isinstance(value, bool):
+            raise ValueError(
+                f"quantiles value at level {key!r} must be a number, not a boolean"
+            )
         try:
             number = float(value)
         except (TypeError, ValueError):
@@ -96,9 +107,11 @@ class _Unscored(Exception):
         self.reason = reason
 
 
-def _levels(quantiles: Mapping[str, float]) -> list[tuple[float, float, str]]:
-    pairs: list[tuple[float, float, str]] = []
+def _levels(quantiles: Mapping[str, float]) -> list[tuple[float, float]]:
+    pairs: list[tuple[float, float]] = []
     for key, value in quantiles.items():
+        if isinstance(value, bool):
+            raise _Unscored("boolean_quantile_value")
         try:
             level = float(key)
             number = float(value)
@@ -108,10 +121,18 @@ def _levels(quantiles: Mapping[str, float]) -> list[tuple[float, float, str]]:
             raise _Unscored("invalid_quantile_level")
         if not math.isfinite(number):
             raise _Unscored("non_finite_quantile_value")
-        pairs.append((level, number, str(key)))
+        pairs.append((level, number))
     if len(pairs) < 2:
         raise _Unscored("insufficient_quantile_levels")
     pairs.sort(key=lambda pair: pair[0])
+    for (before_level, before), (after_level, after) in zip(pairs, pairs[1:]):
+        # Rows written before the validator landed were never checked: two keys
+        # for one level would be scored as a zero-width interval, and a
+        # decreasing value would be scored on a narrower envelope than stored.
+        if after_level == before_level:
+            raise _Unscored("duplicate_quantile_level")
+        if after < before:
+            raise _Unscored("non_monotone_quantile_value")
     if pairs[-1][1] <= pairs[0][1]:
         raise _Unscored("degenerate_interval")
     return pairs
@@ -219,9 +240,11 @@ def quantile_coverage_report(
             skipped.append({"prediction_id": prediction.id, "reason": problem.reason})
             continue
 
-        lo_level, lo, lo_key = levels[0]
-        hi_level, hi, hi_key = levels[-1]
-        label = f"{lo_key}-{hi_key}"
+        lo_level, lo = levels[0]
+        hi_level, hi = levels[-1]
+        # Canonical from the parsed levels, never from the stored key strings:
+        # "0.1", "0.10" and a full-width "٠.١" are one level, not three tallies.
+        label = f"{lo_level:.6f}-{hi_level:.6f}"
         nominal = hi_level - lo_level
         value = (end - start) / start
         hit = lo <= value <= hi

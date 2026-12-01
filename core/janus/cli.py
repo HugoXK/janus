@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 
@@ -437,6 +437,24 @@ def _parse_number_map(raw: str, label: str) -> dict[str, float]:
     if any(not math.isfinite(value) for value in values.values()):
         raise typer.BadParameter(f"{label} must be a JSON object of finite numbers")
     return values
+
+
+def _parse_quantile_map(raw: str) -> dict[str, Any]:
+    """Parse ``--quantiles`` without coercing values.
+
+    The quantile validator is the one place that decides what a storable level
+    map is, and it has to see the caller's values as written: ``float(True)`` is
+    ``1.0``, so coercing here would turn a boolean into a 100% return before the
+    guard ever runs.
+    """
+
+    try:
+        parsed = json.loads(raw, parse_constant=_reject_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise typer.BadParameter("--quantiles must be a JSON object") from exc
+    if not isinstance(parsed, dict):
+        raise typer.BadParameter("--quantiles must be a JSON object")
+    return parsed
 
 
 @app.command()
@@ -1538,7 +1556,7 @@ def forecast_create(
 ) -> None:
     """Record a forecast before its outcome exists."""
 
-    parsed_quantiles = _parse_number_map(quantiles, "--quantiles") if quantiles else None
+    parsed_quantiles = _parse_quantile_map(quantiles) if quantiles else None
     stamp = _stamp_option(as_of)
     try:
         payload = _service(db).create_forecast(
