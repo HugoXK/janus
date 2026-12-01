@@ -171,7 +171,10 @@ def test_cli_missing_dataset_exits_non_zero_naming_the_path(tmp_path: Path) -> N
     )
 
     assert result.exit_code != 0
-    assert f"dataset not found: {missing}" in result.output
+    # The AC says stderr, so assert the stream and not the merged capture: a
+    # regression that moved the message to stdout would still satisfy
+    # ``result.output``, which in typer 0.29.3 concatenates both streams.
+    assert f"dataset not found: {missing}" in result.stderr
 
 
 def test_cli_empty_dataset_exits_non_zero_naming_the_path(tmp_path: Path) -> None:
@@ -182,7 +185,7 @@ def test_cli_empty_dataset_exits_non_zero_naming_the_path(tmp_path: Path) -> Non
     )
 
     assert result.exit_code != 0
-    assert f"dataset has no items: {path}" in result.output
+    assert f"dataset has no items: {path}" in result.stderr
 
 
 def test_cli_json_report_carries_the_documented_fields(tmp_path: Path) -> None:
@@ -276,5 +279,46 @@ def test_unknown_harness_value_is_refused_instead_of_defaulted() -> None:
         stockbench.HARNESS = original
 
 
-def test_docs_say_the_loader_validates_every_row_before_the_limit() -> None:
-    assert "validates every row before the limit" in _section_text()
+def test_docs_state_the_real_divergence_from_financebench() -> None:
+    """Pin the docs sentence to behaviour, not to a substring of it.
+
+    Both loaders validate the whole file's shape and ids, so prose saying
+    ``load_financebench`` "stops reading at the limit" is false. The only
+    divergence is that this loader builds every row's fields before the limit
+    is applied, while FinanceBench builds them only for the scored subset.
+    """
+
+    section = " ".join(_section_text().split())
+
+    assert "stops reading at the limit" not in section
+    assert "validates every row before the limit" not in section
+    assert "ids for the whole file" in section
+    assert "fields only for the scored subset" in section
+
+
+def test_tail_field_error_aborts_here_and_not_in_financebench(tmp_path: Path) -> None:
+    """The behaviour the docs sentence has to describe.
+
+    A bad field in the row after ``limit`` is fatal here and invisible to
+    ``load_financebench``; a duplicate id in that same row is fatal for both,
+    which is why "stops reading at the limit" was wrong.
+    """
+
+    payload = _payload(3)
+    payload["items"][2]["as_of"] = "2026-02-03T00:00:00"  # naive, row 3
+    path = _write(tmp_path, payload)
+
+    with pytest.raises(FinanceBenchError, match="as_of must be timezone-aware"):
+        stockbench.load_stockbench(path, limit=2)
+
+    assert len(financebench.load_financebench(path, limit=2)) == 2
+
+    duplicate = _payload(3)
+    duplicate["items"][2]["id"] = "sb-001"
+    dup_path = tmp_path / "duplicate.json"
+    dup_path.write_text(json.dumps(duplicate), encoding="utf-8")
+
+    with pytest.raises(FinanceBenchError, match="duplicate item id"):
+        stockbench.load_stockbench(dup_path, limit=2)
+    with pytest.raises(FinanceBenchError, match="duplicate item id"):
+        financebench.load_financebench(dup_path, limit=2)

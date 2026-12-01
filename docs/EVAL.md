@@ -169,9 +169,11 @@ A missing or empty dataset exits non-zero and names the path; it never prints a
 0% score. `--arm baseline` scores the subset's most common gold answer, not the
 gold map.
 
-`load_stockbench` validates every row before the limit is applied: a malformed
-or duplicate row after the first `limit` aborts the run, unlike
-`load_financebench`, which stops reading at the limit and never sees it.
+`load_stockbench` builds every row before the limit is applied: a malformed
+`question`, `gold`, or `as_of` after the first `limit` aborts the run, unlike
+`load_financebench`, which validates the file but builds `question`/`gold`/
+`as_of` fields only for the scored subset. Both loaders validate ids for the
+whole file, so a duplicate id past the limit aborts either one.
 
 The report carries `dataset`, `harness`, `arm`, `limit`, `n`, `correct`,
 `accuracy`, the sorted `id_list` of scored ids, and `excluded`: the ids the
