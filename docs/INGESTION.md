@@ -176,6 +176,42 @@ documented rather than reported separately. A row with no `published_at` at all
 stays out of the freshness map for the same reason: it is already a
 `missing_published_at` error.
 
+Two price families run over each `(source, entity_id)` series, ordered by
+`published_at`:
+
+- **`unadjusted_split`** (`warning`): two adjacent closes move by a factor within
+  `SPLIT_RATIO_TOLERANCE` of a common split ratio (1.5, 2, 3, 4, 5, 10, 20, 100,
+  or its reciprocal) and neither date carries a `splitFactor`. The message names
+  the entity, both dates, and the matched factor. A row with
+  `splitFactor != 1` suppresses the warning, so a declared split is not reported.
+- **`dividend_as_price`** (`warning`): a price row carries `divCash` (or
+  `dividend`) but either no `close` or a `close` equal to the cash amount, while
+  the same entity has at least one genuine dividend row (`divCash` with a real
+  close). The message names both dates. Tiingo rows carry `divCash` and
+  `splitFactor`; no corporate-action table is added.
+
+One outlier family runs over each entity's own trailing window:
+
+- **`outlier_price`** (`warning`): `|close − median| / (1.4826 × MAD) >
+  OUTLIER_MAD_THRESHOLD` (3.5) over the previous `OUTLIER_WINDOW` (20) closes.
+  The message carries the observed value and the robust bound.
+- **`insufficient_sample`** (`warning`): fewer than `OUTLIER_MIN_SAMPLE + 1`
+  (11) closes, or a window whose MAD is zero, so no bound can be estimated. An
+  entity with a single price row is not warned about: there is nothing to
+  evaluate.
+
+The threshold and window are module constants (`OUTLIER_WINDOW`,
+`OUTLIER_MIN_SAMPLE`, `OUTLIER_MAD_THRESHOLD`) so a test fails if either changes
+silently. The price families feed the same single sort as every other code, so
+their rows are byte-stable across input orderings and the report order stays a
+function of the row multiset, not of caller order.
+
+The price families are point-in-time checks: they judge a row only when its
+`published_at` is aware and at or before `as_of`. A row with a missing or naive
+timestamp is already a clock-family error, so it is skipped rather than given a
+date nobody can trust — the split and outlier windows never reach forward past
+the caller's boundary.
+
 The checks fail closed on provenance and price errors. Feed the report into the
 daily brief or the scheduler run report.
 
