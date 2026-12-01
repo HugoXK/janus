@@ -60,6 +60,22 @@ or before the requested time, so a later restatement cannot leak into an earlier
 view. `features_hash` identifies the vector; `source_hash` points at the input
 snapshot.
 
+### `audit_entry` / `audit_meta`
+
+`audit_entry` is the append-only hash chain over recorded events. `seq` is the
+monotonic position, `kind` is one of `prediction`/`outcome`/`share`/`override`,
+`ref_id` points at the source row, `recorded_at` is the event time, `payload` is
+the canonical JSON that was audited, and `prev_hash`/`entry_hash` are the
+SHA-256 links. UPDATE and DELETE are rejected by the `audit_entry_no_update` and
+`audit_entry_no_delete` triggers; the chain only grows. Migration v9 adds the
+table and triggers.
+
+`audit_meta` stores chain-format metadata; `chain_format_version` records the
+hash framing (length-prefixed parts) used by the rows. The framing is part of
+the on-disk format: changing it requires a new version marker and a migration,
+and `AuditChain` raises `UnsupportedChainVersionError` rather than reporting a
+hash mismatch. Migration v15 adds the table and seeds version `1`.
+
 ### `share_request` / `share_audit`
 
 `share_request` stores a pending, approved, or rejected share payload with its
@@ -235,6 +251,39 @@ and an unknown mode is rejected before the query runs.
 `revision()` compares the last two points on the same clock and
 `surprise()` scores an actual against the current estimate. Migration v14 adds the
 table with one lookup index and one index per clock. See `docs/CONSENSUS.md`.
+
+## Earnings quality from as-filed fundamentals
+
+`janus fundamentals quality <entity> --as-of <ISO> [--periods N] [--json]` reads
+the `kind=fundamental` observations that `data.sec_edgar` stores and computes
+net margin per quarter, its stability, and restatement flags. The read path
+issues no network request and writes nothing.
+
+**Vintage selection.** For each `(concept, period_end)`, only observations with
+`published_at <= as_of` are candidates and the latest filing wins. A restatement
+filed after `as_of` is therefore invisible: the same stored rows answer
+differently on different clocks. Revenue prefers `Revenues` over
+`RevenueFromContractWithCustomerExcludingAssessedTax` when both exist, and net
+income is `NetIncomeLoss`.
+
+**Metrics.** `margin = net_income / revenue`, reported with the revenue
+observation's id and filing date. `margin_stability` is the population standard
+deviation (`ddof=0`) of margin and requires at least three periods. A period
+with net income but no revenue is printed as `excluded <period_end> Revenues
+missing`, stability reports `on 3 of 4 periods`, and the command exits 3 with
+the named period rather than silently dropping it. A zero revenue is `invalid
+input`, never `inf` or `NaN`.
+
+**Restatements.** Every `(concept, period_end)` with more than one visible
+vintage produces a row with both values, both observation ids, both filing
+dates, the delta, and the percentage delta. Rows are ordered by `(concept,
+period_end, first_filed)`. The footer carries the entity, the `as_of` used, and
+a `quality_hash` over the margin and restatement rows, so a snapshot is
+addressable without re-deriving it.
+
+Accruals, cash conversion, and revision breadth are not computed here: they need
+operating cash flow (`NetCashProvidedByUsedInOperatingActivities`), which
+`DEFAULT_CONCEPTS` does not ingest yet.
 
 ## As-of semantics
 
