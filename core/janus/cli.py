@@ -106,6 +106,7 @@ from .memory.provenance import ProvenanceError, ProvenanceTracer
 from .memory.security_master import SecurityMaster
 from .memory.spans import SpanStore
 from .review.report import build_research_report
+from .thesis.lifecycle import LifecycleError
 from .memory.snapshot_archive import export_snapshot, import_snapshot, verify_snapshot
 from .memory.store import JanusStore
 
@@ -123,12 +124,14 @@ forecast_app = typer.Typer(help="Create, list, and settle forecasts.")
 hierarchical_app = typer.Typer(help="Partial-pooling hierarchical direction model.")
 forecast_app.add_typer(hierarchical_app, name="hierarchical")
 review_app = typer.Typer(help="Debrief and calibration review.")
+thesis_app = typer.Typer(help="Cite, query, and verify thesis lifecycle transitions.")
 app.add_typer(config_app, name="config")
 app.add_typer(schema_app, name="schema")
 app.add_typer(model_app, name="model")
 app.add_typer(persona_app, name="persona")
 app.add_typer(forecast_app, name="forecast")
 app.add_typer(review_app, name="review")
+app.add_typer(thesis_app, name="thesis")
 blob_app = typer.Typer(help="Inspect and garbage-collect content-addressed blobs.")
 security_app = typer.Typer(help="Resolve point-in-time securities.")
 universe_app = typer.Typer(help="Query point-in-time universe membership.")
@@ -1657,6 +1660,111 @@ def review_calibration(
         f"n={payload.get('n')} brier={payload.get('brier')} "
         f"ece={payload.get('ece')} log_loss={payload.get('log_loss')}"
     )
+
+
+@thesis_app.command("transition")
+def thesis_transition(
+    thesis_id: str = typer.Argument(..., help="Thesis id"),
+    status: str = typer.Option(..., "--status", help="New status"),
+    reason: str = typer.Option(..., "--reason", help="Why the status changed"),
+    evidence: Optional[list[str]] = typer.Option(
+        None, "--evidence", help="Observation id (repeatable)"
+    ),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    transition_id: Optional[str] = typer.Option(
+        None, "--transition-id", help="Explicit transition id"
+    ),
+    expected_digest: Optional[str] = typer.Option(
+        None, "--expected-digest", help="Current chain head, when appending"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Append a cited, reversible thesis status transition."""
+
+    stamp = _as_of_option(as_of)
+    if not evidence:
+        # A plain stderr line, not a ``typer.BadParameter``: Typer renders that
+        # through rich, which wraps the sentence inside a box at the console
+        # width, so the message a caller (and a test) reads is not stable.
+        typer.echo("at least one --evidence observation id is required", err=True)
+        raise typer.Exit(code=2)
+    try:
+        payload = _service(db).thesis_transition(
+            thesis_id,
+            status=status,
+            reason=reason,
+            evidence=evidence,
+            as_of=stamp,
+            transition_id=transition_id,
+            expected_digest=expected_digest,
+        )
+    except LifecycleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"{payload['thesis_id']} status={payload['status']} "
+        f"since={payload['since']} transitions={len(payload['history'])} "
+        f"head={payload['next_expected_digest']}"
+    )
+
+
+@thesis_app.command("status")
+def thesis_status(
+    thesis_id: str = typer.Argument(..., help="Thesis id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show the lifecycle status visible at a point in time."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        payload = _service(db).thesis_status(thesis_id, stamp)
+    except LifecycleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"{payload['thesis_id']} status={payload['status']} "
+        f"since={payload['since']} transitions={len(payload['history'])}"
+    )
+    for item in payload["history"]:
+        typer.echo(
+            f"- {item['as_of']} {item['from_status']}->{item['status']} "
+            f"{item['transition_id']} {item['reason']}"
+        )
+
+
+@thesis_app.command("verify")
+def thesis_verify(
+    thesis_id: str = typer.Argument(..., help="Thesis id"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Recompute a lifecycle chain and its evidence against the store."""
+
+    try:
+        payload = _service(db).thesis_verify(thesis_id)
+    except LifecycleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(
+            f"{payload['thesis_id']} ok={payload['ok']} "
+            f"status={payload['status']} transitions={payload['transitions']}"
+        )
+        for error in payload["errors"]:
+            typer.echo(f"- {error}")
+    if not payload["ok"]:
+        raise typer.Exit(code=1)
 
 
 @app.command()

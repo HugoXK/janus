@@ -144,6 +144,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Forecast combination weights settled members and caps concentration | `tests/test_combination.py`, `janus forecast combine` |
 | Settlement resolves direction and prevents double settlement | `tests/test_settlement.py` |
 | Debrief attribution sums to one | `tests/test_debrief.py` |
+| Thesis lifecycle transitions are cited, reversible, and tamper-evident | `tests/test_thesis_lifecycle.py` |
 | Persona weighting changes evidence ranking | `tests/test_persona_weighting.py` |
 | MCP service round-trip | `tests/test_mcp_service.py` |
 | BeliefBench runner and baselines | `tests/test_beliefbench.py` |

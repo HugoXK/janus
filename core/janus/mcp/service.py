@@ -231,6 +231,66 @@ class JanusService:
         self.require_read("janus_thesis_list")
         return [_dump(thesis) for thesis in self.store.list_theses()]
 
+    def thesis_transition(
+        self,
+        thesis_id: str,
+        *,
+        status: str,
+        reason: str,
+        evidence: list[str],
+        as_of: str | datetime,
+        transition_id: Optional[str] = None,
+        expected_digest: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Append a cited lifecycle transition and return the visible state."""
+
+        from ..thesis.lifecycle import ThesisLifecycle
+
+        stamp = _parse_time(as_of)
+
+        def action() -> dict[str, Any]:
+            return ThesisLifecycle(self.store).transition(
+                thesis_id,
+                status=status,
+                reason=reason,
+                evidence=evidence,
+                as_of=stamp,
+                transition_id=transition_id,
+                expected_digest=expected_digest,
+            ).to_dict()
+
+        return self._write(
+            "janus_thesis_transition",
+            {
+                "thesis_id": thesis_id,
+                "status": status,
+                "evidence": list(evidence),
+                "as_of": stamp.isoformat(),
+                "expected_digest": expected_digest,
+            },
+            action,
+        )
+
+    def thesis_status(
+        self, thesis_id: str, as_of: str | datetime
+    ) -> dict[str, Any]:
+        """Return the lifecycle status visible at ``as_of``."""
+
+        from ..thesis.lifecycle import ThesisLifecycle
+
+        self.require_read("janus_thesis_status")
+        return ThesisLifecycle(self.store).report(
+            thesis_id, as_of=_parse_time(as_of)
+        ).to_dict()
+
+    def thesis_verify(self, thesis_id: str) -> dict[str, Any]:
+        """Recompute a thesis lifecycle chain against the store."""
+
+        from ..thesis.lifecycle import ThesisLifecycle
+
+        self.require_read("janus_thesis_verify")
+        return ThesisLifecycle(self.store).verify(thesis_id)
+
     def create_forecast(
         self,
         *,

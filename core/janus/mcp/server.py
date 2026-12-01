@@ -30,6 +30,9 @@ TOOLS = [
     "janus_as_of_query",
     "janus_thesis_create",
     "janus_thesis_list",
+    "janus_thesis_transition",
+    "janus_thesis_status",
+    "janus_thesis_verify",
     "janus_forecast_create",
     "janus_forecast_list",
     "janus_forecast_combine",
@@ -176,6 +179,40 @@ def build_server(
     def janus_thesis_list() -> list[dict[str, Any]]:
         """List theses."""
         return service.list_theses()
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_transition(
+        thesis_id: str,
+        status: str,
+        reason: str,
+        evidence: list[str],
+        as_of: str,
+        transition_id: Optional[str] = None,
+        expected_digest: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Append a cited, reversible thesis status transition."""
+        return service.thesis_transition(
+            thesis_id,
+            status=status,
+            reason=reason,
+            evidence=evidence,
+            as_of=as_of,
+            transition_id=transition_id,
+            expected_digest=expected_digest,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_status(thesis_id: str, as_of: str) -> dict[str, Any]:
+        """Return the lifecycle status visible at an as-of time."""
+        return service.thesis_status(thesis_id, as_of)
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_verify(thesis_id: str) -> dict[str, Any]:
+        """Recompute a thesis lifecycle chain against the store."""
+        return service.thesis_verify(thesis_id)
 
     @server.tool()
     @_guarded

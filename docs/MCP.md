@@ -22,6 +22,9 @@ The default store is the configured SQLite database. Tests inject
 | `janus_as_of_query` | Read observations published at or before an as-of time |
 | `janus_thesis_create` | Create a thesis with falsifiers |
 | `janus_thesis_list` | List theses |
+| `janus_thesis_transition` | Append a cited, reversible lifecycle transition |
+| `janus_thesis_status` | Lifecycle status and history visible at `as_of` |
+| `janus_thesis_verify` | Recompute a lifecycle chain and evidence hashes |
 | `janus_forecast_create` | Record a forecast before the outcome |
 | `janus_forecast_list` | List forecasts |
 | `janus_forecast_combine` | Inverse-Brier weighted stack of a thesis's open forecasts |
