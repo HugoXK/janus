@@ -530,7 +530,7 @@ def test_cli_errors_and_naive_timestamp(
         ],
     )
     assert naive.exit_code != 0
-    assert "must include a timezone offset" in naive.output
+    assert "must include a timezone offset" in " ".join(naive.stderr.split())
 
     missing = runner.invoke(
         app,
@@ -551,7 +551,7 @@ def test_cli_errors_and_naive_timestamp(
         ],
     )
     assert missing.exit_code == 1
-    assert "evidence observation not found" in missing.output
+    assert "evidence observation not found" in " ".join(missing.stderr.split())
 
     missing_evidence_flag = runner.invoke(
         app,
@@ -569,8 +569,11 @@ def test_cli_errors_and_naive_timestamp(
             str(db),
         ],
     )
-    assert missing_evidence_flag.exit_code != 0
-    assert "at least one --evidence" in missing_evidence_flag.output
+    assert missing_evidence_flag.exit_code == 2
+    # Typer renders the BadParameter panel through rich, which wraps to the
+    # console width; normalise the whitespace so the assertion tests the
+    # message, not the terminal size.
+    assert "at least one --evidence" in " ".join(missing_evidence_flag.stderr.split())
 
 
 def test_cli_verify_fails_on_tampering(
