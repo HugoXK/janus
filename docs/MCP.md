@@ -48,6 +48,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_conformal` | Split-conformal direction sets and return intervals from settled forecasts |
 | `janus_calibration_online` | Decay-weighted Platt recalibration and a recent-vs-reference drift alarm |
 | `janus_leakage_fuzz` | Future-row, restatement, duplicate, and shuffle attacks on a temporal guard |
+| `janus_liquidity` | As-of ADV, spread proxies, impact and position capacity |
 
 ## Resources
 

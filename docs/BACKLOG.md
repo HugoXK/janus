@@ -23,6 +23,7 @@ dock/panels, commands, HTTP panel API, and daily brief cron. See
 `tests/test_sec_edgar.py`, `tests/test_entities.py`, `tests/test_provenance.py`,
 `tests/test_yfinance.py`, `tests/test_fred.py`, `tests/test_breadth.py`,
 `tests/test_regime.py`, `tests/test_sector.py`, `tests/test_features.py`,
+`tests/test_liquidity.py`,
 `tests/test_dashboards.py`, `tests/test_baseline_model.py`,
 `tests/test_calibration_service.py`, `tests/test_conformal.py`,
 `tests/test_online_calibration.py`, `tests/test_settlement.py`,

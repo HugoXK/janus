@@ -1815,6 +1815,78 @@ def quality(
 
 
 @app.command()
+def liquidity(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    window: int = typer.Option(20, "--window", help="ADV window in trading days"),
+    participation: Optional[str] = typer.Option(
+        None,
+        "--participation",
+        help="Comma-separated participation rates, e.g. 0.01,0.05,0.10",
+    ),
+    source: Optional[str] = typer.Option(
+        None, "--source", help="Only use price observations from this source"
+    ),
+    max_staleness_days: int = typer.Option(
+        5, "--max-staleness-days", help="Reject a newest bar older than this"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compute as-of ADV, spread proxies, impact and position capacity."""
+
+    stamp = _as_of_option(as_of)
+    rates: Optional[list[float]] = None
+    if participation is not None:
+        try:
+            rates = [float(item) for item in participation.split(",") if item.strip()]
+        except ValueError as exc:
+            raise typer.BadParameter(
+                "--participation must be comma-separated numbers"
+            ) from exc
+        if not rates:
+            raise typer.BadParameter("--participation cannot be empty")
+
+    from .mcp.service import JanusService
+
+    try:
+        payload = JanusService(_open_store(db)).liquidity_profile(
+            entity,
+            stamp,
+            window=window,
+            participation_rates=rates,
+            source=source,
+            max_staleness_days=max_staleness_days,
+        )
+    except ValueError as exc:
+        typer.echo(f"liquidity: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True, default=str))
+        return
+    typer.echo(
+        f"{entity} as_of={payload['as_of']} adv=${payload['adv_usd']:,.0f} "
+        f"latest=${payload['latest_dollar_volume_usd']:,.0f} "
+        f"turnover={payload['turnover_ratio']:.2f}x "
+        f"spread_hl={payload['spread_high_low']:.4f} "
+        f"spread_roll={payload['spread_roll']:.4f} "
+        f"vol_daily={payload['volatility_daily']:.4f}"
+    )
+    for band in payload["capacity_bands"]:
+        typer.echo(
+            f"- {band['participation_rate']:.1%} of ADV -> "
+            f"${band['max_notional_usd']:,.0f}, "
+            f"impact {band['impact_bps']:.2f} bps"
+        )
+    typer.echo(
+        f"provenance: {payload['observations']} bars "
+        f"({payload['first_published_at']}..{payload['last_published_at']}) "
+        f"from {', '.join(payload['sources']) or '-'}"
+    )
+
+
+@app.command()
 def provenance(
     observation_id: str = typer.Argument(..., help="Observation id"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
