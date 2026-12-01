@@ -64,6 +64,12 @@ Each item needs:
 non-empty string; `gold` is a string or a number; `as_of` is a timezone-aware
 ISO-8601 timestamp — a naive one is refused rather than assumed UTC.
 
+Uniqueness is a property of the file, not of the scored subset: `load_financebench()`
+checks every row's `id` (and that every row is an object) before it keeps the
+first `limit` items, so the same file is accepted or refused regardless of
+`--limit`. The other fields are validated only for the items that are scored;
+a malformed `question` or `gold` beyond the cut is not read.
+
 ## The scoring rule
 
 Normalized exact match:
@@ -106,6 +112,26 @@ uv run janus eval financebench --dataset tests/fixtures/financebench-mini.json -
 The fixture is synthetic and exercises parse → as-of stamp → score → report in
 CI. The real dataset is operator-supplied and never enters CI.
 
+## FinBen
+
+FinBen uses the same operator-supplied `(id, question, gold, as_of)` shape and
+the same subset rule as FinanceBench: the **first 50 items in released order**,
+scored by `janus.eval.financebench.score()` — the adapter imports that function
+rather than copying the matcher. The CLI is:
+
+```sh
+janus eval finben --dataset /path/to/finben.json --json
+```
+
+The shared rule compares strings and numbers. FinBen also carries answers that
+the rule cannot express — JSON **arrays**, **objects**, **booleans**, and
+**null** (for example a multi-turn or structured gold). Those items are excluded
+from scoring by that named rule, not silently dropped. The report always carries
+`excluded`: the number of first-50 items removed for this reason (0 when nothing
+was removed), and `id_list` names only the scored ids. A dataset with no
+scorable items after the exclusion exits non-zero instead of reporting a 0%
+score.
+
 ## StockBench
 
 StockBench items are scored by the QA harness, and the adapter says so in one
@@ -130,6 +156,7 @@ from janus.eval.stockbench import evaluate
 report = evaluate(Path("/path/to/stockbench.json"), arm="gold", limit=50)
 ```
 
+
 The same entry point is the `janus eval stockbench` subcommand, with the
 FinanceBench option surface:
 
@@ -153,3 +180,43 @@ missing path raises with the path in the message, and a dataset that parses to
 no items is an error rather than a 0% score. `tests/test_stockbench.py` asserts
 that this section names the same value as the constant, so the doc and the code
 cannot drift.
+
+## Temporal-leakage fuzzing
+
+`core/janus/eval/leakage.py` attacks a point-in-time guard instead of trusting
+it. The guard is a callable `(rows, as_of) -> visible rows`; the suite runs six
+attacks on a fixture and reports, per attack, whether the guard held:
+
+| Attack | Expected guard behavior |
+| --- | --- |
+| `future-row` | a row published after `as_of` is absent from the result |
+| `restatement` | a revision published after `as_of` does not enter the earlier view |
+| `restatement-forward` | the same revision does appear once its publish time passes |
+| `duplicate-identical` | the same row id repeated is idempotent |
+| `duplicate-conflict` | one key at one published time with two values raises `TemporalConflict` |
+| `shuffled-time` | input order does not change the result |
+
+The reference guard (`published_guard`) is exact: it filters on `published_at`,
+dedupes row ids, and refuses a conflicting duplicate rather than picking a
+value. The report is canonical and sorted, so the same fixture produces the
+same digest regardless of input order.
+
+A passing suite is only meaningful if the harness can fail, so the module ships
+`leaky_guard`, which ignores `as_of` and conflicts. `janus eval leakage
+--leaked` runs the same attacks with it and must exit 1:
+
+```sh
+janus eval leakage --fixture tests/fixtures/leakage-clean.json \
+  --as-of 2026-01-01T03:00:00+00:00 --json
+janus eval leakage --fixture tests/fixtures/leakage-clean.json \
+  --as-of 2026-01-01T03:00:00+00:00 --leaked   # negative control, exit 1
+```
+
+The fixture is inline JSON (`{"rows":[{"row_id","key","published_at","value"}]}`)
+because the harness is generic; the feature store's own `FeatureStore` guard is
+then attacked by passing `published_guard` and the materialized rows. A missing
+or malformed fixture is an error, and a fixture with no rows is refused instead
+of scoring an empty result as clean.
+
+The suite checks the stated attacks, not the absence of every leak path: a pass
+is a precondition for trusting a replay, not evidence of forecast skill.

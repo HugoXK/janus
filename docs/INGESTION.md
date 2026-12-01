@@ -69,11 +69,35 @@ naive `as_of`. No caller in `core/` wires it yet; the scheduler's
 ## Blob store
 
 Raw documents are stored by SHA-256 in `core/janus/data/blob.py`. Identical
-payloads share one file; `put_json` canonicalizes before hashing. `metrics()`
-reports blob count and bytes, `verify()` detects tampering, and
-`gc(store)` deletes only blobs that no observation references through
-`raw_hash`. Deleting one observation therefore cannot orphan a blob still used
-by another. The CLI exposes `janus blob metrics` and `janus blob gc`.
+payloads share one file; `put_json` canonicalizes before hashing. `put()` writes
+to a temporary sibling and renames it onto the digest path, so a crash cannot
+leave a truncated file at a digest another process may read; a `put()` that
+finds an already-corrupt file with the same digest rewrites it. `metrics()`
+reports blob count and bytes, `verify()` detects tampering, and `gc(store)`
+deletes only blobs that no observation references through `raw_hash`. Deleting
+one observation therefore cannot orphan a blob still used by another. The CLI
+exposes `janus blob metrics` and `janus blob gc`.
+
+GC has two safety rules:
+
+- **Grace window.** A blob whose mtime is within `BLOB_GC_GRACE` (5 minutes) of
+  the scan is `skipped`, not deleted. Ingest writes the blob before the
+  observation row that references it, so a GC in that window would otherwise
+  delete a file that is about to become referenced. The window is a bound on
+  that gap, not a guarantee: **stop ingest before a real `janus blob gc`**.
+- **Vanished files.** A path that disappears between the directory scan and its
+  `stat`/`unlink` is counted as `vanished` and does not abort the run.
+
+`janus blob gc --dry-run` is distinguishable from a real run in both output
+forms: the JSON carries `"dry_run": true`, `deleted`/`bytes_freed` stay zero,
+and the candidates appear as `would_delete`/`would_free`; the text line adds
+`dry_run=true would_delete=… would_free=…`. Only 64-character lowercase hex
+names in a matching two-character parent directory are considered blobs, so a
+stray file is neither counted nor deleted.
+
+`LocalBlobStore.delete(digest, store)` refuses with `BlobReferencedError` while
+any observation still names the digest; use `janus blob gc` for reference-safe
+removal.
 
 ## Scheduler
 
@@ -131,6 +155,7 @@ declared; no caller re-declares it):
 | `tz_naive_timestamp` | `error` | `published_at` or `observed_at` has no timezone |
 | `published_after_ingest` | `warning` | `published_at` is more than `CLOCK_SKEW_TOLERANCE` after `observed_at` |
 | `future_timestamp` | `error` | `published_at` is after the as-of time |
+| `missing_published_at` | `error` | `published_at` is missing, so order, the as-of boundary and freshness cannot be trusted |
 | `missing_price` | `warning` | a price observation has no numeric `close` |
 | `non_positive_price` | `error` | `close` is not positive |
 | `stale_feed` | `warning` | the entity's latest price is older than `max_age_days` |
@@ -160,11 +185,56 @@ Coverage is judged per entity, as the card defines it: a `missing_session` needs
 the entity to have no price observation at all on that date, whichever source
 provided it; dates after `as_of` are not judged, and repeating a date does not
 repeat the issue. Non-price observations never satisfy a session.
+The session cut is the UTC date of `as_of`; a session date is the UTC date of `published_at`.
 
 `Observation` refuses a naive timestamp at construction (`core/janus/memory/models.py`),
 so `tz_naive_timestamp` fires only for a row that reached the check without the
 model — a legacy row or one written by hand. It is a guard, not an ingest gate:
 new observations cannot be naive.
+
+The freshness map behind `stale_feed` only takes rows with an aware
+`published_at`. A naive price row never enters the freshness map, so an entity
+with only naive prices never receives stale_feed. That is deliberate: the row is
+already an `error`, so a freshness warning would add noise; the consequence is
+documented rather than reported separately. A row with no `published_at` at all
+stays out of the freshness map for the same reason: it is already a
+`missing_published_at` error.
+
+Two price families run over each `(source, entity_id)` series, ordered by
+`published_at`:
+
+- **`unadjusted_split`** (`warning`): two adjacent closes move by a factor within
+  `SPLIT_RATIO_TOLERANCE` of a common split ratio (1.5, 2, 3, 4, 5, 10, 20, 100,
+  or its reciprocal) and neither date carries a `splitFactor`. The message names
+  the entity, both dates, and the matched factor. A row with
+  `splitFactor != 1` suppresses the warning, so a declared split is not reported.
+- **`dividend_as_price`** (`warning`): a price row carries `divCash` (or
+  `dividend`) but either no `close` or a `close` equal to the cash amount, while
+  the same entity has at least one genuine dividend row (`divCash` with a real
+  close). The message names both dates. Tiingo rows carry `divCash` and
+  `splitFactor`; no corporate-action table is added.
+
+One outlier family runs over each entity's own trailing window:
+
+- **`outlier_price`** (`warning`): `|close − median| / (1.4826 × MAD) >
+  OUTLIER_MAD_THRESHOLD` (3.5) over the previous `OUTLIER_WINDOW` (20) closes.
+  The message carries the observed value and the robust bound.
+- **`insufficient_sample`** (`warning`): fewer than `OUTLIER_MIN_SAMPLE + 1`
+  (11) closes, or a window whose MAD is zero, so no bound can be estimated. An
+  entity with a single price row is not warned about: there is nothing to
+  evaluate.
+
+The threshold and window are module constants (`OUTLIER_WINDOW`,
+`OUTLIER_MIN_SAMPLE`, `OUTLIER_MAD_THRESHOLD`) so a test fails if either changes
+silently. The price families feed the same single sort as every other code, so
+their rows are byte-stable across input orderings and the report order stays a
+function of the row multiset, not of caller order.
+
+The price families are point-in-time checks: they judge a row only when its
+`published_at` is aware and at or before `as_of`. A row with a missing or naive
+timestamp is already a clock-family error, so it is skipped rather than given a
+date nobody can trust — the split and outlier windows never reach forward past
+the caller's boundary.
 
 The checks fail closed on provenance and price errors. Feed the report into the
 daily brief or the scheduler run report.

@@ -1,17 +1,35 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from typing import Iterable, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Iterable, Optional
 
 from ..memory.models import Observation, ObservationKind
+
+# A close/reverse split is recognizable when the adjacent-close ratio lands on
+# one of these factors. A move inside ``SPLIT_RATIO_TOLERANCE`` of a factor is
+# reported; everything else is treated as an ordinary price move.
+SPLIT_RATIOS = (1.5, 2.0, 3.0, 4.0, 5.0, 10.0, 20.0, 100.0)
+SPLIT_RATIO_TOLERANCE = 0.02
+
+# Tiingo rows carry ``splitFactor`` and ``divCash``. A dividend recorded as a
+# price is a row whose only price is the dividend itself: no close, or a close
+# equal to the dividend cash.
+DIVIDEND_EQUALITY_TOLERANCE = 1e-9
+
+# Outliers use a robust z-score over the entity's own trailing window. The
+# median absolute deviation is scaled by 1.4826 so the scale is comparable to a
+# standard deviation for normal data.
+OUTLIER_WINDOW = 20
+OUTLIER_MIN_SAMPLE = 10
+OUTLIER_MAD_THRESHOLD = 3.5
+MAD_SCALE = 1.4826
 
 #: How far ``published_at`` may sit after ``observed_at`` before the pair is
 #: reported as clock skew. Between plausible publisher clock drift and our own
 #: ingest latency; move this constant rather than a literal at the call site.
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
-
-CLOCK_CODES = ("tz_naive_timestamp", "published_after_ingest", "future_timestamp")
 
 #: Severity of every check code, in one place: the checks below read their
 #: severity from here, no caller re-declares it, and ``docs/INGESTION.md`` is
@@ -19,6 +37,7 @@ CLOCK_CODES = ("tz_naive_timestamp", "published_after_ingest", "future_timestamp
 CHECK_SEVERITIES = {
     "duplicate_id": "error",
     "missing_provenance": "error",
+    "missing_published_at": "error",
     "tz_naive_timestamp": "error",
     "published_after_ingest": "warning",
     "future_timestamp": "error",
@@ -35,11 +54,36 @@ def _session_date(value: date) -> date:
     return date(value.year, value.month, value.day)
 
 
-def _is_naive(value: Optional[datetime]) -> bool:
-    return value is not None and (
-        value.tzinfo is None or value.tzinfo.utcoffset(value) is None
-    )
+def _utc_date(value: datetime) -> date:
+    """The UTC date of an instant, independent of the caller's offset."""
 
+    return value.astimezone(timezone.utc).date()
+
+
+def _is_naive(value: Optional[datetime]) -> bool:
+    return value is not None and (value.tzinfo is None or value.tzinfo.utcoffset(value) is None)
+
+def _order_key(observation: Observation) -> tuple[object, ...]:
+    """A total order over rows, safe for naive and missing timestamps.
+
+    ``published_at`` is required by the model but a hand-written row can carry a
+    naive value, and comparing an aware value with a naive one raises. The flag
+    keeps those groups apart while the ISO text makes each group deterministic;
+    the remaining fields are the identity the report already uses.
+    """
+
+    stamp = observation.published_at
+    if stamp is None:
+        return (0, "", observation.id, observation.source, observation.entity_id)
+    if _is_naive(stamp):
+        return (1, stamp.isoformat(), observation.id, observation.source, observation.entity_id)
+    return (
+        2,
+        stamp.astimezone(timezone.utc).isoformat(),
+        observation.id,
+        observation.source,
+        observation.entity_id,
+    )
 
 
 @dataclass(frozen=True)
@@ -83,7 +127,11 @@ def check_observations(
     the trading calendar is the caller's input, not this module's. An entity
     with no price observation on one of those dates is a ``missing_session``
     error; dates after ``as_of`` are not judged, and repeating a date does not
-    repeat the issue. Sessions are compared on the UTC date of ``published_at``.
+    repeat the issue. The session cut is the UTC date of ``as_of``; sessions are
+    compared on the UTC date of ``published_at``. The split, dividend and outlier
+    families are bounded by the same ``as_of``: a row after it, or one whose
+    clock is missing or naive, is left to the clock family instead of being
+    judged at a date the caller cannot trust.
     """
 
     issues: list[QualityIssue] = []
@@ -91,7 +139,9 @@ def check_observations(
     latest_prices: dict[str, Observation] = {}
     priced_dates: dict[str, set[date]] = {}
 
-    for observation in observations:
+    # One canonical iteration order: duplicate-id attribution, tie-breaks and
+    # the report must be a function of the row multiset, not of caller order.
+    for observation in sorted(observations, key=_order_key):
         published_naive = _is_naive(observation.published_at)
 
         if observation.id in seen:
@@ -119,14 +169,27 @@ def check_observations(
                 )
             )
 
+        if observation.published_at is None:
+            issues.append(
+                QualityIssue(
+                    code="missing_published_at",
+                    severity=CHECK_SEVERITIES["missing_published_at"],
+                    message=(
+                        "published_at is missing, so publication order, the "
+                        "as-of boundary and freshness cannot be trusted"
+                    ),
+                    observation_id=observation.id,
+                    source=observation.source,
+                    entity_id=observation.entity_id,
+                )
+            )
         if published_naive:
             issues.append(
                 QualityIssue(
                     code="tz_naive_timestamp",
                     severity=CHECK_SEVERITIES["tz_naive_timestamp"],
                     message=(
-                        "published_at is timezone-naive, so its as-of boundary "
-                        "cannot be trusted"
+                        "published_at is timezone-naive, so its as-of boundary cannot be trusted"
                     ),
                     observation_id=observation.id,
                     source=observation.source,
@@ -139,15 +202,17 @@ def check_observations(
                     code="tz_naive_timestamp",
                     severity=CHECK_SEVERITIES["tz_naive_timestamp"],
                     message=(
-                        "observed_at is timezone-naive, so the ingest clock "
-                        "cannot be trusted"
+                        "observed_at is timezone-naive, so the ingest clock cannot be trusted"
                     ),
                     observation_id=observation.id,
                     source=observation.source,
                     entity_id=observation.entity_id,
                 )
             )
-        elif observation.observed_at is not None:
+        elif (
+            observation.observed_at is not None
+            and observation.published_at is not None
+        ):
             skew = observation.published_at - observation.observed_at
             if skew > CLOCK_SKEW_TOLERANCE:
                 issues.append(
@@ -169,6 +234,7 @@ def check_observations(
         if (
             as_of is not None
             and not published_naive
+            and observation.published_at is not None
             and observation.published_at > as_of
         ):
             issues.append(
@@ -183,18 +249,24 @@ def check_observations(
             )
 
         if observation.kind is ObservationKind.price:
+            stamp = observation.published_at
             previous = latest_prices.get(observation.entity_id)
-            # Tie-break equal stamps on the row id: "latest" must not depend on
-            # the order the caller handed us the observations in.
-            if not published_naive and (
+            # Tie-break equal stamps on the row identity: "latest" must not
+            # depend on the order the caller handed us the observations in.
+            if not published_naive and stamp is not None and (
                 previous is None
-                or (observation.published_at, observation.id)
-                > (previous.published_at, previous.id)
+                or (stamp, observation.id, observation.source, observation.entity_id)
+                > (
+                    previous.published_at,
+                    previous.id,
+                    previous.source,
+                    previous.entity_id,
+                )
             ):
                 latest_prices[observation.entity_id] = observation
-            if not published_naive:
+            if not published_naive and stamp is not None:
                 priced_dates.setdefault(observation.entity_id, set()).add(
-                    observation.published_at.date()
+                    _utc_date(stamp)
                 )
             close = observation.value.get("close")
             if close is None:
@@ -259,7 +331,7 @@ def check_observations(
     if expected_sessions is not None:
         sessions = sorted({_session_date(day) for day in expected_sessions})
         if as_of is not None:
-            cutoff_date = as_of.date()
+            cutoff_date = _utc_date(as_of)
             sessions = [day for day in sessions if day <= cutoff_date]
         for entity_id, covered in priced_dates.items():
             for day in sessions:
@@ -282,6 +354,17 @@ def check_observations(
                     )
                 )
 
+    # The price families are extra inputs to the same report, so they land in
+    # the same single order rather than in a parallel block: one sort over every
+    # code keeps the report byte-stable across input orderings.
+    issues.extend(
+        [
+            *_split_issues(observations, as_of=as_of),
+            *_dividend_issues(observations, as_of=as_of),
+            *_outlier_issues(observations, as_of=as_of),
+        ]
+    )
+
     # One order for every code, not just the clock family: the same observations
     # in any input order render identically, which is what the daily brief and
     # the P0 gate will compare against.
@@ -295,3 +378,237 @@ def check_observations(
     )
 
     return QualityReport(checked=len(observations), issues=tuple(issues))
+
+
+@dataclass(frozen=True)
+class _PricePoint:
+    observation: Observation
+    close: Optional[float]
+    split_factor: Optional[float]
+    dividend: Optional[float]
+
+    @property
+    def day(self) -> date:
+        return self.observation.published_at.date()
+
+
+def _number(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _in_as_of(stamp: Optional[datetime], as_of: Optional[datetime]) -> bool:
+    """Whether a price row's clock is known and inside the as-of boundary.
+
+    A missing or naive ``published_at`` is already a clock-family error, so the
+    price families skip the row instead of guessing a date for it; judging it
+    would silently attribute a split or an outlier to a date nobody can trust.
+    """
+
+    if stamp is None or _is_naive(stamp):
+        return False
+    return as_of is None or stamp <= as_of
+
+
+def _price_groups(
+    observations: Iterable[Observation],
+    *,
+    as_of: Optional[datetime],
+) -> dict[tuple[str, str], list[_PricePoint]]:
+    groups: dict[tuple[str, str], list[_PricePoint]] = {}
+    for observation in observations:
+        if observation.kind is not ObservationKind.price:
+            continue
+        if not _in_as_of(observation.published_at, as_of):
+            continue
+        payload = observation.value
+        groups.setdefault((observation.source, observation.entity_id), []).append(
+            _PricePoint(
+                observation=observation,
+                close=_number(payload.get("close")),
+                split_factor=_number(payload.get("splitFactor")),
+                dividend=_number(payload.get("divCash"))
+                if payload.get("divCash") is not None
+                else _number(payload.get("dividend")),
+            )
+        )
+    for points in groups.values():
+        points.sort(key=lambda point: (point.observation.published_at, point.observation.id))
+    return groups
+
+
+def _declared_split(point: _PricePoint) -> bool:
+    return point.split_factor is not None and abs(point.split_factor - 1.0) > 1e-9
+
+
+def _match_split(ratio: float) -> Optional[float]:
+    for candidate in SPLIT_RATIOS:
+        if abs(ratio / candidate - 1.0) <= SPLIT_RATIO_TOLERANCE:
+            return candidate
+        if abs(ratio * candidate - 1.0) <= SPLIT_RATIO_TOLERANCE:
+            return 1.0 / candidate
+    return None
+
+
+def _split_issues(
+    observations: Iterable[Observation], *, as_of: Optional[datetime]
+) -> list[QualityIssue]:
+    issues: list[QualityIssue] = []
+    for (source, entity_id), points in _price_groups(observations, as_of=as_of).items():
+        declared = {
+            point.day for point in points if _declared_split(point) and point.close is not None
+        }
+        for previous, current in zip(points, points[1:]):
+            if previous.close is None or current.close is None:
+                continue
+            ratio = previous.close / current.close
+            factor = _match_split(ratio)
+            if factor is None:
+                continue
+            if previous.day in declared or current.day in declared:
+                continue
+            issues.append(
+                QualityIssue(
+                    code="unadjusted_split",
+                    severity="warning",
+                    message=(
+                        f"{entity_id} close {previous.close:g} -> "
+                        f"{current.close:g} between {previous.day.isoformat()} and "
+                        f"{current.day.isoformat()} matches a {factor:g}x split, "
+                        f"but no splitFactor was recorded"
+                    ),
+                    observation_id=current.observation.id,
+                    source=source,
+                    entity_id=entity_id,
+                )
+            )
+    return issues
+
+
+def _dividend_issues(
+    observations: Iterable[Observation], *, as_of: Optional[datetime]
+) -> list[QualityIssue]:
+    issues: list[QualityIssue] = []
+    for (source, entity_id), points in _price_groups(observations, as_of=as_of).items():
+        dividends = [point for point in points if (point.dividend or 0.0) > 0.0]
+        genuine = [
+            point
+            for point in dividends
+            if point.close is not None
+            and point.dividend is not None
+            and point.close > 0.0
+            and abs(point.close - point.dividend) > DIVIDEND_EQUALITY_TOLERANCE
+        ]
+        if not genuine:
+            continue
+        first_dividend = genuine[0]
+        for point in dividends:
+            amount = point.dividend or 0.0
+            if point.close is None:
+                recorded = "no close"
+            elif abs(point.close - amount) <= DIVIDEND_EQUALITY_TOLERANCE:
+                recorded = f"close {point.close:g}"
+            else:
+                continue
+            issues.append(
+                QualityIssue(
+                    code="dividend_as_price",
+                    severity="warning",
+                    message=(
+                        f"{entity_id} has a price observation on "
+                        f"{point.day.isoformat()} with {recorded} and "
+                        f"divCash {amount:g}; a genuine dividend was "
+                        f"recorded on {first_dividend.day.isoformat()}"
+                    ),
+                    observation_id=point.observation.id,
+                    source=source,
+                    entity_id=entity_id,
+                )
+            )
+    return issues
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def _outlier_issues(
+    observations: Iterable[Observation], *, as_of: Optional[datetime]
+) -> list[QualityIssue]:
+    issues: list[QualityIssue] = []
+    for (source, entity_id), points in _price_groups(observations, as_of=as_of).items():
+        closes = [point for point in points if point.close is not None and point.close > 0.0]
+        values = [float(point.close) for point in closes if point.close is not None]
+        if len(closes) <= OUTLIER_MIN_SAMPLE:
+            if len(closes) >= 2:
+                issues.append(
+                    QualityIssue(
+                        code="insufficient_sample",
+                        severity="warning",
+                        message=(
+                            f"{entity_id} has {len(closes)} price observations, "
+                            f"fewer than the {OUTLIER_MIN_SAMPLE + 1} needed for "
+                            f"the outlier window"
+                        ),
+                        observation_id=closes[0].observation.id,
+                        source=source,
+                        entity_id=entity_id,
+                    )
+                )
+            continue
+
+        dispersion_reported = False
+        for index, point in enumerate(closes):
+            window = values[max(0, index - OUTLIER_WINDOW) : index]
+            value = values[index]
+            if len(window) < OUTLIER_MIN_SAMPLE:
+                continue
+            centre = _median(window)
+            deviation = _median([abs(item - centre) for item in window])
+            scale = MAD_SCALE * deviation
+            if scale <= 0.0:
+                if not dispersion_reported:
+                    issues.append(
+                        QualityIssue(
+                            code="insufficient_sample",
+                            severity="warning",
+                            message=(
+                                f"{entity_id} trailing window has zero dispersion; "
+                                f"no outlier bound can be estimated"
+                            ),
+                            observation_id=point.observation.id,
+                            source=source,
+                            entity_id=entity_id,
+                        )
+                    )
+                    dispersion_reported = True
+                continue
+            z_score = abs(value - centre) / scale
+            if z_score > OUTLIER_MAD_THRESHOLD:
+                lower = centre - OUTLIER_MAD_THRESHOLD * scale
+                upper = centre + OUTLIER_MAD_THRESHOLD * scale
+                issues.append(
+                    QualityIssue(
+                        code="outlier_price",
+                        severity="warning",
+                        message=(
+                            f"{entity_id} close {value:g} on "
+                            f"{point.day.isoformat()} is {z_score:.2f} robust "
+                            f"standard deviations from the trailing median; "
+                            f"bound [{lower:.6g}, {upper:.6g}]"
+                        ),
+                        observation_id=point.observation.id,
+                        source=source,
+                        entity_id=entity_id,
+                    )
+                )
+    return issues
