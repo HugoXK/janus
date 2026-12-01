@@ -233,6 +233,14 @@ than silently keeping its rows forever.
 counts. The CLI exposes `janus db check|backup|vacuum|stats`; backups are written
 through SQLite's online backup API so the copy is consistent.
 
+A backup writes to a sibling `<target>.tmp` and `os.replace`s it onto the target
+only after the SQLite backup commits and closes. The target path is never opened
+or truncated before completion, so an interrupted backup leaves either the
+previous complete file (with `--force`) or no target at all — never a readable
+partial database at the restore path. If the process is killed mid-backup,
+delete the leftover `.tmp` before retrying; never restore from a `.bak` whose
+backup step did not report success.
+
 ## Transcripts
 
 `transcript` and `transcript_turn` store one earnings call per JSON document:
