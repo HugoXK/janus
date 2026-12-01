@@ -408,6 +408,70 @@ def test_clock_issues_follow_the_existing_order() -> None:
     assert codes.index("non_positive_price") < codes.index("published_after_ingest")
 
 
+@pytest.mark.parametrize("as_of", [None, datetime(2026, 1, 1, tzinfo=timezone.utc)])
+def test_clock_missing_published_at_returns_a_report(as_of) -> None:
+    row = _unvalidated_row(published_at=None)
+
+    report = check_observations([row], as_of=as_of)
+
+    assert report.checked == 1
+    assert not report.ok
+
+
+@pytest.mark.parametrize("as_of", [None, datetime(2026, 1, 1, tzinfo=timezone.utc)])
+def test_clock_missing_published_at_is_a_named_error(as_of) -> None:
+    row = _unvalidated_row(published_at=None)
+
+    report = check_observations([row], as_of=as_of)
+
+    assert [issue.code for issue in report.issues] == ["missing_published_at"]
+    issue = report.issues[0]
+    assert issue.severity == "error"
+    assert issue.source == "feed"
+    assert issue.entity_id == "ACME"
+    assert not any(
+        issue.code in {"published_after_ingest", "future_timestamp", "stale_feed"}
+        for issue in report.issues
+    )
+
+
+def test_clock_naive_only_entity_never_enters_the_freshness_map() -> None:
+    as_of = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    naive = _unvalidated_row("naive-only", published_at=datetime(2025, 12, 1, 12, 0))
+
+    naive_only = check_observations([naive], as_of=as_of, max_age_days=7)
+
+    assert [(issue.code, issue.severity) for issue in naive_only.issues] == [
+        ("tz_naive_timestamp", "error")
+    ]
+    assert not any(issue.code == "stale_feed" for issue in naive_only.issues)
+
+    aware = _unvalidated_row(
+        "aware", published_at=datetime(2025, 12, 1, 12, 0, tzinfo=timezone.utc)
+    )
+    with_aware_sibling = check_observations([naive, aware], as_of=as_of, max_age_days=7)
+
+    stale = [issue for issue in with_aware_sibling.issues if issue.code == "stale_feed"]
+    assert len(stale) == 1
+    assert "ACME" in stale[0].message
+
+
+@pytest.mark.parametrize("sources", [("zeta", "alpha"), ("alpha", "zeta")])
+def test_clock_missing_published_at_joins_the_clock_sort(sources) -> None:
+    rows = [
+        _unvalidated_row(f"row-{source}", source=source, published_at=None)
+        for source in sources
+    ]
+
+    report = check_observations(rows)
+
+    assert [
+        issue.source
+        for issue in report.issues
+        if issue.code == "missing_published_at"
+    ] == ["alpha", "zeta"]
+
+
 # --- freshness family: stale attribution, session gaps, global order --------
 
 _FRESH_AS_OF = datetime(2026, 1, 5, tzinfo=timezone.utc)
@@ -643,3 +707,119 @@ def test_ingestion_docs_list_every_code_with_its_severity() -> None:
     )
 
     assert documented == set(CHECK_SEVERITIES.items())
+
+
+def _report_tuples(
+    rows: list[Observation],
+    *,
+    as_of: datetime | None,
+    sessions: list[date] | None = None,
+) -> list[tuple[str, str, str, str]]:
+    return [
+        (issue.code, issue.source, issue.entity_id, issue.observation_id)
+        for issue in check_observations(
+            rows, as_of=as_of, expected_sessions=sessions
+        ).issues
+    ]
+
+
+def test_session_cut_uses_the_utc_date_of_as_of() -> None:
+    # One row at 21:00Z on Jan 2; Jan 3 is only a gap once the UTC instant has
+    # reached Jan 3, no matter which offset spells that instant.
+    row = _price_row(
+        "px-jan2",
+        published_at=datetime(2026, 1, 2, 21, tzinfo=timezone.utc),
+    )
+    sessions = [date(2026, 1, 2), date(2026, 1, 3)]
+
+    utc = _report_tuples(
+        [row],
+        as_of=datetime(2026, 1, 2, 21, tzinfo=timezone.utc),
+        sessions=sessions,
+    )
+    ahead = _report_tuples(
+        [row],
+        as_of=datetime(2026, 1, 3, 2, tzinfo=timezone(timedelta(hours=5))),
+        sessions=sessions,
+    )
+    assert ahead == utc == []
+
+    utc_late = _report_tuples(
+        [row],
+        as_of=datetime(2026, 1, 3, 3, tzinfo=timezone.utc),
+        sessions=sessions,
+    )
+    behind = _report_tuples(
+        [row],
+        as_of=datetime(2026, 1, 2, 22, tzinfo=timezone(timedelta(hours=-5))),
+        sessions=sessions,
+    )
+    assert behind == utc_late
+    assert utc_late == [("missing_session", "fixture-src", "ACME", "ACME")]
+
+
+def test_session_cut_is_pinned_at_midnight_utc() -> None:
+    # 2026-01-02T23:59:59.999999Z has not reached Jan 3; 2026-01-03T00:00Z has.
+    row = _price_row(
+        "px-jan2",
+        published_at=datetime(2026, 1, 2, 21, tzinfo=timezone.utc),
+    )
+    sessions = [date(2026, 1, 2), date(2026, 1, 3)]
+    before = [
+        datetime(2026, 1, 2, 23, 59, 59, 999999, tzinfo=timezone.utc),
+        datetime(2026, 1, 3, 4, 59, 59, 999999, tzinfo=timezone(timedelta(hours=5))),
+        datetime(2026, 1, 2, 18, 59, 59, 999999, tzinfo=timezone(timedelta(hours=-5))),
+    ]
+    at_midnight = [
+        datetime(2026, 1, 3, 0, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 1, 3, 5, 0, 0, tzinfo=timezone(timedelta(hours=5))),
+        datetime(2026, 1, 2, 19, 0, 0, tzinfo=timezone(timedelta(hours=-5))),
+    ]
+
+    for stamp in before:
+        assert _report_tuples([row], as_of=stamp, sessions=sessions) == []
+    for stamp in at_midnight:
+        assert _report_tuples([row], as_of=stamp, sessions=sessions) == [
+            ("missing_session", "fixture-src", "ACME", "ACME")
+        ]
+
+
+def test_duplicate_id_attribution_is_independent_of_input_order() -> None:
+    stamp = datetime(2025, 12, 1, tzinfo=timezone.utc)
+    rows = [
+        _price_row("dup", source="zzz", published_at=stamp, close=100.0),
+        _price_row("dup", source="aaa", published_at=stamp, close=200.0),
+    ]
+
+    forward = _report_tuples(rows, as_of=_FRESH_AS_OF)
+    backward = _report_tuples(list(reversed(rows)), as_of=_FRESH_AS_OF)
+
+    assert forward == backward
+    assert [item[0] for item in forward].count("duplicate_id") == 1
+
+
+def test_instant_checks_ignore_the_caller_offset() -> None:
+    future = _price_row(
+        "px-future",
+        published_at=datetime(2026, 1, 6, tzinfo=timezone.utc),
+    )
+    stale = _price_row(
+        "px-stale",
+        published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+    )
+    utc_as_of = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    offset_as_of = datetime(2026, 1, 5, 5, tzinfo=timezone(timedelta(hours=5)))
+
+    utc = [
+        _ for _ in _report_tuples([future], as_of=utc_as_of) if _[0] == "future_timestamp"
+    ]
+    offset = [
+        _ for _ in _report_tuples([future], as_of=offset_as_of) if _[0] == "future_timestamp"
+    ]
+    assert utc == offset == [("future_timestamp", "fixture-src", "ACME", "px-future")]
+
+    utc_stale = check_observations([stale], as_of=utc_as_of, max_age_days=7)
+    offset_stale = check_observations([stale], as_of=offset_as_of, max_age_days=7)
+    assert [issue.message for issue in utc_stale.warnings] == [
+        issue.message for issue in offset_stale.warnings
+    ]

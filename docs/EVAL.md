@@ -106,6 +106,26 @@ uv run janus eval financebench --dataset tests/fixtures/financebench-mini.json -
 The fixture is synthetic and exercises parse → as-of stamp → score → report in
 CI. The real dataset is operator-supplied and never enters CI.
 
+## FinBen
+
+FinBen uses the same operator-supplied `(id, question, gold, as_of)` shape and
+the same subset rule as FinanceBench: the **first 50 items in released order**,
+scored by `janus.eval.financebench.score()` — the adapter imports that function
+rather than copying the matcher. The CLI is:
+
+```sh
+janus eval finben --dataset /path/to/finben.json --json
+```
+
+The shared rule compares strings and numbers. FinBen also carries answers that
+the rule cannot express — JSON **arrays**, **objects**, **booleans**, and
+**null** (for example a multi-turn or structured gold). Those items are excluded
+from scoring by that named rule, not silently dropped. The report always carries
+`excluded`: the number of first-50 items removed for this reason (0 when nothing
+was removed), and `id_list` names only the scored ids. A dataset with no
+scorable items after the exclusion exits non-zero instead of reporting a 0%
+score.
+
 ## BeliefBench contamination and the reproducibility manifest
 
 A BeliefBench score is refused unless its pack passes four structural
