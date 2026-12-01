@@ -143,15 +143,26 @@ release in the range prints an explicit
 disappearing; an empty range prints one `insufficient data — no observations
 between <from> and <to>` line and still exits 0.
 
-`janus macro vintages <series_id> [--period <date>] --as-of <ISO> [--json]` prints
-one row per vintage in `published_at` order — `published_at`, `period`, `value`,
-`revision` (the delta against the previous vintage, `—` for the first) and
-`observation_id` — then `value_in_force`, the number in force at `as_of`. A
-vintage published after `as_of` is absent, not zero, and an `as_of` earlier than
-every stored vintage prints the explicit insufficient-data line and exits 0. An
-unknown series exits non-zero naming the series. Both commands are pure reads of
-the store at `as_of`; the same store and the same boundary render byte-identically
-on a rerun.
+`janus macro vintages <series_id> --period <date> --as-of <ISO> [--json]` prints
+one row per vintage of that `(series, period)` in `published_at` order —
+`published_at`, `period`, `value`, `revision` (the delta against the previous
+vintage **of the same period**, `—` for the first) and `observation_id` — then
+`value_in_force`, the number in force at `as_of`. `--period` is required because
+the chain identity is `(series, period)`: one ALFRED pull writes a row per
+reference period at a single `published_at`, so a chain keyed on the series alone
+would report the month-over-month change as a revision. A vintage published after
+`as_of` is absent, not zero, and an `as_of` earlier than every stored vintage
+prints the explicit insufficient-data line naming the period and exits 0. An
+unknown series exits non-zero naming the series.
+
+Both commands take `--mode published|observed`, defaulting to `published`: the
+filtered time column is `published_at` (what the world could have known) or
+`observed_at` (what this system had ingested). The two differ for a backfilled
+`fred` pull, whose rows carry a past `published_at` and an ingest-time
+`observed_at`; the default keeps every existing answer unchanged.
+
+Both commands are pure reads of the store at `as_of`; the same store and the same
+boundary render byte-identically on a rerun.
 
 ### Model artifacts (files)
 

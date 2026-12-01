@@ -137,21 +137,29 @@ def load_macro_observations(
     *,
     as_of: datetime,
     series_id: Optional[str] = None,
+    mode: str = "published",
 ) -> list[Observation]:
     """Read stored macro rows known at ``as_of``, optionally for one series.
 
-    ``as_of`` filters ``published_at`` (the vintage date), so a revision
-    published after the clock never enters the answer. Unlike a point-in-time
-    query for one entity, the calendar needs every macro series, so this reads by
-    ``kind``; the validity window is respected the same way the store's own
-    as-of query respects it.
+    ``mode="published"`` filters ``published_at`` (the vintage date): what the
+    world could have known, so a revision published after the clock never enters
+    the answer. ``mode="observed"`` filters ``observed_at``: what this system had
+    actually ingested, which is a different question for a backfilled ``fred``
+    pull, because that row's ``published_at`` sits in the past while its
+    ``observed_at`` is the ingest time. Both modes respect the validity window the
+    same way the store's own as-of query does, and ``published`` stays the default
+    so no existing answer moves. Unlike a point-in-time query for one entity, the
+    calendar needs every macro series, so this reads by ``kind``.
     """
 
+    if mode not in {"published", "observed"}:
+        raise MacroInputError("mode must be 'published' or 'observed'")
+    time_column = "published_at" if mode == "published" else "observed_at"
     stamp = as_of.isoformat()
-    sql = """
+    sql = f"""
         SELECT * FROM observation
         WHERE kind = ?
-          AND published_at <= ?
+          AND {time_column} <= ?
           AND (valid_from IS NULL OR valid_from <= ?)
           AND (valid_to IS NULL OR valid_to > ?)
     """
@@ -159,7 +167,7 @@ def load_macro_observations(
     if series_id is not None:
         sql += " AND entity_id = ?"
         params.append(series_id)
-    sql += " ORDER BY published_at ASC, entity_id ASC, id ASC"
+    sql += f" ORDER BY {time_column} ASC, entity_id ASC, id ASC"
     rows = store.connection.execute(sql, params).fetchall()
     return [JanusStore._row_to_observation(row) for row in rows]
 
@@ -219,14 +227,20 @@ def macro_vintages(
     observations: Iterable[Observation],
     *,
     series_id: str,
-    period: Optional[date] = None,
+    period: date,
 ) -> tuple[VintagePoint, ...]:
-    """One row per stored vintage of ``series_id``, in ``published_at`` order.
+    """One row per stored vintage of ``(series_id, period)``, in ``published_at`` order.
 
-    A revision is the delta against the previous vintage of the same series and
-    period — the number a point-in-time reader needs in order to see that the
+    A revision is the delta against the previous vintage of the same series **and
+    period** — the number a point-in-time reader needs in order to see that the
     value it is looking at was revised, rather than trusting the latest one. The
     first vintage carries no delta.
+
+    The chain identity is therefore ``(series_id, period)`` and ``period`` is
+    required, not optional: one ALFRED pull writes a row per reference period at
+    the same ``published_at``, so a chain keyed on the series alone reports the
+    month-over-month change as a revision and picks ``value_in_force`` by content
+    hash. Naming the period is the whole safety property of this read.
     """
 
     points: list[tuple[Observation, float]] = []
@@ -235,7 +249,7 @@ def macro_vintages(
             continue
         if observation.entity_id != series_id:
             continue
-        if period is not None and _period(observation) != period:
+        if _period(observation) != period:
             continue
         value = _numeric(observation.value)
         if value is None:

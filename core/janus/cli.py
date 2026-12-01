@@ -6,7 +6,7 @@ import os
 import sqlite3
 import tempfile
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -2760,6 +2760,9 @@ def macro_calendar_command(
     series: Optional[list[str]] = typer.Option(
         None, "--series", help="Series expected in the range; each absent one gets a line"
     ),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (world knowledge) or observed (ingested)"
+    ),
     db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -2777,8 +2780,13 @@ def macro_calendar_command(
 
     stamp = _as_of_option(as_of)
     store = _open_store(db)
+    try:
+        observations = load_macro_observations(store, as_of=stamp, mode=mode)
+    except MacroInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     calendar = macro_calendar(
-        load_macro_observations(store, as_of=stamp),
+        observations,
         start=first,
         end=last,
         series=series or (),
@@ -2789,6 +2797,7 @@ def macro_calendar_command(
                 "as_of": stamp.isoformat(),
                 "from": first.isoformat(),
                 "to": last.isoformat(),
+                "mode": mode,
                 "rows": [row.to_dict() for row in calendar.rows],
                 "gaps": list(calendar.gaps),
             }
@@ -2808,20 +2817,23 @@ def macro_calendar_command(
 @macro_app.command("vintages")
 def macro_vintages_command(
     series_id: str = typer.Argument(..., help="Macro series id, e.g. CPIAUCSL"),
-    period: Optional[str] = typer.Option(None, "--period", help="Only vintages of this period"),
+    period: str = typer.Option(
+        ..., "--period", help="Reference period (YYYY-MM-DD); a vintage chain is (series, period)"
+    ),
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (world knowledge) or observed (ingested)"
+    ),
     db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """The revision history of one series as it was known at a point in time."""
+    """The revision history of one (series, period) as it was known at a point in time."""
 
-    wanted: Optional[date] = None
-    if period is not None:
-        try:
-            wanted = parse_release_date(period, label="--period")
-        except MacroInputError as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(code=2) from exc
+    try:
+        wanted = parse_release_date(period, label="--period")
+    except MacroInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     stamp = _as_of_option(as_of)
     store = _open_store(db)
     known = store.connection.execute(
@@ -2832,14 +2844,17 @@ def macro_vintages_command(
         typer.echo(f"error: unknown macro series {series_id}", err=True)
         raise typer.Exit(code=1)
 
-    points = macro_vintages(
-        load_macro_observations(store, as_of=stamp, series_id=series_id),
-        series_id=series_id,
-        period=wanted,
-    )
+    try:
+        observations = load_macro_observations(
+            store, as_of=stamp, series_id=series_id, mode=mode
+        )
+    except MacroInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    points = macro_vintages(observations, series_id=series_id, period=wanted)
     if not points:
         typer.echo(
-            f"insufficient data — no vintages for {series_id} at or before "
+            f"insufficient data — no vintages for {series_id} period={wanted} at or before "
             f"{stamp.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
         )
         return
@@ -2848,7 +2863,9 @@ def macro_vintages_command(
         _emit_json(
             {
                 "series_id": series_id,
+                "period": wanted.isoformat(),
                 "as_of": stamp.isoformat(),
+                "mode": mode,
                 "value_in_force": value_in_force,
                 "vintages": [point.to_dict() for point in points],
             }

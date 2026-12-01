@@ -56,7 +56,9 @@ def _invoke(path: Path, *args: str):
 
 def test_macro_vintages_asof_is_the_contract(tmp_path: Path) -> None:
     path = _seed(tmp_path / "janus.db")
-    result = _invoke(path, "vintages", SERIES, "--as-of", "2026-02-15T00:00:00Z")
+    result = _invoke(
+        path, "vintages", SERIES, "--period", "2026-01-01", "--as-of", "2026-02-15T00:00:00Z"
+    )
 
     assert result.exit_code == 0, result.output
     assert "observation_id=v1" in result.output
@@ -65,7 +67,16 @@ def test_macro_vintages_asof_is_the_contract(tmp_path: Path) -> None:
     assert "value_in_force=1.2" in result.output
 
     payload = json.loads(
-        _invoke(path, "vintages", SERIES, "--as-of", "2026-02-15T00:00:00Z", "--json").output
+        _invoke(
+            path,
+            "vintages",
+            SERIES,
+            "--period",
+            "2026-01-01",
+            "--as-of",
+            "2026-02-15T00:00:00Z",
+            "--json",
+        ).output
     )
     assert [row["observation_id"] for row in payload["vintages"]] == ["v1", "v2"]
     assert payload["value_in_force"] == 1.2
@@ -73,7 +84,9 @@ def test_macro_vintages_asof_is_the_contract(tmp_path: Path) -> None:
 
 def test_macro_vintages_revisions_are_exact(tmp_path: Path) -> None:
     path = _seed(tmp_path / "janus.db")
-    result = _invoke(path, "vintages", SERIES, "--as-of", "2026-04-01T00:00:00Z")
+    result = _invoke(
+        path, "vintages", SERIES, "--period", "2026-01-01", "--as-of", "2026-04-01T00:00:00Z"
+    )
 
     assert result.exit_code == 0, result.output
     lines = [line for line in result.output.splitlines() if line.startswith(SERIES)]
@@ -83,7 +96,16 @@ def test_macro_vintages_revisions_are_exact(tmp_path: Path) -> None:
     assert "revision=-0.1" in lines[2]
 
     payload = json.loads(
-        _invoke(path, "vintages", SERIES, "--as-of", "2026-04-01T00:00:00Z", "--json").output
+        _invoke(
+            path,
+            "vintages",
+            SERIES,
+            "--period",
+            "2026-01-01",
+            "--as-of",
+            "2026-04-01T00:00:00Z",
+            "--json",
+        ).output
     )
     assert [row["revision"] for row in payload["vintages"]] == [None, 0.2, -0.1]
 
@@ -117,16 +139,23 @@ def test_macro_vintages_period_filter(tmp_path: Path) -> None:
 
 def test_macro_vintages_before_every_vintage_is_insufficient(tmp_path: Path) -> None:
     path = _seed(tmp_path / "janus.db")
-    result = _invoke(path, "vintages", SERIES, "--as-of", "2026-01-01T00:00:00Z")
+    result = _invoke(
+        path, "vintages", SERIES, "--period", "2026-01-01", "--as-of", "2026-01-01T00:00:00Z"
+    )
 
     assert result.exit_code == 0, result.output
-    assert "insufficient data — no vintages for CPIAUCSL at or before" in result.output
+    assert (
+        "insufficient data — no vintages for CPIAUCSL period=2026-01-01 at or before"
+        in result.output
+    )
     assert "value_in_force" not in result.output
 
 
 def test_macro_vintages_unknown_series_exits_non_zero(tmp_path: Path) -> None:
     path = _seed(tmp_path / "janus.db")
-    result = _invoke(path, "vintages", "NOSUCHSERIES", "--as-of", "2026-02-15T00:00:00Z")
+    result = _invoke(
+        path, "vintages", "NOSUCHSERIES", "--period", "2026-01-01", "--as-of", "2026-02-15T00:00:00Z"
+    )
 
     assert result.exit_code == 1, result.output
     assert "unknown macro series NOSUCHSERIES" in result.output
@@ -230,3 +259,104 @@ def test_macro_docs_name_both_commands() -> None:
     assert "janus macro calendar" in docs
     assert "janus macro vintages" in docs
     assert "value_in_force" in docs
+
+
+def test_macro_vintages_requires_period(tmp_path: Path) -> None:
+    """The chain identity is (series, period), so omitting the period is refused."""
+
+    path = _seed(tmp_path / "janus.db")
+    result = _invoke(path, "vintages", SERIES, "--as-of", "2026-04-01T00:00:00Z")
+
+    assert result.exit_code == 2, result.output
+    assert "--period" in result.output
+
+
+def test_macro_vintages_do_not_mix_reference_periods(tmp_path: Path) -> None:
+    """One ALFRED pull, two reference periods: deltas stay inside their period.
+
+    Within-period revisions are `+0.5` and `+0.2`; the cross-period deltas a
+    series-only chain used to print are `+1` and `-0.5`.
+    """
+
+    path = tmp_path / "janus.db"
+    store = JanusStore(path)
+    store.insert_observation(_vintage("p1v1", datetime(2026, 2, 10, tzinfo=timezone.utc), 100.0))
+    store.insert_observation(
+        _vintage("p2v1", datetime(2026, 2, 10, tzinfo=timezone.utc), 101.0, period=date(2026, 2, 1))
+    )
+    store.insert_observation(_vintage("p1v2", datetime(2026, 3, 10, tzinfo=timezone.utc), 100.5))
+    store.insert_observation(
+        _vintage("p2v2", datetime(2026, 3, 10, tzinfo=timezone.utc), 101.2, period=date(2026, 2, 1))
+    )
+    store.close()
+
+    january = json.loads(
+        _invoke(
+            path,
+            "vintages",
+            SERIES,
+            "--period",
+            "2026-01-01",
+            "--as-of",
+            "2026-04-01T00:00:00Z",
+            "--json",
+        ).output
+    )
+    assert [row["observation_id"] for row in january["vintages"]] == ["p1v1", "p1v2"]
+    assert [row["revision"] for row in january["vintages"]] == [None, 0.5]
+    assert january["value_in_force"] == 100.5
+    assert january["period"] == "2026-01-01"
+
+    february = json.loads(
+        _invoke(
+            path,
+            "vintages",
+            SERIES,
+            "--period",
+            "2026-02-01",
+            "--as-of",
+            "2026-04-01T00:00:00Z",
+            "--json",
+        ).output
+    )
+    assert [row["observation_id"] for row in february["vintages"]] == ["p2v1", "p2v2"]
+    assert [row["revision"] for row in february["vintages"]] == [None, 0.2]
+    assert february["value_in_force"] == 101.2
+
+
+def test_macro_mode_published_and_observed_are_different_questions(tmp_path: Path) -> None:
+    """A backfilled pull has a past `published_at` and an ingest-time `observed_at`."""
+
+    path = tmp_path / "janus.db"
+    store = JanusStore(path)
+    store.insert_observation(
+        Observation(
+            id="backfilled",
+            entity_id=SERIES,
+            kind=ObservationKind.macro,
+            source="fred",
+            published_at=datetime(2026, 1, 10, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            value={"series_id": SERIES, "date": "2026-01-01", "value": 100.0},
+            unit="index",
+            raw_hash="hash:backfilled",
+        )
+    )
+    store.close()
+
+    common = ("calendar", "--from", "2026-01-01", "--to", "2026-01-31", "--as-of", "2026-02-01T00:00:00Z")
+    published = json.loads(_invoke(path, *common, "--json").output)
+    assert [row["observation_id"] for row in published["rows"]] == ["backfilled"]
+    assert published["mode"] == "published"
+
+    observed = json.loads(_invoke(path, *common, "--mode", "observed", "--json").output)
+    assert observed["rows"] == []
+    assert observed["mode"] == "observed"
+    assert observed["gaps"] == [
+        "insufficient data — no observations between 2026-01-01 and 2026-01-31"
+    ]
+
+    refused = _invoke(path, *common, "--mode", "nonsense")
+    assert refused.exit_code == 2, refused.output
+    assert "mode must be 'published' or 'observed'" in refused.output
