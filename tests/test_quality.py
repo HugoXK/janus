@@ -46,19 +46,13 @@ def test_duplicate_and_non_positive_price_are_errors() -> None:
 
 
 def test_future_timestamp_is_an_error() -> None:
-    future = _observation(
-        "future", published_at=datetime(2026, 1, 10, tzinfo=timezone.utc)
-    )
-    report = check_observations(
-        [future], as_of=datetime(2026, 1, 5, tzinfo=timezone.utc)
-    )
+    future = _observation("future", published_at=datetime(2026, 1, 10, tzinfo=timezone.utc))
+    report = check_observations([future], as_of=datetime(2026, 1, 5, tzinfo=timezone.utc))
     assert any(issue.code == "future_timestamp" for issue in report.errors)
 
 
 def test_stale_feed_is_a_warning() -> None:
-    stale = _observation(
-        "stale", published_at=datetime(2025, 12, 1, tzinfo=timezone.utc)
-    )
+    stale = _observation("stale", published_at=datetime(2025, 12, 1, tzinfo=timezone.utc))
     report = check_observations(
         [stale],
         as_of=datetime(2026, 1, 5, tzinfo=timezone.utc),
@@ -220,12 +214,152 @@ def test_quality_cli_rejects_naive_as_of(tmp_path) -> None:
 
     from janus.cli import app
 
-    result = CliRunner().invoke(
-        app, ["quality", "ACME", "--as-of", "2026-01-02T00:00:00"]
-    )
+    result = CliRunner().invoke(app, ["quality", "ACME", "--as-of", "2026-01-02T00:00:00"])
     assert result.exit_code == 2
     combined = result.output + getattr(result, "stderr", "")
     assert "timezone offset" in combined
+
+
+def _price(
+    obs_id: str,
+    day: int,
+    *,
+    entity_id: str = "ACME",
+    source: str = "tiingo",
+    close: float | None = None,
+    split_factor: float | None = None,
+    div_cash: float | None = None,
+) -> Observation:
+    value = {"close": close}
+    if split_factor is not None:
+        value["splitFactor"] = split_factor
+    if div_cash is not None:
+        value["divCash"] = div_cash
+    return Observation(
+        id=obs_id,
+        entity_id=entity_id,
+        kind=ObservationKind.price,
+        source=source,
+        published_at=datetime(2026, 1, day, tzinfo=timezone.utc),
+        value=value,
+        raw_hash=f"hash:{obs_id}",
+    )
+
+
+def test_split_without_event_is_flagged() -> None:
+    report = check_observations([_price("a", 1, close=100.0), _price("b", 2, close=50.0)])
+
+    issue = next(item for item in report.warnings if item.code == "unadjusted_split")
+    assert issue.source == "tiingo"
+    assert issue.entity_id == "ACME"
+    assert "2026-01-01" in issue.message
+    assert "2026-01-02" in issue.message
+    assert "2x split" in issue.message
+    assert issue.severity == "warning"
+
+
+def test_declared_split_produces_no_split_issue() -> None:
+    report = check_observations(
+        [
+            _price("a", 1, close=100.0),
+            _price("b", 2, close=50.0, split_factor=2.0),
+        ]
+    )
+
+    assert not [item for item in report.issues if item.code == "unadjusted_split"]
+
+
+def test_normal_move_produces_no_split_issue() -> None:
+    report = check_observations([_price("a", 1, close=100.0), _price("b", 2, close=95.0)])
+
+    assert not [item for item in report.issues if item.code == "unadjusted_split"]
+
+
+def test_dividend_as_price_is_flagged() -> None:
+    report = check_observations(
+        [
+            _price("genuine", 1, close=100.0, div_cash=0.5),
+            _price("mis-filed", 2, div_cash=0.5),
+        ]
+    )
+
+    issue = next(item for item in report.warnings if item.code == "dividend_as_price")
+    assert issue.entity_id == "ACME"
+    assert issue.source == "tiingo"
+    assert "2026-01-02" in issue.message
+    assert "2026-01-01" in issue.message
+
+
+def test_dividend_without_a_genuine_row_is_not_flagged() -> None:
+    report = check_observations([_price("solo", 1, div_cash=0.5)])
+
+    assert not [item for item in report.issues if item.code == "dividend_as_price"]
+
+
+def test_outlier_price_is_flagged() -> None:
+    from janus.data.quality import OUTLIER_MAD_THRESHOLD
+
+    observations = [
+        _price(f"p{index}", index + 1, close=100.0 + (index % 5) * 0.4) for index in range(11)
+    ]
+    observations.append(_price("spike", 12, close=160.0))
+    report = check_observations(observations)
+
+    issue = next(item for item in report.warnings if item.code == "outlier_price")
+    assert "160" in issue.message
+    assert "bound [" in issue.message
+    z_score = float(issue.message.split(" is ")[1].split(" robust")[0])
+    assert z_score > OUTLIER_MAD_THRESHOLD
+
+
+def test_short_window_reports_insufficient_sample() -> None:
+    observations = [
+        _price(f"p{index}", index + 1, close=99.0 if index % 2 else 100.0) for index in range(4)
+    ]
+    observations.append(_price("spike", 5, close=160.0))
+    report = check_observations(observations)
+
+    assert not [item for item in report.issues if item.code == "outlier_price"]
+    issue = next(item for item in report.warnings if item.code == "insufficient_sample")
+    assert "5 price observations" in issue.message
+
+
+def test_zero_dispersion_reports_insufficient_sample() -> None:
+    observations = [_price(f"p{index}", index + 1, close=100.0) for index in range(11)]
+    observations.append(_price("same", 12, close=100.0))
+    report = check_observations(observations)
+
+    assert not [item for item in report.issues if item.code == "outlier_price"]
+    assert any(
+        item.code == "insufficient_sample" and "zero dispersion" in item.message
+        for item in report.warnings
+    )
+
+
+def test_issue_order_is_byte_stable_across_input_orderings() -> None:
+    observations = [
+        _price("b1", 1, entity_id="BETA", close=100.0),
+        _price("b2", 2, entity_id="BETA", close=50.0),
+        _price("a1", 1, entity_id="ACME", close=200.0),
+        _price("a2", 2, entity_id="ACME", close=100.0, source="vendor"),
+        _price("bad", 3, entity_id="BETA", close=-1.0),
+    ]
+    forward = check_observations(observations)
+    backward = check_observations(list(reversed(observations)))
+
+    assert forward.issues == backward.issues
+    price_codes = {
+        "unadjusted_split",
+        "dividend_as_price",
+        "outlier_price",
+        "insufficient_sample",
+    }
+    keys = [
+        (item.source, item.entity_id, item.code)
+        for item in forward.issues
+        if item.code in price_codes
+    ]
+    assert keys == sorted(keys)
 
 
 # --- clock family: publisher clock vs ingest clock -------------------------
@@ -392,9 +526,7 @@ def test_clock_family_ties_break_on_observation_id() -> None:
     report = check_observations(rows)
 
     ids = [
-        issue.observation_id
-        for issue in report.issues
-        if issue.code == "published_after_ingest"
+        issue.observation_id for issue in report.issues if issue.code == "published_after_ingest"
     ]
     assert ids == ["row-a", "row-b"]
 
@@ -823,3 +955,54 @@ def test_instant_checks_ignore_the_caller_offset() -> None:
     assert [issue.message for issue in utc_stale.warnings] == [
         issue.message for issue in offset_stale.warnings
     ]
+
+
+# --- point-in-time: the price families are bounded by as_of -------------------
+
+
+def test_split_check_does_not_judge_rows_after_as_of() -> None:
+    rows = [_price("a", 1, close=100.0), _price("b", 3, close=50.0)]
+
+    report = check_observations(
+        rows, as_of=datetime(2026, 1, 2, tzinfo=timezone.utc)
+    )
+
+    assert not [item for item in report.issues if item.code == "unadjusted_split"]
+
+
+def test_outlier_window_is_bounded_by_as_of() -> None:
+    smooth = [_price(f"s{day}", day, close=100.0 + day) for day in range(1, 12)]
+    spike = _price("spike", 12, close=160.0)
+
+    report = check_observations(
+        smooth + [spike], as_of=datetime(2026, 1, 11, tzinfo=timezone.utc)
+    )
+
+    assert not [item for item in report.issues if item.code == "outlier_price"]
+    assert not [item for item in report.issues if item.code == "insufficient_sample"]
+
+
+def test_price_families_skip_rows_without_a_trustworthy_clock() -> None:
+    naive_a = _unvalidated_row(
+        "naive-a",
+        published_at=datetime(2026, 1, 1, 12, 0),
+        value={"close": 100.0},
+    )
+    naive_b = _unvalidated_row(
+        "naive-b",
+        published_at=datetime(2026, 1, 2, 12, 0),
+        value={"close": 50.0},
+    )
+    missing_clock = _unvalidated_row(
+        "no-clock", published_at=None, value={"close": 100.0}
+    )
+
+    report = check_observations(
+        [naive_a, naive_b, missing_clock],
+        as_of=datetime(2026, 1, 5, tzinfo=timezone.utc),
+    )
+
+    codes = [item.code for item in report.issues]
+    assert "unadjusted_split" not in codes
+    assert "insufficient_sample" not in codes
+    assert codes.count("missing_published_at") == 1
