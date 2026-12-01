@@ -326,44 +326,60 @@ class AuditChain:
         recorded_at: Optional[datetime] = None,
         commit: bool = True,
     ) -> AuditEntry:
-        self._require_supported_chain()
-        if kind not in AUDIT_KINDS:
-            raise ValueError(f"unsupported audit kind: {kind}")
-        stamp = _recorded_at_text(recorded_at or utcnow())
-        body = canonical_json(self._sealed_payload(kind, ref_id, payload))
-        event_key = _event_key(kind, ref_id, payload)
-
         with self.store.locked():
-            self._ensure_event_index()
-            duplicate = self.store.connection.execute(
-                "SELECT seq FROM audit_event WHERE event_key = ?", (event_key,)
-            ).fetchone()
-            if duplicate is not None:
-                raise DuplicateEntryError(kind, ref_id, int(duplicate["seq"]))
+            connection = self.store.connection
+            # Check the framing under the same transaction that writes. The
+            # process lock is not enough on its own: another connection (a
+            # second store object, another process) is not party to it and can
+            # migrate the store between the check and the insert. Taking the
+            # write lock first makes "the version I validated" and "the version
+            # I write under" the same transaction.
+            started = not connection.in_transaction
+            if started:
+                connection.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_supported_chain()
+                if kind not in AUDIT_KINDS:
+                    raise ValueError(f"unsupported audit kind: {kind}")
+                stamp = _recorded_at_text(recorded_at or utcnow())
+                body = canonical_json(self._sealed_payload(kind, ref_id, payload))
+                event_key = _event_key(kind, ref_id, payload)
+                self._ensure_event_index()
+                duplicate = connection.execute(
+                    "SELECT seq FROM audit_event WHERE event_key = ?", (event_key,)
+                ).fetchone()
+                if duplicate is not None:
+                    raise DuplicateEntryError(kind, ref_id, int(duplicate["seq"]))
 
-            row = self.store.connection.execute(
-                "SELECT seq, entry_hash FROM audit_entry ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
-            seq = 1 if row is None else int(row["seq"]) + 1
-            prev_hash = self.GENESIS if row is None else str(row["entry_hash"])
-            entry_hash = self._hash(seq, kind, ref_id, stamp, body, prev_hash)
-            self.store.connection.execute(
-                """
-                INSERT INTO audit_entry
-                (seq, kind, ref_id, recorded_at, payload, prev_hash, entry_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (seq, kind, ref_id, stamp, body, prev_hash, entry_hash),
-            )
-            self.store.connection.execute(
-                """
-                INSERT INTO audit_event (event_key, seq, kind, ref_id)
-                VALUES (?, ?, ?, ?)
-                """,
-                (event_key, seq, kind, ref_id),
-            )
-            if commit:
-                self.store.connection.commit()
+                row = connection.execute(
+                    "SELECT seq, entry_hash FROM audit_entry ORDER BY seq DESC LIMIT 1"
+                ).fetchone()
+                seq = 1 if row is None else int(row["seq"]) + 1
+                prev_hash = self.GENESIS if row is None else str(row["entry_hash"])
+                entry_hash = self._hash(seq, kind, ref_id, stamp, body, prev_hash)
+                connection.execute(
+                    """
+                    INSERT INTO audit_entry
+                    (seq, kind, ref_id, recorded_at, payload, prev_hash, entry_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (seq, kind, ref_id, stamp, body, prev_hash, entry_hash),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO audit_event (event_key, seq, kind, ref_id)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (event_key, seq, kind, ref_id),
+                )
+                if commit:
+                    connection.commit()
+            except Exception:
+                # Only unwind the transaction this call opened; a caller's
+                # transaction is the caller's to end.
+                if started:
+                    connection.rollback()
+                raise
 
         return AuditEntry(
             seq=seq,
@@ -624,6 +640,12 @@ class AuditChain:
         return prefix
 
     def checkpoint(self, *, as_of: Optional[datetime] = None) -> AuditCheckpoint:
+        # A checkpoint is the published signature of the chain, so it refuses a
+        # store written under another framing exactly as verify() and export()
+        # do. head() forwards here and inherits the guard. The check lives here
+        # rather than in entries(), which stays a pure read for callers that
+        # have already guarded.
+        self._require_supported_chain()
         entries = self.entries(as_of=as_of)
         if not entries:
             return AuditCheckpoint(count=0, head_seq=0, head_hash=self.GENESIS)

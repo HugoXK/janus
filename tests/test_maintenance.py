@@ -8,7 +8,15 @@ import pytest
 from typer.testing import CliRunner
 
 from janus.cli import app
-from janus.memory.maintenance import backup, integrity_check, stats, vacuum
+from janus.memory import maintenance
+from janus.memory.maintenance import (
+    CONTROL_PLANE_TABLES,
+    _table_names,
+    backup,
+    integrity_check,
+    stats,
+    vacuum,
+)
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 from janus.thesis.tracker import ThesisTracker
@@ -165,3 +173,54 @@ def test_db_commands_open_encrypted_stores_through_the_loader(tmp_path) -> None:
     combined = denied.output + getattr(denied, "stderr", "")
     assert "error [key_missing]" in combined
     assert "Traceback" not in combined
+
+
+def test_control_plane_tables_is_the_single_source_of_the_exclusion(
+    tmp_path, monkeypatch
+) -> None:
+    store = _seed(tmp_path / "janus.db")
+    connection = store.connection
+    connection.execute("CREATE TABLE zz_control_probe (k TEXT)")
+    connection.execute("CREATE TABLE zz_research_probe (k TEXT)")
+    connection.commit()
+
+    # Without the constant, both new tables are ordinary tables.
+    assert "zz_control_probe" in _table_names(connection)
+    assert "zz_research_probe" in _table_names(connection)
+
+    # Registering the control-plane table in the constant is enough: the SQL is
+    # built from it, so the two cannot drift.
+    monkeypatch.setattr(
+        maintenance,
+        "CONTROL_PLANE_TABLES",
+        (*CONTROL_PLANE_TABLES, "zz_control_probe"),
+    )
+    names = _table_names(connection)
+    assert "zz_control_probe" not in names
+    assert "zz_research_probe" in names
+
+
+def test_control_plane_tables_are_the_documented_set() -> None:
+    assert CONTROL_PLANE_TABLES == ("schema_migrations", "audit_meta", "audit_event")
+
+
+def test_stats_does_not_count_control_plane_rows(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    before = stats(store)
+    assert set(CONTROL_PLANE_TABLES).isdisjoint(before["rows"])
+
+    store.connection.execute(
+        "INSERT OR REPLACE INTO audit_meta(key, value) VALUES ('probe', '1')"
+    )
+    store.connection.execute(
+        """
+        INSERT INTO audit_event (event_key, seq, kind, ref_id)
+        VALUES ('probe-key', 1, 'share', 'bundle-1')
+        """
+    )
+    store.connection.commit()
+
+    after = stats(store)
+    assert after["total_rows"] == before["total_rows"] == 2
+    assert "audit_meta" not in after["rows"]
+    assert "audit_event" not in after["rows"]

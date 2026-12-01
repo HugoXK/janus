@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -428,3 +429,157 @@ def test_verify_rejects_a_store_written_with_other_framing(tmp_path: Path) -> No
         chain.verify()
     with pytest.raises(UnsupportedChainVersionError):
         chain.export(tmp_path / "audit.json")
+
+
+def test_checkpoint_refuses_a_store_written_with_other_framing(tmp_path: Path) -> None:
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+    store.connection.execute(
+        "UPDATE audit_meta SET value = ? WHERE key = ?",
+        (str(AuditChain.CHAIN_FORMAT_VERSION + 1), "chain_format_version"),
+    )
+    store.connection.commit()
+
+    # verify() and export() already refused (covered above); checkpoint() is the
+    # third read path and the one a monitoring probe publishes, so it has to
+    # refuse the same store the same way. head() forwards to checkpoint().
+    with pytest.raises(UnsupportedChainVersionError):
+        chain.checkpoint()
+    with pytest.raises(UnsupportedChainVersionError):
+        chain.head()
+
+
+def test_checkpoint_on_the_current_framing_is_unchanged() -> None:
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+
+    entries = chain.entries()
+    assert entries, "the fixture must have chained at least one entry"
+    checkpoint = chain.checkpoint()
+    assert checkpoint.count == len(entries)
+    assert checkpoint.head_seq == entries[-1].seq
+    assert checkpoint.head_hash == entries[-1].entry_hash
+    assert chain.head() == checkpoint
+    # Same JSON as before the guard moved in: the check refuses a foreign
+    # framing, it does not change what a current-format checkpoint reports.
+    assert checkpoint.as_dict() == {
+        "count": len(entries),
+        "head_seq": entries[-1].seq,
+        "head_hash": entries[-1].entry_hash,
+    }
+
+
+def test_append_checks_the_chain_version_under_the_write_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+
+    seen: dict[str, bool] = {}
+    original = chain._require_supported_chain
+
+    def recording() -> None:
+        # "Checked under the same lock that writes", observed directly instead
+        # of inferred from timing: at guard time the write transaction is open.
+        seen["in_transaction"] = store.connection.in_transaction
+        original()
+
+    monkeypatch.setattr(chain, "_require_supported_chain", recording)
+    chain.append("share", "bundle-1", {"note": "checked under the write lock"})
+
+    assert seen["in_transaction"] is True
+
+
+def test_append_leaves_no_transaction_open_when_the_guard_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+
+    def refusing() -> None:
+        raise UnsupportedChainVersionError(99, chain.CHAIN_FORMAT_VERSION)
+
+    monkeypatch.setattr(chain, "_require_supported_chain", refusing)
+    with pytest.raises(UnsupportedChainVersionError):
+        chain.append("share", "bundle-1", {})
+
+    assert store.connection.in_transaction is False
+
+
+def test_a_payload_that_no_longer_decrypts_is_a_reported_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    master = b"m" * 32
+    db = tmp_path / "janus.db"
+    store = JanusStore(db, master_key=master)
+    _prediction(store)  # one sealed, chained prediction
+    thesis = _thesis(store)
+    store.insert_prediction(  # a legacy row that was never chained
+        Prediction(
+            id="legacy-prediction",
+            thesis_id=thesis.id,
+            target="legacy target",
+            horizon="1M",
+            probability=0.4,
+            model_version="baseline-0.1",
+            features_hash="def",
+            created_at=T0,
+            as_of=T0,
+        )
+    )
+    _drop_guard(store)  # the append-only triggers protect the store, not this edit
+    store.close()
+
+    connection = sqlite3.connect(db)
+    seq, payload = connection.execute(
+        "SELECT seq, payload FROM audit_entry WHERE kind = 'prediction' ORDER BY seq"
+    ).fetchone()
+    parsed = json.loads(payload)
+    prefix, key_id, nonce, sealed = parsed["target"].split(".")
+    parsed["target"] = ".".join(
+        [prefix, key_id, nonce, ("A" if sealed[0] != "A" else "B") + sealed[1:]]
+    )
+    connection.execute(
+        "UPDATE audit_entry SET payload = ? WHERE seq = ?", (json.dumps(parsed), seq)
+    )
+    # A pre-index store: the backfill rebuilds the event index, and rebuilding
+    # it is what reads the sealed payload.
+    connection.execute("DELETE FROM audit_meta WHERE key = 'event_index_version'")
+    connection.commit()
+    before_entries = connection.execute("SELECT COUNT(*) FROM audit_entry").fetchone()[0]
+    connection.close()
+
+    monkeypatch.setenv("JANUS_DB", str(db))
+    monkeypatch.setenv("JANUS_MASTER_KEY", base64.b64encode(master).decode("ascii"))
+    result = CliRunner().invoke(app, ["audit", "backfill"])
+    combined = result.output + getattr(result, "stderr", "")
+
+    assert result.exit_code == 1
+    assert combined.strip().startswith("audit backfill FAILED:"), combined
+    assert "Traceback" not in combined
+    assert "CiphertextInvalidError" not in combined
+
+    connection = sqlite3.connect(db)
+    try:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM audit_entry").fetchone()[0]
+            == before_entries
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM audit_meta WHERE key = 'event_index_version'"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM audit_meta WHERE key = 'backfill_started_at'"
+            ).fetchone()[0]
+            == 0
+        )
+    finally:
+        connection.close()
