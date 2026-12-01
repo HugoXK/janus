@@ -175,9 +175,28 @@ def test_as_of_excludes_future_settlements_and_old_history() -> None:
     }
 
 
-def test_too_little_overall_history_is_an_explicit_error() -> None:
-    with pytest.raises(InsufficientHistory, match="recent=1 baseline=4"):
-        _report(_stable("base", 31) + _stable("recent", 1, count=1))
+def test_moving_as_of_moves_a_named_point_across_the_window_edge() -> None:
+    # AC1: a row's side is a function of as_of, so the same id is recent at one
+    # cut and baseline at a later one, and the citations follow it.
+    points = (
+        _stable("base", 40)
+        + [_point("edge", probability=0.2, outcome=0.0, days_ago=29)]
+        + _degraded("recent", 1, count=3)
+    )
+    at_t = _report(points, min_samples=3)
+    later = _report(points, as_of=AS_OF + timedelta(days=2), min_samples=3)
+    assert (at_t.slices[0].recent["n"], at_t.slices[0].baseline["n"]) == (4, 4)
+    assert "edge" in {item.prediction_id for item in at_t.alerts[0].recent_samples}
+    assert (later.slices[0].recent["n"], later.slices[0].baseline["n"]) == (3, 5)
+    assert "edge" in {item.prediction_id for item in later.alerts[0].baseline_samples}
+    assert at_t.digest != later.digest
+
+    # Half-open left edge: days_ago == window_days is baseline, not recent.
+    edge = _report(
+        points + [_point("boundary", probability=0.2, outcome=0.0, days_ago=30)],
+        min_samples=3,
+    )
+    assert (edge.slices[0].recent["n"], edge.slices[0].baseline["n"]) == (4, 5)
 
 
 def test_a_thin_slice_is_partial_not_stable() -> None:
@@ -210,6 +229,15 @@ def test_duplicate_and_invalid_samples_fail_closed() -> None:
     points = _stable("base", 31) + _stable("recent", 1)
     with pytest.raises(DuplicateSample, match="duplicate prediction id"):
         _report(points + [points[0]])
+
+    # A duplicate id is fatal wherever it sits: the window rules run after the
+    # identity check, so a stale copy outside the window still fails the report.
+    stale = _point(points[0].prediction_id, probability=0.2, outcome=0.0, days_ago=200)
+    with pytest.raises(DuplicateSample, match="duplicate prediction id"):
+        _report(points + [stale])
+
+    with pytest.raises(InsufficientHistory, match="recent=1 baseline=4"):
+        _report(_stable("base", 31) + _stable("recent", 1, count=1))
 
     with pytest.raises(InvalidSample, match="probability"):
         _point("bad", probability=1.5, outcome=1.0, days_ago=1)

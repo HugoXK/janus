@@ -267,14 +267,14 @@ class DriftReport:
         }
 
 
-def _metrics(points: Iterable[SettledPoint]) -> Optional[dict[str, float]]:
+def _metrics(points: Iterable[SettledPoint]) -> Optional[dict[str, float | int]]:
     rows = list(points)
     if not rows:
         return None
     probabilities = [item.probability for item in rows]
     outcomes = [item.outcome for item in rows]
     return {
-        "n": float(len(rows)),
+        "n": len(rows),
         "brier": brier_score(probabilities, outcomes),
         "log_loss": log_loss(probabilities, outcomes),
         "ece": expected_calibration_error(probabilities, outcomes),
