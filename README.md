@@ -48,6 +48,7 @@ local-first, point-in-time, and built to be audited.
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
+- [The web console](#the-web-console)
 - [Demo](#demo)
 - [Data sources](#data-sources)
 - [Repository layout](#repository-layout)
@@ -289,6 +290,29 @@ janus demo
 ```
 
 The demo is fully offline. It uses no API key and no network.
+
+## The web console
+
+`core/janus/web/` ships a no-build console: plain HTML, CSS and JavaScript, no
+CDN and no bundler. The server serves it next to the API:
+
+```bash
+uv run janus serve --port 8801
+# open http://127.0.0.1:8801/
+```
+
+The design is one ledger read at one instant. The masthead carries the `as of`
+time; the left page is what was believed then, the right page is what the ledger
+expected next. Choosing a ticker re-reads both pages at that instant, so the
+date is part of the question rather than chrome around it.
+
+It calls only the documented `/api/*` routes and is read-only. When the API is
+gated by `JANUS_API_TOKEN`, a same-origin deployment can inject the bearer token
+at its proxy and the browser never sees it; a local instance instead asks for
+the token once and keeps it in the tab, with an opt-in "remember on this
+device". The page sends a strict `default-src 'self'` policy, needs no network
+beyond its own origin, is keyboard-navigable, and holds at 375 px with
+`prefers-reduced-motion` respected.
 
 ## Demo
 

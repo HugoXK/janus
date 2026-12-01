@@ -170,3 +170,66 @@ def test_metrics_and_request_id(base_url) -> None:
     assert payload["requests"] >= 1
     assert payload["by_path"]["/metrics"] >= 1
     assert payload["uptime_seconds"] >= 0
+
+
+def _get_text(url: str, token: str | None = None) -> tuple[int, str, bytes, dict]:
+    request = urllib.request.Request(url)
+    if token is not None:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return (
+            response.status,
+            response.headers.get("Content-Type", ""),
+            response.read(),
+            dict(response.headers),
+        )
+
+
+def test_web_console_and_assets_are_served(base_url) -> None:
+    status, content_type, body, headers = _get_text(f"{base_url}/")
+    assert status == 200
+    assert content_type.startswith("text/html")
+    assert b"JANUS" in body
+    assert b"/assets/app.js" in body
+    assert "Content-Security-Policy" in headers
+    assert headers["X-Content-Type-Options"] == "nosniff"
+
+    for name, expected in (
+        ("app.css", "text/css"),
+        ("app.js", "text/javascript"),
+        ("favicon.svg", "image/svg+xml"),
+    ):
+        status, content_type, body, _ = _get_text(f"{base_url}/assets/{name}")
+        assert status == 200
+        assert content_type.startswith(expected)
+        assert body
+
+    status, content_type, body, _ = _get_text(f"{base_url}/favicon.svg")
+    assert status == 200
+    assert content_type.startswith("image/svg+xml")
+
+
+def test_unknown_asset_is_404(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get_text(f"{base_url}/assets/nope.js")
+    assert excinfo.value.code == 404
+
+
+def test_static_assets_do_not_require_the_api_token() -> None:
+    store = JanusStore(":memory:")
+    server = make_server(store, port=0, token="secret")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        status, _, body, _ = _get_text(f"{url}/")
+        assert status == 200
+        assert b"secret" not in body
+        assert _get_text(f"{url}/assets/app.js")[0] == 200
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/theses")
+        assert excinfo.value.code == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
