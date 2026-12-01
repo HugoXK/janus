@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -73,13 +74,9 @@ def integrity_check(target: StoreOrPath) -> IntegrityReport:
 
 
 def _run_pragmas(connection: Any) -> IntegrityReport:
-    integrity = [
-        str(row[0])
-        for row in connection.execute("PRAGMA integrity_check").fetchall()
-    ]
+    integrity = [str(row[0]) for row in connection.execute("PRAGMA integrity_check").fetchall()]
     foreign_key_errors = [
-        dict(row)
-        for row in connection.execute("PRAGMA foreign_key_check").fetchall()
+        dict(row) for row in connection.execute("PRAGMA foreign_key_check").fetchall()
     ]
     return IntegrityReport(
         ok=integrity == ["ok"] and not foreign_key_errors,
@@ -89,7 +86,13 @@ def _run_pragmas(connection: Any) -> IntegrityReport:
 
 
 def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
-    """Write a consistent SQLite backup, refusing to overwrite by default."""
+    """Write a consistent SQLite backup, refusing to overwrite by default.
+
+    The SQLite backup runs into a sibling ``.tmp`` file, and only a completed,
+    closed copy is renamed onto ``target``. A crash mid-backup therefore leaves
+    the target absent (or a previous complete file intact), never a readable
+    partial database at the restore path.
+    """
 
     path = Path(target)
     if path.exists() and path.stat().st_size > 0 and not force:
@@ -97,15 +100,20 @@ def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
             f"backup target already exists: {path} (pass force=True to overwrite)"
         )
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        path.unlink()
-    destination = sqlite3.connect(path)
+    temporary = path.with_name(path.name + ".tmp")
+    if temporary.exists():
+        temporary.unlink()
+    destination = sqlite3.connect(temporary)
     try:
         with store.locked():
             store.connection.backup(destination)
             destination.commit()
-    finally:
+    except BaseException:
         destination.close()
+        temporary.unlink(missing_ok=True)
+        raise
+    destination.close()
+    os.replace(temporary, path)
     return path
 
 
@@ -151,11 +159,7 @@ def _table_names(connection: Any) -> tuple[str, ...]:
 def stats(store: JanusStore) -> dict[str, Any]:
     with store.locked():
         counts = {
-            table: int(
-                store.connection.execute(
-                    f"SELECT COUNT(*) FROM {table}"
-                ).fetchone()[0]
-            )
+            table: int(store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             for table in _table_names(store.connection)
         }
     path = Path(store.path)

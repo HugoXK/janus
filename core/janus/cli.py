@@ -41,6 +41,7 @@ from .eval.financebench import (
     run_arm,
 )
 from .eval.finben import evaluate as evaluate_finben
+from .eval.investorbench import evaluate as evaluate_investorbench
 from .demo import run_demo
 from .eval.beliefbench import (
     BeliefBenchPackError,
@@ -323,11 +324,25 @@ def blob_gc(
     result = LocalBlobStore(_blob_root(root)).gc(_open_store(db), dry_run=dry_run)
     if as_json:
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
-    else:
-        typer.echo(
-            f"scanned={result.scanned} kept={result.kept} "
-            f"deleted={result.deleted} bytes_freed={result.bytes_freed}"
+        return
+    parts = [
+        f"scanned={result.scanned}",
+        f"kept={result.kept}",
+        f"skipped={result.skipped}",
+        f"deleted={result.deleted}",
+        f"bytes_freed={result.bytes_freed}",
+    ]
+    if result.vanished:
+        parts.append(f"vanished={result.vanished}")
+    if result.dry_run:
+        parts.extend(
+            (
+                "dry_run=true",
+                f"would_delete={result.would_delete}",
+                f"would_free={result.would_free}",
+            )
         )
+    typer.echo(" ".join(parts))
 
 
 def _open_store(db: Optional[str]) -> JanusStore:
@@ -2690,6 +2705,38 @@ def sources_health(
         return
     for item in health:
         typer.echo(_health_line(item))
+@eval_app.command("investorbench")
+def eval_investorbench(
+    dataset: Path = typer.Option(
+        ..., "--dataset", help="Local dataset JSON; benchmark content is never committed"
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, "--limit", help="First N items in the dataset's released order"
+    ),
+    arm: str = typer.Option(
+        "gold", "--arm", help="gold (dataset self-check) or baseline (majority answer)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score an operator-supplied InvestorBench file over the documented subset."""
+
+    try:
+        report = evaluate_investorbench(dataset, arm=arm, limit=limit)
+    except FinanceBenchError as exc:
+        typer.echo(f"error [investorbench]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(
+            f"arm={report['arm']} dataset={report['dataset']} limit={report['limit']} "
+            f"n={report['n']} correct={report['correct']} "
+            f"accuracy={report['accuracy']:.4f} excluded={report['excluded']} "
+            f"derived_ids={report['derived_ids']}"
+        )
+        typer.echo("items: " + ", ".join(report["id_list"]))
+
+
 @hierarchical_app.command("fit")
 def forecast_hierarchical_fit(
     dataset: str = typer.Option(..., "--dataset", help="Dataset JSON path"),

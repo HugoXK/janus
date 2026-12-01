@@ -125,10 +125,15 @@ def load_financebench(path: Path, *, limit: int = DEFAULT_LIMIT) -> list[Benchma
             raise FinanceBenchFormatError(
                 f"item {index} in {path} must be a JSON object"
             )
+        # id uniqueness is a property of the file, not of the scored subset:
+        # scan every row so the same file is accepted or refused regardless of
+        # --limit. The remaining fields are built only for scored items.
         item_id = _text(row, "id", path, index)
         if item_id in seen:
             raise FinanceBenchFormatError(f"duplicate item id in {path}: {item_id!r}")
         seen.add(item_id)
+        if len(items) == limit:
+            continue
         items.append(
             BenchmarkItem(
                 id=item_id,
@@ -137,8 +142,6 @@ def load_financebench(path: Path, *, limit: int = DEFAULT_LIMIT) -> list[Benchma
                 as_of=_aware(row.get("as_of"), "as_of", path, index),
             )
         )
-        if len(items) == limit:
-            break
 
     if not items:
         raise FinanceBenchError(f"dataset has no items: {path}")

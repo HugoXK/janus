@@ -188,7 +188,11 @@ naive `--as-of` so a destructive cutoff cannot silently use the host time zone.
 
 Retention deletes observation rows but leaves their content-addressed blobs on
 disk. Run `janus blob gc` afterwards when the raw documents were meant to age
-out as well.
+out as well. Stop ingestion first: GC skips blobs modified inside
+`BLOB_GC_GRACE`, but that window is a guard against the write-then-reference
+gap, not a substitute for quiescing the writer. Use `janus blob gc --dry-run`
+(dry-run is marked in both text and JSON) to preview `would_delete`/`would_free`
+before deleting.
 
 ### Running retention on a schedule
 
@@ -228,6 +232,14 @@ than silently keeping its rows forever.
 `PRAGMA foreign_key_check`, the SQLite backup API, `VACUUM`, and per-table row
 counts. The CLI exposes `janus db check|backup|vacuum|stats`; backups are written
 through SQLite's online backup API so the copy is consistent.
+
+A backup writes to a sibling `<target>.tmp` and `os.replace`s it onto the target
+only after the SQLite backup commits and closes. The target path is never opened
+or truncated before completion, so an interrupted backup leaves either the
+previous complete file (with `--force`) or no target at all — never a readable
+partial database at the restore path. If the process is killed mid-backup,
+delete the leftover `.tmp` before retrying; never restore from a `.bak` whose
+backup step did not report success.
 
 ## Transcripts
 

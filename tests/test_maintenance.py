@@ -38,9 +38,7 @@ def _seed(path) -> JanusStore:
             raw_hash="hash",
         )
     )
-    ThesisTracker(store).create(
-        entity_id="ACME", statement="x", horizon="1M", as_of=as_of
-    )
+    ThesisTracker(store).create(entity_id="ACME", statement="x", horizon="1M", as_of=as_of)
     return store
 
 
@@ -166,9 +164,7 @@ def test_db_commands_open_encrypted_stores_through_the_loader(tmp_path) -> None:
     )
     assert saved.exit_code == 0, saved.output
 
-    denied = runner.invoke(
-        app, ["db", "stats", "--db", str(db)], env={"JANUS_MASTER_KEY": ""}
-    )
+    denied = runner.invoke(app, ["db", "stats", "--db", str(db)], env={"JANUS_MASTER_KEY": ""})
     assert denied.exit_code == 1
     combined = denied.output + getattr(denied, "stderr", "")
     assert "error [key_missing]" in combined
@@ -224,3 +220,76 @@ def test_stats_does_not_count_control_plane_rows(tmp_path) -> None:
     assert after["total_rows"] == before["total_rows"] == 2
     assert "audit_meta" not in after["rows"]
     assert "audit_event" not in after["rows"]
+
+
+def test_backup_never_opens_the_target_before_completion(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    temporary = target.with_name(target.name + ".tmp")
+    opened: list[str] = []
+    real_connect = sqlite3.connect
+
+    def tracking_connect(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    backup(store, target)
+
+    assert str(temporary) in opened
+    assert str(target) not in opened
+    assert not temporary.exists()
+    assert integrity_check(target).ok is True
+
+
+def test_interrupted_new_backup_leaves_no_target_or_temp(tmp_path, monkeypatch) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    temporary = target.with_name(target.name + ".tmp")
+
+    def partial(destination, *args, **kwargs):
+        destination.execute("CREATE TABLE fragment (x)")
+        destination.commit()
+        raise RuntimeError("simulated crash")
+
+    monkeypatch.setattr(store.connection, "backup", partial)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        backup(store, target)
+
+    assert not target.exists()
+    assert not temporary.exists()
+
+
+def test_interrupted_forced_backup_keeps_the_previous_complete_file(tmp_path, monkeypatch) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    backup(store, target)
+    before = target.read_bytes()
+
+    def partial(destination, *args, **kwargs):
+        destination.execute("CREATE TABLE fragment (x)")
+        destination.commit()
+        raise RuntimeError("simulated crash")
+
+    monkeypatch.setattr(store.connection, "backup", partial)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        backup(store, target, force=True)
+
+    assert target.read_bytes() == before
+    assert integrity_check(target).ok is True
+    assert not target.with_name(target.name + ".tmp").exists()
+
+
+def test_forced_backup_replaces_atomically(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    target.write_text("not a database")
+
+    backup(store, target, force=True)
+
+    restored = JanusStore(target)
+    assert integrity_check(restored).ok is True
+    assert stats(restored)["total_rows"] == 2
+    assert not target.with_name(target.name + ".tmp").exists()
