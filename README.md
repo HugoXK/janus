@@ -133,6 +133,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Public copy has no return promises | `tests/test_copy.py` |
 | Breadth, regime, and sector rotation are deterministic | `tests/test_breadth.py`, `tests/test_regime.py`, `tests/test_sector.py` |
 | Features are point-in-time and hash-addressed | `tests/test_features.py` |
+| Factor exposures are deterministic, as-of bounded, and hash-addressed | `tests/test_factors.py` |
 | Earnings quality selects the vintage visible at `as_of` and flags restatements | `tests/test_earnings.py` |
 | Source health scores observed runs and never fabricates a zero-run source | `tests/test_sources_health.py` |
 | Liquidity/ADV, spread, impact and capacity are explicit as-of numbers | `tests/test_liquidity.py`, `janus liquidity` |
