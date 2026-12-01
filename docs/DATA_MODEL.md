@@ -29,6 +29,38 @@ at the requested `as_of` time.**
 | `value` | JSON payload (close, EPS, headline, ...) |
 | `confidence` | Optional extraction confidence |
 
+An `option_chain` observation stores one atomic chain snapshot in `value`. The
+row id is `options:<entity>:<capture ISO>`, `source` names the capture path,
+and `raw_hash` is the SHA-256 of the canonical `value`:
+
+```json
+{
+  "underlying_price": 100.0,
+  "currency": "USD",
+  "expiries": [
+    {
+      "expiry": "2026-03-20",
+      "contracts": [
+        {
+          "right": "call",
+          "strike": 95.0,
+          "bid": 6.10,
+          "ask": 6.30,
+          "last": 6.20,
+          "volume": 120,
+          "open_interest": 1400,
+          "implied_vol": 0.34
+        }
+      ]
+    }
+  ]
+}
+```
+
+`right` is `call` or `put`; `implied_vol` is a decimal (`0.34` is 34%) and is
+read, not solved. `docs/ANALYSIS.md` defines how the snapshot is selected and
+which metrics are read from it.
+
 ### `thesis`
 
 A belief with explicit assumptions, catalysts, risks, and falsifiers. A thesis
