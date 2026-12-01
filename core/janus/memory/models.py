@@ -35,6 +35,7 @@ class ObservationKind(str, Enum):
     macro = "macro"
     filing = "filing"
     sentiment = "sentiment"
+    option_chain = "option_chain"
 
 
 class ThesisStatus(str, Enum):

@@ -154,6 +154,75 @@ momentum are normalized around 100, and the four quadrants are preserved
 (leading, weakening, lagging, improving). The exact JdK smoothing is not
 implemented; the API and tests make that explicit.
 
+## Options-implied (v1)
+
+Options features are a **read** over one stored chain snapshot. A snapshot is an
+`Observation` of kind `option_chain` (see `docs/DATA_MODEL.md`); nothing here
+fetches, downloads, or prices an option. `yfinance` has no historical chain
+endpoint, so a point-in-time provider or a nightly operator capture is
+split-out. The committed fixtures under `tests/fixtures/options/` are the
+format such an ingestion path must satisfy.
+
+```sh
+janus options implied --entity ACME --as-of 2026-02-15 \
+  --max-age-hours 96 --db ~/.janus/janus.db --json
+```
+
+### Snapshot selection
+
+`select_snapshot` takes the newest row with `published_at <= as_of`; ties break
+on the observation id, so store and insertion order cannot change the pick. No
+row at or before `as_of` is `insufficient data`. The newest row older than
+`max_age_hours` (default **96**) against `as_of` is a **stale** error naming the
+snapshot id and its age in hours. The age is measured against `as_of`, not
+wall-clock, so a replay is reproducible. Staleness is an error, never a filter.
+
+### Metrics
+
+All values are decimals: `0.32` is 32%. `skew_95_105` and `term_slope` are
+returned as decimal IV differences (`0.06` means six vol points); the text
+surface multiplies by 100 and prints `+6.0p`.
+
+- `atm_iv` — the strike shared by a call and a put nearest
+  `underlying_price`; **ties choose the lower strike**. The value is the mean of
+  that strike's call and put `implied_vol`.
+- `skew_95_105` — `iv(call nearest 0.95·S) − iv(call nearest 1.05·S)`. Positive
+  means downside is bid. A candidate must sit within **±2.5%** of the target;
+  otherwise the metric is `insufficient data` naming the missing moneyness. The
+  tolerance is never widened.
+- `term_slope` — `atm_iv(front) − atm_iv(back)` with expiries sorted by date,
+  `front` and `back` named in the output. Fewer than two expiries reports
+  `insufficient data` for this metric while the per-expiry rows still print.
+- `put_call_oi` — `Σ put open_interest / Σ call open_interest`, per expiry and
+  for the whole chain. Zero call OI is an error, not infinity.
+- `implied_move_pct` — `(call_mid + put_mid) / S` at the ATM strike of the front
+  expiry, `mid = (bid + ask) / 2`. A crossed quote (`bid > ask`) or a missing
+  `bid`/`ask` is an error naming `(right, strike, expiry)`; `last` is never
+  substituted for a mid.
+
+`implied_vol` is read from the snapshot and never solved. There is no pricer:
+no Black-Scholes inversion, so no risk-free rate, dividend, or American-exercise
+assumption enters the result, and skew is **moneyness**-defined rather than
+delta-defined (delta skew would need that excluded pricer). An `implied_vol`
+outside `[0, 3.0]` is a data-quality error — it catches a percentage that was
+not converted instead of silently rescaling it. A contract without
+`implied_vol` is `insufficient data`; the whole snapshot without one says so.
+
+Every expiry row and the summary carry `snapshot_id`, `observation_id`,
+`published_at`, `strikes_used`, and `expiries_used`, so each number can be
+audited by hand. Failures exit **3** with a typed message naming the contract,
+snapshot, or missing moneyness; the JSON payload is never emitted for a failed
+read.
+
+### Limitations
+
+No chain ingestion or capture job, no greeks, no delta skew, no vol-surface
+interpolation or arbitrage checks, no forward/dividend/rate curve, no
+American-vs-European modelling, no FX on strikes, and no feature-store
+materialization in this slice. One snapshot is one underlying and one currency.
+Open interest must be present for every contract; a missing value fails closed
+rather than being read as zero.
+
 ## Tests
 
 - `tests/test_breadth.py` — advances/declines, new highs/lows, McClellan, TRIN.

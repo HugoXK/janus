@@ -57,7 +57,8 @@
             "news",
             "macro",
             "filing",
-            "sentiment"
+            "sentiment",
+            "option_chain"
           ],
           "title": "ObservationKind",
           "type": "string"
@@ -162,6 +163,7 @@
           "title": "Valid To"
         },
         "value": {
+          "additionalProperties": true,
           "title": "Value",
           "type": "object"
         }
@@ -195,6 +197,7 @@
           "type": "string"
         },
         "realized_value": {
+          "additionalProperties": true,
           "title": "Realized Value",
           "type": "object"
         },
@@ -249,6 +252,7 @@
           "type": "object"
         },
         "rules": {
+          "additionalProperties": true,
           "title": "Rules",
           "type": "object"
         },
@@ -530,6 +534,7 @@
           "type": "string"
         },
         "features": {
+          "additionalProperties": true,
           "title": "Features",
           "type": "object"
         },

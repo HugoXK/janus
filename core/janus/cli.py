@@ -66,6 +66,13 @@ from .data.macro import (
     macro_vintages,
     parse_release_date,
 )
+from .analysis.options import (
+    DEFAULT_MAX_AGE_HOURS,
+    InsufficientData,
+    OptionsError,
+    implied_features,
+    select_snapshot,
+)
 from .eval.financebench import (
     DEFAULT_LIMIT,
     FinanceBenchError,
@@ -189,6 +196,9 @@ sources_app = typer.Typer(help="Inspect ingestion-source health.")
 app.add_typer(sources_app, name="sources")
 macro_app = typer.Typer(help="Point-in-time macro release calendar and vintage graph.")
 app.add_typer(macro_app, name="macro")
+options_app = typer.Typer(
+    help="Read options-implied features from stored chain snapshots."
+)
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -208,6 +218,7 @@ app.add_typer(eval_app, name="eval")
 app.add_typer(risk_app, name="risk")
 fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings quality.")
 app.add_typer(fundamentals_app, name="fundamentals")
+app.add_typer(options_app, name="options")
 
 
 @app.callback()
@@ -2888,6 +2899,62 @@ def eval_beliefbench(
             f"{name}: n={report.n} brier={report.brier:.6g} ece={report.ece:.6g} "
             f"directional_accuracy={report.directional_accuracy:.6g} "
             f"citation_coverage={report.citation_coverage:.6g}"
+        )
+
+
+@options_app.command("implied")
+def options_implied(
+    entity: str = typer.Option(..., "--entity", help="Underlying entity id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    max_age_hours: int = typer.Option(
+        DEFAULT_MAX_AGE_HOURS,
+        "--max-age-hours",
+        help="Refuse a chain older than this many hours against --as-of",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Read the newest option chain at or before --as-of and report its metrics."""
+
+    stamp = _as_of_option(as_of)
+    if max_age_hours < 0:
+        raise typer.BadParameter("--max-age-hours must be >= 0")
+    observations = _open_store(db).query_observations_as_of(
+        entity, stamp, kind=ObservationKind.option_chain
+    )
+    try:
+        snapshot = select_snapshot(observations, stamp, max_age_hours)
+        result = implied_features(snapshot)
+    except InsufficientData as exc:
+        typer.echo(f"insufficient data — {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except OptionsError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(result)
+        return
+    for row in result["expiries"]:
+        typer.echo(
+            f"{row['expiry']}  atm_iv {row['atm_iv'] * 100:.1f}%  "
+            f"skew_95_105 {row['skew_95_105'] * 100:+.1f}p  "
+            f"put_call_oi {row['put_call_oi']:.2f}  "
+            f"implied_move {row['implied_move_pct'] * 100:.1f}%  "
+            f"contracts={row['contracts']}  snapshot {row['snapshot_id']}  "
+            f"id={row['observation_id']}  published={row['published_at']}"
+        )
+    summary = result["summary"]
+    if summary["term_slope"] is None:
+        typer.echo(
+            f"term_slope {summary['term_slope_note']}  front {summary['front']}  "
+            f"id={summary['observation_id']}  published={summary['published_at']}"
+        )
+    else:
+        typer.echo(
+            f"term_slope {summary['term_slope'] * 100:+.1f}p  "
+            f"front {summary['front']}  back {summary['back']}  "
+            f"id={summary['observation_id']}  published={summary['published_at']}"
         )
 
 
