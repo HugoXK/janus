@@ -26,7 +26,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
     except ModuleNotFoundError:  # pragma: no cover - optional fallback
         tomllib = None  # type: ignore[assignment]
 
-from ..logging import log_event
+from ..logging import log_event, redact
 from ..memory.store import JanusStore
 
 DEFAULT_SCHEDULE_PATH = Path("config/brief.toml")
@@ -164,12 +164,17 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
     entities = section["entities"]
     if not isinstance(entities, list):
         raise BriefScheduleError(f"{origin}: brief.entities must be an array")
+    output_dir = str(section["output_dir"])
+    log_path = str(section["log"])
+    for field, raw in (("output_dir", output_dir), ("log", log_path)):
+        if not raw.strip():
+            raise BriefScheduleError(f"{origin}: brief.{field} must not be empty")
     return BriefSchedule(
         at=str(section["at"]),
         timezone=str(section["timezone"]),
         entities=tuple(str(entity) for entity in entities),
-        output_dir=Path(str(section["output_dir"])),
-        log_path=Path(str(section["log"])),
+        output_dir=Path(output_dir),
+        log_path=Path(log_path),
         source=origin,
     )
 
@@ -196,7 +201,7 @@ def _require_aware(stamp: datetime, label: str) -> None:
 
 
 def _short_error(exc: BaseException) -> str:
-    text = " ".join(str(exc).split()) or exc.__class__.__name__
+    text = redact(" ".join(str(exc).split())) or exc.__class__.__name__
     return text[:ERROR_MAX_CHARS]
 
 

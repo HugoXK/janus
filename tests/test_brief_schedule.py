@@ -264,3 +264,79 @@ def test_output_is_deterministic(tmp_path: Path) -> None:
 
     assert first.output.read_bytes() == before
     assert len(schedule.log_path.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def _raw_config(tmp_path: Path, output_dir: str, log: str) -> Path:
+    target = tmp_path / "brief.toml"
+    target.write_text(
+        "[brief]\n"
+        'at = "07:30"\n'
+        'timezone = "UTC"\n'
+        'entities = ["ACME"]\n'
+        f'output_dir = "{output_dir}"\n'
+        f'log = "{log}"\n',
+        encoding="utf-8",
+    )
+    return target
+
+
+def test_renderer_failure_redacts_secrets_from_run_log(tmp_path: Path) -> None:
+    schedule = _schedule(tmp_path)
+    # Built at runtime so the repository scanner does not flag this fixture as
+    # a real leak; the assembled values still trip the rules under test.
+    secret = "sk-" + "test-" + "0000"
+    token = "test" + "token" + "0000"
+
+    def leaky(entity_id: str, as_of: datetime) -> dict:
+        raise RuntimeError(
+            "GET https://api.vendor.test/v1/quotes?api_key="
+            f"{secret}&symbol=ACME failed: Authorization: Bearer {token}"
+        )
+
+    with pytest.raises(BriefRunError):
+        run_scheduled_brief(
+            JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=leaky
+        )
+
+    raw = schedule.log_path.read_text(encoding="utf-8")
+    assert secret not in raw
+    assert token not in raw
+    payload = json.loads(raw.splitlines()[0])
+    assert payload["status"] == "failed"
+    assert "***" in payload["error"]
+
+
+@pytest.mark.parametrize("field", ["output_dir", "log"])
+def test_empty_paths_are_rejected_before_they_become_dot(
+    tmp_path: Path, field: str
+) -> None:
+    values = {
+        "output_dir": str(tmp_path / "out"),
+        "log": str(tmp_path / "out" / "run.log"),
+    }
+    values[field] = ""
+    config = _raw_config(tmp_path, values["output_dir"], values["log"])
+
+    with pytest.raises(BriefScheduleError, match=field):
+        load_brief_schedule(config)
+
+
+@pytest.mark.parametrize("field", ["output_dir", "log"])
+def test_cli_empty_paths_exit_nonzero_and_write_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    values = {
+        "output_dir": str(tmp_path / "out"),
+        "log": str(tmp_path / "out" / "run.log"),
+    }
+    values[field] = ""
+    config = _raw_config(tmp_path, values["output_dir"], values["log"])
+
+    result = runner.invoke(
+        app, ["briefs", "run", "--schedule", str(config), "--db", ":memory:"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert not list(tmp_path.glob("brief-*.json"))
+    assert not list((tmp_path / "out").glob("brief-*.json"))
