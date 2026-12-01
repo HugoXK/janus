@@ -891,3 +891,79 @@ def test_filter_miss_stays_a_not_found_when_the_diagnostic_read_is_ambiguous() -
     assert "no published_at point at or before" in message
     assert "ambiguous" not in message
     assert "matching" not in message
+def test_as_of_type_errors_are_format_errors() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    consensus.import_snapshot(_payload())
+
+    naive = datetime(2026, 2, 1)
+    for bad in (None, "2026-11-28", naive):
+        with pytest.raises(ConsensusFormatError, match="as_of must be a timezone-aware datetime"):
+            consensus.latest("ACME", as_of=bad)  # type: ignore[arg-type]
+        with pytest.raises(ConsensusFormatError, match="as_of must be a timezone-aware datetime"):
+            consensus.require("ACME", as_of=bad)  # type: ignore[arg-type]
+
+
+def test_not_found_message_names_the_clock_without_a_doubled_at() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    consensus.import_snapshot(_payload())
+    stamp = T0 - timedelta(days=1)
+
+    with pytest.raises(ConsensusNotFoundError) as observed:
+        consensus.require("ACME", as_of=stamp, mode="observed")
+    assert str(observed.value) == (
+        f"no consensus for ACME: no observed_at point at or before {stamp.isoformat()}"
+    )
+
+    with pytest.raises(ConsensusNotFoundError) as published:
+        consensus.require("ACME", as_of=stamp, mode="published")
+    assert str(published.value) == (
+        f"no consensus for ACME: no published_at point at or before {stamp.isoformat()}"
+    )
+    assert " at at " not in str(published.value)
+
+
+def test_published_boundary_is_inclusive() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    consensus.import_snapshot(_payload())
+
+    at = consensus.latest("ACME", as_of=T0)
+    before = consensus.latest("ACME", as_of=T0 - timedelta(microseconds=1))
+    assert len(at) == 3
+    assert before == []
+
+    at_history = consensus.history("ACME", as_of=T0, metric="eps", period="2026Q1")
+    before_history = consensus.history(
+        "ACME", as_of=T0 - timedelta(microseconds=1), metric="eps", period="2026Q1"
+    )
+    assert at_history
+    assert before_history == []
+
+
+def test_observed_boundary_is_inclusive() -> None:
+    store = JanusStore(":memory:")
+    consensus = ConsensusStore(store)
+    observed = T0 + timedelta(days=5)
+    consensus.import_snapshot(_payload(), observed_at=observed)
+
+    at = consensus.latest("ACME", as_of=observed, mode="observed")
+    before = consensus.latest(
+        "ACME", as_of=observed - timedelta(microseconds=1), mode="observed"
+    )
+    assert len(at) == 3
+    assert before == []
+
+    at_history = consensus.history(
+        "ACME", as_of=observed, metric="eps", period="2026Q1", mode="observed"
+    )
+    before_history = consensus.history(
+        "ACME",
+        as_of=observed - timedelta(microseconds=1),
+        metric="eps",
+        period="2026Q1",
+        mode="observed",
+    )
+    assert at_history
+    assert before_history == []
