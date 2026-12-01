@@ -168,12 +168,18 @@ janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json \
 The manifest records `pack_id`, `pack_sha256` over the pack file bytes,
 `pack_version`, `split`, `holdout_digest_verified`, `scenario_count`, sorted
 `scenario_ids`, the SHA-256 of `beliefbench.py` and `baselines.py`, the CLI
-version, the subset rule in force, and the exact command. Two runs over the same
-pack write byte-identical manifests; changing one byte of the pack changes
-`pack_sha256`. Writing over a manifest whose bytes differ prints that the
-previous scores are **not comparable** before replacing the record. `--json`
-without `--manifest` exits non-zero and names the missing record, so a number
-cannot be published without the manifest that makes it reproducible.
+version, the `subset_rule` that actually applied, and the exact command. Two
+runs over the same pack write byte-identical manifests; changing one byte of the
+pack changes `pack_sha256`. Writing over a manifest whose bytes differ prints
+that the previous scores are **not comparable** before replacing the record.
+`--json` without `--manifest` exits non-zero and names the missing record, so a
+number cannot be published without the manifest that makes it reproducible.
+
+`subset_rule` names the rule the run applied rather than the rule in general: a
+dev pack records `all scenarios in the pack, coverage rule v1`, while a holdout
+pack records `all scenarios in the holdout pack, coverage rule exempt`, because
+a holdout sample is exempt from the 100-scenario coverage rule and a manifest
+that claimed the coverage rule had run would describe a check that did not.
 
 `manifest_schema_version` is `3`. Version `2` added an optional `snapshot` object
 (`snapshot_path`, `snapshot_hash`, `as_of`) for a run pinned with `--snapshot`,

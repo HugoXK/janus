@@ -143,9 +143,11 @@ janus eval beliefbench --pack core/janus/eval/packs/beliefbench_holdout.json \
   --allow-holdout --manifest holdout.manifest.json --json
 ```
 
-The manifest records `split`, `pack_version` and `holdout_digest_verified`; that
-last one is `false` on every dev run, because a dev run never opens the holdout
-file — corrupting it cannot move a dev manifest or a dev score. The scores it
+The manifest records `split`, `pack_version` and `holdout_digest_verified`, and
+its `subset_rule` names the coverage exemption a holdout run applied instead of a
+coverage rule that never ran. `holdout_digest_verified` is `false` on every dev
+run, because a dev run never opens the holdout file — corrupting it cannot move a
+dev manifest or a dev score. The scores it
 produces are for reporting, not for steering: holdout results may not be used for tuning.
 Read a failing holdout number, change the model or data path if you
 believe it is wrong, then re-evaluate on a holdout that has not been read yet.

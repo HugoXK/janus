@@ -43,6 +43,7 @@ HOLDOUT_DIGEST_FILENAME = "HOLDOUT.sha256"
 
 MANIFEST_SCHEMA_VERSION = 3
 SUBSET_RULE = "all scenarios in the pack, coverage rule v1"
+HOLDOUT_SUBSET_RULE = "all scenarios in the holdout pack, coverage rule exempt"
 
 PACK_MIN_SCENARIOS = 100
 PACK_MIN_HORIZONS = 5
@@ -431,6 +432,19 @@ def _check_coverage(bench: BeliefBench) -> None:
             f"needs one of {', '.join(REGIMES)} on every scenario"
         )
 
+
+def _check_duplicate_keys(bench: BeliefBench) -> None:
+    """Refuse two scenarios that ask the same question about the same moment.
+
+    The key is ``(entity_id, as_of, normalized question)``. It is a property of
+    the pack's content and not of its size, so it runs for both splits: a
+    holdout is exempt from the coverage rule, never from this one. It lives
+    beside ``_check_coverage`` rather than inside it because ``load_pack`` skips
+    the coverage rule for a holdout pack, and a rule nested in that block would
+    disappear with the exemption.
+    """
+
+    pack = bench.pack_id or "<unnamed pack>"
     seen: dict[tuple[str, datetime, str], str] = {}
     for scenario in bench.scenarios:
         key = (
@@ -766,7 +780,9 @@ def build_manifest(
     ``version`` and ``split`` come from the pack itself, and
     ``holdout_digest_verified`` is true only when the run read a holdout pack
     after its digest matched — a dev run records ``false`` because it never
-    opens the holdout file at all.
+    opens the holdout file at all. ``subset_rule`` names the rule that actually
+    applied: a dev pack records the coverage rule, a holdout pack records the
+    exemption instead of a rule it never ran.
     """
 
     if not command.strip():
@@ -781,7 +797,7 @@ def build_manifest(
         "holdout_digest_verified": bool(holdout_digest_verified),
         "scenario_count": len(bench),
         "scenario_ids": sorted(scenario.id for scenario in bench.scenarios),
-        "subset_rule": SUBSET_RULE,
+        "subset_rule": HOLDOUT_SUBSET_RULE if bench.split == "holdout" else SUBSET_RULE,
         "harness": {
             "cli_version": __version__,
             "beliefbench_sha256": _module_sha256("beliefbench.py"),
@@ -828,7 +844,9 @@ def load_pack(
     ``allow_holdout`` is the only way to read a pack whose ``split`` is
     ``holdout``. A caller that wants to report contamination instead of refusing
     it passes ``enforce_contamination=False``; the run is then responsible for
-    printing the hits and failing where it promised to.
+    printing the hits and failing where it promised to. A holdout pack is exempt
+    from the coverage rule only; the duplicate-key rule and the per-scenario
+    checks apply to both splits.
     """
 
     target = Path(path)
@@ -903,9 +921,11 @@ def load_pack(
 
     # The coverage rule measures the corpus a score is published against. A
     # holdout is deliberately a hidden sample, so it is exempt from that rule —
-    # but never from the per-scenario and contamination rules below.
+    # but never from the duplicate rule or the per-scenario and contamination
+    # rules below, which is why the duplicate check is called outside the block.
     if enforce_coverage and split != "holdout":
         _check_coverage(bench)
+    _check_duplicate_keys(bench)
     report = contamination_report(bench)
     if report and enforce_contamination:
         pack_label = bench.pack_id or "<unnamed pack>"

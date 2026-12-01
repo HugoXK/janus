@@ -19,7 +19,9 @@ from typer.testing import CliRunner
 from janus.cli import app
 from janus.eval.beliefbench import (
     HOLDOUT_OVERLAP,
+    HOLDOUT_SUBSET_RULE,
     MANIFEST_SCHEMA_VERSION,
+    SUBSET_RULE,
     BenchmarkReport,
     BeliefBench,
     BeliefBenchPackError,
@@ -129,6 +131,60 @@ def test_a_holdout_pack_is_small_and_still_loads(tmp_path) -> None:
 
     bench = load_pack(HOLDOUT, allow_holdout=True)
     assert len(bench) == len(payload["scenarios"])
+
+
+def test_a_duplicate_triple_is_refused_on_a_holdout_pack(tmp_path) -> None:
+    """The coverage exemption must not take the duplicate rule with it."""
+
+    payload = _payload(HOLDOUT)
+    original = payload["scenarios"][0]
+    duplicate = dict(original)
+    duplicate["id"] = "bb-holdout-copy"
+    # Same entity, as_of and question modulo whitespace and case.
+    duplicate["question"] = "  " + original["question"].upper() + "  "
+    payload["scenarios"].append(duplicate)
+    path = tmp_path / "beliefbench_holdout.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(BeliefBenchPackError) as error:
+        load_pack(path, allow_holdout=True)
+
+    message = str(error.value)
+    assert original["id"] in message
+    assert "bb-holdout-copy" in message
+    assert "(entity, as_of, normalized question)" in message
+
+
+def test_cli_refuses_a_holdout_with_a_duplicate_triple(tmp_path) -> None:
+    """The reported defect: a duplicated holdout scenario must not score."""
+
+    _, holdout = _copy_pair(tmp_path)
+    payload = _payload(holdout)
+    duplicate = dict(payload["scenarios"][0])
+    duplicate["id"] = "bb-holdout-copy"
+    payload["scenarios"].append(duplicate)
+    holdout.write_text(json.dumps(payload), encoding="utf-8")
+    (tmp_path / "HOLDOUT.sha256").write_text(_digest_line(holdout), encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "beliefbench",
+            "--pack",
+            str(holdout),
+            "--allow-holdout",
+            "--manifest",
+            str(manifest),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "bb-holdout-copy" in result.output
+    assert not manifest.exists()
+    assert "baselines" not in result.output
 
 
 def test_report_carries_the_pack_identity() -> None:
@@ -356,9 +412,39 @@ def test_dev_manifest_records_the_split_and_never_claims_a_digest(tmp_path) -> N
     assert record["pack_version"] == "1.0.0"
     assert record["split"] == "dev"
     assert record["holdout_digest_verified"] is False
+    assert record["subset_rule"] == SUBSET_RULE
+    assert "--dev-pack" not in record["command"]
     assert payload["pack_id"] == record["pack_id"]
     assert payload["version"] == record["pack_version"]
     assert payload["split"] == record["split"]
+
+
+def test_a_dev_run_records_an_explicit_dev_pack(tmp_path) -> None:
+    """A recorded command must not drop a flag the caller actually passed."""
+
+    manifest = tmp_path / "manifest.json"
+    other = tmp_path / "other_dev.json"
+    shutil.copyfile(PACK, other)
+
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "beliefbench",
+            "--pack",
+            str(PACK),
+            "--dev-pack",
+            str(other),
+            "--manifest",
+            str(manifest),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    record = json.loads(manifest.read_text(encoding="utf-8"))
+    assert record["split"] == "dev"
+    assert f"--dev-pack {other}" in record["command"]
 
 
 def test_holdout_manifest_records_the_verified_digest(tmp_path) -> None:
@@ -385,6 +471,8 @@ def test_holdout_manifest_records_the_verified_digest(tmp_path) -> None:
     record = json.loads(manifest.read_text(encoding="utf-8"))
     assert record["split"] == "holdout"
     assert record["holdout_digest_verified"] is True
+    assert record["subset_rule"] == HOLDOUT_SUBSET_RULE
+    assert "--dev-pack" in record["command"]
     assert record["pack_sha256"] == pack_sha256(holdout)
 
 

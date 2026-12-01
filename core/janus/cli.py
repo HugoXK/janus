@@ -2818,6 +2818,8 @@ def _beliefbench_command(
     recorded command that omits it replays a different run whenever a second
     archive exists. The holdout flags follow the same rule: a replay that drops
     ``--allow-holdout`` or ``--require-clean`` runs a different benchmark.
+    ``--dev-pack`` is recorded whenever the caller passed it, on either split,
+    so a dev run cannot report a command different from the one it was given.
     """
 
     command = f"janus eval beliefbench --pack {pack} --manifest {manifest}"
@@ -2849,10 +2851,11 @@ def eval_beliefbench(
         "--snapshot",
         help="Verified snapshot archive whose lineage this run records",
     ),
-    dev_pack: Path = typer.Option(
-        DEFAULT_BELIEFBENCH_PACK,
+    dev_pack: Optional[Path] = typer.Option(
+        None,
         "--dev-pack",
-        help="Dev pack a holdout run is checked against for shared questions",
+        help="Dev pack a holdout run is checked against for shared questions "
+        "(default: the committed dev pack)",
     ),
     allow_holdout: bool = typer.Option(
         False,
@@ -2892,12 +2895,13 @@ def eval_beliefbench(
 
     digest_verified = False
     dev_bench = None
+    resolved_dev_pack = dev_pack or DEFAULT_BELIEFBENCH_PACK
     if bench.split == "holdout":
         try:
             # The digest is checked before any baseline runs, and the dev pack is
             # read only to prove no question sits on both sides.
             verify_holdout_digest(pack)
-            dev_bench = load_pack(dev_pack)
+            dev_bench = load_pack(resolved_dev_pack)
         except BeliefBenchPackError as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(code=1) from exc
@@ -2940,7 +2944,7 @@ def eval_beliefbench(
             manifest,
             as_json,
             snapshot,
-            dev_pack=dev_pack if bench.split == "holdout" else None,
+            dev_pack=resolved_dev_pack if bench.split == "holdout" else dev_pack,
             allow_holdout=allow_holdout,
             require_clean=require_clean,
         )
