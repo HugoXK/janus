@@ -70,6 +70,56 @@ class QualityReport:
         return not self.errors
 
 
+class BriefBlocked(RuntimeError):
+    """Raised when a P0 source produced an error before the brief may publish."""
+
+    def __init__(self, issues: tuple[QualityIssue, ...]) -> None:
+        self.issues = issues
+        lines = [
+            f"- {issue.source} {issue.entity_id} {issue.code}: {issue.message}"
+            for issue in issues
+        ]
+        super().__init__(
+            f"brief blocked by {len(issues)} P0 source error(s):\n"
+            + "\n".join(lines)
+        )
+
+
+def blocking_errors(
+    report: QualityReport, *, p0_sources: set[str]
+) -> tuple[QualityIssue, ...]:
+    """Return the errors that must withhold the daily brief.
+
+    Only ``severity == "error"`` from a source in ``p0_sources`` blocks;
+    warnings and errors from other sources do not. The result is ordered by
+    ``(source, entity_id, code)`` and equal-key ties keep the report's order, so
+    the rendered message is stable for a given report. This is a pure function:
+    no I/O, no network, no writes.
+    """
+
+    sources = set(p0_sources)
+    return tuple(
+        sorted(
+            (
+                issue
+                for issue in report.errors
+                if issue.source in sources
+            ),
+            key=lambda issue: (issue.source, issue.entity_id, issue.code),
+        )
+    )
+
+
+def assert_brief_allowed(
+    report: QualityReport, *, p0_sources: set[str]
+) -> None:
+    """Raise ``BriefBlocked`` if a P0 source produced an error."""
+
+    issues = blocking_errors(report, p0_sources=p0_sources)
+    if issues:
+        raise BriefBlocked(issues)
+
+
 def check_observations(
     observations: list[Observation],
     *,

@@ -4,7 +4,15 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from janus.data.quality import CLOCK_SKEW_TOLERANCE, check_observations
+from janus.data.quality import (
+    CLOCK_SKEW_TOLERANCE,
+    BriefBlocked,
+    QualityIssue,
+    QualityReport,
+    assert_brief_allowed,
+    blocking_errors,
+    check_observations,
+)
 from janus.memory.models import Observation, ObservationKind
 
 
@@ -643,3 +651,134 @@ def test_ingestion_docs_list_every_code_with_its_severity() -> None:
     )
 
     assert documented == set(CHECK_SEVERITIES.items())
+
+
+# --- P0 gate: the brief refuses to publish on a P0 source error (#74) ------
+
+
+def _gate_issue(
+    code: str,
+    *,
+    source: str = "p0",
+    entity_id: str = "ACME",
+    message: str = "problem",
+    observation_id: str = "obs-1",
+    severity: str = "error",
+) -> QualityIssue:
+    return QualityIssue(
+        code=code,
+        severity=severity,
+        message=message,
+        observation_id=observation_id,
+        source=source,
+        entity_id=entity_id,
+    )
+
+
+def test_brief_blocked_by_a_p0_source_error() -> None:
+    report = QualityReport(
+        checked=3,
+        issues=(
+            _gate_issue("non_positive_price", message="close is not positive: -1.0"),
+            _gate_issue(
+                "missing_provenance",
+                source="p1",
+                message="source or raw_hash is missing",
+                observation_id="obs-2",
+            ),
+            _gate_issue(
+                "stale_feed",
+                severity="warning",
+                message="latest price is stale",
+                observation_id="obs-3",
+            ),
+        ),
+    )
+
+    blocking = blocking_errors(report, p0_sources={"p0"})
+
+    assert len(blocking) == 1
+    assert blocking[0].code == "non_positive_price"
+    with pytest.raises(BriefBlocked) as excinfo:
+        assert_brief_allowed(report, p0_sources={"p0"})
+    message = str(excinfo.value)
+    assert "p0" in message
+    assert "ACME" in message
+    assert "non_positive_price" in message
+    assert "close is not positive: -1.0" in message
+    assert excinfo.value.issues == blocking
+
+
+def test_brief_gate_passes_warnings_other_sources_and_empty_reports() -> None:
+    warning_only = QualityReport(
+        checked=1,
+        issues=(_gate_issue("stale_feed", severity="warning"),),
+    )
+    other_source_error = QualityReport(
+        checked=1,
+        issues=(_gate_issue("missing_provenance", source="p1"),),
+    )
+
+    assert blocking_errors(warning_only, p0_sources={"p0"}) == ()
+    assert blocking_errors(other_source_error, p0_sources={"p0"}) == ()
+    assert blocking_errors(QualityReport(checked=0, issues=()), p0_sources={"p0"}) == ()
+    assert_brief_allowed(warning_only, p0_sources={"p0"})
+    assert_brief_allowed(other_source_error, p0_sources={"p0"})
+    assert_brief_allowed(QualityReport(checked=0, issues=()), p0_sources={"p0"})
+
+
+def test_brief_gate_message_is_order_independent() -> None:
+    issues = (
+        _gate_issue("future_timestamp", source="alpha", entity_id="A"),
+        _gate_issue("duplicate_id", source="alpha", entity_id="A"),
+        _gate_issue("missing_provenance", source="beta", entity_id="B"),
+        _gate_issue("stale_feed", severity="warning", source="p0"),
+    )
+    orders = [
+        issues,
+        tuple(reversed(issues)),
+        (issues[2], issues[0], issues[3], issues[1]),
+    ]
+
+    messages = []
+    for order in orders:
+        report = QualityReport(checked=len(order), issues=order)
+        with pytest.raises(BriefBlocked) as excinfo:
+            assert_brief_allowed(report, p0_sources={"alpha", "beta", "p0"})
+        messages.append(str(excinfo.value))
+
+    assert messages[0] == messages[1] == messages[2]
+    assert messages[0].index("duplicate_id") < messages[0].index("future_timestamp")
+    assert messages[0].index("future_timestamp") < messages[0].index("missing_provenance")
+
+
+def test_brief_gate_equal_keys_keep_input_order_and_stay_blocked() -> None:
+    first = _gate_issue(
+        "non_positive_price", message="close is not positive: -1.0"
+    )
+    second = _gate_issue(
+        "non_positive_price", message="close is not positive: -5.0"
+    )
+
+    forward = blocking_errors(
+        QualityReport(checked=2, issues=(first, second)), p0_sources={"p0"}
+    )
+    backward = blocking_errors(
+        QualityReport(checked=2, issues=(second, first)), p0_sources={"p0"}
+    )
+
+    assert [issue.message for issue in forward] == [
+        "close is not positive: -1.0",
+        "close is not positive: -5.0",
+    ]
+    assert [issue.message for issue in backward] == [
+        "close is not positive: -5.0",
+        "close is not positive: -1.0",
+    ]
+    with pytest.raises(BriefBlocked) as excinfo:
+        assert_brief_allowed(
+            QualityReport(checked=2, issues=(first, second)), p0_sources={"p0"}
+        )
+    message = str(excinfo.value)
+    assert "close is not positive: -1.0" in message
+    assert "close is not positive: -5.0" in message

@@ -120,10 +120,19 @@ if not report.ok:
     raise RuntimeError([issue.code for issue in report.errors])
 ```
 
+### P0 sources block the brief
+
+`blocking_errors(report, p0_sources=...)` returns only `error` issues whose
+`source` is in the caller's P0 set; `assert_brief_allowed(...)` raises
+`BriefBlocked` with one stable line per issue naming the source, entity, code,
+and message. Warnings and errors from non-P0 sources do not block, and an empty
+report passes. The gate is pure: no I/O, no network, no writes. It is owned by
+[#74](https://github.com/HugoXK/janus/issues/74); the daily brief's call site is
+[#21](https://github.com/HugoXK/janus/issues/21).
+
 Every code and its severity, read off `CHECK_SEVERITIES` in
 `core/janus/data/quality.py` (that mapping is the only place a severity is
 declared; no caller re-declares it):
-
 | Code | Severity | What it reports |
 | --- | --- | --- |
 | `duplicate_id` | `error` | the same observation id appears twice |
