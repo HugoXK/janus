@@ -322,11 +322,25 @@ def blob_gc(
     result = LocalBlobStore(_blob_root(root)).gc(_open_store(db), dry_run=dry_run)
     if as_json:
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
-    else:
-        typer.echo(
-            f"scanned={result.scanned} kept={result.kept} "
-            f"deleted={result.deleted} bytes_freed={result.bytes_freed}"
+        return
+    parts = [
+        f"scanned={result.scanned}",
+        f"kept={result.kept}",
+        f"skipped={result.skipped}",
+        f"deleted={result.deleted}",
+        f"bytes_freed={result.bytes_freed}",
+    ]
+    if result.vanished:
+        parts.append(f"vanished={result.vanished}")
+    if result.dry_run:
+        parts.extend(
+            (
+                "dry_run=true",
+                f"would_delete={result.would_delete}",
+                f"would_free={result.would_free}",
+            )
         )
+    typer.echo(" ".join(parts))
 
 
 def _open_store(db: Optional[str]) -> JanusStore:

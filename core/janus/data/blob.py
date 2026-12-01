@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -14,16 +16,76 @@ from ..memory.store import JanusStore
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
+#: A blob written by an ingest that has not yet recorded ``raw_hash`` on its
+#: observation is indistinguishable from an orphan. GC therefore leaves blobs
+#: whose mtime is inside this window alone. Ingest also writes the blob before
+#: the row, so this only covers the gap between the two writes and clock skew;
+#: stopping ingest before a real GC is still the safe operation.
+BLOB_GC_GRACE = timedelta(minutes=5)
+
+
+class BlobReferencedError(RuntimeError):
+    """A manual delete named a digest an observation still references."""
+
+    def __init__(self, digest: str, references: int) -> None:
+        self.digest = digest
+        self.references = references
+        super().__init__(
+            f"blob {digest[:12]} is still referenced by {references} observation(s); "
+            "remove those rows or run 'janus blob gc' instead"
+        )
+
 
 @dataclass(frozen=True)
 class BlobGcResult:
+    """Outcome of one GC pass.
+
+    ``deleted``/``bytes_freed`` count what actually changed on disk; a dry run
+    reports the same candidates in ``would_delete``/``would_free`` and leaves
+    the first pair at zero, so the two runs cannot be confused.
+    """
+
     scanned: int
     kept: int
+    skipped: int
+    vanished: int
     deleted: int
     bytes_freed: int
+    would_delete: int
+    would_free: int
+    dry_run: bool
 
-    def to_dict(self) -> dict[str, int]:
+    def to_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+def _size(path: Path) -> Optional[int]:
+    """Return the file size, or ``None`` if the file vanished mid-scan."""
+
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
+def _is_blob_path(path: Path) -> bool:
+    return (
+        path.is_file()
+        and _DIGEST.match(path.name) is not None
+        and path.parent.name == path.name[:2]
+    )
+
+
+def _write_atomically(path: Path, payload: bytes) -> None:
+    """Write ``payload`` to ``path`` without exposing a partial file."""
+
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 @dataclass(frozen=True)
@@ -77,9 +139,10 @@ class LocalBlobStore:
     def put(self, data: bytes) -> str:
         digest = hashlib.sha256(data).hexdigest()
         path = self.path(digest)
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        if path.exists() and self.verify(digest):
+            return digest
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomically(path, data)
         return digest
 
     def put_json(self, value: Any) -> str:
@@ -104,53 +167,104 @@ class LocalBlobStore:
         return hashlib.sha256(path.read_bytes()).hexdigest() == digest
 
     def iter_digests(self) -> list[str]:
-        return sorted(
-            path.name
-            for path in self.root.glob("*/*")
-            if path.is_file() and len(path.name) == 64
-        )
+        return sorted(path.name for path in self.root.glob("*/*") if _is_blob_path(path))
 
     def metrics(self) -> dict[str, int]:
-        digests = self.iter_digests()
-        return {
-            "blobs": len(digests),
-            "bytes": sum(self.path(digest).stat().st_size for digest in digests),
-        }
+        blobs = 0
+        size = 0
+        for digest in self.iter_digests():
+            length = _size(self.path(digest))
+            if length is None:
+                continue
+            blobs += 1
+            size += length
+        return {"blobs": blobs, "bytes": size}
 
     def referenced_digests(self, store: JanusStore) -> set[str]:
         rows = store.connection.execute(
-            "SELECT DISTINCT raw_hash FROM observation WHERE raw_hash IS NOT NULL"
+            "SELECT DISTINCT raw_hash FROM observation WHERE raw_hash <> ''"
         ).fetchall()
-        return {str(row["raw_hash"]) for row in rows if row["raw_hash"]}
+        return {str(row["raw_hash"]) for row in rows}
 
-    def gc(self, store: JanusStore, *, dry_run: bool = False) -> BlobGcResult:
+    def gc(
+        self,
+        store: JanusStore,
+        *,
+        dry_run: bool = False,
+        now: Optional[datetime] = None,
+        grace: timedelta = BLOB_GC_GRACE,
+    ) -> BlobGcResult:
+        """Delete unreferenced blobs, leaving recent writes and vanished files.
+
+        ``now`` is injectable so tests do not depend on the host clock; it must
+        be timezone-aware. A blob is skipped when it was modified less than
+        ``grace`` before ``now``, which covers the window between ``put()`` and
+        the observation row that references it.
+        """
+
+        if now is None:
+            now = datetime.now(timezone.utc)
+        elif now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("gc now must be timezone-aware")
+        if grace < timedelta(0):
+            raise ValueError("gc grace must not be negative")
+
         referenced = self.referenced_digests(store)
-        scanned = kept = deleted = bytes_freed = 0
+        scanned = kept = skipped = vanished = deleted = bytes_freed = 0
+        would_delete = would_free = 0
         for digest in self.iter_digests():
+            path = self.path(digest)
+            size = _size(path)
+            if size is None:
+                vanished += 1
+                continue
             scanned += 1
             if digest in referenced:
                 kept += 1
                 continue
-            path = self.path(digest)
-            size = path.stat().st_size
+            try:
+                modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            except OSError:
+                vanished += 1
+                continue
+            if now - modified < grace:
+                skipped += 1
+                continue
+            would_delete += 1
+            would_free += size
+            if dry_run:
+                continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                vanished += 1
+                continue
             deleted += 1
             bytes_freed += size
-            if not dry_run:
-                path.unlink()
         return BlobGcResult(
             scanned=scanned,
             kept=kept,
+            skipped=skipped,
+            vanished=vanished,
             deleted=deleted,
             bytes_freed=bytes_freed,
+            would_delete=would_delete,
+            would_free=would_free,
+            dry_run=dry_run,
         )
 
-    def delete(self, digest: str) -> Optional[int]:
-        """Delete one blob explicitly and return the bytes removed."""
+    def delete(self, digest: str, store: JanusStore) -> Optional[int]:
+        """Delete one blob explicitly, refusing while a row still references it."""
 
+        references = store.connection.execute(
+            "SELECT COUNT(*) AS n FROM observation WHERE raw_hash = ?", (digest,)
+        ).fetchone()["n"]
+        if references:
+            raise BlobReferencedError(digest, int(references))
         path = self.path(digest)
-        if not path.exists():
+        size = _size(path)
+        if size is None:
             return None
-        size = path.stat().st_size
         path.unlink()
         return size
 
@@ -235,19 +349,23 @@ class EncryptedBlobStore:
         return [digest for digest, _path in self._iter_blobs()]
 
     def metrics(self) -> dict[str, int]:
-        digests = self.iter_digests()
-        return {
-            "blobs": len(digests),
-            "bytes": sum(self.path(digest).stat().st_size for digest in digests),
-        }
+        blobs = 0
+        size = 0
+        for digest in self.iter_digests():
+            length = _size(self.path(digest))
+            if length is None:
+                continue
+            blobs += 1
+            size += length
+        return {"blobs": blobs, "bytes": size}
 
     def gc(self, store: JanusStore, *, dry_run: bool = False) -> BlobGcResult:
         """Reuse the plaintext GC: it only looks at digests and references."""
 
         return LocalBlobStore(self.root).gc(store, dry_run=dry_run)
 
-    def delete(self, digest: str) -> Optional[int]:
-        return LocalBlobStore(self.root).delete(digest)
+    def delete(self, digest: str, store: JanusStore) -> Optional[int]:
+        return LocalBlobStore(self.root).delete(digest, store)
 
     def status(self) -> BlobEncryptionStatus:
         total = sealed = plaintext = 0
@@ -331,8 +449,10 @@ class EncryptedBlobStore:
 
 
 __all__ = [
+    "BLOB_GC_GRACE",
     "BlobEncryptionStatus",
     "BlobGcResult",
+    "BlobReferencedError",
     "EncryptedBlobStore",
     "LocalBlobStore",
     "RotationReport",
