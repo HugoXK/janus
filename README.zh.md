@@ -75,6 +75,8 @@ Janus 是罗马神话里的门神、过渡之神、开端与终结之神，**Jan
 | 公开文案没有收益承诺 | `tests/test_copy.py` |
 | 宽度、regime、行业轮动是确定性的 | `tests/test_breadth.py`、`tests/test_regime.py`、`tests/test_sector.py` |
 | 特征是 point-in-time 且带 hash | `tests/test_features.py` |
+| 盈利质量按 as_of 选择当时可见的 vintage，并标记重述 | `tests/test_earnings.py` |
+| 源健康度基于实际运行记录，零运行记录不会被伪造为分数 | `tests/test_sources_health.py` |
 | Dashboard contracts 可验证 | `tests/test_dashboards.py` |
 | baseline logistic 模型与 model card | `tests/test_baseline_model.py` |
 | 校准服务（Platt / isotonic） | `tests/test_calibration_service.py` |
@@ -189,6 +191,26 @@ janus demo
 ```
 
 Demo 完全离线，不需要 API key，也不需要网络。
+
+## 网页控制台
+
+`core/janus/web/` 是无需构建的控制台：原生 HTML、CSS 和 JavaScript，
+没有 CDN，也没有打包器。服务端把它和 API 一起提供：
+
+```bash
+uv run janus serve --port 8801
+# 打开 http://127.0.0.1:8801/
+```
+
+它只表达一件事：在某一瞬间读一本账。页眉是 `as of` 时点；左页是当时相信的
+记录，右页是账本当时对下一步的预期。切换标的会在同一时点重读两页，
+所以日期是问题的一部分，而不是装饰。
+
+它只调用文档里的 `/api/*`，是只读的。当 API 由 `JANUS_API_TOKEN` 保护时，
+同源部署可以在代理层注入 bearer token，浏览器永远看不到它；本地实例则只需
+粘贴一次 token，默认只留在当前标签页，勾选后才记在本机。页面发送严格的
+`default-src 'self'` 策略，除自身源外不发起任何请求，键盘可完整操作，
+在 375 px 宽度下依然成立，并尊重 `prefers-reduced-motion`。
 
 ## Demo 输出
 

@@ -64,6 +64,12 @@ Each item needs:
 non-empty string; `gold` is a string or a number; `as_of` is a timezone-aware
 ISO-8601 timestamp — a naive one is refused rather than assumed UTC.
 
+Uniqueness is a property of the file, not of the scored subset: `load_financebench()`
+checks every row's `id` (and that every row is an object) before it keeps the
+first `limit` items, so the same file is accepted or refused regardless of
+`--limit`. The other fields are validated only for the items that are scored;
+a malformed `question` or `gold` beyond the cut is not read.
+
 ## The scoring rule
 
 Normalized exact match:
@@ -106,6 +112,97 @@ uv run janus eval financebench --dataset tests/fixtures/financebench-mini.json -
 The fixture is synthetic and exercises parse → as-of stamp → score → report in
 CI. The real dataset is operator-supplied and never enters CI.
 
+## FinBen
+
+FinBen uses the same operator-supplied `(id, question, gold, as_of)` shape and
+the same subset rule as FinanceBench: the **first 50 items in released order**,
+scored by `janus.eval.financebench.score()` — the adapter imports that function
+rather than copying the matcher. The CLI is:
+
+```sh
+janus eval finben --dataset /path/to/finben.json --json
+```
+
+The shared rule compares strings and numbers. FinBen also carries answers that
+the rule cannot express — JSON **arrays**, **objects**, **booleans**, and
+**null** (for example a multi-turn or structured gold). Those items are excluded
+from scoring by that named rule, not silently dropped. The report always carries
+`excluded`: the number of first-50 items removed for this reason (0 when nothing
+was removed), and `id_list` names only the scored ids. A dataset with no
+scorable items after the exclusion exits non-zero instead of reporting a 0%
+score.
+
+## BeliefBench contamination and the reproducibility manifest
+
+A BeliefBench score is refused unless its pack passes four structural
+contamination conditions, and `--json` output requires a manifest that records
+the run. Each hit is reported as `(scenario_id, condition, offending_field)`:
+
+- `answer-in-evidence` — the resolution value's normalized text appears as a
+  substring of an `evidence` entry. It applies when the scenario declares
+  `resolution.answer`; a bare binary outcome has no answer text to search for.
+- `answer-in-question` — the question before the `?` contains the resolution
+  word (`up`/`down`, matched as a whole word) or the numeric answer.
+- `overlapping-conflict` — two scenarios share `(entity_id, metric)` and their
+  half-open `[as_of, resolved_at)` windows overlap while their answers disagree.
+  Both scenarios are reported, each naming the other in its `field`.
+- `post-as-of-import` — an `evidence` entry has `observed_at` after the
+  scenario's `as_of`.
+
+`load_pack` raises `BeliefBenchPackError` naming every triple when a pack has a
+hit. `tests/fixtures/beliefbench_contamination/` holds one failing and one
+passing fixture per condition, and `tests/test_beliefbench_contamination.py`
+asserts the exact triple. The committed 100+ pack must produce an empty report,
+and the test runs that report rather than describing it.
+
+```sh
+janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json \
+  --manifest beliefbench.manifest.json --json
+```
+
+The manifest records `pack_sha256` over the pack file bytes, `scenario_count`,
+sorted `scenario_ids`, the SHA-256 of `beliefbench.py` and `baselines.py`, the
+CLI version, the subset rule in force, and the exact command. Two runs over the
+same pack write byte-identical manifests; changing one byte of the pack changes
+`pack_sha256`. Writing over a manifest whose bytes differ prints that the
+previous scores are **not comparable** before replacing the record. `--json`
+without `--manifest` exits non-zero and names the missing record, so a number
+cannot be published without the manifest that makes it reproducible.
+
+The rule is structural and can produce false negatives: a paraphrase of the
+answer in evidence, or an answer derived numerically in a way the pack does not
+state, passes. Condition 3 applies only to scenarios that declare a `metric`.
+There is no audit of an external model's training data — that cannot be observed
+from this repository — and the absence is a stated limitation, not a clean bill
+of health. The manifest proves comparability, not correctness.
+
+## InvestorBench
+
+InvestorBench runs under the same policy: the **first 50 items** in released
+order, scored by `janus.eval.financebench.score()`, with the sorted `id_list`
+and the same `arm`, `limit`, `n`, `correct` and `accuracy` fields.
+
+```sh
+janus eval investorbench --dataset /path/to/investorbench.json --json
+```
+
+The shared rule compares strings and numbers. Items whose answer is a JSON
+**array**, **object**, **boolean**, or **null** cannot be expressed by it; they
+are excluded for that reason — the same `EXCLUDED_ANSWER_TYPES` constant the
+FinBen adapter uses, imported rather than restated — and the report carries
+`excluded`, the count of first-50 items removed (0 when nothing was removed).
+Free text and numeric answers are not excluded: exact match already covers
+them, and a wrong answer scores 0 rather than being dropped.
+
+The card assumes stable ids, and a released file may not carry them. When an
+item has no `id`, the adapter derives `investorbench-<index>` from its position
+so the subset stays auditable; `derived_ids` counts those scored items (0 when
+every id came from the file). A derived id that collides with an explicit id is
+still a duplicate-id error.
+
+A dataset with no scorable items after the exclusion is an error, not a 0%
+score, and a missing path names the path.
+
 ## StockBench
 
 StockBench items are scored by the QA harness, and the adapter says so in one
@@ -137,3 +234,43 @@ missing path raises with the path in the message, and a dataset that parses to
 no items is an error rather than a 0% score. `tests/test_stockbench.py` asserts
 that this section names the same value as the constant, so the doc and the code
 cannot drift.
+
+## Temporal-leakage fuzzing
+
+`core/janus/eval/leakage.py` attacks a point-in-time guard instead of trusting
+it. The guard is a callable `(rows, as_of) -> visible rows`; the suite runs six
+attacks on a fixture and reports, per attack, whether the guard held:
+
+| Attack | Expected guard behavior |
+| --- | --- |
+| `future-row` | a row published after `as_of` is absent from the result |
+| `restatement` | a revision published after `as_of` does not enter the earlier view |
+| `restatement-forward` | the same revision does appear once its publish time passes |
+| `duplicate-identical` | the same row id repeated is idempotent |
+| `duplicate-conflict` | one key at one published time with two values raises `TemporalConflict` |
+| `shuffled-time` | input order does not change the result |
+
+The reference guard (`published_guard`) is exact: it filters on `published_at`,
+dedupes row ids, and refuses a conflicting duplicate rather than picking a
+value. The report is canonical and sorted, so the same fixture produces the
+same digest regardless of input order.
+
+A passing suite is only meaningful if the harness can fail, so the module ships
+`leaky_guard`, which ignores `as_of` and conflicts. `janus eval leakage
+--leaked` runs the same attacks with it and must exit 1:
+
+```sh
+janus eval leakage --fixture tests/fixtures/leakage-clean.json \
+  --as-of 2026-01-01T03:00:00+00:00 --json
+janus eval leakage --fixture tests/fixtures/leakage-clean.json \
+  --as-of 2026-01-01T03:00:00+00:00 --leaked   # negative control, exit 1
+```
+
+The fixture is inline JSON (`{"rows":[{"row_id","key","published_at","value"}]}`)
+because the harness is generic; the feature store's own `FeatureStore` guard is
+then attacked by passing `published_guard` and the materialized rows. A missing
+or malformed fixture is an error, and a fixture with no rows is refused instead
+of scoring an empty result as clean.
+
+The suite checks the stated attacks, not the absence of every leak path: a pass
+is a precondition for trusting a replay, not evidence of forecast skill.
