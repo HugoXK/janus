@@ -2680,14 +2680,47 @@ def consensus_surprise(
         )
 
 
-def _beliefbench_command(pack: Path, manifest: Path, as_json: bool) -> str:
+def _snapshot_lineage(snapshot: Path) -> dict[str, str]:
+    """Verify one archive and return the lineage the run must record.
+
+    The hash and the as-of come from the same verification read, so a run
+    cannot record a hash from one manifest and a timestamp from another.
+    """
+
+    result = verify_snapshot(snapshot)
+    if not result.ok:
+        detail = result.errors[0] if result.errors else "unknown error"
+        typer.echo(f"snapshot verification failed for {snapshot}: {detail}", err=True)
+        raise typer.Exit(code=1)
+    if not result.as_of:
+        typer.echo(f"snapshot {snapshot} has no as_of in its manifest", err=True)
+        raise typer.Exit(code=1)
+    # One parse site for point-in-time values: a naive manifest timestamp is a
+    # usage error here too, not a silently coerced UTC day.
+    stamp = _stamp_option(result.as_of, "snapshot manifest as_of")
+    return {
+        "snapshot_hash": result.snapshot_hash,
+        "as_of": stamp.isoformat(),
+        "snapshot_path": str(snapshot),
+    }
+
+
+def _beliefbench_command(
+    pack: Path, manifest: Path, as_json: bool, snapshot: Path | None = None
+) -> str:
     """The normalized invocation recorded in the manifest.
 
     Built from the option values rather than ``sys.argv`` so two runs of the
     same pack record the same command under a test runner and a shell alike.
+
+    ``--snapshot`` is part of it: the archive is what pins the data, so a
+    recorded command that omits it replays a different run whenever a second
+    archive exists.
     """
 
     command = f"janus eval beliefbench --pack {pack} --manifest {manifest}"
+    if snapshot is not None:
+        command = f"{command} --snapshot {snapshot}"
     return f"{command} --json" if as_json else command
 
 
@@ -2703,9 +2736,16 @@ def eval_beliefbench(
         "--manifest",
         help="Write the reproducibility manifest to this path",
     ),
+    snapshot: Optional[Path] = typer.Option(
+        None,
+        "--snapshot",
+        help="Verified snapshot archive whose lineage this run records",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON; requires --manifest"),
 ) -> None:
     """Run the baseline arms over a scenario pack and report its coverage."""
+
+    lineage = _snapshot_lineage(snapshot) if snapshot is not None else None
 
     try:
         bench = load_pack(pack)
@@ -2734,9 +2774,13 @@ def eval_beliefbench(
         "contamination": [hit.to_dict() for hit in contamination_report(bench)],
         "baselines": {name: asdict(report) for name, report in sorted(reports.items())},
     }
+    if lineage is not None:
+        data["snapshot"] = lineage
     if manifest is not None:
-        command = _beliefbench_command(pack, manifest, as_json)
-        if write_manifest(manifest, build_manifest(pack, bench, command=command)):
+        command = _beliefbench_command(pack, manifest, as_json, snapshot)
+        if write_manifest(
+            manifest, build_manifest(pack, bench, command=command, snapshot=lineage)
+        ):
             typer.echo(
                 f"manifest {manifest} differs from the previous record; "
                 "the earlier scores are not comparable",
@@ -2747,6 +2791,11 @@ def eval_beliefbench(
         _emit_json(data)
         return
     typer.echo(f"pack {data['pack_id']}: {data['scenarios']} scenarios")
+    if lineage is not None:
+        typer.echo(
+            f"snapshot {lineage['snapshot_path']} as_of={lineage['as_of']} "
+            f"hash={lineage['snapshot_hash']}"
+        )
     typer.echo(
         "horizons " + " ".join(f"{name}={count}" for name, count in coverage["horizons"].items())
     )

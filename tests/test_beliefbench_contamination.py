@@ -231,7 +231,7 @@ def test_manifest_names_the_pack_harness_and_subset(tmp_path) -> None:
         PACK, bench, command=_manifest_command(PACK, tmp_path / "m.json")
     )
 
-    assert manifest["manifest_schema_version"] == 1
+    assert manifest["manifest_schema_version"] == 2
     assert manifest["pack_sha256"] == hashlib.sha256(PACK.read_bytes()).hexdigest()
     assert manifest["scenario_count"] == len(bench)
     assert manifest["scenario_ids"] == sorted(scenario.id for scenario in bench.scenarios)

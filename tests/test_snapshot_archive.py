@@ -65,7 +65,10 @@ def test_export_manifest_and_verify(tmp_path) -> None:
     assert manifest["lineage"]["as_of"].startswith("2026-01-03")
     assert "observations.json" in manifest["files"]
     assert "features.json" in manifest["files"]
-    assert verify_snapshot(tmp_path / "snap").ok is True
+    verified = verify_snapshot(tmp_path / "snap")
+    assert verified.ok is True
+    # The lineage timestamp comes from the same read as the hash.
+    assert verified.as_of == manifest["as_of"]
 
     observations = json.loads((tmp_path / "snap" / "observations.json").read_text())
     assert {row["id"] for row in observations} == {"news-0", "news-1"}

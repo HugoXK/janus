@@ -23,6 +23,7 @@ class SnapshotVerification:
     ok: bool
     errors: tuple[str, ...]
     snapshot_hash: str
+    as_of: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -219,6 +220,7 @@ def verify_snapshot(in_dir: Path) -> SnapshotVerification:
         ok=not errors,
         errors=tuple(errors),
         snapshot_hash=str(manifest.get("snapshot_hash", "")),
+        as_of=str(manifest.get("as_of", "")),
     )
 
 
