@@ -24,6 +24,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_thesis_list` | List theses |
 | `janus_forecast_create` | Record a forecast before the outcome |
 | `janus_forecast_list` | List forecasts |
+| `janus_forecast_combine` | Inverse-Brier weighted stack of a thesis's open forecasts |
 | `janus_forecast_settle` | Resolve a P(up) forecast against prices |
 | `janus_review_debrief` | Attribution, calibration, and lessons |
 | `janus_calibrate` | Calibration report over settled predictions |
@@ -44,6 +45,9 @@ The default store is the configured SQLite database. Tests inject
 | `janus_scenario_tree` | Generate an up/base/down tree with falsifiers |
 | `janus_quantile_forecast` | Empirical 10/50/90 return quantiles |
 | `janus_quality` | Duplicate/provenance/price/staleness checks for one as-of view |
+| `janus_conformal` | Split-conformal direction sets and return intervals from settled forecasts |
+| `janus_calibration_online` | Decay-weighted Platt recalibration and a recent-vs-reference drift alarm |
+| `janus_leakage_fuzz` | Future-row, restatement, duplicate, and shuffle attacks on a temporal guard |
 
 ## Resources
 

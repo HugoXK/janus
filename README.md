@@ -115,6 +115,7 @@ No performance claims yet. The scaffold proves the invariants:
 | --- | --- |
 | Domain contracts and JSON Schema are frozen | `schemas/janus.schema.json`, `tests/test_contracts.py` |
 | Schema migrations are deterministic and idempotent | `tests/test_migrations.py`, `janus migrate` |
+| Audit chain detects rewritten rows and deduplicates appends; pre-migration rows are backfilled | `tests/test_audit_chain.py`, `tests/test_audit_backfill.py`, `janus audit verify`, `janus audit backfill` |
 | Config precedence and doctor are tested | `tests/test_config.py`, `janus config doctor` |
 | Future observations never enter an as-of view | `tests/test_asof.py` |
 | Published and observed query modes, snapshots, pagination | `tests/test_asof.py` |
@@ -131,15 +132,20 @@ No performance claims yet. The scaffold proves the invariants:
 | Public copy has no return promises | `tests/test_copy.py` |
 | Breadth, regime, and sector rotation are deterministic | `tests/test_breadth.py`, `tests/test_regime.py`, `tests/test_sector.py` |
 | Features are point-in-time and hash-addressed | `tests/test_features.py` |
+| Earnings quality selects the vintage visible at `as_of` and flags restatements | `tests/test_earnings.py` |
 | Source health scores observed runs and never fabricates a zero-run source | `tests/test_sources_health.py` |
 | Dashboard contracts validate | `tests/test_dashboards.py` |
 | Baseline logistic model and model card | `tests/test_baseline_model.py` |
 | Calibration service (Platt / isotonic) | `tests/test_calibration_service.py` |
+| Conformal direction sets and intervals keep finite-sample coverage | `tests/test_conformal.py`, `janus conformal` |
+| Time-decayed recalibration reports effective size and a drift alarm | `tests/test_online_calibration.py`, `janus calibration` |
+| Forecast combination weights settled members and caps concentration | `tests/test_combination.py`, `janus forecast combine` |
 | Settlement resolves direction and prevents double settlement | `tests/test_settlement.py` |
 | Debrief attribution sums to one | `tests/test_debrief.py` |
 | Persona weighting changes evidence ranking | `tests/test_persona_weighting.py` |
 | MCP service round-trip | `tests/test_mcp_service.py` |
 | BeliefBench runner and baselines | `tests/test_beliefbench.py` |
+| Temporal leakage suite catches future, restated, duplicate, and shuffled rows | `tests/test_leakage.py`, `janus eval leakage` |
 | GDELT and RSS map to observations | `tests/test_gdelt.py`, `tests/test_rss.py` |
 | Retries, dead letters, replay, and contained store failures | `tests/test_scheduler.py` |
 | Review/persona tools are exposed via CLI and MCP | `tests/test_review_interface.py` |
