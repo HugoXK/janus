@@ -146,6 +146,7 @@ No performance claims yet. The scaffold proves the invariants:
 | Persona weighting changes evidence ranking | `tests/test_persona_weighting.py` |
 | MCP service round-trip | `tests/test_mcp_service.py` |
 | BeliefBench runner and baselines | `tests/test_beliefbench.py` |
+| Temporal leakage suite catches future, restated, duplicate, and shuffled rows | `tests/test_leakage.py`, `janus eval leakage` |
 | GDELT and RSS map to observations | `tests/test_gdelt.py`, `tests/test_rss.py` |
 | Retries, dead letters, replay, and contained store failures | `tests/test_scheduler.py` |
 | Review/persona tools are exposed via CLI and MCP | `tests/test_review_interface.py` |

@@ -502,6 +502,9 @@ READ_INVOCATIONS = {
     "janus_calibration_online": lambda service: service.online_calibration_report(
         _READ_AS_OF
     ),
+    "janus_leakage_fuzz": lambda service: service.leakage_fuzz(
+        [], _READ_AS_OF
+    ),
     "janus_liquidity": lambda service: service.liquidity_profile("ACME", _READ_AS_OF),
     "janus_entity_resolve": lambda service: service.resolve_entity("ACME"),
     "janus_entity_show": lambda service: service.get_entity("ent-1"),
