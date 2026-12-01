@@ -271,14 +271,16 @@ def test_service_combines_open_members_with_provenance() -> None:
     assert payload["thesis_id"] == thesis_id
     assert payload["probability"] == pytest.approx(0.5)
     assert payload["effective_members"] == pytest.approx(2.0)
+    # The member is the (model, horizon) pair: one model can stack more than
+    # one horizon of the same thesis.
     assert [member["member"] for member in payload["members"]] == [
-        "bad-model",
-        "good-model",
+        "bad-model:1M",
+        "good-model:1M",
     ]
     assert all(member["weight"] == pytest.approx(0.5) for member in payload["members"])
     assert {member["member"]: member["capped"] for member in payload["members"]} == {
-        "bad-model": False,
-        "good-model": True,
+        "bad-model:1M": False,
+        "good-model:1M": True,
     }
     assert payload["members"][0]["samples"] == 10
     assert len(payload["provenance"]["prediction_ids"]) == 2
@@ -343,8 +345,8 @@ def test_cli_json_and_text_expose_the_same_report(tmp_path: Path) -> None:
     )
     assert text_result.exit_code == 0, text_result.output
     assert "combined p=0.500000" in text_result.output
-    assert "- bad-model weight=0.5000" in text_result.output
-    assert "good-model weight=0.5000" in text_result.output
+    assert "- bad-model:1M weight=0.5000" in text_result.output
+    assert "- good-model:1M weight=0.5000" in text_result.output
     assert "capped" in text_result.output
 
 
@@ -381,3 +383,28 @@ def test_cli_naive_as_of_is_rejected_before_opening_the_store(tmp_path: Path) ->
     assert result.exit_code != 0
     assert "must include a timezone offset" in result.output
     assert not db.exists()
+
+
+def test_duplicate_member_error_names_the_colliding_predictions() -> None:
+    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    members = [
+        MemberForecast(
+            member="baseline-v1",
+            probability=0.6,
+            as_of=stamp,
+            prediction_id="prediction-a",
+        ),
+        MemberForecast(
+            member="baseline-v1",
+            probability=0.5,
+            as_of=stamp,
+            prediction_id="prediction-b",
+        ),
+    ]
+
+    with pytest.raises(InvalidCombinationInput) as excinfo:
+        combine_forecasts(members, [], as_of=stamp)
+
+    message = str(excinfo.value)
+    assert "prediction-a" in message
+    assert "prediction-b" in message

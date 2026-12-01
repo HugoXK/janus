@@ -186,9 +186,13 @@ a database table, and adding it required no migration.
 `janus.forecast.combination` stacks the open forecasts of one thesis instead of
 trusting a single model:
 
-- Members are `model_version` values. Each member's weight is proportional to
-  `1 / max(brier, brier_floor)` over its settled outcomes, so a model that was
-  right more often earns more say.
+- A member is the `(model_version, horizon)` pair, rendered as
+  `model_version:horizon` (for example `baseline-v1:1M`). Keying by model alone
+  made the normal case — one model forecasting 1M and 3M on the same thesis —
+  collide, so the stack could not carry both; keying by the pair also measures a
+  model's Brier score per horizon instead of pooling horizons together. Each
+  member's weight is proportional to `1 / max(brier, brier_floor)` over its
+  settled outcomes, so a model that was right more often earns more say.
 - `max_weight` (default `0.5`) caps any single member. When a member hits the
   cap, its excess is redistributed across the uncapped members in proportion to
   their raw weights. A stack whose member count makes the cap infeasible (`cap *
@@ -196,9 +200,12 @@ trusting a single model:
 - `min_members` (default 2) and `min_history` (default 10) fail closed: a member
   with too few settled outcomes raises `InsufficientCombinationHistory` naming
   the count, so a fresh model cannot borrow credibility from one lucky call.
-- Only outcomes resolved at or before `as_of` set a weight, and only open
-  forecasts stamped at or before `as_of` join the stack. A forecast dated after
-  the query is a look-ahead and is excluded.
+- Only outcomes resolved at or before `as_of` set a weight, and only forecasts
+  stamped at or before `as_of` count — on both sides: a forecast dated after the
+  query is excluded from the stack, and a prediction created after the query is
+  excluded from the calibration history even when its outcome was settled with a
+  backdated `realized_at`, so it cannot calibrate with information that did not
+  exist yet.
 - Members are sorted by name and the payload hashed, so the same members and
   history produce the same `digest`. The result is a weighted probability with
   every member's id, weight, Brier, and sample count; it is not written to the
