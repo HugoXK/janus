@@ -224,6 +224,7 @@ def build_server(
         probability: float,
         model_version: str,
         features_hash: str,
+        quantiles: Optional[dict[str, float]] = None,
     ) -> dict[str, Any]:
         """Record a forecast before the outcome is known."""
         return service.create_forecast(
@@ -234,13 +235,16 @@ def build_server(
             probability=probability,
             model_version=model_version,
             features_hash=features_hash,
+            quantiles=quantiles,
         )
 
     @server.tool()
     @_guarded
-    def janus_forecast_list(thesis_id: Optional[str] = None) -> list[dict[str, Any]]:
-        """List forecasts, optionally for one thesis."""
-        return service.list_forecasts(thesis_id=thesis_id)
+    def janus_forecast_list(
+        thesis_id: Optional[str] = None, as_of: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """List forecasts, optionally for one thesis at one instant."""
+        return service.list_forecasts(thesis_id=thesis_id, as_of=as_of)
 
     @server.tool()
     @_guarded

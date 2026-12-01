@@ -4,6 +4,9 @@
 
 ### Added
 
+- Quantile forecasts read back end to end: `janus forecast list` prints the
+  stored interval, and `janus forecast coverage` scores it against settled
+  price returns with a Wilson interval and an explicit verdict (#37).
 - A no-build web console in `core/janus/web/`, served at `/` by `janus serve`:
   one ledger read at one `as of` instant, with the watchlist, memory page and
   foresight page sharing that instant. Static assets are served before the

@@ -22,6 +22,7 @@ from ..eval.leakage import (
 )
 from ..forecast.calibration_service import CalibrationService
 from ..forecast.ledger import PredictionLedger
+from ..forecast.quantile_coverage import validate_quantiles
 from ..forecast.settlement import DirectionOutcomeResolver, SettlementService
 from ..memory.models import ObservationKind
 from ..memory.store import JanusStore
@@ -339,18 +340,19 @@ class JanusService:
             model_version=model_version,
             features_hash=features_hash,
             probability=probability,
-            quantiles=quantiles,
+            quantiles=validate_quantiles(quantiles),
         )
         return _dump(prediction)
 
     def list_forecasts(
-        self, thesis_id: Optional[str] = None
+        self, thesis_id: Optional[str] = None, as_of: str | datetime | None = None
     ) -> list[dict[str, Any]]:
         self.require_read("janus_forecast_list")
-        return [
-            _dump(prediction)
-            for prediction in self.store.list_predictions(thesis_id=thesis_id)
-        ]
+        stamp = _parse_time(as_of) if as_of is not None else None
+        rows = self.store.list_predictions(thesis_id=thesis_id)
+        if stamp is not None:
+            rows = [row for row in rows if row.as_of <= stamp]
+        return [_dump(prediction) for prediction in rows]
 
     def combine_forecasts(
         self,
