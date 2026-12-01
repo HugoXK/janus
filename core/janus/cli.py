@@ -18,6 +18,13 @@ from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
+from .analysis.factors import (
+    FACTORS_V1,
+    FactorDataError,
+    FactorInputError,
+    factor_exposures,
+    load_panel_csv,
+)
 from .brief.schedule import (
     BriefRunError,
     BriefScheduleError,
@@ -170,6 +177,8 @@ consensus_app = typer.Typer(help="Import and query consensus estimates and guida
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
+factors_app = typer.Typer(help="Cross-sectional factor exposures.")
+app.add_typer(factors_app, name="factors")
 risk_app = typer.Typer(help="Write, approve and verify model risk cards.")
 briefs_app = typer.Typer(help="Run the scheduled daily brief once.")
 app.add_typer(briefs_app, name="briefs")
@@ -2794,6 +2803,51 @@ def eval_financebench(
         typer.echo("items: " + ", ".join(report["id_list"]))
 
 
+@factors_app.command("exposure")
+def factors_exposure(
+    input_path: Path = typer.Option(..., "--input", help="Panel CSV with date,symbol,close,volume"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compute cross-sectional momentum, low-vol, and liquidity exposures."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        prices, volumes = load_panel_csv(input_path)
+        panel = factor_exposures(prices, volumes, as_of=stamp)
+    except FactorInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except FactorDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    payload = panel.to_dict()
+    if as_json:
+        _emit_json(payload)
+        return
+    primary = FACTORS_V1[0].name
+    for symbol in sorted(panel.rows, key=lambda name: (-panel.rows[name][primary].z, name)):
+        parts = []
+        for factor in FACTORS_V1:
+            value = panel.rows[symbol][factor.name]
+            parts.append(
+                f"{factor.name} raw={value.raw:.6f} "
+                f"winsorized={value.winsorized:.6f} z={value.z:.4f}"
+            )
+        typer.echo(f"{symbol} " + " ".join(parts))
+    typer.echo(f"factors_hash {payload['factors_hash']}")
+    typer.echo(
+        f"input {input_path} as_of {payload['as_of']} "
+        f"winsorized={str(payload['winsorized']).lower()}"
+    )
+    typer.echo(
+        "sessions " + " ".join(f"{symbol}={count}" for symbol, count in payload["sessions"].items())
+    )
+    typer.echo(
+        "factor_versions "
+        + " ".join(f"{name}={version}" for name, version in payload["factor_versions"].items())
+    )
 @eval_app.command("leakage")
 def eval_leakage(
     fixture: Path = typer.Option(

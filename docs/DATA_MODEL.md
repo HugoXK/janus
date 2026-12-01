@@ -313,6 +313,28 @@ and an unknown mode is rejected before the query runs.
 `surprise()` scores an actual against the current estimate. Migration v14 adds the
 table with one lookup index and one index per clock. See `docs/CONSENSUS.md`.
 
+## Factor exposures
+
+`janus factors exposure --input <csv> --as-of <ISO>` reads a long panel with the
+header `date,symbol,close,volume` and computes a cross-sectional exposure panel
+in memory; it writes nothing. The panel holds three families from
+`analysis/factors.py`: `momentum_63` (63-session simple return), `low_vol_63`
+(negated annualized 63-session realized volatility), and `liquidity_21` (mean
+dollar volume over 21 sessions, in millions).
+
+For each name the panel reports the raw value, the winsorized value, and the
+cross-sectional z-score. Winsorization clips the raw cross-section at its 5th
+and 95th percentiles when there are at least five names; with fewer names it is
+skipped and the panel says `winsorized=false`. Standardization uses the
+population standard deviation (`ddof=0`), and a zero-variance cross-section is
+an error rather than a column of zeros. The `factors_hash` covers the sorted
+`(symbol, factor, z)` values, so the panel is addressable by digest.
+
+Only sessions at or before `--as-of` are used. If any name has less history than
+the longest factor window plus one session, the whole panel fails with a named
+`insufficient data` error; names are never silently dropped from the
+cross-section.
+
 ## Earnings quality from as-filed fundamentals
 
 `janus fundamentals quality <entity> --as-of <ISO> [--periods N] [--json]` reads
