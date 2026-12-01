@@ -340,3 +340,51 @@ def test_cli_empty_paths_exit_nonzero_and_write_nothing(
     assert result.exit_code == 1, result.output
     assert not list(tmp_path.glob("brief-*.json"))
     assert not list((tmp_path / "out").glob("brief-*.json"))
+
+
+def test_log_that_is_an_existing_directory_is_rejected_naming_the_field(
+    tmp_path: Path,
+) -> None:
+    existing = tmp_path / "briefs"
+    existing.mkdir()
+    values = {
+        "output_dir": str(existing),
+        "log": str(existing),
+    }
+    config = _raw_config(tmp_path, values["output_dir"], values["log"])
+
+    with pytest.raises(BriefScheduleError, match=r"brief\.log must be a file, not a directory"):
+        load_brief_schedule(config)
+
+
+def test_cli_log_directory_exits_nonzero_and_writes_no_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    existing = tmp_path / "briefs"
+    existing.mkdir()
+    config = _raw_config(tmp_path, str(existing), str(existing))
+
+    result = runner.invoke(
+        app, ["briefs", "run", "--schedule", str(config), "--db", ":memory:"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "brief.log must be a file, not a directory" in " ".join(result.stderr.split())
+    assert not list(tmp_path.glob("brief-*.json"))
+    assert not list(existing.glob("brief-*.json"))
+
+
+def test_output_dir_that_is_an_existing_file_is_rejected_naming_the_field(
+    tmp_path: Path,
+) -> None:
+    blocker = tmp_path / "out"
+    blocker.write_text("not a directory", encoding="utf-8")
+    values = {
+        "output_dir": str(blocker),
+        "log": str(tmp_path / "run.log"),
+    }
+    config = _raw_config(tmp_path, values["output_dir"], values["log"])
+
+    with pytest.raises(BriefScheduleError, match=r"brief\.output_dir must be a directory"):
+        load_brief_schedule(config)

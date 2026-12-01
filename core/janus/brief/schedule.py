@@ -169,6 +169,12 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
     for field, raw in (("output_dir", output_dir), ("log", log_path)):
         if not raw.strip():
             raise BriefScheduleError(f"{origin}: brief.{field} must not be empty")
+    if Path(output_dir).exists() and not Path(output_dir).is_dir():
+        raise BriefScheduleError(
+            f"{origin}: brief.output_dir must be a directory, not a file"
+        )
+    if Path(log_path).is_dir():
+        raise BriefScheduleError(f"{origin}: brief.log must be a file, not a directory")
     return BriefSchedule(
         at=str(section["at"]),
         timezone=str(section["timezone"]),
