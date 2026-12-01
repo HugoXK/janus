@@ -167,9 +167,15 @@ a database table, and adding it required no migration.
   prediction's `features_hash` to match, so a foreign feature snapshot is
   refused. This is a convention carried in an existing column, not a schema
   field.
-- `janus model list [--json]` lists artifacts; `janus model show <ref> [--json]`
-  prints one. A missing or corrupt artifact exits 1 with
-  `artifact not found: ...` or `artifact corrupt: ...` on stderr.
+- `janus model list [--json]` lists artifacts, oldest first. Skipping is
+  deliberate: a corrupt file is left out so one bad artifact cannot hide the
+  rest, and its path is warned about on stderr. Text mode therefore still exits
+  0. `--json` exits 1 when anything was skipped, printing the readable
+  artifacts and naming the corrupt paths on stderr, because a short JSON list
+  must not read as a complete one.
+- `janus model show <ref> [--json]` prints one artifact. A missing or corrupt
+  artifact exits 1 with `artifact not found: ...` or `artifact corrupt: ...`
+  on stderr.
 
 ## Calibration service
 

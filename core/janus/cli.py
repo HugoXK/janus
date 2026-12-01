@@ -2278,7 +2278,7 @@ def model_list(
 ) -> None:
     """List stored model artifacts, oldest first."""
 
-    artifacts = ModelRegistry().list()
+    artifacts, skipped = ModelRegistry().list_with_skipped()
     if as_json:
         typer.echo(
             json.dumps(
@@ -2287,12 +2287,24 @@ def model_list(
                 sort_keys=True,
             )
         )
+        if skipped:
+            # A short list must never look complete to a script. The readable
+            # artifacts are still printed; the exit code says the payload is
+            # partial, and the paths are named on stderr.
+            for path in skipped:
+                typer.echo(f"artifact corrupt: {path}", err=True)
+            raise typer.Exit(code=1)
         return
     for artifact in artifacts:
         typer.echo(
             f"{artifact.artifact_id[:12]}  {artifact.version}  "
             f"{artifact.created_at}  {artifact.features_hash[:12]}"
         )
+    # Text mode is a human view, not a script contract: the list stays readable
+    # and the exit code stays 0, but a skipped artifact is still named on
+    # stderr. Dropping it here is exactly the silence this card set out to fix.
+    for path in skipped:
+        typer.echo(f"artifact corrupt: {path}", err=True)
 
 
 @model_app.command("show")

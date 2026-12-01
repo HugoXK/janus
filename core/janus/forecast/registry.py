@@ -246,9 +246,7 @@ class ModelRegistry:
                 return self._read(matches[0])
 
         by_version = [
-            artifact
-            for artifact in self._read_all()
-            if artifact.version == reference
+            artifact for artifact in self.list() if artifact.version == reference
         ]
         if len(by_version) > 1:
             raise ArtifactNotFoundError(
@@ -263,18 +261,33 @@ class ModelRegistry:
     def list(self) -> List[ModelArtifact]:
         """Return every readable artifact, ordered by creation time and id."""
 
-        artifacts = self._read_all()
-        artifacts.sort(key=lambda artifact: (artifact.created_at, artifact.artifact_id))
+        artifacts, skipped = self.list_with_skipped()
+        for path in skipped:
+            warnings.warn(f"artifact corrupt: {path}", stacklevel=2)
         return artifacts
 
-    def _read_all(self) -> List[ModelArtifact]:
+    def list_with_skipped(self) -> tuple[List[ModelArtifact], tuple[Path, ...]]:
+        """Every readable artifact, plus the paths that could not be read.
+
+        ``list`` keeps the availability-first behaviour (a corrupt file is
+        warned about and left out). A caller that turns this into a
+        machine-readable payload needs the paths too, so it can refuse to
+        present an incomplete list as complete.
+        """
+
+        artifacts, skipped = self._read_all()
+        artifacts.sort(key=lambda artifact: (artifact.created_at, artifact.artifact_id))
+        return artifacts, tuple(skipped)
+
+    def _read_all(self) -> tuple[List[ModelArtifact], List[Path]]:
         artifacts: List[ModelArtifact] = []
+        skipped: List[Path] = []
         for path in sorted(self.root.glob("*.json")):
             try:
                 artifacts.append(self._read(path))
-            except ArtifactCorruptError as exc:
-                warnings.warn(f"artifact corrupt: {exc.path}", stacklevel=2)
-        return artifacts
+            except ArtifactCorruptError:
+                skipped.append(path)
+        return artifacts, skipped
 
     def _read(self, path: Path) -> ModelArtifact:
         try:

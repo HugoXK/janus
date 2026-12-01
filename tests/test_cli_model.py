@@ -101,12 +101,27 @@ def test_list_json_mode_shape(home: Path) -> None:
 
 def test_list_is_non_fatal_with_a_corrupt_file(home: Path) -> None:
     artifact = _artifact(home)
-    (home / "models" / "badc0ffee000.json").write_text("{not json", encoding="utf-8")
+    broken = home / "models" / "badc0ffee000.json"
+    broken.write_text("{not json", encoding="utf-8")
 
     result = runner.invoke(app, ["model", "list"])
 
     assert result.exit_code == 0, result.output
     assert artifact.artifact_id[:12] in result.output
+    assert f"artifact corrupt: {broken}" in result.stderr
+
+
+def test_list_json_with_a_corrupt_file_exits_nonzero_and_names_it(home: Path) -> None:
+    artifact = _artifact(home)
+    broken = home / "models" / "badc0ffee000.json"
+    broken.write_text("{not json", encoding="utf-8")
+
+    result = runner.invoke(app, ["model", "list", "--json"])
+
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    assert [item["artifact_id"] for item in payload] == [artifact.artifact_id]
+    assert f"artifact corrupt: {broken}" in result.stderr
 
 
 # AC10 ----------------------------------------------------------------------
