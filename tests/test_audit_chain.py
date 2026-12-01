@@ -13,12 +13,14 @@ from janus.forecast.ledger import PredictionLedger
 from janus.memory.audit import (
     AuditChain,
     AuditError,
+    AuditExportError,
     ChainGapError,
     CheckpointMismatchError,
     EntryHashError,
     SourceDriftError,
     SourceMissingError,
     UnchainedRowError,
+    UnsupportedChainVersionError,
 )
 from janus.memory.models import Prediction
 from janus.memory.store import JanusStore
@@ -359,9 +361,70 @@ def test_require_complete_flags_an_unchained_row() -> None:
 def test_verify_export_rejects_malformed_files(tmp_path: Path) -> None:
     target = tmp_path / "bad.json"
     target.write_text("{not json")
-    with pytest.raises(AuditError):
+    with pytest.raises(AuditExportError):
         AuditChain.verify_export(target)
 
     target.write_text(json.dumps({"version": 1, "entries": [{"seq": "x"}]}))
-    with pytest.raises(AuditError):
+    with pytest.raises(AuditExportError):
         AuditChain.verify_export(target)
+
+
+def test_verify_export_rejects_a_truncated_file(tmp_path: Path) -> None:
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+    target = tmp_path / "audit.json"
+    chain.export(target)
+    body = target.read_text()
+    target.write_text(body[: len(body) // 2])
+
+    with pytest.raises(AuditExportError):
+        AuditChain.verify_export(target)
+
+
+def test_verify_export_caps_the_file_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import janus.memory.audit as audit_module
+
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+    target = tmp_path / "audit.json"
+    chain.export(target)
+    monkeypatch.setattr(audit_module, "MAX_EXPORT_BYTES", 16)
+
+    with pytest.raises(AuditExportError, match="cap"):
+        AuditChain.verify_export(target)
+
+
+def test_verify_export_rejects_an_unknown_chain_format(tmp_path: Path) -> None:
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+    target = tmp_path / "audit.json"
+    chain.export(target)
+    payload = json.loads(target.read_text())
+    payload["chain_format_version"] = AuditChain.CHAIN_FORMAT_VERSION + 1
+    target.write_text(json.dumps(payload))
+
+    with pytest.raises(UnsupportedChainVersionError):
+        AuditChain.verify_export(target)
+
+
+def test_verify_rejects_a_store_written_with_other_framing(tmp_path: Path) -> None:
+    store = JanusStore(":memory:")
+    chain = AuditChain(store)
+    _prediction(store)
+    store.connection.execute(
+        "UPDATE audit_meta SET value = ? WHERE key = ?",
+        (str(AuditChain.CHAIN_FORMAT_VERSION + 1), "chain_format_version"),
+    )
+    store.connection.commit()
+
+    # The rows still hash correctly under the current framing; only the marker
+    # differs. A framing change must not be reported as tampering.
+    with pytest.raises(UnsupportedChainVersionError):
+        chain.verify()
+    with pytest.raises(UnsupportedChainVersionError):
+        chain.export(tmp_path / "audit.json")

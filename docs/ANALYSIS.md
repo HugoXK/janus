@@ -93,6 +93,46 @@ needs "agreement"/"of"/"settled", and `outlook` needs a company/guidance
 qualifier. "Courtesy", "courtyard", "probation", "settlement cycle" and
 "analysts probe the outlook" therefore produce no flag.
 
+## Liquidity and capacity
+
+`core/janus/analysis/liquidity.py` turns an as-of OHLCV frame into the numbers a
+forecast needs to state a capacity assumption:
+
+| Metric | Definition |
+| --- | --- |
+| `adv_usd` | mean daily dollar volume over the last `adv_window` bars |
+| `latest_dollar_volume_usd` | close × volume on the newest bar |
+| `turnover_ratio` | newest volume / mean volume in the window |
+| `spread_high_low` | mean `(high − low) / midpoint`; a range-based upper bound |
+| `spread_roll` | Roll serial-covariance proxy, clamped at zero |
+| `volatility_daily` / `_annual` | standard deviation of daily returns, ×√252 |
+| `capacity_bands` | for each participation rate `p`: `adv_usd × p` notional and `0.5 × σ × √p × 10,000` bps of impact |
+
+`turnover_ratio` is **relative volume**, not share turnover: Janus has no
+shares-outstanding input on this path. The impact coefficient (0.5) is a stated
+prior, not a calibrated execution model. There is no order-routing or execution
+path; the report is research context.
+
+A bar frame must carry `close`, `high`, `low` and `volume` in one adjustment
+basis. Rows after `as_of` are dropped before validation, so a future row cannot
+change an earlier profile. A non-positive price or volume, a duplicate
+timestamp, `high < low`, or a missing column raises `LiquidityInputError`. The
+newest bar older than `max_staleness_days` raises `StaleLiquidityInput`; fewer
+than `min_observations` bars raise `InsufficientLiquidityHistory`. Nothing is
+silently filled with zero.
+
+The stored-observation path is `JanusService.liquidity_profile` (MCP
+`janus_liquidity`) and the CLI:
+
+```sh
+janus liquidity ACME --as-of 2026-02-01T00:00:00+00:00 --window 20 --json
+```
+
+It reads `price` observations published at or before `as_of`, prefers adjusted
+OHLCV fields when present, filters by `--source` when two feeds overlap, and
+returns the observation ids and source names that produced the window. The
+computation is O(window); provenance storage is not duplicated.
+
 ## Regime baseline
 
 `classify_regime` is a rule-based baseline:
@@ -120,4 +160,6 @@ implemented; the API and tests make that explicit.
 - `tests/test_regime.py` — volatility, trend, regime labels.
 - `tests/test_sector.py` — relative returns, RRG quadrants, breadth.
 - `tests/test_features.py` — feature vector, hash, point-in-time store.
+- `tests/test_liquidity.py` — ADV/spread/turnover/impact formulas, as-of cut,
+  typed missing/stale failures, provenance, CLI and MCP service.
 - `tests/test_dashboards.py` — dashboard models and contract registration.
