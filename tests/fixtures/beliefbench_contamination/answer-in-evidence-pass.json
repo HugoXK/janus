@@ -1,5 +1,6 @@
 {
   "pack_id": "answer-in-evidence-pass",
+  "version": "1.0.0",
   "provenance": {
     "authored": "in-repo",
     "note": "Minimal contamination fixture; authored here, no third-party text."

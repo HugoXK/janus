@@ -22,6 +22,7 @@ from janus.eval.beliefbench import (
     ANSWER_IN_EVIDENCE,
     ANSWER_IN_QUESTION,
     CONTAMINATION_CONDITIONS,
+    HOLDOUT_OVERLAP,
     OVERLAPPING_CONFLICT,
     POST_AS_OF_IMPORT,
     SUBSET_RULE,
@@ -231,7 +232,11 @@ def test_manifest_names_the_pack_harness_and_subset(tmp_path) -> None:
         PACK, bench, command=_manifest_command(PACK, tmp_path / "m.json")
     )
 
-    assert manifest["manifest_schema_version"] == 2
+    assert manifest["manifest_schema_version"] == 3
+    assert manifest["pack_id"] == "beliefbench-core-v1"
+    assert manifest["pack_version"] == "1.0.0"
+    assert manifest["split"] == "dev"
+    assert manifest["holdout_digest_verified"] is False
     assert manifest["pack_sha256"] == hashlib.sha256(PACK.read_bytes()).hexdigest()
     assert manifest["scenario_count"] == len(bench)
     assert manifest["scenario_ids"] == sorted(scenario.id for scenario in bench.scenarios)
@@ -329,7 +334,7 @@ def test_json_without_a_manifest_is_refused() -> None:
     assert "reproducible" in result.stderr
 
 
-def test_docs_state_the_four_conditions_in_the_same_words() -> None:
+def test_docs_state_the_conditions_in_the_same_words() -> None:
     text = (ROOT / "docs" / "EVAL.md").read_text(encoding="utf-8")
 
     assert CONTAMINATION_CONDITIONS == (
@@ -337,6 +342,7 @@ def test_docs_state_the_four_conditions_in_the_same_words() -> None:
         ANSWER_IN_QUESTION,
         OVERLAPPING_CONFLICT,
         POST_AS_OF_IMPORT,
+        HOLDOUT_OVERLAP,
     )
     for condition in CONTAMINATION_CONDITIONS:
         assert condition in text, condition

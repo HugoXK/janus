@@ -47,6 +47,7 @@ def _payload(n: int = 100) -> dict:
         )
     return {
         "pack_id": "fixture-pack",
+        "version": "1.0.0",
         "provenance": {"authored": "in-repo"},
         "scenarios": scenarios,
     }

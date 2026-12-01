@@ -1,5 +1,6 @@
 {
   "pack_id": "post-as-of-import-fail",
+  "version": "1.0.0",
   "provenance": {
     "authored": "in-repo",
     "note": "Minimal contamination fixture; authored here, no third-party text."

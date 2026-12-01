@@ -4,6 +4,12 @@
 
 ### Added
 
+- BeliefBench dev/holdout splits: packs carry a required `version` and an
+  optional `split`, a `split: "holdout"` pack loads only with `--allow-holdout`
+  after its bytes match `HOLDOUT.sha256`, and a question present in both packs is
+  reported as the fifth contamination condition `holdout-overlap`. The manifest
+  records `pack_id`, `pack_version`, `split` and `holdout_digest_verified`, so a
+  score names the questions it was measured on (#136).
 - DSH panel renderers: a pure `renderPanel(descriptor, payload)` in
   `dsh-plugin/src/panel-render.ts` gives the market, sector and stock panels one
   explicit state each — `ok` (with a distinct empty case), `not_materialized`

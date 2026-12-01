@@ -5,7 +5,6 @@ import math
 import os
 import sqlite3
 import tempfile
-from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -89,6 +88,7 @@ from .eval.beliefbench import (
     contamination_report,
     load_pack,
     pack_coverage,
+    verify_holdout_digest,
     write_manifest,
 )
 from .eval.baselines import run_baselines
@@ -2796,8 +2796,18 @@ def _snapshot_lineage(snapshot: Path) -> dict[str, str]:
     }
 
 
+DEFAULT_BELIEFBENCH_PACK = Path("core/janus/eval/packs/beliefbench_core.json")
+
+
 def _beliefbench_command(
-    pack: Path, manifest: Path, as_json: bool, snapshot: Path | None = None
+    pack: Path,
+    manifest: Path,
+    as_json: bool,
+    snapshot: Path | None = None,
+    *,
+    dev_pack: Path | None = None,
+    allow_holdout: bool = False,
+    require_clean: bool = False,
 ) -> str:
     """The normalized invocation recorded in the manifest.
 
@@ -2806,19 +2816,26 @@ def _beliefbench_command(
 
     ``--snapshot`` is part of it: the archive is what pins the data, so a
     recorded command that omits it replays a different run whenever a second
-    archive exists.
+    archive exists. The holdout flags follow the same rule: a replay that drops
+    ``--allow-holdout`` or ``--require-clean`` runs a different benchmark.
     """
 
     command = f"janus eval beliefbench --pack {pack} --manifest {manifest}"
     if snapshot is not None:
         command = f"{command} --snapshot {snapshot}"
+    if dev_pack is not None:
+        command = f"{command} --dev-pack {dev_pack}"
+    if allow_holdout:
+        command = f"{command} --allow-holdout"
+    if require_clean:
+        command = f"{command} --require-clean"
     return f"{command} --json" if as_json else command
 
 
 @eval_app.command("beliefbench")
 def eval_beliefbench(
     pack: Path = typer.Option(
-        Path("core/janus/eval/packs/beliefbench_core.json"),
+        DEFAULT_BELIEFBENCH_PACK,
         "--pack",
         help="Scenario pack JSON",
     ),
@@ -2832,6 +2849,21 @@ def eval_beliefbench(
         "--snapshot",
         help="Verified snapshot archive whose lineage this run records",
     ),
+    dev_pack: Path = typer.Option(
+        DEFAULT_BELIEFBENCH_PACK,
+        "--dev-pack",
+        help="Dev pack a holdout run is checked against for shared questions",
+    ),
+    allow_holdout: bool = typer.Option(
+        False,
+        "--allow-holdout",
+        help="Load a split=holdout pack after HOLDOUT.sha256 matches",
+    ),
+    require_clean: bool = typer.Option(
+        False,
+        "--require-clean",
+        help="Exit 1 when any contamination hit is reported",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON; requires --manifest"),
 ) -> None:
     """Run the baseline arms over a scenario pack and report its coverage."""
@@ -2839,7 +2871,13 @@ def eval_beliefbench(
     lineage = _snapshot_lineage(snapshot) if snapshot is not None else None
 
     try:
-        bench = load_pack(pack)
+        bench = load_pack(
+            pack,
+            allow_holdout=allow_holdout,
+            # A run that promises to fail on hits must be able to see them, so
+            # --require-clean defers the refusal to the check below.
+            enforce_contamination=not require_clean,
+        )
     except BeliefBenchPackError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
@@ -2852,25 +2890,69 @@ def eval_beliefbench(
         )
         raise typer.Exit(code=1)
 
+    digest_verified = False
+    dev_bench = None
+    if bench.split == "holdout":
+        try:
+            # The digest is checked before any baseline runs, and the dev pack is
+            # read only to prove no question sits on both sides.
+            verify_holdout_digest(pack)
+            dev_bench = load_pack(dev_pack)
+        except BeliefBenchPackError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        digest_verified = True
+
+    hits = contamination_report(bench, holdout=dev_bench)
+    if require_clean and hits:
+        for hit in hits:
+            typer.echo(
+                f"contamination {hit.condition} {hit.scenario_id} {hit.field}",
+                err=True,
+            )
+        typer.echo(
+            f"{len(hits)} contamination hits; --require-clean refuses the run",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
     reports = run_baselines(bench)
     coverage = pack_coverage(bench)
     data = {
         "pack_id": bench.pack_id,
+        "version": bench.version,
+        "split": bench.split,
+        "holdout_digest_verified": digest_verified,
         "scenarios": coverage["scenarios"],
         "coverage": {
             "horizons": coverage["horizons"],
             "tags": coverage["tags"],
             "regimes": coverage["regimes"],
         },
-        "contamination": [hit.to_dict() for hit in contamination_report(bench)],
-        "baselines": {name: asdict(report) for name, report in sorted(reports.items())},
+        "contamination": [hit.to_dict() for hit in hits],
+        "baselines": {name: report.to_dict() for name, report in sorted(reports.items())},
     }
     if lineage is not None:
         data["snapshot"] = lineage
     if manifest is not None:
-        command = _beliefbench_command(pack, manifest, as_json, snapshot)
+        command = _beliefbench_command(
+            pack,
+            manifest,
+            as_json,
+            snapshot,
+            dev_pack=dev_pack if bench.split == "holdout" else None,
+            allow_holdout=allow_holdout,
+            require_clean=require_clean,
+        )
         if write_manifest(
-            manifest, build_manifest(pack, bench, command=command, snapshot=lineage)
+            manifest,
+            build_manifest(
+                pack,
+                bench,
+                command=command,
+                snapshot=lineage,
+                holdout_digest_verified=digest_verified,
+            ),
         ):
             typer.echo(
                 f"manifest {manifest} differs from the previous record; "
@@ -2881,12 +2963,17 @@ def eval_beliefbench(
     if as_json:
         _emit_json(data)
         return
-    typer.echo(f"pack {data['pack_id']}: {data['scenarios']} scenarios")
+    typer.echo(
+        f"pack {data['pack_id']} version={bench.version} split={bench.split}: "
+        f"{data['scenarios']} scenarios"
+    )
     if lineage is not None:
         typer.echo(
             f"snapshot {lineage['snapshot_path']} as_of={lineage['as_of']} "
             f"hash={lineage['snapshot_hash']}"
         )
+    for hit in hits:
+        typer.echo(f"contamination {hit.condition} {hit.scenario_id} {hit.field}")
     typer.echo(
         "horizons " + " ".join(f"{name}={count}" for name, count in coverage["horizons"].items())
     )

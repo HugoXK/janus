@@ -166,7 +166,7 @@ def test_beliefbench_records_the_snapshot_lineage(tmp_path: Path) -> None:
     # archive and the flag that selected it, or a published score cannot say
     # which data it scored and the recorded command replays a different run.
     written = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert written["manifest_schema_version"] == 2
+    assert written["manifest_schema_version"] == 3
     assert written["snapshot"] == snapshot
     assert f"--snapshot {archive}" in written["command"]
 
