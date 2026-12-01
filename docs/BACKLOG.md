@@ -23,18 +23,21 @@ dock/panels, commands, HTTP panel API, and daily brief cron. See
 `tests/test_sec_edgar.py`, `tests/test_entities.py`, `tests/test_provenance.py`,
 `tests/test_yfinance.py`, `tests/test_fred.py`, `tests/test_breadth.py`,
 `tests/test_regime.py`, `tests/test_sector.py`, `tests/test_features.py`,
+`tests/test_liquidity.py`,
 `tests/test_dashboards.py`, `tests/test_baseline_model.py`,
 `tests/test_calibration_service.py`, `tests/test_conformal.py`,
 `tests/test_online_calibration.py`, `tests/test_settlement.py`,
 `tests/test_combination.py`, `tests/test_debrief.py`, `tests/test_persona_weighting.py`,
 `tests/test_mcp_service.py`, `tests/test_beliefbench.py`,
+`tests/test_leakage.py`,
 `tests/test_gdelt.py`, `tests/test_rss.py`, `tests/test_scheduler.py`,
 `tests/test_quality.py`, `tests/test_counterfactual.py`,
 `tests/test_persona_tournament.py`, `tests/test_blob.py`,
 `tests/test_quantiles.py`, `tests/test_scenarios.py`, `tests/test_backtest.py`,
 `tests/test_server.py`, `tests/test_conflicts.py`, `tests/test_logging.py`,
 `tests/test_copy.py`, `tests/test_retention.py`, `tests/test_mcp_scoped_auth.py`,
-`tests/test_fundamentals.py`, `tests/test_snapshot_archive.py`, and
+`tests/test_fundamentals.py`, `tests/test_snapshot_archive.py`,
+`tests/test_bundle.py`, and
 `tests/test_release.py`.
 
 - **Milestones** are delivery windows, not promises: M0 foundation, M1 data and

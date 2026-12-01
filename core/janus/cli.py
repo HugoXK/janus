@@ -51,6 +51,14 @@ from .eval.beliefbench import (
     write_manifest,
 )
 from .eval.baselines import run_baselines
+from .eval.bundle import BundleError, create_bundle, verify_bundle
+from .eval.leakage import (
+    LeakageError,
+    fuzz_temporal_guard,
+    leaky_guard,
+    load_temporal_rows,
+    published_guard,
+)
 from .logging import configure_logging
 from .forecast import hierarchical
 from .forecast.registry import (
@@ -1811,6 +1819,78 @@ def quality(
 
 
 @app.command()
+def liquidity(
+    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    window: int = typer.Option(20, "--window", help="ADV window in trading days"),
+    participation: Optional[str] = typer.Option(
+        None,
+        "--participation",
+        help="Comma-separated participation rates, e.g. 0.01,0.05,0.10",
+    ),
+    source: Optional[str] = typer.Option(
+        None, "--source", help="Only use price observations from this source"
+    ),
+    max_staleness_days: int = typer.Option(
+        5, "--max-staleness-days", help="Reject a newest bar older than this"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compute as-of ADV, spread proxies, impact and position capacity."""
+
+    stamp = _as_of_option(as_of)
+    rates: Optional[list[float]] = None
+    if participation is not None:
+        try:
+            rates = [float(item) for item in participation.split(",") if item.strip()]
+        except ValueError as exc:
+            raise typer.BadParameter(
+                "--participation must be comma-separated numbers"
+            ) from exc
+        if not rates:
+            raise typer.BadParameter("--participation cannot be empty")
+
+    from .mcp.service import JanusService
+
+    try:
+        payload = JanusService(_open_store(db)).liquidity_profile(
+            entity,
+            stamp,
+            window=window,
+            participation_rates=rates,
+            source=source,
+            max_staleness_days=max_staleness_days,
+        )
+    except ValueError as exc:
+        typer.echo(f"liquidity: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True, default=str))
+        return
+    typer.echo(
+        f"{entity} as_of={payload['as_of']} adv=${payload['adv_usd']:,.0f} "
+        f"latest=${payload['latest_dollar_volume_usd']:,.0f} "
+        f"turnover={payload['turnover_ratio']:.2f}x "
+        f"spread_hl={payload['spread_high_low']:.4f} "
+        f"spread_roll={payload['spread_roll']:.4f} "
+        f"vol_daily={payload['volatility_daily']:.4f}"
+    )
+    for band in payload["capacity_bands"]:
+        typer.echo(
+            f"- {band['participation_rate']:.1%} of ADV -> "
+            f"${band['max_notional_usd']:,.0f}, "
+            f"impact {band['impact_bps']:.2f} bps"
+        )
+    typer.echo(
+        f"provenance: {payload['observations']} bars "
+        f"({payload['first_published_at']}..{payload['last_published_at']}) "
+        f"from {', '.join(payload['sources']) or '-'}"
+    )
+
+
+@app.command()
 def provenance(
     observation_id: str = typer.Argument(..., help="Observation id"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
@@ -2088,6 +2168,86 @@ if __name__ == "__main__":
 
 archive_app = typer.Typer(help="Export, import, and verify as-of snapshot archives.")
 app.add_typer(archive_app, name="archive")
+
+bundle_app = typer.Typer(help="Build and verify reproducible research artifact bundles.")
+app.add_typer(bundle_app, name="bundle")
+
+
+@bundle_app.command("create")
+def bundle_create(
+    out: Path = typer.Option(..., "--out", help="Bundle directory"),
+    snapshot: Path = typer.Option(..., "--snapshot", help="Verified snapshot directory"),
+    as_of: str = typer.Option(..., "--as-of", help="Bundle point-in-time timestamp"),
+    code_version: str = typer.Option(..., "--code-version", help="Code version string"),
+    model: Path = typer.Option(..., "--model", help="Model artifact JSON"),
+    report: Path = typer.Option(..., "--report", help="Report JSON"),
+    forecasts: Path = typer.Option(
+        ..., "--forecasts", help="JSON list of forecast records"
+    ),
+    command: Optional[list[str]] = typer.Option(
+        None, "--command", help="Reproduction command; repeatable"
+    ),
+    notes: str = typer.Option("", "--notes", help="Free-form operator notes"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Write a self-contained bundle whose manifest hashes every byte."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        payload = json.loads(forecasts.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        typer.echo(f"bundle: forecasts not found: {forecasts}", err=True)
+        raise typer.Exit(code=1) from exc
+    except json.JSONDecodeError as exc:
+        typer.echo(f"bundle: forecasts are not valid JSON: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if not isinstance(payload, list):
+        typer.echo("bundle: forecasts must be a JSON list", err=True)
+        raise typer.Exit(code=1)
+    try:
+        bundle = create_bundle(
+            out,
+            as_of=stamp,
+            code_version=code_version,
+            snapshot_dir=snapshot,
+            model_path=model,
+            report_path=report,
+            forecasts=payload,
+            commands=command or (),
+            notes=notes,
+        )
+    except BundleError as exc:
+        typer.echo(f"bundle: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    result = bundle.to_dict()
+    if as_json:
+        _emit_json(result)
+        return
+    typer.echo(
+        f"wrote {bundle.path} bundle={bundle.bundle_id[:16]} "
+        f"snapshot={bundle.snapshot_hash[:12]} forecasts={len(bundle.forecasts)} "
+        f"files={len(bundle.files)}"
+    )
+
+
+@bundle_app.command("verify")
+def bundle_verify(
+    path: Path = typer.Argument(..., help="Bundle directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Recompute every hash and check the embedded snapshot."""
+
+    result = verify_bundle(path)
+    if as_json:
+        _emit_json(result.to_dict())
+    elif result.ok:
+        typer.echo(f"ok bundle={result.bundle_id[:16]} files={result.files}")
+    else:
+        for error in result.errors:
+            typer.echo(error, err=True)
+    if not result.ok:
+        raise typer.Exit(code=1)
 
 
 @archive_app.command("export")
@@ -2425,6 +2585,54 @@ def eval_financebench(
             f"accuracy={report['accuracy']:.4f}"
         )
         typer.echo("items: " + ", ".join(report["id_list"]))
+
+
+@eval_app.command("leakage")
+def eval_leakage(
+    fixture: Path = typer.Option(
+        ..., "--fixture", help="JSON fixture with a rows list"
+    ),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    seed: int = typer.Option(0, "--seed", help="Shuffle seed"),
+    leaked: bool = typer.Option(
+        False,
+        "--leaked",
+        help="Run the deliberately broken guard; the suite must report leaks",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Attack a point-in-time guard with future, restated, duplicate, and shuffled rows."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        rows = load_temporal_rows(fixture)
+        report = fuzz_temporal_guard(
+            rows,
+            as_of=stamp,
+            guard=leaky_guard if leaked else published_guard,
+            seed=seed,
+        )
+    except LeakageError as exc:
+        typer.echo(f"leakage: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    payload = report.to_dict()
+    if as_json:
+        _emit_json(payload)
+    else:
+        for attack in payload["attacks"]:
+            state = "ok" if attack["passed"] else "LEAK"
+            typer.echo(f"{attack['attack']}: {state} ({attack['detail']})")
+        typer.echo(
+            f"rows={payload['rows']} attacks={len(payload['attacks'])} "
+            f"ok={str(payload['ok']).lower()} digest={payload['digest'][:16]}"
+        )
+    if not report.ok:
+        leaked_ids = ", ".join(report.leaked) or "none"
+        typer.echo(
+            f"leakage: guard failed the suite; leaked rows: {leaked_ids}", err=True
+        )
+        raise typer.Exit(code=1)
 
 
 @eval_app.command("finben")
