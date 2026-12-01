@@ -48,6 +48,7 @@ from .eval.beliefbench import (
     pack_coverage,
 )
 from .eval.baselines import run_baselines
+from .eval.bundle import BundleError, create_bundle, verify_bundle
 from .eval.leakage import (
     LeakageError,
     fuzz_temporal_guard,
@@ -2164,6 +2165,86 @@ if __name__ == "__main__":
 
 archive_app = typer.Typer(help="Export, import, and verify as-of snapshot archives.")
 app.add_typer(archive_app, name="archive")
+
+bundle_app = typer.Typer(help="Build and verify reproducible research artifact bundles.")
+app.add_typer(bundle_app, name="bundle")
+
+
+@bundle_app.command("create")
+def bundle_create(
+    out: Path = typer.Option(..., "--out", help="Bundle directory"),
+    snapshot: Path = typer.Option(..., "--snapshot", help="Verified snapshot directory"),
+    as_of: str = typer.Option(..., "--as-of", help="Bundle point-in-time timestamp"),
+    code_version: str = typer.Option(..., "--code-version", help="Code version string"),
+    model: Path = typer.Option(..., "--model", help="Model artifact JSON"),
+    report: Path = typer.Option(..., "--report", help="Report JSON"),
+    forecasts: Path = typer.Option(
+        ..., "--forecasts", help="JSON list of forecast records"
+    ),
+    command: Optional[list[str]] = typer.Option(
+        None, "--command", help="Reproduction command; repeatable"
+    ),
+    notes: str = typer.Option("", "--notes", help="Free-form operator notes"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Write a self-contained bundle whose manifest hashes every byte."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        payload = json.loads(forecasts.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        typer.echo(f"bundle: forecasts not found: {forecasts}", err=True)
+        raise typer.Exit(code=1) from exc
+    except json.JSONDecodeError as exc:
+        typer.echo(f"bundle: forecasts are not valid JSON: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if not isinstance(payload, list):
+        typer.echo("bundle: forecasts must be a JSON list", err=True)
+        raise typer.Exit(code=1)
+    try:
+        bundle = create_bundle(
+            out,
+            as_of=stamp,
+            code_version=code_version,
+            snapshot_dir=snapshot,
+            model_path=model,
+            report_path=report,
+            forecasts=payload,
+            commands=command or (),
+            notes=notes,
+        )
+    except BundleError as exc:
+        typer.echo(f"bundle: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    result = bundle.to_dict()
+    if as_json:
+        _emit_json(result)
+        return
+    typer.echo(
+        f"wrote {bundle.path} bundle={bundle.bundle_id[:16]} "
+        f"snapshot={bundle.snapshot_hash[:12]} forecasts={len(bundle.forecasts)} "
+        f"files={len(bundle.files)}"
+    )
+
+
+@bundle_app.command("verify")
+def bundle_verify(
+    path: Path = typer.Argument(..., help="Bundle directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Recompute every hash and check the embedded snapshot."""
+
+    result = verify_bundle(path)
+    if as_json:
+        _emit_json(result.to_dict())
+    elif result.ok:
+        typer.echo(f"ok bundle={result.bundle_id[:16]} files={result.files}")
+    else:
+        for error in result.errors:
+            typer.echo(error, err=True)
+    if not result.ok:
+        raise typer.Exit(code=1)
 
 
 @archive_app.command("export")

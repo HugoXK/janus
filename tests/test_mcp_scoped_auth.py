@@ -502,6 +502,7 @@ READ_INVOCATIONS = {
     "janus_calibration_online": lambda service: service.online_calibration_report(
         _READ_AS_OF
     ),
+    "janus_bundle_verify": lambda service: service.bundle_verify("missing-bundle"),
     "janus_leakage_fuzz": lambda service: service.leakage_fuzz(
         [], _READ_AS_OF
     ),
