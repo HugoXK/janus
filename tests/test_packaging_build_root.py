@@ -40,10 +40,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 BUILD_TIMEOUT = 900
 
-LOCAL_LINKS = {
-    "PLAYBOOK.local.md": "/home/xuke/work/teams/PLAYBOOK.md",
-    "TEAMS.local.md": "/home/xuke/work/teams/TEAMS.md",
-}
+LOCAL_LINK_NAMES = ("PLAYBOOK.local.md", "TEAMS.local.md")
 
 pytestmark = [
     pytest.mark.skipif(
@@ -76,8 +73,17 @@ def _copy_project(dest: Path) -> None:
     )
 
 
-def _add_local_links(root: Path) -> None:
-    for name, target in LOCAL_LINKS.items():
+def _add_local_links(root: Path, outside: Path) -> None:
+    """Point local-only names at files that live outside the build root.
+
+    The targets are created under *outside* (the test's ``tmp_path``), never a
+    host path: the property under test is only "the target is outside the tree",
+    and a literal host path would leak the machine's layout into a public repo.
+    """
+    outside.mkdir(parents=True, exist_ok=True)
+    for name in LOCAL_LINK_NAMES:
+        target = outside / name.replace(".local.md", ".md")
+        target.write_text("team-local file kept outside the build root\n", encoding="utf-8")
         link = root / name
         if link.is_symlink() or link.exists():
             link.unlink()
@@ -141,7 +147,7 @@ def _assert_build_ships_no_unsafe_symlink(result: subprocess.CompletedProcess[st
 def test_plain_checkout_with_local_symlinks_builds(tmp_path: Path) -> None:
     root = tmp_path / "checkout"
     _make_checkout(root)
-    _add_local_links(root)
+    _add_local_links(root, tmp_path / "outside")
 
     _assert_build_ships_no_unsafe_symlink(_uv_build(root), root)
 
@@ -149,7 +155,7 @@ def test_plain_checkout_with_local_symlinks_builds(tmp_path: Path) -> None:
 def test_nested_checkout_with_local_symlinks_builds(tmp_path: Path) -> None:
     root = tmp_path / "outer" / "project"
     _make_nested_inside_repo(root)
-    _add_local_links(root)
+    _add_local_links(root, tmp_path / "outside")
 
     _assert_build_ships_no_unsafe_symlink(_uv_build(root), root)
 
