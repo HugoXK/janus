@@ -64,6 +64,12 @@ Each item needs:
 non-empty string; `gold` is a string or a number; `as_of` is a timezone-aware
 ISO-8601 timestamp — a naive one is refused rather than assumed UTC.
 
+Uniqueness is a property of the file, not of the scored subset: `load_financebench()`
+checks every row's `id` (and that every row is an object) before it keeps the
+first `limit` items, so the same file is accepted or refused regardless of
+`--limit`. The other fields are validated only for the items that are scored;
+a malformed `question` or `gold` beyond the cut is not read.
+
 ## The scoring rule
 
 Normalized exact match:
@@ -125,6 +131,33 @@ from scoring by that named rule, not silently dropped. The report always carries
 was removed), and `id_list` names only the scored ids. A dataset with no
 scorable items after the exclusion exits non-zero instead of reporting a 0%
 score.
+
+## InvestorBench
+
+InvestorBench runs under the same policy: the **first 50 items** in released
+order, scored by `janus.eval.financebench.score()`, with the sorted `id_list`
+and the same `arm`, `limit`, `n`, `correct` and `accuracy` fields.
+
+```sh
+janus eval investorbench --dataset /path/to/investorbench.json --json
+```
+
+The shared rule compares strings and numbers. Items whose answer is a JSON
+**array**, **object**, **boolean**, or **null** cannot be expressed by it; they
+are excluded for that reason — the same `EXCLUDED_ANSWER_TYPES` constant the
+FinBen adapter uses, imported rather than restated — and the report carries
+`excluded`, the count of first-50 items removed (0 when nothing was removed).
+Free text and numeric answers are not excluded: exact match already covers
+them, and a wrong answer scores 0 rather than being dropped.
+
+The card assumes stable ids, and a released file may not carry them. When an
+item has no `id`, the adapter derives `investorbench-<index>` from its position
+so the subset stays auditable; `derived_ids` counts those scored items (0 when
+every id came from the file). A derived id that collides with an explicit id is
+still a duplicate-id error.
+
+A dataset with no scorable items after the exclusion is an error, not a 0%
+score, and a missing path names the path.
 
 ## StockBench
 
