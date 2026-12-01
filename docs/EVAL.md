@@ -157,3 +157,43 @@ missing path raises with the path in the message, and a dataset that parses to
 no items is an error rather than a 0% score. `tests/test_stockbench.py` asserts
 that this section names the same value as the constant, so the doc and the code
 cannot drift.
+
+## Temporal-leakage fuzzing
+
+`core/janus/eval/leakage.py` attacks a point-in-time guard instead of trusting
+it. The guard is a callable `(rows, as_of) -> visible rows`; the suite runs six
+attacks on a fixture and reports, per attack, whether the guard held:
+
+| Attack | Expected guard behavior |
+| --- | --- |
+| `future-row` | a row published after `as_of` is absent from the result |
+| `restatement` | a revision published after `as_of` does not enter the earlier view |
+| `restatement-forward` | the same revision does appear once its publish time passes |
+| `duplicate-identical` | the same row id repeated is idempotent |
+| `duplicate-conflict` | one key at one published time with two values raises `TemporalConflict` |
+| `shuffled-time` | input order does not change the result |
+
+The reference guard (`published_guard`) is exact: it filters on `published_at`,
+dedupes row ids, and refuses a conflicting duplicate rather than picking a
+value. The report is canonical and sorted, so the same fixture produces the
+same digest regardless of input order.
+
+A passing suite is only meaningful if the harness can fail, so the module ships
+`leaky_guard`, which ignores `as_of` and conflicts. `janus eval leakage
+--leaked` runs the same attacks with it and must exit 1:
+
+```sh
+janus eval leakage --fixture tests/fixtures/leakage-clean.json \
+  --as-of 2026-01-01T03:00:00+00:00 --json
+janus eval leakage --fixture tests/fixtures/leakage-clean.json \
+  --as-of 2026-01-01T03:00:00+00:00 --leaked   # negative control, exit 1
+```
+
+The fixture is inline JSON (`{"rows":[{"row_id","key","published_at","value"}]}`)
+because the harness is generic; the feature store's own `FeatureStore` guard is
+then attacked by passing `published_guard` and the materialized rows. A missing
+or malformed fixture is an error, and a fixture with no rows is refused instead
+of scoring an empty result as clean.
+
+The suite checks the stated attacks, not the absence of every leak path: a pass
+is a precondition for trusting a replay, not evidence of forecast skill.
