@@ -111,6 +111,8 @@ print(result.fetched, result.stored, result.failed, result.dead_letters)
 ## Quality checks
 
 ```python
+from datetime import date
+
 from janus.data.quality import check_observations
 
 report = check_observations(observations, as_of=as_of, max_age_days=7)
@@ -118,30 +120,61 @@ if not report.ok:
     raise RuntimeError([issue.code for issue in report.errors])
 ```
 
-Current checks:
+Every code and its severity, read off `CHECK_SEVERITIES` in
+`core/janus/data/quality.py` (that mapping is the only place a severity is
+declared; no caller re-declares it):
 
-- duplicate observation ids (`error`);
-- missing source or `raw_hash` (`error`);
-- future `published_at` (`error`);
-- non-positive close (`error`);
-- missing numeric close (`warning`);
-- stale price feed (`warning`);
-- naive `published_at` or `observed_at` (`tz_naive_timestamp`, `error`);
-- `published_at` more than `CLOCK_SKEW_TOLERANCE` after `observed_at`
-  (`published_after_ingest`, `warning`); a skew inside the tolerance, or an
-  ingest that follows publication, is not reported.
+| Code | Severity | What it reports |
+| --- | --- | --- |
+| `duplicate_id` | `error` | the same observation id appears twice |
+| `missing_provenance` | `error` | `source` or `raw_hash` is missing |
+| `tz_naive_timestamp` | `error` | `published_at` or `observed_at` has no timezone |
+| `published_after_ingest` | `warning` | `published_at` is more than `CLOCK_SKEW_TOLERANCE` after `observed_at` |
+| `future_timestamp` | `error` | `published_at` is after the as-of time |
+| `missing_published_at` | `error` | `published_at` is missing, so order, the as-of boundary and freshness cannot be trusted |
+| `missing_price` | `warning` | a price observation has no numeric `close` |
+| `non_positive_price` | `error` | `close` is not positive |
+| `stale_feed` | `warning` | the entity's latest price is older than `max_age_days` |
+| `missing_session` | `error` | the entity has no price observation on an expected session date |
 
-The three clock codes — `tz_naive_timestamp`, `published_after_ingest`,
-`future_timestamp` — carry `source` and `entity_id` and are ordered by
-`(source, entity_id, code, observation_id)`. That order is applied to the clock
-family alone and appended after the other codes, so the order the rest of the
-report has always come out in does not move. `CLOCK_SKEW_TOLERANCE` is a single
-module constant (5 minutes), not a per-call argument.
+A stale feed and a session gap are both attributable: each issue carries the
+`source`, the `entity_id`, and (`stale_feed`) the id of the latest price row it
+judged; the message names all three. A skew inside `CLOCK_SKEW_TOLERANCE`, or an
+ingest that follows publication, is not reported.
+
+The whole report — every code, not only the clock family — is ordered by
+`(source, entity_id, code, observation_id)`, so the same observations in any
+input order render identically.
+
+Session gaps need the caller's calendar, because this module does not import
+one:
+
+```python
+report = check_observations(
+    observations,
+    as_of=as_of,
+    expected_sessions=[date(2026, 1, 2), date(2026, 1, 3)],  # caller's trading calendar
+)
+```
+
+Coverage is judged per entity, as the card defines it: a `missing_session` needs
+the entity to have no price observation at all on that date, whichever source
+provided it; dates after `as_of` are not judged, and repeating a date does not
+repeat the issue. Non-price observations never satisfy a session.
+The session cut is the UTC date of `as_of`; a session date is the UTC date of `published_at`.
 
 `Observation` refuses a naive timestamp at construction (`core/janus/memory/models.py`),
 so `tz_naive_timestamp` fires only for a row that reached the check without the
 model — a legacy row or one written by hand. It is a guard, not an ingest gate:
 new observations cannot be naive.
+
+The freshness map behind `stale_feed` only takes rows with an aware
+`published_at`. A naive price row never enters the freshness map, so an entity
+with only naive prices never receives stale_feed. That is deliberate: the row is
+already an `error`, so a freshness warning would add noise; the consequence is
+documented rather than reported separately. A row with no `published_at` at all
+stays out of the freshness map for the same reason: it is already a
+`missing_published_at` error.
 
 Two price families run over each `(source, entity_id)` series, ordered by
 `published_at`:
@@ -169,9 +202,9 @@ One outlier family runs over each entity's own trailing window:
 
 The threshold and window are module constants (`OUTLIER_WINDOW`,
 `OUTLIER_MIN_SAMPLE`, `OUTLIER_MAD_THRESHOLD`) so a test fails if either changes
-silently. The price-family issues are sorted by `(source, entity_id, code)` and
-appended after the existing codes, so their rows are byte-stable across input
-orderings without moving the historical report order.
+silently. The price families feed the same single sort as every other code, so
+their rows are byte-stable across input orderings and the report order stays a
+function of the row multiset, not of caller order.
 
 The checks fail closed on provenance and price errors. Feed the report into the
 daily brief or the scheduler run report.

@@ -481,6 +481,43 @@ MIGRATIONS: list[Migration] = [
             ON consensus_point(entity_id, observed_at);
         """,
     ),
+    Migration(
+        version=15,
+        name="audit_chain_version",
+        sql="""
+        CREATE TABLE IF NOT EXISTS audit_meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO audit_meta(key, value)
+            VALUES ('chain_format_version', '1');
+        """,
+    ),
+
+    Migration(
+        version=16,
+        name="audit_event_key",
+        sql="""
+        CREATE TABLE IF NOT EXISTS audit_event (
+            event_key  TEXT PRIMARY KEY,
+            seq        INTEGER NOT NULL,
+            kind       TEXT NOT NULL,
+            ref_id     TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_event_ref
+            ON audit_event(kind, ref_id);
+        CREATE TRIGGER IF NOT EXISTS audit_event_no_update
+        BEFORE UPDATE ON audit_event
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_event is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS audit_event_no_delete
+        BEFORE DELETE ON audit_event
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_event is append-only');
+        END;
+        """,
+    ),
 
 ]
 
