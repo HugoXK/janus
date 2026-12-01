@@ -95,6 +95,7 @@ from .eval.leakage import (
 )
 from .logging import configure_logging
 from .forecast import hierarchical
+from .forecast.quantile_coverage import level_span, quantile_coverage_report
 from .forecast.risk import RiskCard, RiskError, RiskStore
 from .forecast.registry import (
     ArtifactCorruptError,
@@ -1498,12 +1499,16 @@ def db_stats(
 @forecast_app.command("list")
 def forecast_list(
     thesis_id: Optional[str] = typer.Option(None, "--thesis-id", help="Filter by thesis"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Only forecasts recorded at or before this instant"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """List recorded forecasts."""
 
-    payload = _service(db).list_forecasts(thesis_id)
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    payload = _service(db).list_forecasts(thesis_id, stamp)
     if as_json:
         _emit_json(payload)
         return
@@ -1513,7 +1518,8 @@ def forecast_list(
     for row in payload:
         typer.echo(
             f"{row['id']} {row['target']} p={row['probability']} "
-            f"as_of={row['as_of']} model={row['model_version']}"
+            f"as_of={row['as_of']} model={row['model_version']} "
+            f"{level_span(row.get('quantiles') or {})}"
         )
 
 
@@ -1645,6 +1651,53 @@ def forecast_settle(
         _emit_json(payload)
     else:
         typer.echo(f"settled {prediction_id} score={payload['score']}")
+
+
+@forecast_app.command("coverage")
+def forecast_coverage(
+    horizon: Optional[str] = typer.Option(
+        None, "--horizon", help="Only this horizon (all horizons by default)"
+    ),
+    min_n: int = typer.Option(
+        20, "--min-n", help="Settled forecasts needed before a verdict"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Only forecasts stamped at or before this instant",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score stored quantile intervals against settled price returns."""
+
+    if min_n < 1:
+        raise typer.BadParameter("--min-n must be at least 1")
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    try:
+        payload = quantile_coverage_report(
+            _open_store(db), horizon=horizon, min_n=min_n, as_of=stamp
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    if as_json:
+        _emit_json(payload)
+        return
+    if payload["rows_examined"] == 0:
+        typer.echo("no settled quantile forecasts")
+        return
+    typer.echo(
+        f"rows_examined={payload['rows_examined']} "
+        f"rows_used={payload['rows_used']} skipped={len(payload['skipped'])}"
+    )
+    for label, stat in payload["by_level"].items():
+        typer.echo(
+            f"{label} n={stat['n']} hits={stat['hits']} "
+            f"coverage={stat['coverage']:.6f} nominal={stat['nominal']:.6f} "
+            f"wilson=[{stat['wilson_lo']:.6f},{stat['wilson_hi']:.6f}] "
+            f"verdict={stat['verdict']}"
+        )
 
 
 @review_app.command("debrief")

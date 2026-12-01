@@ -48,6 +48,35 @@ Every prediction is scored after the outcome:
 
 A forecast that is accurate but overconfident is not a good forecast.
 
+## Quantile coverage
+
+`janus forecast coverage` judges the intervals that were actually recorded, not
+a model fitted after the fact. It reads settled ledger rows whose stored
+`quantiles` are non-empty and whose outcome carries both prices, and scores the
+price return `r = (end_price - start_price) / start_price`, before fees.
+
+- The level pair is the numerically smallest and largest stored level, labelled
+  `0.10-0.90` from the stored keys, with nominal `float(hi_key) - float(lo_key)`.
+- A row is a hit when `lo <= r <= hi`. A level is `ok` within `0.05` of nominal,
+  `off` outside it, and `insufficient` below `--min-n` rows (default 20,
+  matching the `0.75`-`0.85` band `tests/test_quantiles.py` pins).
+- Each level reports a Wilson 95% interval at the pinned
+  `z = 1.959963984540054`; with zero rows `coverage` and both bounds are `null`.
+- Unscorable rows (a missing or non-positive price, an unparseable level key, an
+  interval with no width) are listed under `skipped` with a reason;
+  `rows_examined` counts candidates and `rows_used` counts scored rows.
+- `--horizon` narrows to one horizon; `--as-of` keeps only forecasts stamped at
+  or before it, each scored by its own final settlement. Without it the whole
+  ledger is in scope.
+- Output is deterministic: sorted keys, six-place floats, `skipped` ordered by
+  `prediction_id`, so one database renders the same bytes every run.
+
+A quantile is only written when it can be judged later: at least two levels in
+`(0, 1)`, values non-decreasing with the level, and a widest pair with `hi > lo`.
+The CLI and the MCP tool share that rule and refuse to write a row that breaks
+it. Recording happens *before* settlement and scoring after it — coverage
+measured on intervals drawn afterwards would be a story, not a test.
+
 ## Baseline model
 
 `LogisticDirectionModel` is a dependency-free logistic regression over
