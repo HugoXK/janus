@@ -19,7 +19,11 @@ success even when the latest `tests-ok` run had failed.
 
 1. `scripts/merge-pr.sh` is the supported merge path. It selects the **latest**
    run per required context for the current head and refuses to merge unless
-   `tests-ok`, `review-gate`, and `merge-gate` are all successful.
+   `tests-ok`, `review-gate`, and `merge-gate` are all successful. After that
+   check and immediately before the merge it calls
+   `merge_gate.py --veto-only --pr <n>`, which re-reads the PR and re-runs the
+   live security veto; a veto posted after the gate's last event, or a failure
+   to read the PR at all, aborts the wrapper.
 2. `merge_gate.py` also selects the latest `tests-ok` run instead of any run.
 3. `review_gate.py` binds a verdict to exactly one head: the token adjacent to
    the verdict phrase must be the full 40-character head SHA, on the same line,
