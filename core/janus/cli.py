@@ -2119,6 +2119,11 @@ def model_list(
             f"{artifact.artifact_id[:12]}  {artifact.version}  "
             f"{artifact.created_at}  {artifact.features_hash[:12]}"
         )
+    # Text mode is a human view, not a script contract: the list stays readable
+    # and the exit code stays 0, but a skipped artifact is still named on
+    # stderr. Dropping it here is exactly the silence this card set out to fix.
+    for path in skipped:
+        typer.echo(f"artifact corrupt: {path}", err=True)
 
 
 @model_app.command("show")
