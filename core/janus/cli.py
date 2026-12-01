@@ -48,6 +48,13 @@ from .eval.beliefbench import (
     pack_coverage,
 )
 from .eval.baselines import run_baselines
+from .eval.leakage import (
+    LeakageError,
+    fuzz_temporal_guard,
+    leaky_guard,
+    load_temporal_rows,
+    published_guard,
+)
 from .logging import configure_logging
 from .forecast import hierarchical
 from .forecast.registry import (
@@ -2388,6 +2395,54 @@ def eval_financebench(
             f"accuracy={report['accuracy']:.4f}"
         )
         typer.echo("items: " + ", ".join(report["id_list"]))
+
+
+@eval_app.command("leakage")
+def eval_leakage(
+    fixture: Path = typer.Option(
+        ..., "--fixture", help="JSON fixture with a rows list"
+    ),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    seed: int = typer.Option(0, "--seed", help="Shuffle seed"),
+    leaked: bool = typer.Option(
+        False,
+        "--leaked",
+        help="Run the deliberately broken guard; the suite must report leaks",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Attack a point-in-time guard with future, restated, duplicate, and shuffled rows."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        rows = load_temporal_rows(fixture)
+        report = fuzz_temporal_guard(
+            rows,
+            as_of=stamp,
+            guard=leaky_guard if leaked else published_guard,
+            seed=seed,
+        )
+    except LeakageError as exc:
+        typer.echo(f"leakage: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    payload = report.to_dict()
+    if as_json:
+        _emit_json(payload)
+    else:
+        for attack in payload["attacks"]:
+            state = "ok" if attack["passed"] else "LEAK"
+            typer.echo(f"{attack['attack']}: {state} ({attack['detail']})")
+        typer.echo(
+            f"rows={payload['rows']} attacks={len(payload['attacks'])} "
+            f"ok={str(payload['ok']).lower()} digest={payload['digest'][:16]}"
+        )
+    if not report.ok:
+        leaked_ids = ", ".join(report.leaked) or "none"
+        typer.echo(
+            f"leakage: guard failed the suite; leaked rows: {leaked_ids}", err=True
+        )
+        raise typer.Exit(code=1)
 
 
 @eval_app.command("finben")

@@ -28,6 +28,7 @@ dock/panels, commands, HTTP panel API, and daily brief cron. See
 `tests/test_online_calibration.py`, `tests/test_settlement.py`,
 `tests/test_combination.py`, `tests/test_debrief.py`, `tests/test_persona_weighting.py`,
 `tests/test_mcp_service.py`, `tests/test_beliefbench.py`,
+`tests/test_leakage.py`,
 `tests/test_gdelt.py`, `tests/test_rss.py`, `tests/test_scheduler.py`,
 `tests/test_quality.py`, `tests/test_counterfactual.py`,
 `tests/test_persona_tournament.py`, `tests/test_blob.py`,

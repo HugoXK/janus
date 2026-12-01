@@ -57,6 +57,7 @@ TOOLS = [
     "janus_mcp_approval_decide",
     "janus_scenario_tree",
     "janus_quantile_forecast",
+    "janus_leakage_fuzz",
 ]
 
 RESOURCES = [
@@ -437,6 +438,17 @@ def build_server(
         return service.quality_report(
             entity_id, as_of, limit=limit, max_age_days=max_age_days
         )
+
+    @server.tool()
+    @_guarded
+    def janus_leakage_fuzz(
+        rows: list[dict[str, Any]],
+        as_of: str,
+        seed: int = 0,
+        leaked: bool = False,
+    ) -> dict[str, Any]:
+        """Attack a point-in-time guard with future, restated, duplicate, and shuffled rows."""
+        return service.leakage_fuzz(rows, as_of, seed=seed, leaked=leaked)
 
     @server.tool()
     @_guarded
