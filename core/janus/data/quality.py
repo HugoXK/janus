@@ -128,7 +128,10 @@ def check_observations(
     with no price observation on one of those dates is a ``missing_session``
     error; dates after ``as_of`` are not judged, and repeating a date does not
     repeat the issue. The session cut is the UTC date of ``as_of``; sessions are
-    compared on the UTC date of ``published_at``.
+    compared on the UTC date of ``published_at``. The split, dividend and outlier
+    families are bounded by the same ``as_of``: a row after it, or one whose
+    clock is missing or naive, is left to the clock family instead of being
+    judged at a date the caller cannot trust.
     """
 
     issues: list[QualityIssue] = []
@@ -356,9 +359,9 @@ def check_observations(
     # code keeps the report byte-stable across input orderings.
     issues.extend(
         [
-            *_split_issues(observations),
-            *_dividend_issues(observations),
-            *_outlier_issues(observations),
+            *_split_issues(observations, as_of=as_of),
+            *_dividend_issues(observations, as_of=as_of),
+            *_outlier_issues(observations, as_of=as_of),
         ]
     )
 
@@ -399,12 +402,29 @@ def _number(value: Any) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
+def _in_as_of(stamp: Optional[datetime], as_of: Optional[datetime]) -> bool:
+    """Whether a price row's clock is known and inside the as-of boundary.
+
+    A missing or naive ``published_at`` is already a clock-family error, so the
+    price families skip the row instead of guessing a date for it; judging it
+    would silently attribute a split or an outlier to a date nobody can trust.
+    """
+
+    if stamp is None or _is_naive(stamp):
+        return False
+    return as_of is None or stamp <= as_of
+
+
 def _price_groups(
     observations: Iterable[Observation],
+    *,
+    as_of: Optional[datetime],
 ) -> dict[tuple[str, str], list[_PricePoint]]:
     groups: dict[tuple[str, str], list[_PricePoint]] = {}
     for observation in observations:
         if observation.kind is not ObservationKind.price:
+            continue
+        if not _in_as_of(observation.published_at, as_of):
             continue
         payload = observation.value
         groups.setdefault((observation.source, observation.entity_id), []).append(
@@ -435,9 +455,11 @@ def _match_split(ratio: float) -> Optional[float]:
     return None
 
 
-def _split_issues(observations: Iterable[Observation]) -> list[QualityIssue]:
+def _split_issues(
+    observations: Iterable[Observation], *, as_of: Optional[datetime]
+) -> list[QualityIssue]:
     issues: list[QualityIssue] = []
-    for (source, entity_id), points in _price_groups(observations).items():
+    for (source, entity_id), points in _price_groups(observations, as_of=as_of).items():
         declared = {
             point.day for point in points if _declared_split(point) and point.close is not None
         }
@@ -468,9 +490,11 @@ def _split_issues(observations: Iterable[Observation]) -> list[QualityIssue]:
     return issues
 
 
-def _dividend_issues(observations: Iterable[Observation]) -> list[QualityIssue]:
+def _dividend_issues(
+    observations: Iterable[Observation], *, as_of: Optional[datetime]
+) -> list[QualityIssue]:
     issues: list[QualityIssue] = []
-    for (source, entity_id), points in _price_groups(observations).items():
+    for (source, entity_id), points in _price_groups(observations, as_of=as_of).items():
         dividends = [point for point in points if (point.dividend or 0.0) > 0.0]
         genuine = [
             point
@@ -517,9 +541,11 @@ def _median(values: list[float]) -> float:
     return (ordered[middle - 1] + ordered[middle]) / 2.0
 
 
-def _outlier_issues(observations: Iterable[Observation]) -> list[QualityIssue]:
+def _outlier_issues(
+    observations: Iterable[Observation], *, as_of: Optional[datetime]
+) -> list[QualityIssue]:
     issues: list[QualityIssue] = []
-    for (source, entity_id), points in _price_groups(observations).items():
+    for (source, entity_id), points in _price_groups(observations, as_of=as_of).items():
         closes = [point for point in points if point.close is not None and point.close > 0.0]
         values = [float(point.close) for point in closes if point.close is not None]
         if len(closes) <= OUTLIER_MIN_SAMPLE:

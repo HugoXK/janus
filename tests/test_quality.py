@@ -956,3 +956,53 @@ def test_instant_checks_ignore_the_caller_offset() -> None:
         issue.message for issue in offset_stale.warnings
     ]
 
+
+# --- point-in-time: the price families are bounded by as_of -------------------
+
+
+def test_split_check_does_not_judge_rows_after_as_of() -> None:
+    rows = [_price("a", 1, close=100.0), _price("b", 3, close=50.0)]
+
+    report = check_observations(
+        rows, as_of=datetime(2026, 1, 2, tzinfo=timezone.utc)
+    )
+
+    assert not [item for item in report.issues if item.code == "unadjusted_split"]
+
+
+def test_outlier_window_is_bounded_by_as_of() -> None:
+    smooth = [_price(f"s{day}", day, close=100.0 + day) for day in range(1, 12)]
+    spike = _price("spike", 12, close=160.0)
+
+    report = check_observations(
+        smooth + [spike], as_of=datetime(2026, 1, 11, tzinfo=timezone.utc)
+    )
+
+    assert not [item for item in report.issues if item.code == "outlier_price"]
+    assert not [item for item in report.issues if item.code == "insufficient_sample"]
+
+
+def test_price_families_skip_rows_without_a_trustworthy_clock() -> None:
+    naive_a = _unvalidated_row(
+        "naive-a",
+        published_at=datetime(2026, 1, 1, 12, 0),
+        value={"close": 100.0},
+    )
+    naive_b = _unvalidated_row(
+        "naive-b",
+        published_at=datetime(2026, 1, 2, 12, 0),
+        value={"close": 50.0},
+    )
+    missing_clock = _unvalidated_row(
+        "no-clock", published_at=None, value={"close": 100.0}
+    )
+
+    report = check_observations(
+        [naive_a, naive_b, missing_clock],
+        as_of=datetime(2026, 1, 5, tzinfo=timezone.utc),
+    )
+
+    codes = [item.code for item in report.issues]
+    assert "unadjusted_split" not in codes
+    assert "insufficient_sample" not in codes
+    assert codes.count("missing_published_at") == 1

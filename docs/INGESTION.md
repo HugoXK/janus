@@ -206,6 +206,12 @@ silently. The price families feed the same single sort as every other code, so
 their rows are byte-stable across input orderings and the report order stays a
 function of the row multiset, not of caller order.
 
+The price families are point-in-time checks: they judge a row only when its
+`published_at` is aware and at or before `as_of`. A row with a missing or naive
+timestamp is already a clock-family error, so it is skipped rather than given a
+date nobody can trust — the split and outlier windows never reach forward past
+the caller's boundary.
+
 The checks fail closed on provenance and price errors. Feed the report into the
 daily brief or the scheduler run report.
 
