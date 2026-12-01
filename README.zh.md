@@ -192,6 +192,26 @@ janus demo
 
 Demo 完全离线，不需要 API key，也不需要网络。
 
+## 网页控制台
+
+`core/janus/web/` 是无需构建的控制台：原生 HTML、CSS 和 JavaScript，
+没有 CDN，也没有打包器。服务端把它和 API 一起提供：
+
+```bash
+uv run janus serve --port 8801
+# 打开 http://127.0.0.1:8801/
+```
+
+它只表达一件事：在某一瞬间读一本账。页眉是 `as of` 时点；左页是当时相信的
+记录，右页是账本当时对下一步的预期。切换标的会在同一时点重读两页，
+所以日期是问题的一部分，而不是装饰。
+
+它只调用文档里的 `/api/*`，是只读的。当 API 由 `JANUS_API_TOKEN` 保护时，
+同源部署可以在代理层注入 bearer token，浏览器永远看不到它；本地实例则只需
+粘贴一次 token，默认只留在当前标签页，勾选后才记在本机。页面发送严格的
+`default-src 'self'` 策略，除自身源外不发起任何请求，键盘可完整操作，
+在 375 px 宽度下依然成立，并尊重 `prefers-reduced-motion`。
+
 ## Demo 输出
 
 ```text

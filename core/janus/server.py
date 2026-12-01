@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
@@ -16,6 +17,18 @@ from .config import load_settings
 from .contracts import SCHEMA_VERSION
 from .mcp.service import JanusService
 from .memory.store import JanusStore, open_store
+
+WEB_DIR = Path(__file__).resolve().with_name("web")
+STATIC_FILES = {
+    "index.html": "text/html; charset=utf-8",
+    "app.css": "text/css; charset=utf-8",
+    "app.js": "text/javascript; charset=utf-8",
+    "favicon.svg": "image/svg+xml",
+}
+WEB_CSP = (
+    "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
+    "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'"
+)
 
 PANEL_HINTS = {
     "market": "materialize market features and build the market dashboard",
@@ -134,6 +147,45 @@ class JanusHandler(BaseHTTPRequestHandler):
         expected = f"Bearer {self.token}"
         return hmac.compare_digest(supplied, expected)
 
+    @staticmethod
+    def _static_name(path: str) -> Optional[str]:
+        if path in ("/", "/index.html"):
+            return "index.html"
+        if path == "/favicon.svg":
+            return "favicon.svg"
+        if path.startswith("/assets/"):
+            name = path[len("/assets/") :]
+            return name if name in STATIC_FILES else None
+        return None
+
+    def _static(self, name: str, *, head: bool = False) -> None:
+        try:
+            body = (WEB_DIR / name).read_bytes()
+        except OSError:
+            self._json(404, {"error": "not_found", "path": self.path})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", STATIC_FILES[name])
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", WEB_CSP)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        name = self._static_name(parsed.path)
+        if name is None:
+            self.send_response(405)
+            self.send_header("Allow", "GET")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._static(name, head=True)
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         params = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
@@ -155,6 +207,13 @@ class JanusHandler(BaseHTTPRequestHandler):
                         "schema_version": SCHEMA_VERSION,
                     },
                 )
+                return
+            name = self._static_name(parsed.path)
+            if name is not None:
+                self._static(name)
+                return
+            if parsed.path.startswith("/assets/"):
+                self._json(404, {"error": "not_found", "path": parsed.path})
                 return
             if not self._authorized():
                 self._json(401, {"error": "unauthorized"})
