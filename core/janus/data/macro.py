@@ -26,6 +26,25 @@ INSUFFICIENT_PREFIX = "insufficient data — "
 FIRST_VINTAGE = "—"
 
 
+class MacroInputError(ValueError):
+    """Invalid caller input; the CLI turns it into exit 2."""
+
+
+def parse_release_date(text: str, *, label: str) -> date:
+    """Parse one ``YYYY-MM-DD`` argument.
+
+    Date parsing for this surface lives here rather than in ``cli.py``: that
+    module keeps a single timestamp-parsing call site on purpose
+    (``test_timestamp_parsing_happens_in_one_place``), and a second one is how the
+    naive-coercion divergence came back before.
+    """
+
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise MacroInputError(f"{label} must be YYYY-MM-DD ({exc})") from exc
+
+
 def _utc_date(stamp: datetime) -> date:
     return stamp.astimezone(timezone.utc).date()
 

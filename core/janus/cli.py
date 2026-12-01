@@ -34,7 +34,13 @@ from .data.health import (
     insufficient_health,
     load_runs,
 )
-from .data.macro import load_macro_observations, macro_calendar, macro_vintages
+from .data.macro import (
+    MacroInputError,
+    load_macro_observations,
+    macro_calendar,
+    macro_vintages,
+    parse_release_date,
+)
 from .eval.financebench import (
     DEFAULT_LIMIT,
     FinanceBenchError,
@@ -2760,10 +2766,10 @@ def macro_calendar_command(
     """Which macro releases were stored for a range, and where each value came from."""
 
     try:
-        first = date.fromisoformat(start)
-        last = date.fromisoformat(end)
-    except ValueError as exc:
-        typer.echo(f"error: --from/--to must be YYYY-MM-DD ({exc})", err=True)
+        first = parse_release_date(start, label="--from")
+        last = parse_release_date(end, label="--to")
+    except MacroInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if first > last:
         typer.echo("error: --from must not be after --to", err=True)
@@ -2812,9 +2818,9 @@ def macro_vintages_command(
     wanted: Optional[date] = None
     if period is not None:
         try:
-            wanted = date.fromisoformat(period)
-        except ValueError as exc:
-            typer.echo(f"error: --period must be YYYY-MM-DD ({exc})", err=True)
+            wanted = parse_release_date(period, label="--period")
+        except MacroInputError as exc:
+            typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(code=2) from exc
     stamp = _as_of_option(as_of)
     store = _open_store(db)
