@@ -316,3 +316,130 @@ def test_naive_as_of_is_rejected(tmp_path: Path) -> None:
 
 def test_adapter_health_contract_is_unchanged() -> None:
     assert RSSSource([]).health() == {"name": "rss", "status": "unconfigured"}
+
+
+# --- #272: an empty completed run is not evidence of health -----------------
+
+EMPTY_RUN_STARTED = "2026-02-09T22:59:00+00:00"
+EMPTY_RUN_FINISHED = "2026-02-09T23:01:00+00:00"
+REAL_RUN_FINISHED = "2026-02-08T18:01:00+00:00"
+
+
+def _empty_only_db(path: Path, finished_at: str) -> Path:
+    store = JanusStore(path)
+    _run_row(
+        store,
+        "run-empty",
+        "emptyfeed",
+        "2026-02-09T22:59:00+00:00",
+        finished_at,
+        "completed",
+        fetched=0,
+        failed=0,
+    )
+    return path
+
+
+def _seed_empty_into_degraded(path: Path) -> Path:
+    store = JanusStore(path)
+    _run_row(
+        store,
+        "run-stale",
+        "stale",
+        "2026-02-08T17:01:00+00:00",
+        REAL_RUN_FINISHED,
+        "completed",
+        fetched=10,
+    )
+    _run_row(
+        store,
+        "run-stale-empty",
+        "stale",
+        EMPTY_RUN_STARTED,
+        EMPTY_RUN_FINISHED,
+        "completed",
+        fetched=0,
+        failed=0,
+    )
+    return path
+
+
+def test_empty_completed_run_is_not_evidence_of_health(tmp_path: Path) -> None:
+    one_hour_out = _empty_only_db(tmp_path / "hour.db", EMPTY_RUN_FINISHED)
+    result = _invoke(one_hour_out, "--as-of", AS_OF, "--json")
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.output)[0]
+    assert row["score"] != pytest.approx(99.317130, abs=1e-6)
+    assert row["status"] != "healthy"
+    assert row["empty_feed"] is True
+
+    at_the_clock = _empty_only_db(tmp_path / "clock.db", "2026-02-10T00:00:00+00:00")
+    result = _invoke(at_the_clock, "--as-of", AS_OF, "--json")
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.output)[0]
+    assert row["score"] != pytest.approx(100.0, abs=1e-6)
+    assert row["status"] != "healthy"
+
+
+def test_empty_run_does_not_reset_a_degraded_source(tmp_path: Path) -> None:
+    path = _seed_empty_into_degraded(tmp_path / "janus.db")
+    result = _invoke(path, "--as-of", AS_OF, "--json")
+
+    assert result.exit_code == 0, result.output
+    row = json.loads(result.output)[0]
+    assert row["last_success_age_hours"] == pytest.approx(29.983333, abs=1e-6)
+    assert row["score"] == pytest.approx(79.178241, abs=1e-6)
+    assert row["status"] == "degraded"
+    assert row["empty_feed"] is True
+
+
+def test_a_source_with_only_empty_runs_is_insufficient() -> None:
+    health = health_score(
+        [
+            SourceRun(
+                source="emptyfeed",
+                started_at=datetime(2026, 2, 9, 22, 59, tzinfo=timezone.utc),
+                finished_at=datetime(2026, 2, 9, 23, 1, tzinfo=timezone.utc),
+                status="completed",
+                fetched=0,
+                failed=0,
+            )
+        ],
+        as_of=CLOCK,
+    )
+
+    assert health.status == "insufficient data"
+    assert health.score is None
+    assert health.last_success_age_hours is None
+    assert health.empty_feed is True
+    assert health.to_dict()["empty_feed"] is True
+
+
+def test_empty_feed_flag_is_rendered_in_text_and_json(tmp_path: Path) -> None:
+    path = _seed(tmp_path / "janus.db")
+    _run_row(
+        store := JanusStore(path),
+        "run-empty",
+        "emptyfeed",
+        EMPTY_RUN_STARTED,
+        EMPTY_RUN_FINISHED,
+        "completed",
+        fetched=0,
+        failed=0,
+    )
+    del store
+
+    text = _invoke(path, "--as-of", AS_OF)
+    assert text.exit_code == 0, text.output
+    empty_line = next(
+        line for line in text.output.splitlines() if line.startswith("emptyfeed ")
+    )
+    assert "empty_feed=true" in empty_line
+    good_line = next(line for line in text.output.splitlines() if line.startswith("good "))
+    assert "empty_feed=false" in good_line
+
+    payload = {
+        row["source"]: row for row in json.loads(_invoke(path, "--as-of", AS_OF, "--json").output)
+    }
+    assert payload["emptyfeed"]["empty_feed"] is True
+    assert payload["good"]["empty_feed"] is False

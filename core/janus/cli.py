@@ -2698,6 +2698,7 @@ def _health_line(health) -> str:
         f"recency={number(health.recency, '.6f')} "
         f"reliability={number(health.reliability, '.6f')} "
         f"availability={number(health.availability, '.6f')} "
+        f"empty_feed={'true' if health.empty_feed else 'false'} "
         f"score={number(health.score, '.6f')}"
     )
 
