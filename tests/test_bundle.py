@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -31,6 +32,25 @@ from janus.memory.store import JanusStore
 
 AS_OF = datetime(2026, 1, 3, tzinfo=timezone.utc)
 runner = CliRunner()
+
+
+def _run_bounded(call, seconds: float = 10.0):
+    """Run ``call`` with a deadline so an unguarded FIFO read fails, not hangs.
+
+    ``verify_bundle`` and the CLI open side files directly; if the ``is_file()``
+    guards regress, the read blocks forever and takes the whole suite with it.
+    """
+
+    out: dict[str, object] = {}
+
+    def target() -> None:
+        out["value"] = call()
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), f"{call!r} blocked (FIFO not guarded)"
+    return out["value"]
 
 
 def _snapshot(tmp_path: Path) -> Path:
@@ -579,9 +599,19 @@ def test_verify_reports_a_fifo_in_the_embedded_snapshot(tmp_path: Path) -> None:
     member.unlink()
     os.mkfifo(member)
 
-    result = verify_bundle(out)
+    result = _run_bounded(lambda: verify_bundle(out))
     assert result.ok is False
     assert "snapshot: entry is not a file: observations.json" in result.errors
+
+    cli = _run_bounded(lambda: runner.invoke(app, ["bundle", "verify", str(out)]))
+    assert cli.exit_code == 1
+    assert "snapshot: entry is not a file: observations.json" in cli.output
+
+    payload = _run_bounded(
+        lambda: JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    )
+    assert payload["ok"] is False
+    assert "snapshot: entry is not a file: observations.json" in payload["errors"]
 
 
 @pytest.mark.parametrize("name", ["report.json", "forecasts.json"])
@@ -618,11 +648,11 @@ def test_verify_reports_a_fifo_named_like_a_side_report(tmp_path: Path, name: st
     member.unlink()
     os.mkfifo(member)
 
-    result = verify_bundle(out)
+    result = _run_bounded(lambda: verify_bundle(out))
     assert result.ok is False
     assert f"entry is not a file: {name}" in result.errors
 
-    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    cli = _run_bounded(lambda: runner.invoke(app, ["bundle", "verify", str(out)]))
     assert cli.exit_code == 1
     assert f"entry is not a file: {name}" in cli.output
 
@@ -660,11 +690,11 @@ def test_verify_reports_a_fifo_as_an_archive_manifest(
     member.unlink()
     os.mkfifo(member)
 
-    result = verify_bundle(out)
+    result = _run_bounded(lambda: verify_bundle(out))
     assert result.ok is False
     prefix = "snapshot: " if member_path.startswith("snapshot/") else ""
     assert f"{prefix}manifest.json is not a file" in result.errors
 
-    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    cli = _run_bounded(lambda: runner.invoke(app, ["bundle", "verify", str(out)]))
     assert cli.exit_code == 1
     assert f"{prefix}manifest.json is not a file" in cli.output
