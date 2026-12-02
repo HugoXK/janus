@@ -323,3 +323,44 @@ def test_malformed_trusted_map_is_a_verdict_not_an_exception() -> None:
     )
     short = verify_bundle(signed, {"label": b"short"}, now=REQUESTED_AT)
     assert short.status == "unknown_signer"
+
+
+def test_a_trusted_signer_cannot_send_a_request_the_sender_would_refuse() -> None:
+    """The receiving side holds the sender to the sender's own invariants.
+
+    ``bundle.py:109-112`` refuses these documents when they are built. A valid
+    signature only proves who wrote the document, not that this install would
+    have sent it, so ``verify_bundle`` must refuse them as well instead of
+    saying ``valid`` to a hand-signed bundle with an unknown kind or a future
+    ``as_of``.
+    """
+
+    identity = _identity()
+    base = dict(sign_bundle(_request(), identity).payload)
+    cases = {
+        "unknown-kind": {**base, "kind": "wire-transfer"},
+        "as-of-after-requested-at": {**base, "as_of": "2026-01-15T00:00:01Z"},
+        "expires-at-requested-at": {**base, "expires_at": "2026-01-15T00:00:00Z"},
+        "expires-before-requested-at": {**base, "expires_at": "2026-01-14T00:00:00Z"},
+    }
+    for name, payload in cases.items():
+        # The real key hand-signs the payload, so the signature is valid and only
+        # the invariants can refuse the document.
+        verdict = verify_bundle(_resign(payload, identity), _trusted(identity), now=REQUESTED_AT)
+        assert verdict.status == "malformed", name
+        assert "share request" in verdict.reason, name
+        # The same document cannot be built on the sending side either.
+        with pytest.raises(ValidationError):
+            BundleRequest.model_validate(payload)
+
+
+def test_a_payload_that_does_not_round_trip_to_the_signed_bytes_is_malformed() -> None:
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    # Same instant as the pinned request, different bytes: a receiver that
+    # re-renders the document would be looking at something the signer did not
+    # write, so the round-trip check refuses it rather than normalising silently.
+    payload["as_of"] = "2026-01-15T01:00:00+01:00"
+    verdict = verify_bundle(_resign(payload, identity), _trusted(identity), now=REQUESTED_AT)
+    assert verdict.status == "malformed"
+    assert "re-serialise" in verdict.reason

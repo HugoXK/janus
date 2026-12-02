@@ -210,12 +210,18 @@ def verify_bundle(
     *,
     now: datetime | None = None,
 ) -> Verdict:
-    """Structure, signature, recomputed snapshot, then expiry - in that order.
+    """Structure, signature, recomputed snapshot, sender invariants, then expiry.
 
     ``trusted`` maps a signer fingerprint to that signer's raw 32-byte Ed25519
     public key (a base64 string is accepted too). An empty mapping is
     ``unknown_signer``, never ``valid``. Signature is checked before expiry so
     an invalid signature can never be reported as merely ``expired``.
+
+    The payload is then re-validated as a :class:`BundleRequest`, so a bundle
+    this install could never have sent (an unknown ``kind``, an ``as_of`` after
+    ``requested_at``, an ``expires_at`` at or before ``requested_at``) is
+    ``malformed`` on the receiving side too. A signature proves who wrote a
+    document, not that the document is a share request worth accepting.
     """
 
     if isinstance(signed, Mapping):
@@ -297,6 +303,25 @@ def verify_bundle(
         "snapshot_sha256"
     ]:
         return Verdict("snapshot_mismatch", "snapshot_sha256 does not match the payload")
+
+    # A receiver holds the sender to the same invariants the sender applies when
+    # it builds a request, so a signature proves authorship of a *share request*
+    # and not merely of some JSON. Without this, a trusted key could hand-sign an
+    # unknown ``kind``, an ``as_of`` after ``requested_at``, or an ``expires_at``
+    # at or before ``requested_at`` and still be told ``valid``, even though
+    # ``BundleRequest`` refuses the very same document (``bundle.py:109-112``).
+    # The round-trip check additionally refuses a payload whose re-serialised
+    # form differs from the bytes that were signed.
+    try:
+        request = BundleRequest.model_validate(payload)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        return Verdict("malformed", f"payload is not a valid share request: {exc}")
+    if request.signed_bytes() != canonical:
+        return Verdict(
+            "malformed",
+            "payload is not a valid share request: it does not re-serialise to the "
+            "signed bytes",
+        )
 
     parsed: dict[str, datetime] = {}
     for name in ("as_of", "requested_at", "issued_at", "expires_at"):
