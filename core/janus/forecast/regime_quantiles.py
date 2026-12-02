@@ -158,9 +158,12 @@ class RegimeConditionedQuantiles:
         chosen_values, chosen_weights = (
             self._pooled if pooled else (values, weights)
         )
-        numbers = _weighted_quantiles(
-            chosen_values * float(np.sqrt(horizon)), chosen_weights, self.quantiles
-        )
+        numbers = [
+            float(value)
+            for value in _weighted_quantiles(
+                chosen_values * float(np.sqrt(horizon)), chosen_weights, self.quantiles
+            )
+        ]
         return RegimeQuantileForecast(
             quantiles=QuantileForecast.from_values(
                 self.quantiles, numbers, observations=max(1, int(round(mass)))
