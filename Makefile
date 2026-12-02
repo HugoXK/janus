@@ -1,4 +1,4 @@
-.PHONY: install install-hooks test lint format demo merge-pr release release-image clean
+.PHONY: install install-hooks test lint format demo merge-pr release release-image clean backlog-check backlog-render
 
 install:
 	uv sync --extra dev
@@ -28,6 +28,12 @@ format:
 
 demo:
 	uv run janus demo
+
+backlog-check:
+	python3 scripts/backlog_fragments.py --check
+
+backlog-render:
+	python3 scripts/backlog_fragments.py --write
 
 release:
 	python3 scripts/release.py --root .
