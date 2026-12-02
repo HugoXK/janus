@@ -26,7 +26,7 @@ from .store import JanusStore
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .encryption import Sealer
 
-AUDIT_KINDS = ("prediction", "outcome", "share", "override")
+AUDIT_KINDS = ("prediction", "outcome", "share", "override", "portfolio_event")
 
 
 class AuditError(Exception):
