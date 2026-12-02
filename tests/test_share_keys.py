@@ -257,3 +257,64 @@ def test_create_reports_a_write_failure_as_value_error(tmp_path, monkeypatch) ->
     monkeypatch.undo()
     assert "cannot be created as an identity key" in str(open_excinfo.value)
     assert str(open_target) in str(open_excinfo.value)
+
+
+def test_load_refuses_an_existing_key_in_a_loose_directory(tmp_path) -> None:
+    """AC5: a key left by an older slice in a 0o775 directory is not trusted."""
+
+    directory = tmp_path / "legacy"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    target = directory / "ed25519.pem"
+    Identity.load_or_create(target)
+    before = target.read_bytes()
+
+    os.chmod(directory, 0o775)
+    with pytest.raises(ValueError) as excinfo:
+        Identity.load_or_create(target)
+
+    message = str(excinfo.value)
+    assert str(directory) in message
+    assert "0775" in message
+    assert "exactly 0700" in message
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o775
+    assert target.read_bytes() == before
+    # Scope: this asserts the tmp_path directory set up above, not the whole
+    # filesystem; the loader is free to write elsewhere, it just must not here.
+    assert sorted(entry.name for entry in directory.iterdir()) == ["ed25519.pem"]
+
+
+def test_load_refuses_a_substituted_key_in_a_loose_directory(tmp_path) -> None:
+    """AC5: a key swapped in through a group-writable directory is not accepted."""
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    directory = tmp_path / "legacy"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    target = directory / "ed25519.pem"
+    Identity.load_or_create(target)
+
+    attacker = Identity.from_seed(RFC8032_SEED_3)
+    attacker_pem = Ed25519PrivateKey.from_private_bytes(attacker.seed).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    target.write_bytes(attacker_pem)
+    os.chmod(target, 0o600)
+    os.chmod(directory, 0o775)
+    substitute = target.read_bytes()
+
+    with pytest.raises(ValueError) as excinfo:
+        Identity.load_or_create(target)
+
+    message = str(excinfo.value)
+    assert str(directory) in message
+    assert "0775" in message
+    assert "exactly 0700" in message
+    # The refusal must not have read, rewritten or removed the substitute, and
+    # the caller gets no Identity back at all (the raise above is the return).
+    assert target.read_bytes() == substitute
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o775
