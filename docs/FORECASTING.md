@@ -91,6 +91,18 @@ hyperparameters as well as the coefficients so a run is reproducible. It is a
 baseline, not a trading strategy; there are no transaction costs and no claim of
 alpha.
 
+## Gradient-boosted quantiles
+
+`janus.forecast.gbdt.GradientBoostedQuantileModel` is the nonlinear baseline: one
+additive model of shallow regression trees per requested quantile, fitted on the
+pinball-loss gradient. The pinball loss is linear almost everywhere, so its
+second derivative is zero and the Newton leaf is the mean gradient. Splits come
+from quantile-spaced histogram candidates, not a random search, so two runs with
+the same data and `seed` reproduce the same trees; `predict` sorts the per-quantile
+outputs so a crossing cannot leave the model. It needs only numpy, and `to_dict`
+/ `from_dict` round-trip the trees so a review can recompute any prediction. No
+transaction costs, no execution, no claim about future returns.
+
 ## Hierarchical pooling
 
 `janus.forecast.hierarchical` is a second, deliberately small model class: a
