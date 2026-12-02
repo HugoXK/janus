@@ -452,7 +452,11 @@ def verify_bundle(path: Path) -> BundleVerification:
 
     for name, expected in (("report.json", "report"), ("forecasts.json", "forecasts")):
         candidate = target / name
-        if not candidate.exists():
+        # The entry loop above already reported a non-regular name; opening it
+        # here would raise an OSError (directory) or block inside open() (FIFO)
+        # instead of returning a verdict. is_file() is False for both and
+        # follows symlinks, so the symlink test stays explicit.
+        if not candidate.is_file() or candidate.is_symlink():
             continue
         try:
             json.loads(candidate.read_text(encoding="utf-8"))

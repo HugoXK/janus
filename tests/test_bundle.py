@@ -582,3 +582,46 @@ def test_verify_reports_a_fifo_in_the_embedded_snapshot(tmp_path: Path) -> None:
     result = verify_bundle(out)
     assert result.ok is False
     assert "snapshot: entry is not a file: observations.json" in result.errors
+
+
+@pytest.mark.parametrize("name", ["report.json", "forecasts.json"])
+def test_verify_reports_a_directory_named_like_a_side_report(
+    tmp_path: Path, name: str
+) -> None:
+    """#304: the top-level report/forecast re-read must not open a directory."""
+
+    out = _bundle(tmp_path)
+    member = out / name
+    member.unlink()
+    member.mkdir()
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert f"entry is not a file: {name}" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert f"entry is not a file: {name}" in cli.output
+
+    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    assert payload["ok"] is False
+    assert f"entry is not a file: {name}" in payload["errors"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+@pytest.mark.parametrize("name", ["report.json", "forecasts.json"])
+def test_verify_reports_a_fifo_named_like_a_side_report(tmp_path: Path, name: str) -> None:
+    """#304: a FIFO at the same path must give a verdict instead of blocking."""
+
+    out = _bundle(tmp_path)
+    member = out / name
+    member.unlink()
+    os.mkfifo(member)
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert f"entry is not a file: {name}" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert f"entry is not a file: {name}" in cli.output
