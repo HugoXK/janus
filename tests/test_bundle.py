@@ -179,7 +179,7 @@ def test_tampering_with_the_bundle_identity_is_detected(tmp_path: Path) -> None:
     assert "bundle id mismatch" in result.errors
 
 
-def test_symlinked_entry_is_refused(tmp_path: Path) -> None:
+def test_verify_rejects_symlink_outside_bundle(tmp_path: Path) -> None:
     out = _bundle(tmp_path)
     outside = tmp_path / "outside-report.json"
     outside.write_bytes((out / "report.json").read_bytes())
@@ -188,7 +188,9 @@ def test_symlinked_entry_is_refused(tmp_path: Path) -> None:
 
     result = verify_bundle(out)
     assert result.ok is False
-    assert "symlinked entry in manifest: report.json" in result.errors
+    assert any(
+        "report.json" in error and str(outside) in error for error in result.errors
+    ), f"symlink target not reported: {result.errors}"
 
 
 def test_entry_behind_a_symlinked_directory_is_refused(tmp_path: Path) -> None:
