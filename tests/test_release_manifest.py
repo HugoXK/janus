@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -396,3 +397,75 @@ def test_cli_verify_exits_two_on_an_unsafe_manifest_path(tmp_path: Path) -> None
     )
     assert checked.exit_code == 2, checked.output
     assert "unsafe path:" in checked.output
+
+
+def test_verify_refuses_artifact_reached_through_a_symlinked_directory(
+    tmp_path: Path,
+) -> None:
+    """A path inside ``dist`` is not enough: a symlinked parent may point out.
+
+    ``linkdir`` is a real directory entry in ``dist/``, so the static checks
+    (absolute, ``..``) pass; only resolving the parent exposes the escape.
+    """
+
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    host = outside / "host-secret.txt"
+    host.write_bytes(b"a host file the verifier must not read")
+    (dist / "linkdir").symlink_to(outside, target_is_directory=True)
+    payload = _manifest_payload(dist, out)
+    payload["artifacts"].append(
+        {"path": "linkdir/host-secret.txt", "sha256": "0" * 64, "bytes": host.stat().st_size}
+    )
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert any(error.startswith("unsafe path:") for error in report["errors"])
+    assert report["input_errors"], "a symlinked escape is bad input, not a verdict"
+    assert "linkdir/host-secret.txt" in json.dumps(report)
+    assert hashlib.sha256(host.read_bytes()).hexdigest() not in json.dumps(report)
+
+
+def test_verify_reports_symlink_loop_as_an_input_error(tmp_path: Path) -> None:
+    """A self-referential link makes ``resolve()`` raise; that is bad input.
+
+    On Python 3.11/3.12 the loop raises ``RuntimeError`` and on newer versions
+    ``OSError``; either way the verifier must report the entry and keep going
+    rather than die with a traceback.
+    """
+
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    (dist / "loop").symlink_to("loop")
+    payload = _manifest_payload(dist, out)
+    payload["artifacts"].append({"path": "loop", "sha256": "0" * 64, "bytes": 0})
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert any(error.startswith("unsafe path:") for error in report["errors"])
+    assert report["input_errors"]
+
+    checked = runner.invoke(
+        app, ["release", "verify", "--dist", str(dist), "--manifest", str(out), "--json"]
+    )
+    assert checked.exit_code == 2, checked.output
+    assert "Traceback" not in checked.output
+    assert "symlink loop" not in checked.output.lower()
+    assert json.loads(checked.stdout)["ok"] is False
+
+
+def test_dump_manifest_rejects_non_finite_numbers() -> None:
+    """``allow_nan=False`` is the point: NaN/Infinity are not valid JSON."""
+
+    from janus.release import dump_manifest
+
+    with pytest.raises(ValueError):
+        dump_manifest({"artifacts": [], "sbom": {}, "versions": {"x": float("nan")}})
+    with pytest.raises(ValueError):
+        dump_manifest({"artifacts": [], "sbom": {}, "versions": {"x": float("inf")}})

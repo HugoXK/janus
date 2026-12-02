@@ -162,7 +162,9 @@ def _safe_target(dist: Path, relative: str) -> Path | None:
     target = dist / candidate
     try:
         target.resolve().relative_to(dist.resolve())
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
+        # RuntimeError is how pathlib reports a symlink loop on Python 3.11/3.12;
+        # newer versions raise OSError(ELOOP). Either way the entry is bad input.
         return None
     return target
 
