@@ -16,8 +16,9 @@ window of six prices, and one `as_of` constant (`2026-01-05T00:00:00+00:00`).
 They write only inside `tempfile.TemporaryDirectory()`, read no environment
 variable, need no API key, and print the same bytes on every run.
 `tests/test_examples.py` runs each script as a subprocess, twice, and pins the
-counts, the line count and the sha256 of the brief artifact, so a silent change
-in what the data says fails the suite.
+lines that carry data — the counts, the brief's line count and its
+`post_as_of_row_present=false` flag — so a silent change in what the data says
+fails the suite.
 
 ## The sample
 
@@ -27,11 +28,11 @@ in what the data says fails the suite.
 - **One thesis, one forecast.** The forecast case records a 0.65 probability for
   "direction over 1M" and settles it thirty days later with the realized
   outcome.
-- **Six settled predictions for calibration.** Four resolve up and two down;
-  a constant probability would make a wrong Brier score look plausible. Every
-  probability is at or above 0.5, so the printed `directional_coverage` is
-  `1.0000` by construction — it is a property of the sample, not evidence of
-  skill.
+- **Six settled predictions for calibration.** Four probabilities sit at or
+  above 0.5 and two below it; the four high ones all resolved up, so the printed
+  `directional_coverage` is `1.0000` by construction of this sample — a property
+  of the data, not evidence of skill. A constant probability would still make a
+  wrong Brier score look plausible.
 
 ## What each case shows
 

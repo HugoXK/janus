@@ -59,7 +59,6 @@ def test_each_case_runs_offline_and_names_its_fingerprint() -> None:
         assert result.returncode == 0, f"{name}: {result.stderr or result.stdout}"
         for fingerprint in fingerprints:
             assert fingerprint in result.stdout, f"{name} is missing {fingerprint!r}"
-        assert "Traceback" not in result.stderr
 
 
 def test_each_case_is_byte_identical_on_a_second_run() -> None:

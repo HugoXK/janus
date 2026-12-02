@@ -3,7 +3,7 @@
 The scripts under ``examples/`` must run offline and print the same bytes twice.
 Keeping the data here — one entity, one fixed window, one fixed ``as_of`` — is
 what makes that true: there is no clock, no environment variable and no file
-outside the script's own ``tempfile.mkdtemp()`` in any of them.
+outside the script's own ``tempfile.TemporaryDirectory()`` in any of them.
 
 This module is imported by the scripts (they put their own directory on
 ``sys.path``); it is not part of the installed package.
