@@ -18,7 +18,7 @@ from .bundle import (
     BundleRequest,
     canonical_bytes as canonical_bundle_bytes,
 )
-from .keys import PUBLIC_KEY_BYTES
+from .keys import FINGERPRINT_HEX_LENGTH, PUBLIC_KEY_BYTES
 
 SIGNATURE_ALGORITHM = "hmac-sha256"
 SHARE_VERSION = "share-v1"
@@ -221,7 +221,7 @@ def verify_bundle(
     if isinstance(signed, Mapping):
         try:
             bundle = _signed_from_mapping(signed)
-        except ValueError as exc:
+        except (TypeError, ValueError, UnicodeError) as exc:
             return Verdict("malformed", str(exc))
     else:
         bundle = signed
@@ -236,13 +236,30 @@ def verify_bundle(
     try:
         signature = base64.b64decode(bundle.signature, validate=True)
         public_key = base64.b64decode(bundle.signer["public_key"], validate=True)
-        fingerprint = base64.b64decode(bundle.signer["fingerprint"], validate=True)
     except (binascii.Error, ValueError, TypeError) as exc:
         return Verdict("malformed", f"signature or key is not base64: {exc}")
     if len(signature) != SIGNATURE_BYTES:
         return Verdict("malformed", f"signature must be {SIGNATURE_BYTES} bytes")
     if len(public_key) != PUBLIC_KEY_BYTES:
         return Verdict("malformed", f"public_key must be {PUBLIC_KEY_BYTES} bytes")
+    fingerprint = bundle.signer["fingerprint"]
+    if (
+        not isinstance(fingerprint, str)
+        or len(fingerprint) != FINGERPRINT_HEX_LENGTH
+        or any(char not in "0123456789abcdef" for char in fingerprint)
+    ):
+        return Verdict(
+            "malformed",
+            f"signer fingerprint must be {FINGERPRINT_HEX_LENGTH} lowercase hex characters",
+        )
+    # The carried fingerprint is part of the identity tuple: a receiver compares
+    # it by eye, so it has to be derived from the key that actually verified.
+    expected_fingerprint = hashlib.sha256(public_key).hexdigest()[:FINGERPRINT_HEX_LENGTH]
+    if fingerprint != expected_fingerprint:
+        return Verdict(
+            "malformed",
+            "signer fingerprint does not match the public key it was carried with",
+        )
 
     payload = bundle.payload
     if not isinstance(payload, dict) or set(payload) != BUNDLE_FIELDS:
@@ -260,29 +277,39 @@ def verify_bundle(
     if not isinstance(payload["snapshot_sha256"], str):
         return Verdict("malformed", "snapshot_sha256 must be a string")
 
-    pinned = _trusted_keys(trusted)
+    try:
+        pinned = _trusted_keys(trusted)
+    except (binascii.Error, TypeError, ValueError) as exc:
+        return Verdict("malformed", f"trusted key set is not readable: {exc}")
     if base64.b64encode(public_key).decode("ascii") not in pinned:
         return Verdict("unknown_signer", "signer is not in the trusted set")
-    canonical = canonical_bundle_bytes(payload)
+    try:
+        canonical = canonical_bundle_bytes(payload)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        return Verdict("malformed", f"payload cannot be canonicalised: {exc}")
     try:
         Ed25519PublicKey.from_public_bytes(public_key).verify(signature, canonical)
     except InvalidSignature:
         return Verdict("invalid_signature", "signature does not match the payload")
+    except (TypeError, ValueError) as exc:
+        return Verdict("malformed", f"public key or signature is unusable: {exc}")
     if hashlib.sha256(canonical_bundle_bytes(payload["payload"])).hexdigest() != payload[
         "snapshot_sha256"
     ]:
         return Verdict("snapshot_mismatch", "snapshot_sha256 does not match the payload")
 
-    try:
-        expires_at = _parse_time(payload["expires_at"])
-    except (TypeError, ValueError) as exc:
-        return Verdict("malformed", f"expires_at is not an ISO timestamp: {exc}")
+    parsed: dict[str, datetime] = {}
+    for name in ("as_of", "requested_at", "issued_at", "expires_at"):
+        try:
+            parsed[name] = _parse_time(payload[name])
+        except (TypeError, ValueError) as exc:
+            return Verdict("malformed", f"{name} is not an ISO timestamp: {exc}")
+    expires_at = parsed["expires_at"]
     moment = now if now is not None else datetime.now(timezone.utc)
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     if moment.astimezone(timezone.utc) > expires_at:
         return Verdict("expired", f"bundle expired at {expires_at.isoformat()}")
-    _ = fingerprint  # the carried fingerprint is an echo; trust is keyed by the key
     return Verdict("valid")
 
 

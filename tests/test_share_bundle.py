@@ -225,3 +225,101 @@ def test_malformed_envelopes_are_named() -> None:
         verdict = verify_bundle(broken, _trusted(identity), now=REQUESTED_AT)
         assert verdict.status == "malformed"
         assert reason in verdict.reason
+
+
+def _resign(payload: dict, identity: Identity) -> SignedBundle:
+    """Sign an arbitrary payload with the real key (attacker-writable document)."""
+
+    return SignedBundle(
+        payload=payload,
+        signer={
+            "algorithm": "ed25519",
+            "public_key": identity.public_key_b64(),
+            "fingerprint": identity.fingerprint(),
+        },
+        signature=base64.b64encode(identity.sign(canonical_bytes(payload))).decode("ascii"),
+    )
+
+
+def test_carried_fingerprint_must_be_derived_from_the_public_key() -> None:
+    from janus.share.keys import FINGERPRINT_HEX_LENGTH
+
+    identity = _identity()
+    signed = sign_bundle(_request(), identity)
+    foreign = Identity.from_seed(bytes(range(1, 33)))
+    # A signature that is correct for this key, carried next to someone else's
+    # fingerprint: the eye-comparison field would otherwise be attacker-chosen.
+    forged = {**signed.signer, "fingerprint": foreign.fingerprint()}
+    verdict = verify_bundle(
+        SignedBundle(signed.payload, forged, signed.signature),
+        _trusted(identity),
+        now=REQUESTED_AT,
+    )
+    assert verdict.status == "malformed"
+    assert "fingerprint" in verdict.reason
+    # The old encoding bug (base64 of the fingerprint bytes) and short/non-hex
+    # values are refused by the same check, never silently ignored.
+    for bad in (
+        base64.b64encode(hashlib.sha256(identity.public_key_bytes()).digest()).decode("ascii"),
+        "0" * FINGERPRINT_HEX_LENGTH,
+        "ABCDEF0123456789",
+        "abc",
+        "not-hex-at-all!!",
+    ):
+        broken = {**signed.signer, "fingerprint": bad}
+        assert (
+            verify_bundle(
+                SignedBundle(signed.payload, broken, signed.signature),
+                _trusted(identity),
+                now=REQUESTED_AT,
+            ).status
+            == "malformed"
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [float("nan"), float("inf"), "\ud800", object()],
+    ids=["nan", "inf", "lone-surrogate", "not-json"],
+)
+def test_unserialisable_payload_is_malformed_not_an_exception(bad_value: object) -> None:
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    payload["payload"] = {**payload["payload"], "note": bad_value}
+    # The signature is irrelevant: canonicalising the payload raises before it
+    # can be checked, and the verifier must turn that into a verdict.
+    document = SignedBundle(
+        payload=payload,
+        signer={
+            "algorithm": "ed25519",
+            "public_key": identity.public_key_b64(),
+            "fingerprint": identity.fingerprint(),
+        },
+        signature=base64.b64encode(b"\x00" * 64).decode("ascii"),
+    )
+    verdict = verify_bundle(document, _trusted(identity), now=REQUESTED_AT)
+    assert verdict.status == "malformed"
+    assert "canonical" in verdict.reason
+
+
+def test_non_iso_timestamps_in_the_signed_view_are_malformed() -> None:
+    identity = _identity()
+    signed = sign_bundle(_request(), identity)
+    for name in ("as_of", "requested_at", "issued_at", "expires_at"):
+        payload = dict(signed.payload)
+        payload[name] = "not-a-timestamp"
+        verdict = verify_bundle(
+            _resign(payload, identity), _trusted(identity), now=REQUESTED_AT
+        )
+        assert verdict.status == "malformed"
+        assert name in verdict.reason
+
+
+def test_malformed_trusted_map_is_a_verdict_not_an_exception() -> None:
+    identity = _identity()
+    signed = sign_bundle(_request(), identity)
+    assert verify_bundle(signed, {"label": "not-base64!"}, now=REQUESTED_AT).status == (
+        "malformed"
+    )
+    short = verify_bundle(signed, {"label": b"short"}, now=REQUESTED_AT)
+    assert short.status == "unknown_signer"

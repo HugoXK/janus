@@ -98,3 +98,11 @@ def test_load_rejects_a_non_ed25519_pem(tmp_path) -> None:
     os.chmod(target, 0o600)
     with pytest.raises(ValueError, match="does not hold an Ed25519 private key"):
         Identity.load_or_create(target)
+
+
+def test_load_refuses_a_broken_symlink_instead_of_a_bare_errno(tmp_path) -> None:
+    target = tmp_path / "identity.pem"
+    target.symlink_to(tmp_path / "missing.pem")
+    with pytest.raises(ValueError, match="broken symlink"):
+        Identity.load_or_create(target)
+    assert not (tmp_path / "missing.pem").exists()

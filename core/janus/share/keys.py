@@ -43,7 +43,11 @@ class Identity:
     @classmethod
     def load_or_create(cls, path: str | Path | None = None) -> "Identity":
         target = Path(path).expanduser() if path else DEFAULT_IDENTITY_PATH.expanduser()
-        if target.exists():
+        if os.path.lexists(target):
+            if not target.exists():
+                raise ValueError(
+                    f"{target} is a broken symlink; refusing to create an identity there"
+                )
             _reject_loose_permissions(target)
             data = target.read_bytes()
             key = serialization.load_pem_private_key(data, password=None)
@@ -59,7 +63,10 @@ class Identity:
         )
         descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.write(descriptor, pem)
+            view = memoryview(pem)
+            while view:
+                written = os.write(descriptor, view)
+                view = view[written:]
         finally:
             os.close(descriptor)
         return cls(key)
