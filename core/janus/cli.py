@@ -155,6 +155,8 @@ from .memory.spans import SpanStore
 from .review.report import build_research_report
 from .thesis.lifecycle import LifecycleError
 from .memory.snapshot_archive import export_snapshot, import_snapshot, verify_snapshot
+from .release import ReleaseError, verify_dist
+from .release import write_manifest as write_release_manifest
 from .memory.store import JanusStore
 
 
@@ -201,6 +203,8 @@ factors_app = typer.Typer(help="Cross-sectional factor exposures.")
 app.add_typer(factors_app, name="factors")
 events_app = typer.Typer(help="Empirical event impact templates.")
 app.add_typer(events_app, name="events")
+release_app = typer.Typer(help="Build and verify the deterministic release manifest.")
+app.add_typer(release_app, name="release")
 risk_app = typer.Typer(help="Write, approve and verify model risk cards.")
 briefs_app = typer.Typer(help="Run the scheduled daily brief once.")
 app.add_typer(briefs_app, name="briefs")
@@ -4348,4 +4352,53 @@ def portfolio_check(
             )
         typer.echo(f"ok={'yes' if report.ok else 'no'}")
     if not report.ok:
+        raise typer.Exit(code=1)
+
+@release_app.command("manifest")
+def release_manifest(
+    dist: Path = typer.Option(..., "--dist", help="Directory holding the release artifacts"),
+    out: Path = typer.Option(..., "--out", help="Path of the MANIFEST.json to write"),
+    root: Path = typer.Option(Path("."), "--root", help="Repository root holding the version files"),
+    tag: str = typer.Option("", "--tag", help="Release tag; defaults to v<version>"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Write a deterministic manifest for the artifacts in --dist."""
+
+    try:
+        payload = write_release_manifest(dist, out, root=root, tag=tag)
+    except ReleaseError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"manifest {out} artifacts {len(payload['artifacts'])} "
+        f"tag {payload['versions']['tag']} sbom {payload['sbom']['sha256']}"
+    )
+
+
+@release_app.command("verify")
+def release_verify(
+    dist: Path = typer.Option(..., "--dist", help="Directory holding the release artifacts"),
+    manifest: Path = typer.Option(..., "--manifest", help="Path of the MANIFEST.json to verify"),
+    expect_tag: Optional[str] = typer.Option(
+        None, "--expect-tag", help="Fail unless the manifest tag matches, e.g. v0.2.0"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Verify --dist against its manifest; one changed byte fails."""
+
+    try:
+        report = verify_dist(dist, manifest, expect_tag=expect_tag)
+    except ReleaseError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(f"ok {'true' if report['ok'] else 'false'} artifacts {len(report['artifacts'])}")
+        for error in report["errors"]:
+            typer.echo(f"error: {error}", err=True)
+    if not report["ok"]:
         raise typer.Exit(code=1)
