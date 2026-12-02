@@ -91,6 +91,17 @@ export interface DrillNoEvidence {
 
 export type DrillView = DrillOk | DrillNoEvidence;
 
+export interface ProvenanceOk {
+  state: "ok";
+  lines: string[];
+}
+
+export interface ProvenanceError {
+  state: "error";
+  message: string;
+}
+
+export type ProvenanceView = ProvenanceOk | ProvenanceError;
 
 const SVG_WIDTH = 720;
 const SVG_LANE = 96;
@@ -198,8 +209,14 @@ function buildSeries(
 ): { series: ChartSeries[]; dropped: number } {
   let dropped = 0;
 
-  if (panel !== "sector") {
-    fail(`panel ${panel} has no chart line in this slice`);
+  if (panel === "market") {
+    const indices = record(payload.indices, "payload.indices");
+    const points: ChartPoint[] = sortKeys(indices).map((key) => ({
+      key: `indices.${key}`,
+      label: key,
+      value: finite(indices[key], `indices.${key}`),
+    }));
+    return { series: [{ id: "indices", label: "indices", points }], dropped };
   }
 
   if (panel === "sector") {
@@ -232,7 +249,20 @@ function buildSeries(
     return { series: [{ id: "relative_return_63d", label: "relative return 63d", points }], dropped };
   }
 
-  fail(`panel ${panel} has no chart line in this slice`);
+  if (panel === "stock") {
+    const features = record(payload.features, "payload.features");
+    const points: ChartPoint[] = [];
+    for (const key of sortKeys(features)) {
+      if (typeof features[key] !== "number" || !Number.isFinite(features[key])) continue;
+      points.push({ key: `features.${key}`, label: key, value: features[key] as number });
+    }
+    if (typeof payload.close === "number" && Number.isFinite(payload.close)) {
+      points.push({ key: "close", label: "close", value: payload.close });
+    }
+    return { series: [{ id: "features", label: "features", points }], dropped };
+  }
+
+  fail(`no chart series for panel ${panel}`);
 }
 
 function laneSvg(series: ChartSeries, lane: number): string[] {
@@ -417,5 +447,33 @@ export function drillDown(payload: unknown, pointKey: string): DrillView {
       pointKey: key,
       message: `no evidence for ${key} on ${resource}: ${errorMessage(error)}`,
     };
+  }
+}
+
+/** The provenance panel: `as_of` is line one, never an afterthought. */
+export function renderProvenance(payload: unknown): ProvenanceView {
+  try {
+    const body = record(payload, "payload");
+    if (typeof body.as_of !== "string" || body.as_of === "") {
+      return { state: "error", message: "as-of missing" };
+    }
+    const hash =
+      typeof body.features_hash === "string" && body.features_hash !== ""
+        ? body.features_hash
+        : "—";
+    const sources = [...sourceList(body)].sort((left, right) =>
+      left.source_id < right.source_id ? -1 : left.source_id > right.source_id ? 1 : 0,
+    );
+    const lines = [`as_of=${body.as_of}`, `features_hash=${hash}`];
+    for (const source of sources) {
+      lines.push(
+        `source ${source.source_id} published_at=${source.published_at ?? "—"} as_of=${
+          source.as_of ?? "—"
+        } kind=${source.kind ?? "—"}`,
+      );
+    }
+    return { state: "ok", lines };
+  } catch (error) {
+    return { state: "error", message: errorMessage(error) };
   }
 }

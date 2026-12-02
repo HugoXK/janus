@@ -211,14 +211,19 @@ panels from that file and asserts zero network calls.
 panel payload for exactly one `as_of` and makes every plotted value traceable.
 It is pure TypeScript (`tsc` only, no chart library) and produces an inline
 `<svg>` string; the same descriptor, payload and options always produce the
-same bytes. This slice wires the `sector` descriptor
-(`janus://sector`, series `relative_return_63d`, one point per row, point key
-`sectors.<sector>.relative_return_63d`); the `market` and `stock` chart lines
-and the provenance panel follow in a later slice.
+same bytes.
+
+Chart lines, one per panel descriptor:
+
+| Descriptor | Charted series | Point key |
+| --- | --- | --- |
+| `market` (`janus://market`) | `indices` | `indices.<index>` |
+| `sector` (`janus://sector`) | `relative_return_63d` per sector | `sectors.<sector>.relative_return_63d` |
+| `stock` (`janus://stock`) | every finite entry of `features`, plus `close` | `features.<name>`, `close` |
 
 The sector chart plots the primary series; the other row fields stay in the
-panel table. Rows carrying their own `as_of` later than the selector are never
-drawn and are counted in `dropped`.
+panel table. Rows carrying their own `as_of` that is later than the selector
+are never drawn and are counted in `dropped`.
 
 ### The `as-of` gate
 
@@ -232,11 +237,11 @@ drawn and are counted in `dropped`.
 | `error` | `asOf` missing, `payload.as_of` missing or malformed, or no chartable values | `{message}` naming the reason (`as-of` for a missing selector) |
 
 A chart without a selector is an error, never a chart of "now": the renderer
-reads no clock and generates no random ids. `svg` carries `as-of=` and the
-first 12 characters of `features_hash` in a `<text>` label, and never contains
-scripts, event handlers or remote references.
+reads no clock. `svg` carries `as-of=` and the first 12 characters of
+`features_hash` in a `<text>` label, and never contains scripts, event
+handlers or remote references.
 
-### Drill-down
+### Drill-down and provenance
 
 `drillDown(payload, pointKey)` returns `{state: "ok", evidence: [...]}` with
 each item shaped `{source_id, published_at, as_of, kind}`, sorted by
@@ -245,12 +250,16 @@ not allowed to come from the future either. Evidence refs come from the
 payload's `sources[]` entries whose `points` list contains the key. When there
 is nothing to cite the answer is explicit and never an empty success:
 
-The result is `{"state": "no_evidence", ...}` with `message` naming the point
-and the resource, e.g. `no evidence for sectors.Energy.relative_return_63d on
-janus://sector`.
+```json
+{"state": "no_evidence", "pointKey": "indices.NDX", "message": "no evidence for indices.NDX on janus://market"}
+```
 
-A payload without source references answers `no_evidence` for every point;
-that is the honest state, and the point is still visible in the chart.
+Panels whose payload has no source references answer `no_evidence` for every
+point; that is the honest state, and the point is still visible in the chart.
+`renderProvenance(payload)` returns lines beginning `as_of=` and
+`features_hash=`, followed by sources sorted by `source_id`; a payload without
+`as_of` returns `{state: "error", message: "as-of missing"}` instead of an
+empty panel.
 
 ### Fixture demo
 
