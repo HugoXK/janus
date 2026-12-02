@@ -374,6 +374,10 @@ def verify_bundle(path: Path) -> BundleVerification:
     manifest_path = target / "manifest.json"
     if not manifest_path.exists():
         return BundleVerification(False, ("missing manifest.json",), "")
+    # exists() is true for a directory and for a FIFO: reading either raises an
+    # OSError or blocks inside open(), so answer with a verdict instead.
+    if not manifest_path.is_file():
+        return BundleVerification(False, ("manifest.json is not a file",), "")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:

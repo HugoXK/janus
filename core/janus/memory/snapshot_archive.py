@@ -169,6 +169,10 @@ def verify_snapshot(in_dir: Path) -> SnapshotVerification:
     manifest_path = target / "manifest.json"
     if not manifest_path.exists():
         return SnapshotVerification(False, ("missing manifest.json",), "")
+    # A directory or FIFO also "exists"; reading one raises or blocks, so it is
+    # reported as a verdict rather than escaping as an OSError or a hang.
+    if not manifest_path.is_file():
+        return SnapshotVerification(False, ("manifest.json is not a file",), "")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:

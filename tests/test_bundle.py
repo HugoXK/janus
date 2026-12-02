@@ -625,3 +625,46 @@ def test_verify_reports_a_fifo_named_like_a_side_report(tmp_path: Path, name: st
     cli = runner.invoke(app, ["bundle", "verify", str(out)])
     assert cli.exit_code == 1
     assert f"entry is not a file: {name}" in cli.output
+
+
+@pytest.mark.parametrize("member_path", ["manifest.json", "snapshot/manifest.json"])
+def test_verify_reports_a_directory_as_an_archive_manifest(
+    tmp_path: Path, member_path: str
+) -> None:
+    """#304: an archive manifest that is a directory must give a verdict, not raise."""
+
+    out = _bundle(tmp_path)
+    member = out / member_path
+    member.unlink()
+    member.mkdir()
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    prefix = "snapshot: " if member_path.startswith("snapshot/") else ""
+    assert f"{prefix}manifest.json is not a file" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert f"{prefix}manifest.json is not a file" in cli.output
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+@pytest.mark.parametrize("member_path", ["manifest.json", "snapshot/manifest.json"])
+def test_verify_reports_a_fifo_as_an_archive_manifest(
+    tmp_path: Path, member_path: str
+) -> None:
+    """#304: a FIFO at either archive manifest must not block inside open()."""
+
+    out = _bundle(tmp_path)
+    member = out / member_path
+    member.unlink()
+    os.mkfifo(member)
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    prefix = "snapshot: " if member_path.startswith("snapshot/") else ""
+    assert f"{prefix}manifest.json is not a file" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert f"{prefix}manifest.json is not a file" in cli.output
