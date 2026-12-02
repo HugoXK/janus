@@ -316,6 +316,49 @@ of scoring an empty result as clean.
 The suite checks the stated attacks, not the absence of every leak path: a pass
 is a precondition for trusting a replay, not evidence of forecast skill.
 
+## Multiple testing and deflated metrics
+
+`core/janus/eval/multiple_testing.py` (JAN-131, `#139`) is the floor under a
+"best of N" claim. It adds no CLI surface and changes no report shape: it is
+three pure functions a caller (today a script, later the baseline report) calls
+with numbers it already has.
+
+- `benjamini_hochberg(pvalues, *, q=0.05)` returns `BhResult(rejected,
+  adjusted, threshold)`. Rejected hypotheses are indices into the caller's
+  vector, ascending; ties in p-value are broken by the original index, so the
+  output never depends on a set's iteration order. `adjusted[i]` is the
+  step-up adjusted p-value `min_{j >= i} m * p_(j) / j` clamped to `1.0`, and
+  `threshold` is the largest rejected p-value (`0.0` when nothing is rejected)
+  — the cut the family actually passed, not the nominal `q`.
+- `deflated_sharpe(returns, *, trials, benchmark_sr=0.0)` returns
+  `DeflatedSharpe(sr, sr_deflated, p_value)`. `sr` is the un-annualised sample
+  mean over the sample standard deviation; `sr_deflated` subtracts the
+  benchmark and `E[max_N] * sqrt(var_sr)`, the expected best Sharpe a worthless
+  strategy shows after `trials` attempts; `p_value` is the one-sided no-skill
+  probability of the deflated value. `trials=1` is exactly the identity
+  (`sr_deflated == sr - benchmark_sr`).
+- `trial_count(*reports)` counts the `BenchmarkReport`s a caller actually ran.
+  Two reports with identical serialised content are one trial: duplicates
+  cannot inflate the count and so cannot manufacture significance.
+
+Determinism is part of the contract: the same input produces bit-identical
+output, so a report generated twice can be compared byte for byte. There is no
+randomness, no SciPy dependency, no bootstrap and no permutation test.
+
+Every failure is explicit and names the offender: an empty p-value vector
+(`at least one p-value is required`), a p-value outside `[0, 1]` or NaN (the
+index is named), `q` outside `(0, 1)` (the value and the interval are named), a
+Sharpe sample with fewer than two returns or zero variance, `trials < 1`, and a
+non-finite return. Non-finite returns are **refused**, not filtered — the
+opposite of `EmpiricalQuantileModel.fit` in `janus.forecast.quantiles`, which
+drops them because a quantile of the finite remainder is still a named
+quantile. A Sharpe ratio computed after silently dropping a return is a
+different statistic from the one the caller asked for.
+
+A p-value family that is larger than the set actually tested over-controls;
+one that is smaller under-controls. The caller owns that choice, and
+`trial_count` exists so the search space can be stated instead of guessed.
+
 ## Published numbers
 
 The report with the reproducible baseline and calibration numbers, and the
