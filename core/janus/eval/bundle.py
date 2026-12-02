@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -399,7 +400,9 @@ def verify_bundle(path: Path) -> BundleVerification:
         roles.add(str(entry.get("role", "")))
         candidate = target / name
         if candidate.is_symlink():
-            errors.append(f"symlinked entry in manifest: {name}")
+            errors.append(
+                f"symlinked entry in manifest: {name} -> {os.readlink(candidate)}"
+            )
             continue
         resolved = candidate.resolve()
         if resolved != root and root not in resolved.parents:
