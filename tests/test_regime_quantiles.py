@@ -159,3 +159,17 @@ def test_zero_weight_rows_do_not_stretch_regime_quantiles() -> None:
     risk_on = model.predict(regime="on", horizon=1)
     for tail, value in risk_on.quantiles.quantiles.items():
         assert 0.02 - 1e-12 <= value <= 0.10 + 1e-12, (tail, value)
+
+
+def test_min_observations_must_be_a_whole_number() -> None:
+    with pytest.raises(ValueError, match="min_observations must be a whole number, got 20.9"):
+        RegimeConditionedQuantiles(min_observations=20.9)
+
+
+def test_tiny_regime_reports_the_same_observations_in_and_out() -> None:
+    returns = [0.01, -0.01, 0.02, -0.02]
+    weights = [{"off": 0.1, "on": 0.9}] * 4
+    model = RegimeConditionedQuantiles(min_observations=20).fit(returns, weights)
+    forecast = model.predict(regime="off", horizon=1)
+    assert forecast.pooled is True
+    assert forecast.observations == forecast.quantiles.observations == 1

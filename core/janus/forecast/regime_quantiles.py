@@ -115,6 +115,10 @@ class RegimeConditionedQuantiles:
         min_observations: int = 20,
     ) -> None:
         self.quantiles = _validate_probabilities(quantiles)
+        if float(min_observations) != int(min_observations):
+            raise ValueError(
+                f"min_observations must be a whole number, got {min_observations}"
+            )
         if min_observations < 1:
             raise ValueError(f"min_observations must be >= 1, got {min_observations}")
         self.min_observations = int(min_observations)
@@ -171,11 +175,12 @@ class RegimeConditionedQuantiles:
                 chosen_values * float(np.sqrt(horizon)), chosen_weights, self.quantiles
             )
         ]
+        observed = max(1, int(round(mass)))
         return RegimeQuantileForecast(
             quantiles=QuantileForecast.from_values(
-                self.quantiles, numbers, observations=max(1, int(round(mass)))
+                self.quantiles, numbers, observations=observed
             ),
             regime=regime,
             pooled=pooled,
-            observations=int(round(mass)),
+            observations=observed,
         )

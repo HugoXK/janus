@@ -69,7 +69,11 @@ class PathSimulation:
     up_share: float = field(default=0.0, repr=False)
 
     def direction_probability(self) -> float:
-        """Fraction of simulated paths whose terminal return is positive."""
+        """Share of paths with a positive terminal return for the first asset.
+
+        "First asset" is the lexicographically first name, so the value does not
+        depend on the order the caller inserted the mapping in.
+        """
 
         return float(min(1.0, max(0.0, self.up_share)))
 
@@ -93,7 +97,9 @@ def simulate_paths(
     if n_paths < 100:
         raise ValueError(f"n_paths must be >= 100, got {n_paths}")
 
-    names = list(returns_by_asset)
+    # Sorted so that ``up_share`` and every per-asset column depend on the
+    # contents of the mapping, not on the caller's insertion order.
+    names = sorted(returns_by_asset)
     series: list[np.ndarray] = []
     for name in names:
         values = np.asarray(list(returns_by_asset[name]), dtype=float)
@@ -113,7 +119,10 @@ def simulate_paths(
         )
     rows = series[0].size
     if block_size < 1 or block_size * 2 > rows:
-        raise ValueError("block_size must be between 1 and half the sample")
+        raise ValueError(
+            f"block_size must be between 1 and half the sample ({rows} rows): "
+            f"got {block_size}"
+        )
 
     matrix = np.column_stack(series)
     rng = np.random.default_rng(seed)

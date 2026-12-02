@@ -80,9 +80,9 @@ def test_input_validation_names_the_parameter_and_value() -> None:
         simulate_paths(returns, as_of=AS_OF, horizon_days=0)
     with pytest.raises(ValueError, match="n_paths must be >= 100, got 99"):
         simulate_paths(returns, as_of=AS_OF, horizon_days=5, n_paths=99)
-    with pytest.raises(ValueError, match="block_size must be between 1 and half the sample"):
+    with pytest.raises(ValueError, match="block_size must be between 1 and half the sample \\(120 rows\\): got 0"):
         simulate_paths(returns, as_of=AS_OF, horizon_days=5, block_size=0)
-    with pytest.raises(ValueError, match="block_size must be between 1 and half the sample"):
+    with pytest.raises(ValueError, match="block_size must be between 1 and half the sample \\(120 rows\\): got 61"):
         simulate_paths(returns, as_of=AS_OF, horizon_days=5, block_size=61)
 
 
@@ -140,3 +140,14 @@ def test_block_bootstrap_widens_the_terminal_range_on_autocorrelated_rows() -> N
     # Resampling single rows destroys the AR(1) persistence and shrinks the
     # terminal range; blocks must keep it materially wider.
     assert contiguous_blocks > 1.3 * iid_rows
+
+
+def test_direction_probability_does_not_depend_on_mapping_order() -> None:
+    returns = _pair(200)
+    first = simulate_paths({"a": returns["a"], "b": returns["b"]}, as_of=AS_OF, horizon_days=5)
+    second = simulate_paths({"b": returns["b"], "a": returns["a"]}, as_of=AS_OF, horizon_days=5)
+    assert first.direction_probability() == pytest.approx(second.direction_probability(), abs=1e-12)
+    for asset in ("a", "b"):
+        assert list(first.quantiles_by_asset[asset].quantiles.values()) == pytest.approx(
+            list(second.quantiles_by_asset[asset].quantiles.values()), abs=1e-12
+        )
