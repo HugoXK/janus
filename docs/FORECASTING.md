@@ -99,9 +99,12 @@ pinball-loss gradient. The pinball loss is linear almost everywhere, so its
 second derivative is zero and the Newton leaf is the mean gradient. Splits come
 from quantile-spaced histogram candidates, not a random search, so two runs with
 the same data and `seed` reproduce the same trees; `predict` sorts the per-quantile
-outputs so a crossing cannot leave the model. It needs only numpy, and `to_dict`
-/ `from_dict` round-trip the trees so a review can recompute any prediction. No
-transaction costs, no execution, no claim about future returns.
+outputs so a crossing cannot leave the model. `predict(x, horizon=h)` widens the
+interval by `sqrt(h)` around the median; that is a random-walk scaling assumption,
+not a fitted term. It needs only numpy, and `to_dict` / `from_dict` round-trip the
+trees plus the input width, so a review can recompute any prediction and a restored
+model rejects columns it was not fitted on. No transaction costs, no execution, no
+claim about future returns.
 
 ## Hierarchical pooling
 

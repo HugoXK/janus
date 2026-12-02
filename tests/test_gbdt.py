@@ -101,3 +101,73 @@ def test_horizon_scales_and_rejects_zero() -> None:
     assert four.width == pytest.approx(one.width * 2.0, rel=1e-9)
     with pytest.raises(ValueError, match="horizon must be >= 1"):
         model.predict(x, horizon=0)
+
+
+def test_payload_numeric_fields_are_type_checked_by_name() -> None:
+    x, y = _signal(rows=60)
+    payload = GradientBoostedQuantileModel(n_estimators=2).fit(x, y).to_dict()
+    cases = {
+        "n_estimators": "many",
+        "max_depth": None,
+        "min_samples_leaf": 2.5,
+        "learning_rate": "fast",
+        "baselines": "nope",
+    }
+    for field, value in cases.items():
+        with pytest.raises(ValueError, match=field):
+            GradientBoostedQuantileModel.from_dict({**payload, field: value})
+    with pytest.raises(ValueError, match="'baselines' needs one value per quantile"):
+        GradientBoostedQuantileModel.from_dict(
+            {**payload, "baselines": payload["baselines"][:-1]}
+        )
+
+
+def test_payload_tree_shape_and_feature_range_are_checked() -> None:
+    x, y = _signal(rows=60)
+    payload = GradientBoostedQuantileModel(n_estimators=2).fit(x, y).to_dict()
+    trees = [[dict(node) for node in forest] for forest in payload["trees"]]
+    trees[0] = trees[0][:-1]
+    with pytest.raises(ValueError, match="trees\\[0\\]"):
+        GradientBoostedQuantileModel.from_dict({**payload, "trees": trees})
+
+    deep = [[dict(node) for node in forest] for forest in payload["trees"]]
+    deep[0][0]["feature"] = 7
+    with pytest.raises(ValueError, match="'feature' must be in \\[0, 2\\)"):
+        GradientBoostedQuantileModel.from_dict({**payload, "trees": deep})
+
+    split = [[dict(node) for node in forest] for forest in payload["trees"]]
+    split[0][0].pop("left")
+    split[0][0].pop("right")
+    with pytest.raises(ValueError, match="split fields but no children"):
+        GradientBoostedQuantileModel.from_dict({**payload, "trees": split})
+
+
+def test_payload_records_width_and_restored_model_rejects_other_widths() -> None:
+    x, y = _signal(rows=80)
+    model = GradientBoostedQuantileModel(n_estimators=2).fit(x, y)
+    payload = model.to_dict()
+    assert payload["n_features"] == 2
+    restored = GradientBoostedQuantileModel.from_dict(payload)
+    assert restored.n_features_in_ == 2
+    wider = np.hstack([x, x[:, :1]])
+    with pytest.raises(ValueError, match="X has 3 features but the model was fitted on 2"):
+        restored.predict(wider)
+    with pytest.raises(ValueError, match="X has 1 features but the model was fitted on 2"):
+        restored.predict(x[:, :1])
+
+
+def test_payload_requires_sample_and_feature_counts() -> None:
+    x, y = _signal(rows=60)
+    payload = GradientBoostedQuantileModel(n_estimators=2).fit(x, y).to_dict()
+    for field in ("n_samples", "n_features"):
+        broken = dict(payload)
+        del broken[field]
+        with pytest.raises(ValueError, match=field):
+            GradientBoostedQuantileModel.from_dict(broken)
+
+
+def test_empty_input_is_rejected_by_fit_and_predict() -> None:
+    x, y = _signal(rows=40)
+    model = GradientBoostedQuantileModel(n_estimators=2).fit(x, y)
+    with pytest.raises(ValueError, match="X must contain at least one row"):
+        model.predict(np.empty((0, 2)))

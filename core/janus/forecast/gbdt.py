@@ -14,6 +14,7 @@ Newton leaf ``sum(g) / sum(h)`` reduces to the mean gradient, which is what
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -21,6 +22,25 @@ import numpy as np
 
 from .quantiles import QuantileForecast, _validate_probabilities
 
+
+def _number(payload: dict[str, Any], field: str) -> float:
+    value = payload[field]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"model payload field {field!r} must be a number, got {type(value).__name__}"
+        )
+    if not math.isfinite(float(value)):
+        raise ValueError(f"model payload field {field!r} must be finite")
+    return float(value)
+
+
+def _integer(payload: dict[str, Any], field: str) -> int:
+    value = payload[field]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"model payload field {field!r} must be an integer, got {type(value).__name__}"
+        )
+    return int(value)
 
 @dataclass(frozen=True)
 class _Tree:
@@ -53,23 +73,31 @@ class _Tree:
         }
 
     @classmethod
-    def from_dict(cls, payload: Any) -> "_Tree":
+    def from_dict(cls, payload: Any, *, n_features: int) -> "_Tree":
         if not isinstance(payload, dict) or "value" not in payload:
             raise ValueError("tree payload field 'value' is missing or not an object")
+        value = _number(payload, "value")
         children = [key for key in ("left", "right") if key in payload]
         if not children:
-            return cls(float(payload["value"]))
+            if "feature" in payload or "threshold" in payload:
+                raise ValueError("tree payload carries split fields but no children")
+            return cls(value)
         if len(children) != 2:
             raise ValueError("tree payload must carry both children or neither")
         for key in ("feature", "threshold"):
             if key not in payload:
                 raise ValueError(f"tree payload is missing {key!r}")
+        feature = _integer(payload, "feature")
+        if not 0 <= feature < n_features:
+            raise ValueError(
+                f"tree payload field 'feature' must be in [0, {n_features}), got {feature}"
+            )
         return cls(
-            float(payload["value"]),
-            int(payload["feature"]),
-            float(payload["threshold"]),
-            cls.from_dict(payload["left"]),
-            cls.from_dict(payload["right"]),
+            value,
+            feature,
+            _number(payload, "threshold"),
+            cls.from_dict(payload["left"], n_features=n_features),
+            cls.from_dict(payload["right"], n_features=n_features),
         )
 
 
@@ -225,6 +253,8 @@ class GradientBoostedQuantileModel:
         if horizon < 1:
             raise ValueError("horizon must be >= 1")
         rows, _ = self._matrix(x)
+        if rows.shape[0] == 0:
+            raise ValueError("X must contain at least one row")
         if self.n_features_in_ is not None and rows.shape[1] != self.n_features_in_:
             raise ValueError(
                 f"X has {rows.shape[1]} features but the model was fitted on "
@@ -251,6 +281,7 @@ class GradientBoostedQuantileModel:
             "seed": self.seed,
             "feature_names": self.feature_names,
             "n_samples": self.n_samples_,
+            "n_features": self.n_features_in_,
             "baselines": list(self.baselines_),
             "trees": [[tree.to_dict() for tree in forests] for forests in self.trees_],
         }
@@ -261,26 +292,49 @@ class GradientBoostedQuantileModel:
             raise ValueError("model payload must be an object")
         required = (
             "quantiles", "n_estimators", "learning_rate", "max_depth",
-            "min_samples_leaf", "n_bins", "seed", "baselines", "trees",
+            "min_samples_leaf", "n_bins", "seed", "n_samples", "n_features",
+            "baselines", "trees",
         )
         for field in required:
             if field not in payload:
                 raise ValueError(f"model payload is missing {field!r}")
         model = cls(
             payload["quantiles"],
-            n_estimators=int(payload["n_estimators"]),
-            learning_rate=float(payload["learning_rate"]),
-            max_depth=int(payload["max_depth"]),
-            min_samples_leaf=int(payload["min_samples_leaf"]),
-            n_bins=int(payload["n_bins"]),
-            seed=int(payload["seed"]),
+            n_estimators=_integer(payload, "n_estimators"),
+            learning_rate=_number(payload, "learning_rate"),
+            max_depth=_integer(payload, "max_depth"),
+            min_samples_leaf=_integer(payload, "min_samples_leaf"),
+            n_bins=_integer(payload, "n_bins"),
+            seed=_integer(payload, "seed"),
             feature_names=payload.get("feature_names"),
         )
+        n_features = _integer(payload, "n_features")
+        if n_features < 1:
+            raise ValueError(
+                f"model payload field 'n_features' must be >= 1, got {n_features}"
+            )
+        baselines = payload["baselines"]
+        if not isinstance(baselines, list) or len(baselines) != len(model.quantiles):
+            raise ValueError(
+                "model payload field 'baselines' needs one value per quantile"
+            )
+        model.baselines_ = [
+            _number({"baseline": value}, "baseline") for value in baselines
+        ]
         trees = payload["trees"]
         if not isinstance(trees, list) or len(trees) != len(model.quantiles):
             raise ValueError("model payload field 'trees' needs one forest per quantile")
-        model.baselines_ = [float(value) for value in payload["baselines"]]
-        model.trees_ = [[_Tree.from_dict(node) for node in forest] for forest in trees]
-        model.n_samples_ = int(payload.get("n_samples", 0))
-        model.n_features_in_ = None
+        forests: list[list[_Tree]] = []
+        for index, forest in enumerate(trees):
+            if not isinstance(forest, list) or len(forest) != model.n_estimators:
+                raise ValueError(
+                    f"model payload field 'trees[{index}]' needs "
+                    f"{model.n_estimators} trees"
+                )
+            forests.append(
+                [_Tree.from_dict(node, n_features=n_features) for node in forest]
+            )
+        model.trees_ = forests
+        model.n_samples_ = _integer(payload, "n_samples")
+        model.n_features_in_ = n_features
         return model
