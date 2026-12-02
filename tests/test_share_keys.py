@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import stat
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -158,8 +160,45 @@ def test_load_refuses_a_symlinked_key_directory(tmp_path) -> None:
     link = tmp_path / "identity"
     link.symlink_to(real, target_is_directory=True)
 
-    with pytest.raises(ValueError, match="symlink"):
+    with pytest.raises(
+        ValueError, match="is a symlink; refusing to use it as an identity directory"
+    ):
         Identity.load_or_create(link / "ed25519.pem")
+
+
+def test_a_parent_with_mode_0500_is_refused_before_creating(tmp_path) -> None:
+    """JR3 R2: a 0o077 bitmask lets 0o500 through, then ``os.open`` escapes."""
+
+    directory = tmp_path / "locked"
+    directory.mkdir()
+    os.chmod(directory, 0o500)
+    try:
+        with pytest.raises(ValueError, match="exactly 0700"):
+            Identity.load_or_create(directory / "ed25519.pem")
+        assert not (directory / "ed25519.pem").exists()
+    finally:
+        os.chmod(directory, 0o700)
+
+
+def test_a_symlink_planted_after_the_lstat_is_a_value_error(tmp_path, monkeypatch):
+    """JR3 R2: ``O_NOFOLLOW`` raises ELOOP; that refusal must be a ValueError."""
+
+    directory = tmp_path / "identity"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    target = directory / "ed25519.pem"
+    Identity.load_or_create(target)
+
+    real_open = os.open
+
+    def racing_open(path, flags, *args, **kwargs):
+        if Path(path) == target and flags & getattr(os, "O_NOFOLLOW", 0):
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", racing_open)
+    with pytest.raises(ValueError, match="cannot be opened as an identity key"):
+        Identity.load_or_create(target)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")

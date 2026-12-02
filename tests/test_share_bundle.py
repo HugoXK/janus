@@ -57,6 +57,22 @@ def _trusted(identity: Identity) -> dict[str, bytes]:
     return {identity.fingerprint(): identity.public_key_bytes()}
 
 
+def test_a_sub_second_expires_at_that_collapses_onto_requested_at_is_rejected() -> None:
+    """JR3 R2: the whole-second normalisation is a validator, not just rendering.
+
+    ``expires_at`` is later than ``requested_at`` in real time but renders as the
+    same whole second, so the document the sender would sign has
+    ``expires_at == requested_at`` and every receiver must refuse it. Catching it
+    at construction keeps that impossible document from being built at all.
+    """
+
+    with pytest.raises(ValidationError, match="expires_at must be after requested_at"):
+        _request(
+            requested_at=datetime(2026, 1, 15, 0, 0, 0, 100000, tzinfo=timezone.utc),
+            expires_at=datetime(2026, 1, 15, 0, 0, 0, 900000, tzinfo=timezone.utc),
+        )
+
+
 def test_issue_22_fixture_bytes_and_snapshot_are_pinned() -> None:
     assert canonical_bytes(THESIS_PAYLOAD) == CANONICAL_PAYLOAD
     request = _request()

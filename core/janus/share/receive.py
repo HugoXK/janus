@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from .bundle import BundleRequest
-from .signing import SignedBundle, _short_reason, verify_bundle
+from .signing import SignedBundle, _short_reason, _signed_from_mapping, verify_bundle
 
 
 @dataclass(frozen=True)
@@ -60,17 +60,30 @@ def receive_bundle(
     the sender invariants and the expiry all hold.
     """
 
-    verdict = verify_bundle(signed, trusted, now=now)
+    # Read the caller's mapping exactly once, before verification, and let both
+    # the verifier and this function work from that one snapshot. Re-reading it
+    # afterwards would accept a payload nobody signed: a ``dict`` subclass can
+    # answer ``payload`` differently on the second access, and the signature only
+    # ever covered the first.
+    if isinstance(signed, Mapping):
+        try:
+            envelope = _signed_from_mapping(signed)
+        except (TypeError, ValueError, UnicodeError) as exc:
+            return ReceiveResult(status="malformed", reason=_short_reason(exc))
+    else:
+        envelope = signed
+
+    verdict = verify_bundle(envelope, trusted, now=now)
     if not verdict.valid:
         return ReceiveResult(status=verdict.status, reason=verdict.reason)
 
-    payload = signed["payload"] if isinstance(signed, Mapping) else signed.payload
+    payload = envelope.payload
     try:
         request = BundleRequest.model_validate(payload)
         canonical_as_of = request.signed_view()["as_of"]
     except (TypeError, ValueError, UnicodeError, OverflowError) as exc:
         # verify_bundle already validated this document, so this is defensive:
-        # a race or a future verifier change must still produce a verdict.
+        # a future verifier change must still produce a verdict.
         return ReceiveResult(
             status="malformed",
             reason=f"payload is not a valid share request: {_short_reason(exc)}",

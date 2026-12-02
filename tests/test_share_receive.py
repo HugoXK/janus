@@ -177,3 +177,34 @@ def test_receive_refuses_a_non_object_envelope_instead_of_raising() -> None:
         result = receive_bundle(broken, _trusted(identity), now=REQUESTED_AT)  # type: ignore[arg-type]
         assert result.status == "malformed"
         assert result.accepted is False
+
+
+class _ShiftingMapping(dict):
+    """A ``dict`` subclass that changes ``payload`` after the first read."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self.reads = 0
+
+    def __getitem__(self, key: str) -> object:
+        if key == "payload":
+            self.reads += 1
+            if self.reads > 1:
+                payload = dict(dict.__getitem__(self, "payload"))
+                payload["as_of"] = "2026-01-02T00:00:00Z"
+                return payload
+        return dict.__getitem__(self, key)
+
+
+def test_receive_reads_the_caller_mapping_once() -> None:
+    """JR3 R2: the payload used must be the one the signature covered."""
+
+    identity = _identity()
+    signed = sign_bundle(_request(), identity)
+    shifting = _ShiftingMapping(signed.to_dict())
+
+    result = receive_bundle(shifting, _trusted(identity), now=REQUESTED_AT)
+
+    assert shifting.reads == 1
+    assert result.status == "valid"
+    assert result.as_of == AS_OF

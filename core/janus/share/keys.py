@@ -3,7 +3,12 @@
 The private key lives in one file with mode ``0600``. ``load_or_create`` refuses
 a key another account can read and never rewrites an existing one: losing the
 seed would silently change the fingerprint every receiver has pinned, so a bad
-file is an error, not a rotation. Public keys are raw 32 bytes, base64-encoded
+file is an error, not a rotation.
+
+The key's directory must be exactly ``0700`` and owned by the calling account;
+it is created that way when missing and **refused, never chmod'ed**, when it
+already exists with any other mode. That is an API change: a relative path such
+as ``ed25519.pem`` in a ``0755`` working directory now raises. Public keys are raw 32 bytes, base64-encoded
 when they cross the wire, and the fingerprint is the first 16 hex characters of
 ``sha256(public_bytes)`` so a person can compare two lines by eye.
 """
@@ -86,12 +91,19 @@ class Identity:
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
-        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError as exc:
+            raise ValueError(
+                f"{target} cannot be created as an identity key: {exc}"
+            ) from exc
         try:
             view = memoryview(pem)
             while view:
                 written = os.write(descriptor, view)
                 view = view[written:]
+        except OSError as exc:
+            raise ValueError(f"{target} cannot be written: {exc}") from exc
         finally:
             os.close(descriptor)
         return cls(key)
@@ -131,7 +143,13 @@ def _read_key_bytes(target: Path, info: os.stat_result) -> bytes:
     checked — otherwise a swapped file would hand back someone else's key (F1).
     """
 
-    descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        # ``O_NOFOLLOW`` turns a symlink planted after the lstat into ELOOP; a
+        # mode that changed mid-flight can give EACCES. Both are refusals this
+        # module promises as ValueError, not errno escapes.
+        raise ValueError(f"{target} cannot be opened as an identity key: {exc}") from exc
     try:
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode):
@@ -145,8 +163,11 @@ def _read_key_bytes(target: Path, info: os.stat_result) -> bytes:
             )
         _reject_loose_permissions(target, opened)
         chunks: list[bytes] = []
-        while chunk := os.read(descriptor, 65536):
-            chunks.append(chunk)
+        try:
+            while chunk := os.read(descriptor, 65536):
+                chunks.append(chunk)
+        except OSError as exc:
+            raise ValueError(f"{target} cannot be read: {exc}") from exc
         return b"".join(chunks)
     finally:
         os.close(descriptor)
@@ -180,10 +201,13 @@ def _require_private_directory(directory: Path) -> None:
             "refusing to load an identity from another account's directory"
         )
     mode = stat.S_IMODE(info.st_mode)
-    if mode & 0o077:
+    if mode != 0o700:
+        # Exact, not a 0o077 bitmask: 0o500 has no group/other bits yet an
+        # unreadable directory is not a usable key directory, and the create
+        # path would then fail with a raw EACCES instead of a named refusal.
         raise ValueError(
-            f"{directory} has mode 0{mode:03o}; an identity directory must not be "
-            "writable or listable by group or others (expected 0700)"
+            f"{directory} has mode 0{mode:03o}; an identity directory must be "
+            "exactly 0700"
         )
 
 
