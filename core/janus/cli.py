@@ -8,6 +8,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
 
@@ -472,20 +473,75 @@ def _parse_quantile_map(raw: str) -> dict[str, Any]:
     return parsed
 
 
+def _brief_as_of(value: Optional[str]) -> datetime:
+    """A bare date is midnight in the configured zone; an offset is used as written."""
+
+    if value is None:
+        return datetime.now(timezone.utc)
+    if "T" in value or " " in value:
+        return _stamp_option(value, "--as-of")
+    zone_name = load_settings().timezone
+    try:
+        zone = ZoneInfo(zone_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise typer.BadParameter(f"unknown timezone in settings: {zone_name}") from exc
+    try:
+        day = datetime.strptime(value, "%Y-%m-%d")
+    except ValueError as exc:
+        raise typer.BadParameter(f"--as-of is not an ISO date: {value}") from exc
+    return day.replace(tzinfo=zone).astimezone(timezone.utc)
+
+
+def _brief_watchlist(raw: Optional[str]) -> list[str]:
+    if raw is None:
+        raw = load_settings().data.get("watchlist", [])
+    items = raw.split(",") if isinstance(raw, str) else raw
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
 @app.command()
 def brief(
-    entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
+    entity: Optional[str] = typer.Argument(None, help="Entity id, e.g. ACME"),
     as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    watchlist: Optional[str] = typer.Option(
+        None, "--watchlist", help="Comma-separated entities for the four-section brief"
+    ),
+    benchmark: Optional[str] = typer.Option(
+        None, "--benchmark", help="Entity whose price history defines the regime"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Show the daily brief for one entity."""
+    """Show the daily brief for one entity, or the four-section brief for a watchlist."""
 
-    stamp = _stamp_option(as_of) if as_of else None
-    try:
-        payload = _service(db).brief(entity, stamp)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    if entity is not None:
+        stamp = _stamp_option(as_of) if as_of else None
+        try:
+            payload = _service(db).brief(entity, stamp)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+    else:
+        from .brief.render import BriefRangeError, render_market_brief, render_text
+
+        stamp = _brief_as_of(as_of)
+        entities = _brief_watchlist(watchlist)
+        configured = load_settings().data.get("benchmark")
+        symbol = benchmark or (
+            str(configured) if configured else entities[0] if entities else "SPY"
+        )
+        try:
+            payload = render_market_brief(
+                _open_store(db), stamp, watchlist=entities, benchmark=symbol
+            )
+        except BriefRangeError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        if as_json:
+            _emit_json(payload)
+        else:
+            typer.echo(render_text(payload))
+        return
+
     if as_json:
         _emit_json(payload)
         return
