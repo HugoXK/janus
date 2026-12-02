@@ -286,6 +286,10 @@ make test
 To see the loop end to end — brief, forecast and settlement, calibration — run
 the three case studies in [docs/EXAMPLES.md](docs/EXAMPLES.md).
 
+Every number in [docs/TECHNICAL-REPORT.md](docs/TECHNICAL-REPORT.md) is
+regenerated from the committed pack; `uv run python scripts/reproduce_report.py
+--check` fails when the page and the code drift apart.
+
 A plain `pip` fallback:
 
 ```bash

@@ -38,7 +38,7 @@ END = "<!-- END GENERATED: report-numbers -->"
 AS_OF = datetime(2026, 1, 5, tzinfo=timezone.utc)
 PLACES = 6
 ENTITY = "ACME"
-# Fixed, deliberately mixed set: three resolutions and three refusals, so the
+# Fixed, deliberately mixed set: four resolutions and two refusals, so the
 # Brier score is neither 0 nor 1 and a wrong reading is visible.
 PROBABILITIES = (0.65, 0.55, 0.80, 0.40, 0.70, 0.30)
 OUTCOMES = (1.0, 1.0, 1.0, 0.0, 1.0, 0.0)
