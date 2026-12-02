@@ -5,6 +5,32 @@ entry is written to become a GitHub issue without rewriting: it has a stable id,
 labels, a milestone, dependencies, context, tasks, and testable acceptance
 criteria.
 
+## Fragment workflow (generated table)
+
+New entries are one file per entry under [`docs/backlog/`](backlog/), named
+`JAN-XXX.md`, whose first line is the table row:
+
+    | JAN-123 | dx | P2 | planned | A one-line title |
+
+Everything after that line is free Markdown and is ignored by the renderer.
+The table below is generated from those fragments: `make backlog-check` fails
+when it drifts and `make backlog-render` rewrites it, so do not edit it by
+hand. Rows are ordered by numeric id (`JAN-9` before `JAN-10`), and two files
+claiming the same id are refused rather than silently collapsed.
+
+The three rows below are the sample fragments that ship with the tool, not
+backlog commitments; converting the historical JAN-001..JAN-061 entries into
+fragments is a separate change. Until that migration lands the hand-edited
+summary further down stays as history.
+
+<!-- backlog:begin -->
+| Id | Area | Priority | Status | Title |
+| --- | --- | --- | --- | --- |
+| JAN-901 | dx | P2 | example | One backlog entry lives in one fragment file |
+| JAN-902 | docs | P2 | example | A fragment body is free Markdown |
+| JAN-903 | core | P1 | example | Ids sort numerically, JAN-9 before JAN-10 |
+<!-- backlog:end -->
+
 ## How to read this
 
 **Current status (2026-11-24):** JAN-001, JAN-002, JAN-003, JAN-004, JAN-005, JAN-006, JAN-007, JAN-043, JAN-018, JAN-021, JAN-026, JAN-029, JAN-030, JAN-032, JAN-036, JAN-038,
