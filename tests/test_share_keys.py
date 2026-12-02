@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import base64
+import os
+import stat
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from janus.share.keys import PUBLIC_KEY_BYTES, Identity
+
+# RFC 8032 section 7.1, TEST 1: empty message.
+RFC8032_SEED_1 = bytes.fromhex(
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+)
+RFC8032_PUBLIC_1 = bytes.fromhex(
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+)
+RFC8032_SIGNATURE_1 = bytes.fromhex(
+    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555f"
+    "b8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+)
+
+# RFC 8032 section 7.1, TEST 3: public key derivation for the "af82" message.
+RFC8032_SEED_3 = bytes.fromhex(
+    "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+)
+RFC8032_PUBLIC_3 = bytes.fromhex(
+    "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+)
+
+
+def test_rfc8032_test_1_vector() -> None:
+    identity = Identity.from_seed(RFC8032_SEED_1)
+    assert identity.public_key_bytes() == RFC8032_PUBLIC_1
+    assert identity.sign(b"") == RFC8032_SIGNATURE_1
+    Ed25519PublicKey.from_public_bytes(RFC8032_PUBLIC_1).verify(
+        identity.sign(b""), b""
+    )
+
+
+def test_rfc8032_test_3_public_key_derivation() -> None:
+    identity = Identity.from_seed(RFC8032_SEED_3)
+    assert identity.public_key_bytes() == RFC8032_PUBLIC_3
+    Ed25519PublicKey.from_public_bytes(RFC8032_PUBLIC_3).verify(
+        identity.sign(bytes.fromhex("af82")), bytes.fromhex("af82")
+    )
+
+
+def test_seed_must_be_32_bytes() -> None:
+    with pytest.raises(ValueError, match="seed must be 32 bytes, got 31"):
+        Identity.from_seed(b"\x00" * 31)
+
+
+
+def test_public_key_b64_and_fingerprint_are_stable() -> None:
+    identity = Identity.from_seed(RFC8032_SEED_1)
+    encoded = identity.public_key_b64()
+    assert base64.b64decode(encoded) == RFC8032_PUBLIC_1
+    assert len(base64.b64decode(encoded)) == PUBLIC_KEY_BYTES
+    assert identity.fingerprint() == "21fe31dfa154a261"
+    assert identity.fingerprint() == identity.fingerprint()
+
+
+def test_load_or_create_writes_a_0600_file_and_reloads_it(tmp_path) -> None:
+    target = tmp_path / "identity" / "ed25519.pem"
+    created = Identity.load_or_create(target)
+    assert target.exists()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    loaded = Identity.load_or_create(target)
+    assert loaded.public_key_b64() == created.public_key_b64()
+    assert loaded.fingerprint() == created.fingerprint()
+    assert loaded.seed == created.seed
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604])
+def test_load_rejects_a_group_or_world_readable_key(tmp_path, mode: int) -> None:
+    target = tmp_path / "ed25519.pem"
+    Identity.load_or_create(target)
+    os.chmod(target, mode)
+    with pytest.raises(ValueError, match="must not be readable or writable by group or others"):
+        Identity.load_or_create(target)
+
+
+def test_load_rejects_a_non_ed25519_pem(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    target = tmp_path / "rsa.pem"
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    target.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    os.chmod(target, 0o600)
+    with pytest.raises(ValueError, match="does not hold an Ed25519 private key"):
+        Identity.load_or_create(target)
+
+
+def test_load_refuses_a_broken_symlink_instead_of_a_bare_errno(tmp_path) -> None:
+    target = tmp_path / "identity.pem"
+    target.symlink_to(tmp_path / "missing.pem")
+    with pytest.raises(ValueError, match="broken symlink"):
+        Identity.load_or_create(target)
+    assert not (tmp_path / "missing.pem").exists()

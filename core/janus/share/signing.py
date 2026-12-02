@@ -1,10 +1,24 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from .bundle import (
+    SIGNED_FIELDS,
+    SPEC_VERSION,
+    BundleRequest,
+    canonical_bytes as canonical_bundle_bytes,
+)
+from .keys import FINGERPRINT_HEX_LENGTH, PUBLIC_KEY_BYTES
 
 SIGNATURE_ALGORITHM = "hmac-sha256"
 SHARE_VERSION = "share-v1"
@@ -137,3 +151,221 @@ class ShareSigner:
             canonical_json(body).encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()
+
+
+ED25519_ALGORITHM = "ed25519"
+SIGNATURE_BYTES = 64
+BUNDLE_FIELDS = frozenset(SIGNED_FIELDS)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Outcome of verifying a signed bundle, one status per failure mode."""
+
+    status: str
+    reason: str = ""
+
+    @property
+    def valid(self) -> bool:
+        return self.status == "valid"
+
+
+@dataclass(frozen=True)
+class SignedBundle:
+    """A bundle document plus the Ed25519 signature over its canonical bytes."""
+
+    payload: dict[str, Any]
+    signer: dict[str, str]
+    signature: str
+    algorithm: str = ED25519_ALGORITHM
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "algorithm": self.algorithm,
+            "payload": self.payload,
+            "signer": self.signer,
+            "signature": self.signature,
+        }
+
+
+def sign_bundle(request: BundleRequest, identity: Any) -> SignedBundle:
+    """Sign ``request`` with ``identity`` (a :class:`janus.share.keys.Identity`)."""
+
+    payload = request.bundle_payload()
+    signature = identity.sign(request.signed_bytes())
+    return SignedBundle(
+        payload=payload,
+        signer={
+            "algorithm": ED25519_ALGORITHM,
+            "public_key": identity.public_key_b64(),
+            "fingerprint": identity.fingerprint(),
+        },
+        signature=base64.b64encode(signature).decode("ascii"),
+    )
+
+
+def verify_bundle(
+    signed: SignedBundle | Mapping[str, Any],
+    trusted: Mapping[str, bytes | str],
+    *,
+    now: datetime | None = None,
+) -> Verdict:
+    """Structure, signature, recomputed snapshot, sender invariants, then expiry.
+
+    ``trusted`` maps a signer fingerprint to that signer's raw 32-byte Ed25519
+    public key (a base64 string is accepted too). An empty mapping is
+    ``unknown_signer``, never ``valid``. Signature is checked before expiry so
+    an invalid signature can never be reported as merely ``expired``.
+
+    The payload is then re-validated as a :class:`BundleRequest`, so a bundle
+    this install could never have sent (an unknown ``kind``, an ``as_of`` after
+    ``requested_at``, an ``expires_at`` at or before ``requested_at``) is
+    ``malformed`` on the receiving side too. A signature proves who wrote a
+    document, not that the document is a share request worth accepting.
+    """
+
+    if isinstance(signed, Mapping):
+        try:
+            bundle = _signed_from_mapping(signed)
+        except (TypeError, ValueError, UnicodeError) as exc:
+            return Verdict("malformed", str(exc))
+    else:
+        bundle = signed
+    if bundle.algorithm != ED25519_ALGORITHM:
+        return Verdict("malformed", f"unsupported algorithm: {bundle.algorithm!r}")
+    if not isinstance(bundle.signer, Mapping):
+        return Verdict("malformed", "signer must be an object")
+    if set(bundle.signer) != {"algorithm", "public_key", "fingerprint"}:
+        return Verdict("malformed", "signer must carry algorithm, public_key, fingerprint")
+    if bundle.signer.get("algorithm") != ED25519_ALGORITHM:
+        return Verdict("malformed", f"unsupported signer algorithm: {bundle.signer.get('algorithm')!r}")
+    try:
+        signature = base64.b64decode(bundle.signature, validate=True)
+        public_key = base64.b64decode(bundle.signer["public_key"], validate=True)
+    except (binascii.Error, ValueError, TypeError) as exc:
+        return Verdict("malformed", f"signature or key is not base64: {exc}")
+    if len(signature) != SIGNATURE_BYTES:
+        return Verdict("malformed", f"signature must be {SIGNATURE_BYTES} bytes")
+    if len(public_key) != PUBLIC_KEY_BYTES:
+        return Verdict("malformed", f"public_key must be {PUBLIC_KEY_BYTES} bytes")
+    fingerprint = bundle.signer["fingerprint"]
+    if (
+        not isinstance(fingerprint, str)
+        or len(fingerprint) != FINGERPRINT_HEX_LENGTH
+        or any(char not in "0123456789abcdef" for char in fingerprint)
+    ):
+        return Verdict(
+            "malformed",
+            f"signer fingerprint must be {FINGERPRINT_HEX_LENGTH} lowercase hex characters",
+        )
+    # The carried fingerprint is part of the identity tuple: a receiver compares
+    # it by eye, so it has to be derived from the key that actually verified.
+    expected_fingerprint = hashlib.sha256(public_key).hexdigest()[:FINGERPRINT_HEX_LENGTH]
+    if fingerprint != expected_fingerprint:
+        return Verdict(
+            "malformed",
+            "signer fingerprint does not match the public key it was carried with",
+        )
+
+    payload = bundle.payload
+    if not isinstance(payload, dict) or set(payload) != BUNDLE_FIELDS:
+        return Verdict("malformed", "payload must carry exactly the bundle fields")
+    if payload["spec_version"] != SPEC_VERSION:
+        return Verdict("malformed", f"unsupported spec_version: {payload['spec_version']!r}")
+    for name in SIGNED_FIELDS:
+        if name == "payload":
+            if not isinstance(payload[name], dict):
+                return Verdict("malformed", "payload.payload must be an object")
+        elif name == "snapshot_sha256":
+            continue
+        elif not isinstance(payload[name], str) or not payload[name]:
+            return Verdict("malformed", f"{name} must be a non-empty string")
+    if not isinstance(payload["snapshot_sha256"], str):
+        return Verdict("malformed", "snapshot_sha256 must be a string")
+
+    try:
+        pinned = _trusted_keys(trusted)
+    except (binascii.Error, TypeError, ValueError) as exc:
+        return Verdict("malformed", f"trusted key set is not readable: {exc}")
+    if base64.b64encode(public_key).decode("ascii") not in pinned:
+        return Verdict("unknown_signer", "signer is not in the trusted set")
+    try:
+        canonical = canonical_bundle_bytes(payload)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        return Verdict("malformed", f"payload cannot be canonicalised: {exc}")
+    try:
+        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, canonical)
+    except InvalidSignature:
+        return Verdict("invalid_signature", "signature does not match the payload")
+    except (TypeError, ValueError) as exc:
+        return Verdict("malformed", f"public key or signature is unusable: {exc}")
+    if hashlib.sha256(canonical_bundle_bytes(payload["payload"])).hexdigest() != payload[
+        "snapshot_sha256"
+    ]:
+        return Verdict("snapshot_mismatch", "snapshot_sha256 does not match the payload")
+
+    # A receiver holds the sender to the same invariants the sender applies when
+    # it builds a request, so a signature proves authorship of a *share request*
+    # and not merely of some JSON. Without this, a trusted key could hand-sign an
+    # unknown ``kind``, an ``as_of`` after ``requested_at``, or an ``expires_at``
+    # at or before ``requested_at`` and still be told ``valid``, even though
+    # ``BundleRequest`` refuses the very same document (``bundle.py:109-112``).
+    # The round-trip check additionally refuses a payload whose re-serialised
+    # form differs from the bytes that were signed.
+    try:
+        request = BundleRequest.model_validate(payload)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        return Verdict("malformed", f"payload is not a valid share request: {exc}")
+    if request.signed_bytes() != canonical:
+        return Verdict(
+            "malformed",
+            "payload is not a valid share request: it does not re-serialise to the "
+            "signed bytes",
+        )
+
+    parsed: dict[str, datetime] = {}
+    for name in ("as_of", "requested_at", "issued_at", "expires_at"):
+        try:
+            parsed[name] = _parse_time(payload[name])
+        except (TypeError, ValueError) as exc:
+            return Verdict("malformed", f"{name} is not an ISO timestamp: {exc}")
+    expires_at = parsed["expires_at"]
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    if moment.astimezone(timezone.utc) > expires_at:
+        return Verdict("expired", f"bundle expired at {expires_at.isoformat()}")
+    return Verdict("valid")
+
+
+def _trusted_keys(trusted: Mapping[str, bytes | str]) -> set[str]:
+    if not isinstance(trusted, Mapping):
+        raise TypeError("trusted must map a fingerprint to raw public key bytes")
+    keys: set[str] = set()
+    for value in trusted.values():
+        if isinstance(value, str):
+            keys.add(base64.b64encode(base64.b64decode(value, validate=True)).decode("ascii"))
+        else:
+            keys.add(base64.b64encode(bytes(value)).decode("ascii"))
+    return keys
+
+
+def _signed_from_mapping(raw: Mapping[str, Any]) -> SignedBundle:
+    if set(raw) != {"algorithm", "payload", "signer", "signature"}:
+        raise ValueError("signed bundle must carry algorithm, payload, signer, signature")
+    payload = raw["payload"]
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be an object")
+    signer = raw["signer"]
+    if not isinstance(signer, dict):
+        raise ValueError("signer must be an object")
+    algorithm = raw["algorithm"]
+    signature = raw["signature"]
+    if not isinstance(algorithm, str) or not isinstance(signature, str):
+        raise ValueError("algorithm and signature must be strings")
+    return SignedBundle(
+        payload=payload,
+        signer={str(name): str(value) for name, value in signer.items()},
+        signature=signature,
+        algorithm=algorithm,
+    )
