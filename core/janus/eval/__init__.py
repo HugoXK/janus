@@ -1,6 +1,9 @@
 from .baselines import ConstantBaseline, RandomBaseline, run_baselines
 from .beliefbench import (
     CONTAMINATION_CONDITIONS,
+    HOLDOUT_DIGEST_FILENAME,
+    HOLDOUT_OVERLAP,
+    SPLITS,
     BeliefBenchPackError,
     BenchmarkReport,
     BeliefBench,
@@ -9,8 +12,11 @@ from .beliefbench import (
     ScenarioResult,
     build_manifest,
     contamination_report,
+    holdout_overlap,
     load_pack,
     pack_coverage,
+    pinned_holdout_digest,
+    verify_holdout_digest,
     write_manifest,
 )
 from .backtest import walk_forward
@@ -22,14 +28,20 @@ __all__ = [
     "CONTAMINATION_CONDITIONS",
     "ConstantBaseline",
     "ContaminationHit",
+    "HOLDOUT_DIGEST_FILENAME",
+    "HOLDOUT_OVERLAP",
     "RandomBaseline",
+    "SPLITS",
     "Scenario",
     "ScenarioResult",
     "build_manifest",
     "contamination_report",
+    "holdout_overlap",
     "run_baselines",
     "load_pack",
     "pack_coverage",
+    "pinned_holdout_digest",
+    "verify_holdout_digest",
     "walk_forward",
     "write_manifest",
 ]

@@ -134,7 +134,7 @@ score.
 
 ## BeliefBench contamination and the reproducibility manifest
 
-A BeliefBench score is refused unless its pack passes four structural
+A BeliefBench score is refused unless its pack passes the structural
 contamination conditions, and `--json` output requires a manifest that records
 the run. Each hit is reported as `(scenario_id, condition, offending_field)`:
 
@@ -148,34 +148,48 @@ the run. Each hit is reported as `(scenario_id, condition, offending_field)`:
   Both scenarios are reported, each naming the other in its `field`.
 - `post-as-of-import` — an `evidence` entry has `observed_at` after the
   scenario's `as_of`.
+- `holdout-overlap` — the same `(entity_id, as_of, normalized question)` appears
+  in both the dev pack and the holdout pack. It is checked by
+  `contamination_report(bench, holdout=<dev pack>)` on a holdout run, one hit
+  per pair, with both scenario ids in the `field`.
 
 `load_pack` raises `BeliefBenchPackError` naming every triple when a pack has a
 hit. `tests/fixtures/beliefbench_contamination/` holds one failing and one
-passing fixture per condition, and `tests/test_beliefbench_contamination.py`
-asserts the exact triple. The committed 100+ pack must produce an empty report,
-and the test runs that report rather than describing it.
+passing fixture per single-pack condition, and
+`tests/test_beliefbench_contamination.py` asserts the exact triple. The committed
+100+ pack must produce an empty report, and the test runs that report rather than
+describing it.
 
 ```sh
 janus eval beliefbench --pack core/janus/eval/packs/beliefbench_core.json \
   --manifest beliefbench.manifest.json --json
 ```
 
-The manifest records `pack_sha256` over the pack file bytes, `scenario_count`,
-sorted `scenario_ids`, the SHA-256 of `beliefbench.py` and `baselines.py`, the
-CLI version, the subset rule in force, and the exact command. Two runs over the
-same pack write byte-identical manifests; changing one byte of the pack changes
-`pack_sha256`. Writing over a manifest whose bytes differ prints that the
-previous scores are **not comparable** before replacing the record. `--json`
-without `--manifest` exits non-zero and names the missing record, so a number
-cannot be published without the manifest that makes it reproducible.
+The manifest records `pack_id`, `pack_sha256` over the pack file bytes,
+`pack_version`, `split`, `holdout_digest_verified`, `scenario_count`, sorted
+`scenario_ids`, the SHA-256 of `beliefbench.py` and `baselines.py`, the CLI
+version, the `subset_rule` that actually applied, and the exact command. Two
+runs over the same pack write byte-identical manifests; changing one byte of the
+pack changes `pack_sha256`. Writing over a manifest whose bytes differ prints
+that the previous scores are **not comparable** before replacing the record.
+`--json` without `--manifest` exits non-zero and names the missing record, so a
+number cannot be published without the manifest that makes it reproducible.
 
-`manifest_schema_version` is `2`. Version `2` adds an optional `snapshot` object
+`subset_rule` names the rule the run applied rather than the rule in general: a
+dev pack records `all scenarios in the pack, coverage rule v1`, while a holdout
+pack records `all scenarios in the holdout pack, coverage rule exempt`, because
+a holdout sample is exempt from the 100-scenario coverage rule and a manifest
+that claimed the coverage rule had run would describe a check that did not.
+
+`manifest_schema_version` is `3`. Version `2` added an optional `snapshot` object
 (`snapshot_path`, `snapshot_hash`, `as_of`) for a run pinned with `--snapshot`,
-and `--snapshot <archive-dir>` is part of the recorded `command`. The bump is
-deliberate: under version `1` the command fully determined the score, and two
-runs over two different archives wrote identical manifests. A version-`1`
-manifest stays readable — it simply carries no `snapshot` object — and a reading
-tool must not infer that an absent `snapshot` means the run used no archive.
+and `--snapshot <archive-dir>` is part of the recorded `command`. Version `3`
+adds `pack_id`, `pack_version`, `split` and `holdout_digest_verified`; the first
+three were previously implied by the `pack` path, which is exactly the ambiguity
+the split rule removes. A version-`2` manifest stays readable — it simply carries
+no split fields — and a reading tool must not infer a split from their absence.
+`holdout_digest_verified` is `false` on every dev run, including a dev run whose
+sibling holdout file happens to be corrupt: a dev run never reads it.
 
 The rule is structural and can produce false negatives: a paraphrase of the
 answer in evidence, or an answer derived numerically in a way the pack does not

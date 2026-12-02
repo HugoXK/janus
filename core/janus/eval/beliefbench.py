@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -19,20 +19,31 @@ from ..forecast.calibration import (
 
 REGIMES: tuple[str, ...] = ("risk-on", "risk-off", "mixed")
 
-#: The four structural contamination conditions, in the words the docs use.
+#: The structural contamination conditions, in the words the docs use.
 ANSWER_IN_EVIDENCE = "answer-in-evidence"
 ANSWER_IN_QUESTION = "answer-in-question"
 OVERLAPPING_CONFLICT = "overlapping-conflict"
 POST_AS_OF_IMPORT = "post-as-of-import"
+#: One question on both sides of the dev/holdout split is a leak, not a
+#: duplicate: it lets a holdout score be read off the dev pack.
+HOLDOUT_OVERLAP = "holdout-overlap"
 CONTAMINATION_CONDITIONS: tuple[str, ...] = (
     ANSWER_IN_EVIDENCE,
     ANSWER_IN_QUESTION,
     OVERLAPPING_CONFLICT,
     POST_AS_OF_IMPORT,
+    HOLDOUT_OVERLAP,
 )
 
-MANIFEST_SCHEMA_VERSION = 2
+#: A pack is ``dev`` unless it says otherwise; ``holdout`` packs are refused
+#: unless the caller asks for one and the digest file matches.
+SPLITS: tuple[str, ...] = ("dev", "holdout")
+DEFAULT_SPLIT = "dev"
+HOLDOUT_DIGEST_FILENAME = "HOLDOUT.sha256"
+
+MANIFEST_SCHEMA_VERSION = 3
 SUBSET_RULE = "all scenarios in the pack, coverage rule v1"
+HOLDOUT_SUBSET_RULE = "all scenarios in the holdout pack, coverage rule exempt"
 
 PACK_MIN_SCENARIOS = 100
 PACK_MIN_HORIZONS = 5
@@ -186,6 +197,15 @@ class BenchmarkReport:
     citation_coverage: float
     by_horizon: dict[str, dict[str, float]]
     by_tag: dict[str, dict[str, float]]
+    #: The pack the numbers were measured on. A score without its pack, version
+    #: and split cannot be compared with another score, so the report carries
+    #: them rather than leaving the reader to remember them.
+    pack_id: str = ""
+    version: str = ""
+    split: str = DEFAULT_SPLIT
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
@@ -200,6 +220,14 @@ class BeliefBench:
     scenarios: list[Scenario] = field(default_factory=list)
     pack_id: str = ""
     provenance: dict[str, Any] = field(default_factory=dict)
+    version: str = ""
+    split: str = DEFAULT_SPLIT
+
+    def __post_init__(self) -> None:
+        if self.split not in SPLITS:
+            raise ValueError(
+                f"split must be one of {', '.join(SPLITS)}, got {self.split!r}"
+            )
 
     def add(self, scenario: Scenario) -> None:
         if any(existing.id == scenario.id for existing in self.scenarios):
@@ -246,6 +274,9 @@ class BeliefBench:
             by_tag=self._slice_by_tag(
                 results, {scenario.id: scenario.tags for scenario in self.scenarios}
             ),
+            pack_id=self.pack_id,
+            version=self.version,
+            split=self.split,
         )
 
     @staticmethod
@@ -349,6 +380,7 @@ def pack_coverage(bench: BeliefBench) -> dict[str, Any]:
         regimes[scenario.regime] = regimes.get(scenario.regime, 0) + 1
     return {
         "scenarios": len(bench.scenarios),
+        "split": bench.split,
         "horizons": dict(sorted(horizons.items())),
         "tags": dict(sorted(tags.items())),
         "regimes": dict(sorted(regimes.items())),
@@ -400,6 +432,19 @@ def _check_coverage(bench: BeliefBench) -> None:
             f"needs one of {', '.join(REGIMES)} on every scenario"
         )
 
+
+def _check_duplicate_keys(bench: BeliefBench) -> None:
+    """Refuse two scenarios that ask the same question about the same moment.
+
+    The key is ``(entity_id, as_of, normalized question)``. It is a property of
+    the pack's content and not of its size, so it runs for both splits: a
+    holdout is exempt from the coverage rule, never from this one. It lives
+    beside ``_check_coverage`` rather than inside it because ``load_pack`` skips
+    the coverage rule for a holdout pack, and a rule nested in that block would
+    disappear with the exemption.
+    """
+
+    pack = bench.pack_id or "<unnamed pack>"
     seen: dict[tuple[str, datetime, str], str] = {}
     for scenario in bench.scenarios:
         key = (
@@ -573,8 +618,54 @@ def _overlapping_conflicts(bench: BeliefBench) -> list[ContaminationHit]:
     return hits
 
 
-def contamination_report(bench: BeliefBench) -> list[ContaminationHit]:
-    """Every structural contamination hit, sorted and order-independent."""
+def holdout_overlap(bench: BeliefBench, other: BeliefBench) -> list[ContaminationHit]:
+    """Questions that sit in both packs, one hit per colliding pair.
+
+    The key is the one the pack rule already uses for duplicates — ``entity_id``,
+    ``as_of`` and the normalized question — so whitespace or case cannot hide a
+    leak. ``field`` names both scenario ids: a reader has to be able to find the
+    pair without holding either pack open.
+    """
+
+    seen: dict[tuple[str, datetime, str], str] = {}
+    for scenario in other.scenarios:
+        seen.setdefault(
+            (
+                scenario.entity_id,
+                scenario.as_of,
+                _normalized_question(scenario.question),
+            ),
+            scenario.id,
+        )
+    hits: list[ContaminationHit] = []
+    for scenario in bench.scenarios:
+        key = (
+            scenario.entity_id,
+            scenario.as_of,
+            _normalized_question(scenario.question),
+        )
+        counterpart = seen.get(key)
+        if counterpart is None:
+            continue
+        hits.append(
+            ContaminationHit(
+                scenario.id,
+                HOLDOUT_OVERLAP,
+                f"overlap:{scenario.id}<->{counterpart}",
+            )
+        )
+    return hits
+
+
+def contamination_report(
+    bench: BeliefBench, *, holdout: BeliefBench | None = None
+) -> list[ContaminationHit]:
+    """Every structural contamination hit, sorted and order-independent.
+
+    ``holdout`` is the opposite side of the split: when it is given, a question
+    present in both packs is reported as ``holdout-overlap``. The single-pack
+    conditions are unchanged, and their order in the result is stable.
+    """
 
     hits: list[ContaminationHit] = []
     for scenario in bench.scenarios:
@@ -587,6 +678,8 @@ def contamination_report(bench: BeliefBench) -> list[ContaminationHit]:
         if field is not None:
             hits.append(ContaminationHit(scenario.id, POST_AS_OF_IMPORT, field))
     hits.extend(_overlapping_conflicts(bench))
+    if holdout is not None:
+        hits.extend(holdout_overlap(bench, holdout))
     return sorted(hits, key=lambda hit: (hit.scenario_id, hit.condition, hit.field))
 
 
@@ -604,12 +697,77 @@ def _module_sha256(name: str) -> str:
     return _sha256(Path(__file__).with_name(name).read_bytes())
 
 
+def holdout_digest_path(pack_path: str | Path) -> Path:
+    """The pinned digest file beside a holdout pack."""
+
+    return Path(pack_path).parent / HOLDOUT_DIGEST_FILENAME
+
+
+def _digest_entries(text: str) -> list[tuple[str, str | None]]:
+    entries: list[tuple[str, str | None]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        entries.append((parts[0], parts[1].strip() if len(parts) > 1 else None))
+    return entries
+
+
+def pinned_holdout_digest(pack_path: str | Path) -> str:
+    """The sha256 the digest file pins for this pack.
+
+    One line per pack, ``<sha256>  <filename>``, so a second holdout pack is one
+    more line. A single bare digest line is accepted for the one-pack case.
+    """
+
+    target = Path(pack_path)
+    digest_path = holdout_digest_path(target)
+    try:
+        text = digest_path.read_text()
+    except OSError as exc:
+        raise BeliefBenchPackError(
+            f"missing {HOLDOUT_DIGEST_FILENAME} beside {target}: {digest_path}"
+        ) from exc
+    entries = _digest_entries(text)
+    if not entries:
+        raise BeliefBenchPackError(f"{digest_path} pins no digest")
+    if len(entries) == 1 and entries[0][1] is None:
+        return entries[0][0]
+    for digest, name in entries:
+        if name == target.name:
+            return digest
+    raise BeliefBenchPackError(
+        f"{digest_path} pins no digest for {target.name}"
+    )
+
+
+def verify_holdout_digest(pack_path: str | Path) -> str:
+    """Return a holdout pack's sha256 after it matches the pinned line.
+
+    This is the lock: reading a holdout is allowed, changing it silently is not.
+    An edit that is not followed by an updated ``HOLDOUT.sha256`` line fails
+    here, before any baseline runs.
+    """
+
+    target = Path(pack_path)
+    pinned = pinned_holdout_digest(target)
+    actual = pack_sha256(target)
+    if actual != pinned:
+        raise BeliefBenchPackError(
+            f"holdout digest mismatch for {target}: "
+            f"pinned {pinned}, file has {actual}"
+        )
+    return actual
+
+
 def build_manifest(
     pack_path: str | Path,
     bench: BeliefBench,
     *,
     command: str,
     snapshot: dict[str, str] | None = None,
+    holdout_digest_verified: bool = False,
 ) -> dict[str, Any]:
     """The record that makes a published score reproducible byte-for-byte.
 
@@ -618,6 +776,13 @@ def build_manifest(
     verification read. It belongs in the manifest and not only on stdout — a
     record that cannot name the archive it scored leaves the replay guarantee
     unexecutable from the artifact, which is the one thing this file exists for.
+
+    ``version`` and ``split`` come from the pack itself, and
+    ``holdout_digest_verified`` is true only when the run read a holdout pack
+    after its digest matched — a dev run records ``false`` because it never
+    opens the holdout file at all. ``subset_rule`` names the rule that actually
+    applied: a dev pack records the coverage rule, a holdout pack records the
+    exemption instead of a rule it never ran.
     """
 
     if not command.strip():
@@ -625,10 +790,14 @@ def build_manifest(
     manifest: dict[str, Any] = {
         "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
         "pack": str(pack_path),
+        "pack_id": bench.pack_id,
         "pack_sha256": pack_sha256(pack_path),
+        "pack_version": bench.version,
+        "split": bench.split,
+        "holdout_digest_verified": bool(holdout_digest_verified),
         "scenario_count": len(bench),
         "scenario_ids": sorted(scenario.id for scenario in bench.scenarios),
-        "subset_rule": SUBSET_RULE,
+        "subset_rule": HOLDOUT_SUBSET_RULE if bench.split == "holdout" else SUBSET_RULE,
         "harness": {
             "cli_version": __version__,
             "beliefbench_sha256": _module_sha256("beliefbench.py"),
@@ -660,11 +829,24 @@ def write_manifest(path: str | Path, manifest: dict[str, Any]) -> bool:
     return previous is not None and previous != body
 
 
-def load_pack(path: str | Path, *, enforce_coverage: bool = True) -> BeliefBench:
+def load_pack(
+    path: str | Path,
+    *,
+    enforce_coverage: bool = True,
+    allow_holdout: bool = False,
+    enforce_contamination: bool = True,
+) -> BeliefBench:
     """Load a scenario pack, refusing one that breaks the coverage rule.
 
     ``enforce_coverage=False`` exists for contamination tests and tools that
     validate a deliberate slice; it never skips the contamination rule.
+
+    ``allow_holdout`` is the only way to read a pack whose ``split`` is
+    ``holdout``. A caller that wants to report contamination instead of refusing
+    it passes ``enforce_contamination=False``; the run is then responsible for
+    printing the hits and failing where it promised to. A holdout pack is exempt
+    from the coverage rule only; the duplicate-key rule and the per-scenario
+    checks apply to both splits.
     """
 
     target = Path(path)
@@ -684,6 +866,26 @@ def load_pack(path: str | Path, *, enforce_coverage: bool = True) -> BeliefBench
     if not isinstance(pack_id, str) or not pack_id:
         raise BeliefBenchPackError(f"pack {target} has no pack_id")
 
+    version = payload.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise BeliefBenchPackError(
+            f"pack {pack_id} has no version field; a score must name the pack "
+            "version it was measured on, so a pack without one is refused "
+            "rather than given a default"
+        )
+
+    split = payload.get("split", DEFAULT_SPLIT)
+    if split not in SPLITS:
+        raise BeliefBenchPackError(
+            f"pack {pack_id} split is {split!r}; "
+            f"split must be one of {', '.join(SPLITS)}"
+        )
+    if split == "holdout" and not allow_holdout:
+        raise BeliefBenchPackError(
+            f"holdout pack requires --allow-holdout: pack {pack_id} "
+            f"({target}) is split holdout"
+        )
+
     provenance = payload.get("provenance")
     if not isinstance(provenance, dict) or not provenance.get("authored"):
         raise BeliefBenchPackError(f"pack {pack_id} has no provenance.authored field")
@@ -697,7 +899,12 @@ def load_pack(path: str | Path, *, enforce_coverage: bool = True) -> BeliefBench
     if not isinstance(items, list) or not items:
         raise BeliefBenchPackError(f"pack {pack_id} has no scenarios")
 
-    bench = BeliefBench(pack_id=pack_id, provenance=dict(provenance))
+    bench = BeliefBench(
+        pack_id=pack_id,
+        provenance=dict(provenance),
+        version=version,
+        split=split,
+    )
     for item in items:
         if not isinstance(item, dict):
             raise BeliefBenchPackError(f"pack {pack_id} has a non-object scenario")
@@ -712,10 +919,15 @@ def load_pack(path: str | Path, *, enforce_coverage: bool = True) -> BeliefBench
                 f"pack {pack_id} scenario {item.get('id', '<no id>')!r}: {exc}"
             ) from exc
 
-    if enforce_coverage:
+    # The coverage rule measures the corpus a score is published against. A
+    # holdout is deliberately a hidden sample, so it is exempt from that rule —
+    # but never from the duplicate rule or the per-scenario and contamination
+    # rules below, which is why the duplicate check is called outside the block.
+    if enforce_coverage and split != "holdout":
         _check_coverage(bench)
+    _check_duplicate_keys(bench)
     report = contamination_report(bench)
-    if report:
+    if report and enforce_contamination:
         pack_label = bench.pack_id or "<unnamed pack>"
         detail = "; ".join(
             f"{hit.scenario_id} {hit.condition} {hit.field}" for hit in report
