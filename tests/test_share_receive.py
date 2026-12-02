@@ -234,13 +234,18 @@ def _request_with_signed_as_of() -> BundleRequest:
 class _ShiftingPayload(dict):
     """A payload that answers ``as_of`` honestly for N reads, then lies.
 
-    Calibration (JR3, verdict ``6156058933``): on the parked head ``e2e5b92``
-    ``verify_bundle`` reads ``as_of`` four times (twice in the field-type loop,
-    once in ``BundleRequest.model_validate``, once in the timestamp-parse loop)
-    and ``receive_bundle``'s post-verification re-validation makes the fifth
-    read. The fifth is the one that returned the unsigned instant, so
-    ``flip_after = 3`` keeps the verified request on ``2026-01-01`` and makes the
-    old re-read see ``2026-01-02``. Both ``__getitem__`` and ``get`` count.
+    The shift lands in the subclass's own storage, not only in its overridden
+    accessors, so anything that copies the payload after verification inherits
+    the lie: ``dict(snapshot)`` copies the underlying storage on CPython's fast
+    path and never calls ``__getitem__``/``get``. A ``dict()``-copy body
+    therefore cannot pass this fixture.
+
+    Calibration (JR3, verdict ``6156058933``): ``verify_bundle`` reads ``as_of``
+    four times (twice in the field-type loop, once in
+    ``BundleRequest.model_validate``, once in the timestamp-parse loop); the
+    fifth read is the post-verification re-validation in the parked body. With
+    ``flip_after = 3`` the verified ``BundleRequest`` carries ``2026-01-01`` and
+    every later read sees ``2026-01-02``. Both ``__getitem__`` and ``get`` count.
     """
 
     def __init__(self, payload: dict, *, flip_after: int) -> None:
@@ -250,7 +255,10 @@ class _ShiftingPayload(dict):
 
     def _as_of(self) -> str:
         self.reads += 1
-        return SIGNED_AS_OF if self.reads <= self.flip_after else SHIFTED_AS_OF
+        if self.reads <= self.flip_after:
+            return SIGNED_AS_OF
+        dict.__setitem__(self, "as_of", SHIFTED_AS_OF)
+        return SHIFTED_AS_OF
 
     def __getitem__(self, key: str) -> object:
         if key == "as_of":
@@ -271,6 +279,9 @@ def test_receive_uses_the_request_verified_by_the_signature_check() -> None:
     valid instant (``2026-01-02T00:00:00Z``) on the post-verification read. The
     accepted result must carry the instant the signature actually covered, so
     it has to be built from the ``BundleRequest`` the verifier already built.
+    The lie is written into the payload's storage as well, so a ``dict()`` copy
+    taken after verification sees ``2026-01-02`` and fails the assertion: the
+    test rejects the copy shortcut, not just the literal re-read.
     """
 
     identity = _identity()
