@@ -363,4 +363,50 @@ def test_a_payload_that_does_not_round_trip_to_the_signed_bytes_is_malformed() -
     payload["as_of"] = "2026-01-15T01:00:00+01:00"
     verdict = verify_bundle(_resign(payload, identity), _trusted(identity), now=REQUESTED_AT)
     assert verdict.status == "malformed"
-    assert "re-serialise" in verdict.reason
+    assert "as_of" in verdict.reason
+    assert "canonical" in verdict.reason
+
+
+def test_as_of_at_the_calendar_start_is_malformed_not_an_overflow_error() -> None:
+    """A hand-signed as_of whose UTC normalisation overflows must not escape."""
+
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    verdict = verify_bundle(
+        _resign({**payload, "as_of": "0001-01-01T00:00:00+14:00"}, identity),
+        _trusted(identity),
+        now=REQUESTED_AT,
+    )
+    assert verdict.status == "malformed"
+    assert "as_of" in verdict.reason
+
+
+def test_expires_at_at_the_calendar_end_is_malformed_not_an_overflow_error() -> None:
+    """A hand-signed expires_at whose UTC normalisation overflows must not escape."""
+
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    verdict = verify_bundle(
+        _resign({**payload, "expires_at": "9999-12-31T23:59:59-14:00"}, identity),
+        _trusted(identity),
+        now=REQUESTED_AT,
+    )
+    assert verdict.status == "malformed"
+    assert "expires_at" in verdict.reason
+
+
+def test_a_non_canonical_timestamp_names_the_offending_field() -> None:
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    for name, value in (
+        ("as_of", "2026-01-15T00:00:00.000Z"),
+        ("issued_at", "2026-01-15T01:00:00+01:00"),
+    ):
+        verdict = verify_bundle(
+            _resign({**payload, name: value}, identity),
+            _trusted(identity),
+            now=REQUESTED_AT,
+        )
+        assert verdict.status == "malformed", name
+        assert name in verdict.reason, name
+        assert "canonical" in verdict.reason, name

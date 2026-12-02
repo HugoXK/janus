@@ -106,3 +106,23 @@ def test_load_refuses_a_broken_symlink_instead_of_a_bare_errno(tmp_path) -> None
     with pytest.raises(ValueError, match="broken symlink"):
         Identity.load_or_create(target)
     assert not (tmp_path / "missing.pem").exists()
+
+
+def test_load_or_create_keeps_the_key_directory_private(tmp_path) -> None:
+    """F1: another local account must not be able to list the key directory."""
+
+    target = tmp_path / "identity" / "ed25519.pem"
+    Identity.load_or_create(target)
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+
+
+def test_load_refuses_a_symlink_to_an_existing_key(tmp_path) -> None:
+    """F1: lstat first; a symlink must never be followed into a key file."""
+
+    real = tmp_path / "real.pem"
+    Identity.load_or_create(real)
+    link = tmp_path / "identity.pem"
+    link.symlink_to(real)
+
+    with pytest.raises(ValueError, match="symlink"):
+        Identity.load_or_create(link)

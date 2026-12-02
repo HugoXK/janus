@@ -44,17 +44,27 @@ class Identity:
     def load_or_create(cls, path: str | Path | None = None) -> "Identity":
         target = Path(path).expanduser() if path else DEFAULT_IDENTITY_PATH.expanduser()
         if os.path.lexists(target):
-            if not target.exists():
+            info = target.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                # ``lstat`` first: a symlink is refused before ``stat``/``read``
+                # can follow it into another account's key file (F1).
+                if not target.exists():
+                    raise ValueError(
+                        f"{target} is a broken symlink; refusing to create an identity there"
+                    )
                 raise ValueError(
-                    f"{target} is a broken symlink; refusing to create an identity there"
+                    f"{target} is a symlink; refusing to load an identity through it"
                 )
-            _reject_loose_permissions(target)
+            _reject_loose_permissions(target, info)
             data = target.read_bytes()
             key = serialization.load_pem_private_key(data, password=None)
             if not isinstance(key, Ed25519PrivateKey):
                 raise ValueError(f"{target} does not hold an Ed25519 private key")
             return cls(key)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # ``mkdir`` is masked by the process umask (0002 leaves 0o775), so set the
+        # key directory explicitly: a private key must not be listable by others.
+        os.chmod(target.parent, 0o700)
         key = Ed25519PrivateKey.generate()
         pem = key.private_bytes(
             serialization.Encoding.PEM,
@@ -98,8 +108,8 @@ class Identity:
         return self._private_key.sign(data)
 
 
-def _reject_loose_permissions(target: Path) -> None:
-    mode = stat.S_IMODE(target.stat().st_mode)
+def _reject_loose_permissions(target: Path, info: os.stat_result) -> None:
+    mode = stat.S_IMODE(info.st_mode)
     if mode & 0o077:
         raise ValueError(
             f"{target} has mode {mode:03o}; an identity key must not be readable "

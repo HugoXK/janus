@@ -222,6 +222,12 @@ def verify_bundle(
     ``requested_at``, an ``expires_at`` at or before ``requested_at``) is
     ``malformed`` on the receiving side too. A signature proves who wrote a
     document, not that the document is a share request worth accepting.
+
+    Timestamps must be canonical: ``Z``-suffixed UTC without fractional seconds,
+    exactly as :meth:`BundleRequest.signed_bytes` renders them (the
+    ``janus-share/1`` narrowing). Any other rendering of the same instant —
+    ``+00:00``, another offset, fractional seconds — is ``malformed`` and names
+    the offending field, so an external sender knows the form to emit.
     """
 
     if isinstance(signed, Mapping):
@@ -314,9 +320,40 @@ def verify_bundle(
     # form differs from the bytes that were signed.
     try:
         request = BundleRequest.model_validate(payload)
+    except OverflowError:
+        # A hand-signed document can name an instant at the edge of the calendar
+        # (``0001-01-01T00:00:00+14:00``, ``9999-12-31T23:59:59-14:00``). Pydantic
+        # normalises datetimes to UTC, and that conversion overflows; the receiver
+        # must return ``malformed`` rather than let OverflowError escape.
+        for name in ("as_of", "requested_at", "issued_at", "expires_at"):
+            try:
+                _parse_time(payload[name])
+            except OverflowError:
+                return Verdict(
+                    "malformed",
+                    f"{name} is out of the representable timestamp range",
+                )
+            except (TypeError, ValueError):
+                continue
+        return Verdict("malformed", "timestamp is out of the representable range")
     except (TypeError, ValueError, UnicodeError) as exc:
-        return Verdict("malformed", f"payload is not a valid share request: {exc}")
-    if request.signed_bytes() != canonical:
+        return Verdict(
+            "malformed",
+            f"payload is not a valid share request: {_short_reason(exc)}",
+        )
+    try:
+        canonical_request = request.signed_bytes()
+    except OverflowError:
+        return Verdict("malformed", "timestamp is out of the representable range")
+    if canonical_request != canonical:
+        rendered = request.signed_view()
+        for name in ("as_of", "requested_at", "issued_at", "expires_at"):
+            if payload[name] != rendered[name]:
+                return Verdict(
+                    "malformed",
+                    f"{name} is not in canonical form (Z-suffixed UTC, no fractional "
+                    f"seconds): {payload[name]!r}",
+                )
         return Verdict(
             "malformed",
             "payload is not a valid share request: it does not re-serialise to the "
@@ -327,6 +364,10 @@ def verify_bundle(
     for name in ("as_of", "requested_at", "issued_at", "expires_at"):
         try:
             parsed[name] = _parse_time(payload[name])
+        except OverflowError:
+            return Verdict(
+                "malformed", f"{name} is out of the representable timestamp range"
+            )
         except (TypeError, ValueError) as exc:
             return Verdict("malformed", f"{name} is not an ISO timestamp: {exc}")
     expires_at = parsed["expires_at"]
@@ -336,6 +377,13 @@ def verify_bundle(
     if moment.astimezone(timezone.utc) > expires_at:
         return Verdict("expired", f"bundle expired at {expires_at.isoformat()}")
     return Verdict("valid")
+
+
+def _short_reason(exc: BaseException, limit: int = 400) -> str:
+    """Keep pydantic's ``input_value`` blob out of CLI and audit output."""
+
+    text = str(exc)
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def _trusted_keys(trusted: Mapping[str, bytes | str]) -> set[str]:
