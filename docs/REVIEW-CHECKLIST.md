@@ -1,0 +1,75 @@
+# Review checklist
+
+One page, three passes: what the author checks before opening a PR, what the
+reviewer checks before writing a verdict, and what the merger checks before the
+merge button. Every command here is one of the gates defined in the
+`Makefile`; `tests/test_review_checklist.py` fails when this page and the gates
+drift apart.
+
+## Author, before opening the PR
+
+1. **One issue, one branch, one PR.** The card is `state:ready`; the branch name
+   carries its number; the PR body names it with `Fixes #<n>` (or `Refs #<n>`
+   when the slice is partial, with a sentence saying what is left).
+2. **Run the five gates on the tip**, in this order, and paste the output into
+   the PR body:
+
+   ```
+   uv sync --extra dev
+   uv run pytest
+   uv run ruff check .
+   uv run janus schema check
+   uv run janus demo
+   uv build
+   ```
+
+3. **Point-in-time.** Any feature that reads data accepts `as_of`; a
+   computation without one is a review blocker (`CONTRIBUTING.md`, Principles).
+4. **Determinism.** Indicators, backtests and calibration must produce the same
+   numbers twice. A new test proves it.
+5. **Tests, including the error path.** New behaviour gets a positive test and
+   at least one refusal test (bad input, missing file, invalid state). Never
+   delete or loosen an assertion to get green.
+6. **Records.** No API key, broker credential or licensed data in the diff; a
+   design change updates the ADR or the relevant `docs/` page.
+
+## Reviewer, before writing a verdict
+
+1. **Read the diff against the card**, not the PR's own summary. The card's
+   acceptance criteria are the specification.
+2. **Write the verdict against the current tip SHA.** The verdict names the full
+   40-character SHA it reviewed; a later commit voids it. One head, one verdict
+   — do not re-post a PASS on the same head.
+3. **Claim a seat first.** `risk:T2` and `risk:T3` need two declared seats on the
+   same SHA; the claim comment is `claim: <bot> at <sha>` before any review.
+4. **Re-run, do not trust.** Run the five gates yourself on the reviewed tip and
+   record the commands and output under `Ran:`. CI results belong under
+   `Findings:`, never under `Ran:`.
+5. **Look for the counterexample.** Name one input the new code mishandles, or
+   state why none exists. A verdict without a `Correctness` line is not a review.
+6. **Labels.** Replace `needs-review` with exactly one of `review:approved` or
+   `review:changes`; the two never coexist with `needs-review`.
+7. **Never commit to the branch under review.** A reviewer who needs a change
+   asks for it; the author pushes it.
+
+## Merger, before merging
+
+1. **The verdict is a PASS on the PR's current head SHA.**
+   `scripts/check-verdict.sh <repo> <pr>` (or `make merge-pr`, which runs the
+   equivalent checks) must return 0.
+2. **Both required seats** for `risk:T2`/`risk:T3` have a PASS at that SHA; the
+   author is not one of them.
+3. **All required checks are green** on that SHA: `tests-ok`, `review-gate`,
+   `merge-gate`. A re-run that turns a red green counts only for the run it
+   re-ran.
+4. **No `security-block`** label or comment is open on the PR.
+5. **Merge only through the script:**
+
+   ```
+   make merge-pr PR=<n>
+   ```
+
+   `gh pr merge` and `--admin` are forbidden: the script re-checks the latest run
+   per required check and re-reads the security veto immediately before merging.
+6. **After merge**, remove `needs-review` if it is still present, and let the
+   `Fixes #<n>` line close the card. Do not close issues by hand.

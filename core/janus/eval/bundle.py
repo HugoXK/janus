@@ -272,6 +272,13 @@ def create_bundle(
     if not code_version or not isinstance(code_version, str):
         raise InvalidBundleInput("code_version must be a non-empty string")
     target = Path(out)
+    if target.exists() and not target.is_dir():
+        # `iterdir()` on a regular file raises NotADirectoryError, which is not a
+        # BundleError: the CLI would print a traceback instead of the documented
+        # "must be empty or absent" failure.
+        raise BundleExistsError(
+            f"output path is not a directory: {target}; choose a new path"
+        )
     if target.exists() and any(target.iterdir()):
         raise BundleExistsError(
             f"output directory is not empty: {target}; choose a new path"
@@ -418,6 +425,17 @@ def verify_bundle(path: Path) -> BundleVerification:
     missing_roles = REQUIRED_ROLES - roles
     if missing_roles:
         errors.append("manifest missing roles: " + ", ".join(sorted(missing_roles)))
+
+    # The manifest claims to hash every byte of the bundle, so walk the directory
+    # too: a file added after creation is otherwise invisible to verification and
+    # a reviewer would read an injected sidecar as part of the signed bundle.
+    for path in sorted(target.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(target).as_posix()
+        if relative == "manifest.json" or relative in seen:
+            continue
+        errors.append(f"undeclared file: {relative}")
 
     snapshot_dir = target / "snapshot"
     snapshot_result = verify_snapshot(snapshot_dir)
