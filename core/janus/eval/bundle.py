@@ -404,7 +404,6 @@ def verify_bundle(path: Path) -> BundleVerification:
             errors.append(f"duplicate path in manifest: {name}")
             continue
         seen.add(name)
-        roles.add(str(entry.get("role", "")))
         candidate = target / name
         if candidate.is_symlink():
             errors.append(
@@ -421,6 +420,7 @@ def verify_bundle(path: Path) -> BundleVerification:
         if not candidate.is_file():
             errors.append(f"entry is not a file: {name}")
             continue
+        roles.add(str(entry.get("role", "")))
         if _digest(candidate) != entry.get("sha256"):
             errors.append(f"hash mismatch: {name}")
         if candidate.stat().st_size != entry.get("bytes"):

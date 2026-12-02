@@ -195,6 +195,9 @@ def verify_snapshot(in_dir: Path) -> SnapshotVerification:
         if not path.exists():
             errors.append(f"missing file: {name}")
             continue
+        if not path.is_file():
+            errors.append(f"entry is not a file: {name}")
+            continue
         if _digest(path) != meta.get("sha256"):
             errors.append(f"hash mismatch: {name}")
         if meta.get("rows") is not None:

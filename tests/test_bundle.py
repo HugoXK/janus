@@ -547,3 +547,38 @@ def test_service_verifies_a_bundle(tmp_path: Path) -> None:
     missing = service.bundle_verify(str(tmp_path / "nope"))
     assert missing["ok"] is False
     assert missing["errors"] == ["missing manifest.json"]
+
+
+def test_verify_reports_a_directory_in_the_embedded_snapshot(tmp_path: Path) -> None:
+    """#304: the nested archive has its own digest loop; it needs the same guard."""
+
+    out = _bundle(tmp_path)
+    member = out / "snapshot" / "observations.json"
+    member.unlink()
+    member.mkdir()
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert "snapshot: entry is not a file: observations.json" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert "snapshot: entry is not a file: observations.json" in cli.output
+
+    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    assert payload["ok"] is False
+    assert "snapshot: entry is not a file: observations.json" in payload["errors"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+def test_verify_reports_a_fifo_in_the_embedded_snapshot(tmp_path: Path) -> None:
+    """#304: a FIFO must give a verdict instead of blocking inside open()."""
+
+    out = _bundle(tmp_path)
+    member = out / "snapshot" / "observations.json"
+    member.unlink()
+    os.mkfifo(member)
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert "snapshot: entry is not a file: observations.json" in result.errors
