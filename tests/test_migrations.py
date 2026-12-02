@@ -2,7 +2,15 @@ from __future__ import annotations
 
 import sqlite3
 
-from janus.memory.migrations import LATEST_VERSION, apply_migrations, current_version
+import pytest
+
+from janus.memory.migrations import (
+    LATEST_VERSION,
+    MIGRATIONS,
+    apply_migrations,
+    current_version,
+    ensure_migrations_table,
+)
 from janus.memory.store import JanusStore
 
 
@@ -47,22 +55,31 @@ def test_fresh_store_has_the_current_schema() -> None:
     assert "transcript" in _tables(store._conn)
     assert "transcript_turn" in _tables(store._conn)
     assert "consensus_point" in _tables(store._conn)
+    assert "portfolio_account" in _tables(store._conn)
+    assert "portfolio_event" in _tables(store._conn)
+    assert "seq" in _columns(store._conn, "portfolio_event")
+    assert "digest" in _columns(store._conn, "portfolio_event")
     assert "snapshot_id" in _columns(store._conn, "observation")
 
 
 def test_migrations_are_idempotent() -> None:
     connection = sqlite3.connect(":memory:")
-    assert apply_migrations(connection) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert apply_migrations(connection) == [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+    ]
     assert apply_migrations(connection) == []
     assert current_version(connection) == LATEST_VERSION
 
 
 def test_dry_run_does_not_write() -> None:
     connection = sqlite3.connect(":memory:")
-    assert apply_migrations(connection, dry_run=True) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert apply_migrations(connection, dry_run=True) == [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+    ]
     assert current_version(connection) == 0
     assert "observation" not in _tables(connection)
     assert "schema_migrations" not in _tables(connection)
+    assert "portfolio_event" not in _tables(connection)
 
 
 def test_applied_versions_are_recorded() -> None:
@@ -88,4 +105,52 @@ def test_applied_versions_are_recorded() -> None:
         (14, "consensus"),
         (15, "audit_chain_version"),
         (16, "audit_event_key"),
+        (17, "portfolio"),
     ]
+
+
+def test_version_16_upgrades_to_17_without_touching_existing_rows() -> None:
+    connection = sqlite3.connect(":memory:")
+    ensure_migrations_table(connection)
+    for migration in MIGRATIONS[:16]:
+        connection.executescript(migration.sql)
+        connection.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+            (migration.version, migration.name, "2026-01-01T00:00:00+00:00"),
+        )
+    connection.execute(
+        "INSERT INTO prediction (id, thesis_id, target, horizon, model_version,"
+        " features_hash, created_at, as_of) VALUES ('p1', 't1', 'T', '1d', 'v1',"
+        " 'f1', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+    )
+    connection.commit()
+    assert current_version(connection) == 16
+
+    assert apply_migrations(connection) == [17]
+    assert current_version(connection) == 17
+    rows = connection.execute("SELECT id, target FROM prediction").fetchall()
+    assert rows == [("p1", "T")]
+
+
+def test_portfolio_event_is_append_only_and_indexed() -> None:
+    connection = sqlite3.connect(":memory:")
+    apply_migrations(connection)
+    connection.execute(
+        "INSERT INTO portfolio_event (event_id, account_id, seq, kind, as_of,"
+        " payload, digest) VALUES ('e1', 'acct', 1, 'open',"
+        " '2026-01-01T00:00:00+00:00', '{}', 'd1')"
+    )
+    connection.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE portfolio_event SET payload = '{}' WHERE event_id = 'e1'")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("DELETE FROM portfolio_event WHERE event_id = 'e1'")
+
+    indexes = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        ).fetchall()
+    }
+    assert "idx_portfolio_event_as_of" in indexes

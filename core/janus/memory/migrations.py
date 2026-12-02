@@ -519,6 +519,41 @@ MIGRATIONS: list[Migration] = [
         """,
     ),
 
+    Migration(
+        version=17,
+        name="portfolio",
+        sql="""
+        CREATE TABLE IF NOT EXISTS portfolio_account (
+            id                 TEXT PRIMARY KEY,
+            currency           TEXT NOT NULL,
+            opened_as_of       TEXT NOT NULL,
+            opening_cash_cents INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS portfolio_event (
+            event_id    TEXT PRIMARY KEY,
+            account_id  TEXT NOT NULL,
+            seq         INTEGER NOT NULL,
+            kind        TEXT NOT NULL,
+            as_of       TEXT NOT NULL,
+            payload     TEXT NOT NULL,
+            digest      TEXT NOT NULL,
+            UNIQUE(account_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_portfolio_event_as_of
+            ON portfolio_event(account_id, as_of);
+        CREATE TRIGGER IF NOT EXISTS portfolio_event_no_update
+        BEFORE UPDATE ON portfolio_event
+        BEGIN
+            SELECT RAISE(ABORT, 'portfolio_event is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS portfolio_event_no_delete
+        BEFORE DELETE ON portfolio_event
+        BEGIN
+            SELECT RAISE(ABORT, 'portfolio_event is append-only');
+        END;
+        """,
+    ),
+
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)

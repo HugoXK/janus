@@ -216,6 +216,10 @@ app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
 app.add_typer(eval_app, name="eval")
 app.add_typer(risk_app, name="risk")
+portfolio_app = typer.Typer(
+    help="Paper portfolio: sizing, an append-only ledger, rebalancing and limits."
+)
+app.add_typer(portfolio_app, name="portfolio")
 fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings quality.")
 app.add_typer(fundamentals_app, name="fundamentals")
 app.add_typer(options_app, name="options")
@@ -3785,3 +3789,378 @@ def risk_verify(
             typer.echo(f"risk: {message}", err=True)
         raise typer.Exit(code=1)
     typer.echo(f"ok {artifact_id} digest={digest}")
+
+
+# ---------------------------------------------------------------------------
+# Paper portfolio (#65)
+# ---------------------------------------------------------------------------
+
+_PORTFOLIO_LIMIT_FIELDS = (
+    "max_position_weight",
+    "max_sector_weight",
+    "max_gross_exposure",
+    "max_drawdown",
+    "min_cash_weight",
+)
+
+
+def _portfolio_ledger(store: Any):
+    from .portfolio.ledger import PortfolioLedger
+
+    return PortfolioLedger(store)
+
+
+def _portfolio_json_map(path: Path, label: str) -> dict[str, float]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"{label}: file not found: {path}") from exc
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"{label}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise typer.BadParameter(f"{label}: must be a JSON object")
+    result: dict[str, float] = {}
+    for key, value in payload.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise typer.BadParameter(f"{label}: {key} must be a number")
+        result[str(key)] = float(value)
+    return result
+
+
+def _portfolio_string_map(path: Path, label: str) -> dict[str, str]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"{label}: file not found: {path}") from exc
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"{label}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise typer.BadParameter(f"{label}: must be a JSON object")
+    return {str(key): str(value) for key, value in payload.items()}
+
+
+def _print_portfolio_state(state: Any) -> None:
+    typer.echo(
+        f"account={state.account_id} currency={state.currency} "
+        f"as_of={state.as_of.isoformat()}"
+    )
+    for symbol, position in sorted(state.positions.items()):
+        mark = "none" if position.mark is None else f"{position.mark:.6f}"
+        typer.echo(
+            f"{symbol} quantity={position.quantity} "
+            f"avg_cost={position.avg_cost:.6f} mark={mark} "
+            f"priced={'yes' if position.priced else 'no'}"
+        )
+    typer.echo(
+        f"cash={state.cash:.6f} nav={state.nav:.6f} "
+        f"high_water_mark={state.high_water_mark:.6f} "
+        f"drawdown={state.drawdown:.12f} state_hash={state.state_hash}"
+    )
+    if state.unpriced:
+        typer.echo("unpriced=" + ",".join(state.unpriced))
+
+
+@portfolio_app.command("init")
+def portfolio_init(
+    account: str = typer.Argument(..., help="Account id"),
+    cash: float = typer.Option(..., "--cash", help="Opening cash"),
+    as_of: str = typer.Option(..., "--as-of", help="Opening timestamp"),
+    currency: str = typer.Option("USD", "--currency", help="Account currency"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Open a paper account at an explicit point in time."""
+
+    from .portfolio.ledger import PortfolioError
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        state = _portfolio_ledger(store).open_account(
+            account, as_of=stamp, opening_cash=cash, currency=currency
+        )
+    except PortfolioError as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(state.to_dict())
+        return
+    _print_portfolio_state(state)
+
+
+@portfolio_app.command("fill")
+def portfolio_fill(
+    account: str = typer.Argument(..., help="Account id"),
+    symbol: str = typer.Argument(..., help="Symbol"),
+    side: str = typer.Argument(..., help="buy or sell"),
+    quantity: int = typer.Argument(..., help="Whole shares"),
+    price: float = typer.Option(..., "--price", help="Fill price"),
+    source: str = typer.Option(..., "--source", help="Where the fill came from"),
+    fees: float = typer.Option(0.0, "--fees", help="Absolute fees, not bps"),
+    as_of: str = typer.Option(..., "--as-of", help="Fill timestamp"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Record a paper fill; long-only, so a sell cannot open a short."""
+
+    from .portfolio.ledger import PortfolioError
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        state = _portfolio_ledger(store).record_fill(
+            account,
+            as_of=stamp,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            fees=fees,
+            source=source,
+        )
+    except PortfolioError as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(state.to_dict())
+        return
+    _print_portfolio_state(state)
+
+
+@portfolio_app.command("mark")
+def portfolio_mark(
+    account: str = typer.Argument(..., help="Account id"),
+    symbol: str = typer.Argument(..., help="Symbol"),
+    price: float = typer.Option(..., "--price", help="Mark price"),
+    source: str = typer.Option(..., "--source", help="Where the mark came from"),
+    as_of: str = typer.Option(..., "--as-of", help="Mark timestamp"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Record an explicit valuation; without one a position stays unpriced."""
+
+    from .portfolio.ledger import PortfolioError
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        state = _portfolio_ledger(store).record_mark(
+            account, as_of=stamp, symbol=symbol, price=price, source=source
+        )
+    except PortfolioError as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(state.to_dict())
+        return
+    _print_portfolio_state(state)
+
+
+@portfolio_app.command("show")
+def portfolio_show(
+    account: str = typer.Argument(..., help="Account id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Replay the ledger at or before --as-of."""
+
+    from .portfolio.ledger import PortfolioError
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        state = _portfolio_ledger(store).state(account, as_of=stamp)
+    except PortfolioError as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(state.to_dict())
+        return
+    _print_portfolio_state(state)
+
+
+@portfolio_app.command("size")
+def portfolio_size(
+    equity: float = typer.Option(..., "--equity", help="Account equity"),
+    probability: float = typer.Option(..., "--probability", help="Recorded probability"),
+    price: float = typer.Option(..., "--price", help="Current price"),
+    payoff_ratio: float = typer.Option(..., "--payoff-ratio", help="Payoff ratio assumption"),
+    budget_weight: float = typer.Option(..., "--budget-weight", help="Budget cap"),
+    max_weight: float = typer.Option(..., "--max-weight", help="Position cap"),
+    fractional_kelly: float = typer.Option(0.5, "--fractional-kelly", help="Kelly fraction"),
+    adv_usd: Optional[float] = typer.Option(None, "--adv-usd", help="Average daily volume"),
+    participation: Optional[float] = typer.Option(
+        None, "--participation", help="Participation rate"
+    ),
+    min_notional: float = typer.Option(0.0, "--min-notional", help="Dust threshold"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Size one position. Pure: no store, no clock."""
+
+    from .portfolio.sizing import SizingError, size_position
+
+    try:
+        result = size_position(
+            probability=probability,
+            price=price,
+            payoff_ratio=payoff_ratio,
+            budget_weight=budget_weight,
+            max_weight=max_weight,
+            equity=equity,
+            fractional_kelly=fractional_kelly,
+            adv_usd=adv_usd,
+            participation_rate=participation,
+            min_notional=min_notional,
+        )
+    except SizingError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if as_json:
+        _emit_json(result.to_dict())
+        return
+    typer.echo(
+        f"shares={result.shares} notional={result.notional:.6f} "
+        f"target_weight={result.target_weight:.12f} kelly={result.kelly:.12f} "
+        f"capacity_capped={'yes' if result.capacity_capped else 'no'} "
+        f"below_min_notional={'yes' if result.below_min_notional else 'no'}"
+    )
+
+
+@portfolio_app.command("rebalance")
+def portfolio_rebalance(
+    account: str = typer.Argument(..., help="Account id"),
+    targets: Path = typer.Option(..., "--targets", help="Target weights JSON"),
+    prices: Path = typer.Option(..., "--prices", help="Prices JSON"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    min_notional: float = typer.Option(
+        0.0, "--min-trade-notional", help="Skip trades below this notional"
+    ),
+    max_turnover: Optional[float] = typer.Option(
+        None, "--max-turnover", help="Cap turnover as a fraction of NAV"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Plan trades to target weights; a plan, never an execution."""
+
+    from .portfolio.ledger import PortfolioError
+    from .portfolio.rebalance import RebalanceError, plan_rebalance
+
+    target_map = _portfolio_json_map(targets, "--targets")
+    price_map = _portfolio_json_map(prices, "--prices")
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        state = _portfolio_ledger(store).state(account, as_of=stamp)
+        plan = plan_rebalance(
+            state,
+            target_map,
+            prices=price_map,
+            min_trade_notional=min_notional,
+            max_turnover=max_turnover,
+        )
+    except (PortfolioError, RebalanceError) as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(plan.to_dict())
+        return
+    for order in plan.orders:
+        typer.echo(
+            f"order {order.symbol} {order.side} {order.quantity} "
+            f"notional={order.notional:.6f} "
+            f"delta_weight={order.delta_weight:.12f}"
+        )
+    for item in plan.skipped:
+        typer.echo(f"skipped {item.symbol} reason={item.reason} notional={item.notional:.6f}")
+    typer.echo(
+        f"turnover={plan.turnover:.12f} "
+        f"truncated={'yes' if plan.truncated else 'no'} plan_hash={plan.plan_hash}"
+    )
+
+
+@portfolio_app.command("check")
+def portfolio_check(
+    account: str = typer.Argument(..., help="Account id"),
+    limits: Path = typer.Option(..., "--limits", help="Limits JSON (may carry sector_of)"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    sectors: Optional[Path] = typer.Option(
+        None, "--sectors", help="Optional symbol-to-sector JSON override"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Check position, sector, exposure, drawdown and cash limits."""
+
+    from .portfolio.ledger import PortfolioError
+    from .portfolio.limits import LimitError, PortfolioLimits, check_limits
+
+    try:
+        payload = json.loads(limits.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"--limits: file not found: {limits}") from exc
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"--limits: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise typer.BadParameter("--limits: must be a JSON object")
+    missing = [field for field in _PORTFOLIO_LIMIT_FIELDS if field not in payload]
+    if missing:
+        raise typer.BadParameter(f"--limits: missing {', '.join(missing)}")
+    sector_of = payload.get("sector_of", {})
+    if not isinstance(sector_of, dict):
+        raise typer.BadParameter("--limits: sector_of must be a JSON object")
+    sector_map = {str(key): str(value) for key, value in sector_of.items()}
+    if sectors is not None:
+        sector_map.update(_portfolio_string_map(sectors, "--sectors"))
+    try:
+        limits_value = PortfolioLimits(
+            **{field: payload[field] for field in _PORTFOLIO_LIMIT_FIELDS}
+        )
+    except LimitError as exc:
+        raise typer.BadParameter(f"--limits: {exc}") from exc
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        state = _portfolio_ledger(store).state(account, as_of=stamp)
+        held = [symbol for symbol, position in state.positions.items() if position.quantity]
+        missing_sectors = [symbol for symbol in held if symbol not in sector_map]
+        if missing_sectors:
+            typer.echo(
+                "portfolio: no sector for "
+                + ", ".join(sorted(missing_sectors))
+                + " (add them to sector_of or --sectors)",
+                err=True,
+            )
+            raise typer.Exit(code=3)
+        report = check_limits(state, limits_value, sector_of=sector_map)
+    except PortfolioError as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except LimitError as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(report.to_dict())
+    else:
+        for check in report.checks:
+            typer.echo(
+                f"{check.metric} value={check.value:.12f} "
+                f"warn={check.threshold.warn:.12f} fail={check.threshold.fail:.12f} "
+                f"direction={check.threshold.direction} state={check.state}"
+            )
+        typer.echo(f"ok={'yes' if report.ok else 'no'}")
+    if not report.ok:
+        raise typer.Exit(code=1)
