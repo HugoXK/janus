@@ -106,6 +106,31 @@ trees plus the input width, so a review can recompute any prediction and a resto
 model rejects columns it was not fitted on. No transaction costs, no execution, no
 claim about future returns.
 
+## Regime-conditioned quantiles
+
+`janus.forecast.regime_quantiles` conditions return quantiles on the regime
+labels from `analysis/regime.py`. `forward_state_probabilities` is a single
+forward pass: `P(state_t | labels_0..t)` depends only on the prefix, so step `t`
+cannot move when later data arrives — the property a point-in-time forecast
+needs. The model never smooths, because smoothing is lookahead. A regime with
+fewer than `min_observations` weighted observations falls back to the pooled
+sample and reports `pooled=True` with its own `observations` count instead of
+dropping the regime silently. The caller supplies the prior and transition
+matrix and records them with the forecast.
+
+## Correlated scenario paths
+
+`janus.forecast.scenario_paths.simulate_paths` replays joint history in
+whole-row blocks: one row index feeds every asset, so the simulated paths keep
+same-day correlation without a copula dependency. `block_size` trades structure
+for variety — larger blocks keep more of the original serial dependence but
+offer fewer distinct starts; the default of 5 covers a trading week. The output
+carries `quantiles_by_asset` in the shared `QuantileForecast` shape, the terminal
+correlation matrix, and `direction_probability()`, whose value can be passed to
+`generate_scenario_tree` without changing that function. Simulated paths are a
+description of history's joint moves, not a forecast of realized returns, not
+investment advice, and not an execution path.
+
 ## Hierarchical pooling
 
 `janus.forecast.hierarchical` is a second, deliberately small model class: a
