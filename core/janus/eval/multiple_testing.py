@@ -45,7 +45,8 @@ from typing import Any, Iterable, Sequence
 
 from .beliefbench import BenchmarkReport
 
-#: Euler-Mascheroni constant, used by the expected-maximum approximation.
+#: Euler-Mascheroni constant in the Gumbel (extreme-value) weights of the
+#: expected-maximum approximation; used only by ``_expected_max_z``.
 EULER_GAMMA = 0.5772156649015329
 
 
@@ -139,7 +140,9 @@ def benjamini_hochberg(
     for rank in range(count - 1, -1, -1):
         index = order[rank]
         running = min(running, values[index] * count / (rank + 1))
-        adjusted[index] = min(running, 1.0)
+        # running <= 1.0 holds by construction: it starts at 1.0 and the
+        # recurrence above only lowers it, so the clamp is unreachable.
+        adjusted[index] = running
 
     rejected = [index for index in range(count) if adjusted[index] <= level]
     threshold = max((values[index] for index in rejected), default=0.0)

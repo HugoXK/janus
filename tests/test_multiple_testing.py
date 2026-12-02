@@ -174,6 +174,17 @@ def test_deflated_sharpe_trials_one_is_the_identity() -> None:
     assert _bits(result.sr_deflated) == _bits(result.sr)
 
 
+def test_deflated_sharpe_pins_the_absolute_value_at_ten_trials() -> None:
+    # Hand-computed from the documented estimators on _returns() at trials=10:
+    # sr = 0.5794405019816855, se = 0.3354396814179169,
+    # E[max_10] = 1.57459830134575 with the Euler-Mascheroni weights.
+    # The other trials assertions are all relative, so EULER_GAMMA=0.75 would
+    # move this value to 0.023778422589479598 unnoticed; pinning the absolute
+    # value is what makes the constant load-bearing.
+    result = deflated_sharpe(_returns(), trials=10)
+    assert result.sr_deflated == pytest.approx(0.053100820329922915, abs=1e-12)
+
+
 def test_deflated_sharpe_reports_a_probability() -> None:
     result = deflated_sharpe(_returns(), trials=10)
     assert 0.0 <= result.p_value <= 1.0

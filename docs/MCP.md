@@ -256,6 +256,67 @@ unknown `janus://` URI throws instead of falling back to a request, and the test
 stubs `fetch` to fail if anything tried to use it. `npm test` renders all three
 panels from that file and asserts zero network calls.
 
+## Charts and drill-down
+
+`dsh-plugin/src/charts.ts` is the layer above the panel renderer: it draws a
+panel payload for exactly one `as_of` and makes every plotted value traceable.
+It is pure TypeScript (`tsc` only, no chart library) and produces an inline
+`<svg>` string; the same descriptor, payload and options always produce the
+same bytes. This slice wires the `sector` descriptor
+(`janus://sector`, series `relative_return_63d`, one point per row, point key
+`sectors.<sector>.relative_return_63d`); the `market` and `stock` chart lines
+and the provenance panel follow in a later slice.
+
+The sector chart plots the primary series; the other row fields stay in the
+panel table. Rows carrying their own `as_of` later than the selector are never
+drawn and are counted in `dropped`.
+
+### The `as-of` gate
+
+`renderChart(descriptor, payload, {asOf})` returns exactly one of four states:
+
+| State | When | Result |
+| --- | --- | --- |
+| `ok` | `asOf` and `payload.as_of` are the same instant (parsed, not prefix-compared) | `{svg, series, dropped, provenance}` |
+| `stale` | the two instants differ | `{selector, payloadAsOf, message}` |
+| `not_materialized` | `payload.status == "not_materialized"` | `{resource, message}` — the same semantics as the panel state |
+| `error` | `asOf` missing, `payload.as_of` missing or malformed, or no chartable values | `{message}` naming the reason (`as-of` for a missing selector) |
+
+A chart without a selector is an error, never a chart of "now": the renderer
+reads no clock and generates no random ids. `svg` carries `as-of=` and the
+first 12 characters of `features_hash` in a `<text>` label, and never contains
+scripts, event handlers or remote references.
+
+### Drill-down
+
+`drillDown(payload, pointKey)` returns `{state: "ok", evidence: [...]}` with
+each item shaped `{source_id, published_at, as_of, kind}`, sorted by
+`published_at` and filtered to `published_at <= payload.as_of` — evidence is
+not allowed to come from the future either. Evidence refs come from the
+payload's `sources[]` entries whose `points` list contains the key. When there
+is nothing to cite the answer is explicit and never an empty success:
+
+The result is `{"state": "no_evidence", ...}` with `message` naming the point
+and the resource, e.g. `no evidence for sectors.Energy.relative_return_63d on
+janus://sector`.
+
+A payload without source references answers `no_evidence` for every point;
+that is the honest state, and the point is still visible in the chart.
+
+### Fixture demo
+
+```bash
+cd dsh-plugin
+npm run build
+npm test        # cron, panel and chart tests, including the negative paths
+```
+
+The chart tests build their payloads from `fixtures/panels.json` and add the
+`sources[]` evidence refs the fixtures need, so the demo still runs with no
+network and no store. The MCP resources keep returning the same
+`not_materialized` payloads they returned before: this layer renders, it does
+not invent data.
+
 ## Notes
 
 - The server is read/write only through explicit tools; resources are read-only.
