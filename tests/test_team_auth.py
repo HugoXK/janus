@@ -4,6 +4,8 @@ import hashlib
 import json
 import stat
 import threading
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -17,6 +19,8 @@ from janus.mcp.team_auth import (
     TokenScope,
     UNKNOWN_TOKEN_BUCKET_CAPACITY,
 )
+from janus.memory.store import JanusStore
+from janus.server import make_server
 
 # Configured tokens must clear the 32-character floor; tests spell them out so a
 # failure here also proves the floor is enforced rather than special-cased.
@@ -384,3 +388,139 @@ def test_independent_quotas_hold_under_concurrent_calls() -> None:
     assert results["beta"].count("beta") == 2
     assert results["alpha"].count(429) == 2
     assert results["beta"].count(429) == 2
+
+
+def test_cli_refuses_an_audit_log_without_team_tokens(tmp_path) -> None:
+    """The option pair is validated before any server binds its port."""
+
+    import typer
+
+    from janus.cli import serve
+
+    with pytest.raises(typer.BadParameter, match="needs --team-tokens"):
+        serve(host="127.0.0.1", port=0, db=None, team_tokens=None,
+              audit_log=tmp_path / "audit.jsonl")
+
+
+def test_cli_names_a_bad_token_table_instead_of_a_traceback(tmp_path) -> None:
+    import typer
+
+    from janus.cli import serve
+
+    config = tmp_path / "tokens.json"
+    config.write_text(
+        json.dumps({"tokens": {"ops": {"token": SECRET, "scopes": ["root"]}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(typer.BadParameter, match="token 'ops'"):
+        serve(host="127.0.0.1", port=0, db=None, team_tokens=config,
+              audit_log=None)
+
+
+@pytest.mark.parametrize("scopes", [None, 5])
+def test_cli_names_non_list_scopes_instead_of_a_traceback(tmp_path, scopes) -> None:
+    """``janus serve`` turns a null/number scopes value into BadParameter."""
+
+    import typer
+
+    from janus.cli import serve
+
+    config = tmp_path / "tokens.json"
+    config.write_text(
+        json.dumps({"tokens": {"ops": {"token": SECRET, "scopes": scopes}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        typer.BadParameter, match="scopes must be a list of scope names"
+    ):
+        serve(host="127.0.0.1", port=0, db=None, team_tokens=config,
+              audit_log=None)
+
+
+def test_cli_names_a_short_token_as_a_startup_error(tmp_path) -> None:
+    import typer
+
+    from janus.cli import serve
+
+    config = tmp_path / "tokens.json"
+    config.write_text(
+        json.dumps({"tokens": {"ops": {"token": "x", "scopes": ["read"]}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(typer.BadParameter, match="at least 32 characters"):
+        serve(host="127.0.0.1", port=0, db=None, team_tokens=config,
+              audit_log=None)
+
+
+def _start(server) -> str:
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _request(url: str, token: str | None, *, bearer: str | None = None) -> tuple[int, dict, dict]:
+    request = urllib.request.Request(url)
+    if token is not None:
+        request.add_header("Authorization", f"Bearer {token}")
+    if bearer is not None:
+        request.add_header("Authorization", bearer)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read().decode()), dict(response.headers)
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read().decode()), dict(error.headers)
+
+
+def test_server_team_mode_401_403_and_429_with_audit_and_no_token_leak(tmp_path) -> None:
+    log = tmp_path / "denials.jsonl"
+    auth = TeamAuth(
+        {
+            READ_TOKEN: TokenRecord("reader", TokenScope(read=True), 1),
+            WRITE_TOKEN: TokenRecord("writer", TokenScope(write=True), 10),
+        },
+        audit=DenialAudit(log),
+        clock=Clock(),
+    )
+    server = make_server(JanusStore(":memory:"), port=0, team_auth=auth)
+    url = _start(server)
+    try:
+        status, body, _ = _request(f"{url}/api/theses", None)
+        assert status == 401 and body["error"] == "unauthorized"
+        status, body, headers = _request(f"{url}/api/theses", None, bearer=f"Bearer {READ_TOKEN}")
+        assert status == 200 and body == []
+        assert headers["X-Request-ID"]
+        assert headers["X-Janus-Principal"] == "reader"
+        assert "Access-Control-Allow-Origin" not in headers
+        status, body, headers = _request(f"{url}/api/theses", READ_TOKEN)
+        assert status == 429
+        assert int(headers["Retry-After"]) >= 1
+        status, body, _ = _request(f"{url}/api/theses", WRITE_TOKEN)
+        assert status == 403
+        assert body["required_scope"] == "read"
+        assert READ_TOKEN not in json.dumps(body)
+        assert _request(f"{url}/health", None)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [record["reason"] for record in records] == [
+        "missing_token",
+        "rate_limited",
+        "insufficient_scope",
+    ]
+    text = log.read_text(encoding="utf-8")
+    assert READ_TOKEN not in text
+    assert WRITE_TOKEN not in text
+    assert hashlib.sha256(READ_TOKEN.encode("utf-8")).hexdigest()[:8] not in text
+
+
+def test_team_mode_refuses_ambiguous_or_empty_configuration() -> None:
+    with pytest.raises(ValueError, match="not both"):
+        make_server(
+            JanusStore(":memory:"),
+            port=0,
+            token="secret",
+            team_auth=_auth(),
+        )
+    with pytest.raises(ValueError, match="refusing to start"):
+        TeamAuth.from_config({"tokens": {}})

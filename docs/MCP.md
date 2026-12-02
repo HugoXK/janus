@@ -166,6 +166,57 @@ plugin. It is read-only:
 When `JANUS_API_TOKEN` is set for `janus serve`, every `/api/*` route requires
 `Authorization: Bearer <token>`; `/health` remains open for readiness checks.
 
+`--team-tokens FILE` replaces that one shared secret with a scoped table
+(`core/janus/mcp/team_auth.py`):
+
+```json
+{
+  "tokens": {
+    "dash":  {"token": "…", "scopes": ["read"], "rate_limit_per_min": 120},
+    "agent": {"token": "…", "scopes": ["read", "write"], "rate_limit_per_min": 30},
+    "ops":   {"token": "…", "scopes": ["admin"], "rate_limit_per_min": 10}
+  }
+}
+```
+
+Each configured secret must be at least 32 characters long; a shorter one is a
+named startup error (`token 'dash' must be at least 32 characters (got 12)`),
+never a warning. Each caller gets its own sliding-window counter, so one client
+cannot spend another's budget; `admin` implies `read` and `write`. Only the
+sha256 of a token is kept after startup, and refusals answer `401` (missing,
+malformed or unknown token — one status, so a caller cannot enumerate valid
+tokens), `403` with the required scope in `WWW-Authenticate`, or `429` with a
+positive `Retry-After`.
+
+Tokens that never resolve share one process-wide bucket instead of a per-token
+counter: 100 refusals may burst, then 10 per second refill. Once it is empty,
+even a missing or unknown token answers `429` with `Retry-After`, so guessing
+costs wall-clock time without ever confirming whether a guess was right. A
+valid token keeps its own budget and is unaffected by that bucket.
+
+`--audit-log FILE` appends one JSON line per refusal with `token_id`, the route,
+the reason and the status — never the token. A caller whose token matched is
+named by its `token_id`; an unknown token has no id, so `token_hash_prefix`
+carries the first eight hex characters of an HMAC keyed by a per-process random
+salt, which cannot be recomputed from the secret alone. The in-memory ring keeps
+the newest 1000 lines, the file rotates to `<name>.1` once appending would pass
+1 MiB, and the file is owner-only (`0600`). An empty or malformed token table
+refuses to start instead of falling back to open access, and two token ids may
+not share one secret.
+
+On a team-mode authorization the response carries `X-Janus-Principal: <token_id>`
+next to `X-Request-ID`, so a caller can see which principal answered. CORS is
+narrowed to loopback origins: only an `Origin` whose host is `127.0.0.1`,
+`localhost` or `::1` is echoed back in `Access-Control-Allow-Origin` (with
+`Vary: Origin`), any other origin gets no CORS headers at all, and the wildcard
+`*` is never sent. `Access-Control-Allow-Headers` therefore only advertises
+`Authorization` to a loopback origin.
+
+The panel exposes only `GET` routes today, so `read` is the only scope any route
+demands: a `write` or `admin` token can read, and `write` alone is refused
+everywhere until a writing route exists. `--audit-log` requires `--team-tokens`,
+because the legacy shared token is not audited.
+
 Panel routes accept `fixture=1` for contract-shaped sample data. The stock route
 requires `entity_id` and reads the latest feature materialization at or before
 `as_of`; market and sector routes return an explicit `not_materialized` payload
