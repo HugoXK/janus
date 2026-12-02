@@ -13,9 +13,11 @@ uv run python examples/case_study_calibration.py
 
 All three share `examples/_fixtures.py`: one entity (`ACME`), a fixed 30-day
 window of six prices, and one `as_of` constant (`2026-01-05T00:00:00+00:00`).
-They write only inside `tempfile.mkdtemp()`, read no environment variable, need
-no API key, and print the same bytes on every run. `tests/test_examples.py` runs
-each script as a subprocess, twice, and pins the fingerprint lines.
+They write only inside `tempfile.TemporaryDirectory()`, read no environment
+variable, need no API key, and print the same bytes on every run.
+`tests/test_examples.py` runs each script as a subprocess, twice, and pins the
+counts, the line count and the sha256 of the brief artifact, so a silent change
+in what the data says fails the suite.
 
 ## The sample
 
@@ -25,8 +27,11 @@ each script as a subprocess, twice, and pins the fingerprint lines.
 - **One thesis, one forecast.** The forecast case records a 0.65 probability for
   "direction over 1M" and settles it thirty days later with the realized
   outcome.
-- **Six settled predictions for calibration.** Three resolve up and three down;
-  a constant probability would make a wrong Brier score look plausible.
+- **Six settled predictions for calibration.** Four resolve up and two down;
+  a constant probability would make a wrong Brier score look plausible. Every
+  probability is at or above 0.5, so the printed `directional_coverage` is
+  `1.0000` by construction — it is a property of the sample, not evidence of
+  skill.
 
 ## What each case shows
 
@@ -63,4 +68,5 @@ describes the decay-weighted variant that is not used here.
 - **No costs, fills or execution.** Janus has no broker path, and the examples
   deliberately do not add one.
 - **Not a benchmark.** For comparable pack-based numbers, use the technical
-  report (`docs/TECHNICAL-REPORT.md`), which publishes its reproduction script.
+  report (#338), which publishes its reproduction script and arrives after this
+  PR.

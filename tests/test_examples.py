@@ -16,21 +16,28 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = REPO_ROOT / "examples"
 
+#: The lines that carry data, not the sentences that cannot change. Entity and
+#: forecast ids are uuid4, so the brief body itself is not byte-stable; the brief
+#: case therefore prints whether the after-``as_of`` row reached the artifact,
+#: a boolean computed from the written JSON rather than a sentence about it.
 CASES = {
     "case_study_brief.py": (
         "Janus case study: brief",
         "as_of=2026-01-05T00:00:00+00:00",
-        "The row published after as_of is not in the brief",
+        "entity=ACME observations=6 theses=1 forecasts=1",
+        "brief-ACME.json lines=166",
+        "post_as_of_row_present=false",
     ),
     "case_study_forecast.py": (
         "Janus case study: forecast and settlement",
         "as_of=2026-01-05T00:00:00+00:00",
-        "settled=true",
+        "settled=true score=1.0 settled_rows=1",
     ),
     "case_study_calibration.py": (
         "Janus case study: calibration",
         "as_of=2026-01-05T00:00:00+00:00",
-        "brier=",
+        "settled=6 up_calls=4",
+        "brier=0.1175 ece=0.3333",
     ),
 }
 

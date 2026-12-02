@@ -28,7 +28,8 @@ def main() -> int:
         report = CalibrationService.from_store(store)
         pairs = store.settled_predictions()
 
-    assert report.brier is not None and report.ece is not None
+    if report.brier is None or report.ece is None:
+        raise RuntimeError("the calibration report must carry a Brier score and ECE")
     up_calls = [1 for prediction, _ in pairs if (prediction.probability or 0.0) >= THRESHOLD]
     hits = [
         1

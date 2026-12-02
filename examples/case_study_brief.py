@@ -34,6 +34,12 @@ def main() -> int:
         rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
         out.write_text(rendered, encoding="utf-8")
         brief_lines = len(rendered.splitlines())
+        leaked = fixtures.AFTER_AS_OF_SOURCE in rendered
+        if leaked:
+            raise RuntimeError(
+                f"{fixtures.AFTER_AS_OF_SOURCE} leaked into the brief: the "
+                "point-in-time cut is broken"
+            )
 
     print("Janus case study: brief")
     print(f"as_of={fixtures.AS_OF.isoformat()}")
@@ -42,6 +48,7 @@ def main() -> int:
         f"theses={len(payload['theses'])} forecasts={len(payload['forecasts'])}"
     )
     print(f"brief-ACME.json lines={brief_lines}")
+    print(f"post_as_of_row_present={str(leaked).lower()}")
     print("The row published after as_of is not in the brief: research tooling, not investment advice.")
     return 0
 

@@ -28,7 +28,11 @@ def main() -> int:
         pairs = [pair for pair in store.settled_predictions() if pair[0].id == prediction_id]
         all_rows = len(store.settled_predictions())
 
-    assert len(pairs) == 1, "the settled prediction must be readable from the ledger"
+    if len(pairs) != 1:
+        raise RuntimeError(
+            "the settled prediction must be readable from the ledger exactly once, "
+            f"got {len(pairs)} rows"
+        )
     prediction, outcome = pairs[0]
     print("Janus case study: forecast and settlement")
     print(f"as_of={fixtures.AS_OF.isoformat()}")

@@ -21,11 +21,13 @@ from janus.thesis.tracker import ThesisTracker
 
 #: The single point-in-time cut every case study uses.
 AS_OF = datetime(2026, 1, 5, tzinfo=timezone.utc)
+#: The row published after ``AS_OF``; the brief case asserts it never appears.
+AFTER_AS_OF_SOURCE = "px-after-as-of"
 ENTITY = "ACME"
 HORIZON = "1M"
 CLOSES = (100.0, 100.8, 101.5, 102.1, 101.2, 101.9)
 PROBABILITY = 0.65
-#: Six settled rows: three up, three down. Small and mixed on purpose — a
+#: Six settled rows: four up, two down. Small and mixed on purpose — a
 #: constant 0.5 would hide a wrong Brier computation.
 SETTLED = (
     (0.65, 1.0),
@@ -60,13 +62,13 @@ def seed_observations(store: JanusStore) -> None:
         )
     store.insert_observation(
         Observation(
-            id="px-after-as-of",
+            id=AFTER_AS_OF_SOURCE,
             entity_id=ENTITY,
             kind=ObservationKind.price,
             source="case-study",
             published_at=AS_OF + timedelta(days=1),
             value={"close": 130.0},
-            raw_hash="px-after-as-of",
+            raw_hash=AFTER_AS_OF_SOURCE,
         )
     )
 
