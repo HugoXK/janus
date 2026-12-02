@@ -20,24 +20,36 @@ from .beliefbench import (
     write_manifest,
 )
 from .backtest import walk_forward
+from .multiple_testing import (
+    BhResult,
+    DeflatedSharpe,
+    benjamini_hochberg,
+    deflated_sharpe,
+    trial_count,
+)
 
 __all__ = [
     "BenchmarkReport",
     "BeliefBench",
     "BeliefBenchPackError",
+    "BhResult",
     "CONTAMINATION_CONDITIONS",
     "ConstantBaseline",
     "ContaminationHit",
+    "DeflatedSharpe",
     "HOLDOUT_DIGEST_FILENAME",
     "HOLDOUT_OVERLAP",
     "RandomBaseline",
     "SPLITS",
     "Scenario",
     "ScenarioResult",
+    "benjamini_hochberg",
     "build_manifest",
     "contamination_report",
+    "deflated_sharpe",
     "holdout_overlap",
     "run_baselines",
+    "trial_count",
     "load_pack",
     "pack_coverage",
     "pinned_holdout_digest",
