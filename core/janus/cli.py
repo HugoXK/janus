@@ -4401,4 +4401,4 @@ def release_verify(
         for error in report["errors"]:
             typer.echo(f"error: {error}", err=True)
     if not report["ok"]:
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=2 if report["input_errors"] else 1)

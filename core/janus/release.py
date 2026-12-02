@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .contracts import SCHEMA_VERSION
@@ -36,6 +37,7 @@ SBOM_NAME = "SBOM.json"
 MANIFEST_VERSION = 1
 NON_ARTIFACTS = frozenset({MANIFEST_NAME, SIGNATURE_NAME})
 _INIT_VERSION = re.compile(r'(?m)^__version__\s*=\s*"([^"]+)"')
+_SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$")
 
 
 class ReleaseError(Exception):
@@ -60,8 +62,12 @@ class ReleaseVersions:
         }
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def _file_digest(path: Path) -> tuple[str, int]:
+    """Stream ``path`` once and return ``(sha256 hex, byte count)``."""
+
+    with path.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        return digest, handle.tell()
 
 
 def _read_text(path: Path) -> str:
@@ -130,6 +136,8 @@ def read_release_versions(root: Path, *, tag: str = "") -> ReleaseVersions:
     if len(set(seen.values())) != 1:
         detail = ", ".join(f"{label}={value}" for label, value in seen.items())
         raise ReleaseError(f"version mismatch: {detail}")
+    if not _SEMVER.match(python_version):
+        raise ReleaseError(f"invalid semantic version: {python_version}")
 
     return ReleaseVersions(
         python=python_version,
@@ -139,22 +147,51 @@ def read_release_versions(root: Path, *, tag: str = "") -> ReleaseVersions:
     )
 
 
+def _safe_target(dist: Path, relative: str) -> Path | None:
+    """Resolve a manifest path inside ``dist``, or return ``None`` when it escapes.
+
+    The manifest is the untrusted side of an install-side check, so a path that
+    is absolute, carries a ``..`` component, or resolves outside ``dist/``
+    (a symlinked parent counts) must never be opened: the verifier's read set is
+    the directory it claims to verify.
+    """
+
+    candidate = PurePosixPath(relative)
+    if not candidate.parts or candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    target = dist / candidate
+    try:
+        target.resolve().relative_to(dist.resolve())
+    except (OSError, ValueError):
+        return None
+    return target
+
+
 def release_files(dist: Path) -> list[Path]:
     """Every file that belongs in the manifest, sorted by POSIX relative path.
 
-    The manifest and its signature are excluded: a file cannot contain its own
-    digest, and a signature covers the manifest. Symlinks are skipped rather
-    than followed so a link outside ``dist/`` cannot smuggle in a digest.
+    The manifest and its signature are excluded by their top-level names: a file
+    cannot contain its own digest, and a signature covers the manifest. Symlinks
+    are skipped rather than followed so a link outside ``dist/`` cannot smuggle
+    in a digest. Hidden files and directories are skipped too: ``uv build``
+    leaves a ``dist/.gitignore`` marker, while the workflow uploads ``dist/*``,
+    which never carries dotfiles — declaring one would make a release that was
+    built and shipped by the documented flow fail its own install-side check.
     """
 
     dist = Path(dist)
     if not dist.is_dir():
         raise ReleaseError(f"--dist is not a directory: {dist}")
-    files = [
-        path
-        for path in dist.rglob("*")
-        if path.is_file() and not path.is_symlink() and path.name not in NON_ARTIFACTS
-    ]
+    files = []
+    for path in dist.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(dist)
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if len(relative.parts) == 1 and relative.name in NON_ARTIFACTS:
+            continue
+        files.append(path)
     return sorted(files, key=lambda path: path.relative_to(dist).as_posix())
 
 
@@ -171,18 +208,22 @@ def build_manifest(dist: Path, *, root: Path = Path("."), tag: str = "") -> dict
 
     versions = read_release_versions(root, tag=tag)
     artifacts = []
-    for path in files:
-        data = path.read_bytes()
-        artifacts.append(
-            {
-                "path": path.relative_to(dist).as_posix(),
-                "sha256": _sha256(data),
-                "bytes": len(data),
-            }
-        )
+    try:
+        for path in files:
+            digest, size = _file_digest(path)
+            artifacts.append(
+                {
+                    "path": path.relative_to(dist).as_posix(),
+                    "sha256": digest,
+                    "bytes": size,
+                }
+            )
+        sbom_digest, _ = _file_digest(sbom_path)
+    except OSError as exc:
+        raise ReleaseError(f"could not read an artifact: {exc}") from exc
     return {
         "manifest_version": MANIFEST_VERSION,
-        "sbom": {"path": SBOM_NAME, "sha256": _sha256(sbom_path.read_bytes())},
+        "sbom": {"path": SBOM_NAME, "sha256": sbom_digest},
         "versions": versions.as_dict(),
         "artifacts": artifacts,
     }
@@ -198,14 +239,25 @@ def dump_manifest(payload: dict[str, Any]) -> bytes:
 def write_manifest(
     dist: Path, out: Path, *, root: Path = Path("."), tag: str = ""
 ) -> dict[str, Any]:
-    """Write the manifest, or raise with nothing written."""
+    """Write the manifest, or raise with nothing written.
+
+    The bytes go to a hidden temporary file next to ``out`` and are moved into
+    place with :func:`os.replace`, so an interrupted or failing write leaves
+    either the previous manifest or no manifest — never a truncated one.
+    """
 
     payload = build_manifest(dist, root=root, tag=tag)
     out = Path(out)
+    tmp = out.with_name(f".{out.name}.tmp")
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(dump_manifest(payload))
+        tmp.write_bytes(dump_manifest(payload))
+        os.replace(tmp, out)
     except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
         raise ReleaseError(f"could not write {out}: {exc}") from exc
     return payload
 
@@ -221,7 +273,15 @@ def verify_dist(
 
     The report is a verdict, not an exception: ``ok`` is false and ``errors``
     names each problem, so an install script can print them all at once instead
-    of fixing one at a time.
+    of fixing one at a time. Only an unreadable or structurally unusable
+    manifest raises: a format we do not understand, a ``sbom.path`` that is not
+    the SBOM, or a manifest with no ``artifacts`` list is bad input (exit 2),
+    while everything comparing bytes is a verdict (exit 1).
+
+    ``input_errors`` names the manifest-level defects that were reported as
+    verdict lines anyway: an artifact path that is absolute, carries ``..``, or
+    resolves outside ``dist/``. Such an entry is never opened, so one crafted
+    path cannot hide the rest of the report or disclose a host file's digest.
     """
 
     dist = Path(dist)
@@ -240,23 +300,49 @@ def verify_dist(
         raise ReleaseError(f"invalid manifest JSON at {manifest_path}: {exc}") from exc
     if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
         raise ReleaseError(f"invalid manifest: {manifest_path} has no artifacts list")
+    version = payload.get("manifest_version")
+    if version != MANIFEST_VERSION:
+        raise ReleaseError(
+            f"unsupported manifest_version at {manifest_path}: "
+            f"expected {MANIFEST_VERSION}, found {version!r}"
+        )
+    sbom = payload.get("sbom")
+    if not isinstance(sbom, dict) or not isinstance(sbom.get("sha256"), str):
+        raise ReleaseError(f"invalid manifest: {manifest_path} has no sbom digest")
+    if sbom.get("path") != SBOM_NAME:
+        raise ReleaseError(
+            f"invalid manifest: {manifest_path} declares sbom.path "
+            f"{sbom.get('path')!r}, expected {SBOM_NAME!r}"
+        )
 
     errors: list[str] = []
+    input_errors: list[str] = []
     declared: dict[str, dict[str, Any]] = {}
     artifacts: list[dict[str, Any]] = []
+    sbom_missing = False
     for entry in payload["artifacts"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
             raise ReleaseError(f"invalid manifest: {manifest_path} has a malformed artifact entry")
         relative = entry["path"]
         declared[relative] = entry
-        target = dist / relative
-        if not target.is_file() or target.is_symlink():
-            errors.append(f"missing: {relative}")
+        target = _safe_target(dist, relative)
+        if target is None:
+            message = f"unsafe path: {relative} (escapes --dist)"
+            input_errors.append(message)
+            errors.append(message)
             artifacts.append({"path": relative, "sha256": None, "bytes": None, "ok": False})
             continue
-        data = target.read_bytes()
-        digest = _sha256(data)
-        size = len(data)
+        if not target.is_file() or target.is_symlink():
+            errors.append(f"missing: {relative}")
+            sbom_missing = sbom_missing or relative == SBOM_NAME
+            artifacts.append({"path": relative, "sha256": None, "bytes": None, "ok": False})
+            continue
+        try:
+            digest, size = _file_digest(target)
+        except OSError as exc:
+            errors.append(f"unreadable: {relative} ({exc})")
+            artifacts.append({"path": relative, "sha256": None, "bytes": None, "ok": False})
+            continue
         entry_errors = []
         if digest != entry.get("sha256"):
             entry_errors.append(
@@ -271,18 +357,20 @@ def verify_dist(
             {"path": relative, "sha256": digest, "bytes": size, "ok": not entry_errors}
         )
 
-    sbom = payload.get("sbom")
-    if not isinstance(sbom, dict) or not isinstance(sbom.get("sha256"), str):
-        raise ReleaseError(f"invalid manifest: {manifest_path} has no sbom digest")
     sbom_path = dist / SBOM_NAME
     if not sbom_path.is_file() or sbom_path.is_symlink():
-        errors.append(f"sbom mismatch: {SBOM_NAME} is missing")
+        if not sbom_missing:
+            errors.append(f"sbom mismatch: {SBOM_NAME} is missing")
     else:
-        actual = _sha256(sbom_path.read_bytes())
-        if actual != sbom["sha256"]:
-            errors.append(
-                f"sbom mismatch: {SBOM_NAME} (expected sha256 {sbom['sha256']}, got {actual})"
-            )
+        try:
+            actual, _ = _file_digest(sbom_path)
+        except OSError as exc:
+            errors.append(f"unreadable: {SBOM_NAME} ({exc})")
+        else:
+            if actual != sbom["sha256"]:
+                errors.append(
+                    f"sbom mismatch: {SBOM_NAME} (expected sha256 {sbom['sha256']}, got {actual})"
+                )
 
     for path in release_files(dist):
         relative = path.relative_to(dist).as_posix()
@@ -297,4 +385,9 @@ def verify_dist(
         ):
             errors.append(f"tag mismatch: expected {expect_tag}, manifest has {declared_tag}")
 
-    return {"ok": not errors, "artifacts": artifacts, "errors": errors}
+    return {
+        "ok": not errors,
+        "artifacts": artifacts,
+        "errors": errors,
+        "input_errors": input_errors,
+    }

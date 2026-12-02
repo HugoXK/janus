@@ -222,3 +222,177 @@ def test_cli_rejects_bad_inputs_with_exit_two(tmp_path: Path) -> None:
         ],
     )
     assert blank.exit_code == 2, blank.output
+
+
+def _manifest_payload(dist: Path, out: Path) -> dict:
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_manifest_rejects_non_semver_version(tmp_path: Path) -> None:
+    root = make_root(tmp_path, version="not-semver")
+    dist = make_dist(tmp_path)
+    with pytest.raises(ReleaseError) as excinfo:
+        build_manifest(dist, root=root)
+    assert "semantic version" in str(excinfo.value)
+
+
+def test_verify_rejects_unsupported_manifest_version(tmp_path: Path) -> None:
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    payload = _manifest_payload(dist, out)
+
+    payload["manifest_version"] = 7
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    with pytest.raises(ReleaseError) as excinfo:
+        verify_dist(dist, out)
+    assert "manifest_version" in str(excinfo.value)
+
+    payload.pop("manifest_version")
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    with pytest.raises(ReleaseError):
+        verify_dist(dist, out)
+
+
+def test_verify_rejects_sbom_path_that_is_not_the_sbom(tmp_path: Path) -> None:
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    payload = _manifest_payload(dist, out)
+    payload["sbom"]["path"] = "../elsewhere/SBOM-v2.json"
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    with pytest.raises(ReleaseError) as excinfo:
+        verify_dist(dist, out)
+    assert "sbom" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("escape", ["../host-secret.txt", "/etc/hostname"])
+def test_verify_refuses_artifact_paths_outside_dist(tmp_path: Path, escape: str) -> None:
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    host = tmp_path / "host-secret.txt"
+    host.write_bytes(b"a host file the verifier must not read")
+    payload = _manifest_payload(dist, out)
+    payload["artifacts"].append(
+        {"path": escape, "sha256": "0" * 64, "bytes": host.stat().st_size}
+    )
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    (dist / "janus-0.2.0-py3-none-any.whl").write_bytes(b"tampered")
+
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert any(error.startswith("unsafe path:") for error in report["errors"])
+    assert report["input_errors"], "an unsafe manifest path is bad input, not a verdict"
+    # One bad entry must not hide the remaining checks.
+    assert any("mismatch" in error for error in report["errors"])
+    # The escaping entry is never read, so its real digest cannot leak.
+    host_digest = __import__("hashlib").sha256(host.read_bytes()).hexdigest()
+    assert host_digest not in json.dumps(report)
+
+
+def test_verify_reports_unreadable_file_as_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import janus.release as release
+
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    real = release._file_digest
+
+    def deny(path: Path):
+        if path.name.endswith(".whl"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(release, "_file_digest", deny)
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert any(error.startswith("unreadable:") for error in report["errors"])
+
+    checked = runner.invoke(
+        app, ["release", "verify", "--dist", str(dist), "--manifest", str(out)]
+    )
+    assert checked.exit_code == 1, checked.output
+    assert "unreadable:" in checked.output
+
+
+def test_verify_reports_nested_manifest_added_after_the_build(tmp_path: Path) -> None:
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    (dist / "nested").mkdir()
+    (dist / "nested" / MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert f"undeclared: nested/{MANIFEST_NAME}" in report["errors"]
+
+
+def test_manifest_skips_dotfiles_and_verify_ignores_them(tmp_path: Path) -> None:
+    root, dist = build(tmp_path)
+    (dist / ".gitignore").write_text("*\n", encoding="utf-8")
+    payload = build_manifest(dist, root=root)
+    paths = [entry["path"] for entry in payload["artifacts"]]
+    assert ".gitignore" not in paths
+
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    assert verify_dist(dist, out)["ok"] is True
+    (dist / ".gitignore").write_text("*\n# late edit\n", encoding="utf-8")
+    assert verify_dist(dist, out)["ok"] is True
+
+
+def test_dump_manifest_sorts_keys_regardless_of_insertion_order() -> None:
+    from janus.release import dump_manifest
+
+    payload = {"versions": {"tag": "v0.1.0", "python": "0.1.0"}, "artifacts": [], "sbom": {}}
+    first = dump_manifest(payload)
+    reordered = {"sbom": {}, "artifacts": [], "versions": {"python": "0.1.0", "tag": "v0.1.0"}}
+    assert dump_manifest(reordered) == first
+    assert first.index(b'"artifacts"') < first.index(b'"sbom"')
+
+
+def test_manifest_skips_symlinked_files(tmp_path: Path) -> None:
+    root, dist = build(tmp_path)
+    outside = tmp_path / "outside.whl"
+    outside.write_bytes(b"smuggled")
+    (dist / "janus-0.2.0-py3-none-any.link.whl").symlink_to(outside)
+    payload = build_manifest(dist, root=root)
+    assert all("link.whl" not in entry["path"] for entry in payload["artifacts"])
+
+
+def test_verify_reports_a_missing_sbom_once(tmp_path: Path) -> None:
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    (dist / "SBOM.json").unlink()
+    report = verify_dist(dist, out)
+    sbom_lines = [error for error in report["errors"] if "SBOM.json" in error]
+    assert len(sbom_lines) == 1, report["errors"]
+
+
+def test_module_form_runs_without_the_console_script() -> None:
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-m", "janus", "release", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "manifest" in done.stdout
+
+
+def test_cli_verify_exits_two_on_an_unsafe_manifest_path(tmp_path: Path) -> None:
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    payload = _manifest_payload(dist, out)
+    payload["artifacts"].append({"path": "../host-secret.txt", "sha256": "0" * 64, "bytes": 1})
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    checked = runner.invoke(
+        app, ["release", "verify", "--dist", str(dist), "--manifest", str(out)]
+    )
+    assert checked.exit_code == 2, checked.output
+    assert "unsafe path:" in checked.output
