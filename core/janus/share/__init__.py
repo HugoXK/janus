@@ -5,6 +5,7 @@ from .bundle import (
     canonical_bytes,
 )
 from .keys import Identity
+from .receive import ReceiveResult, receive_bundle
 from .service import ApprovalCard, ShareRequest, ShareService
 from .signing import (
     ED25519_ALGORITHM,
@@ -32,12 +33,14 @@ __all__ = [
     "ShareRequest",
     "ShareService",
     "ShareSigner",
+    "ReceiveResult",
     "ShareVerificationError",
     "SignedBundle",
     "Verdict",
     "canonical_bytes",
     "canonical_json",
     "payload_hash",
+    "receive_bundle",
     "sign_bundle",
     "verify_bundle",
 ]

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import stat
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -106,3 +108,152 @@ def test_load_refuses_a_broken_symlink_instead_of_a_bare_errno(tmp_path) -> None
     with pytest.raises(ValueError, match="broken symlink"):
         Identity.load_or_create(target)
     assert not (tmp_path / "missing.pem").exists()
+
+
+def test_load_or_create_keeps_the_key_directory_private(tmp_path) -> None:
+    """F1: another local account must not be able to list the key directory."""
+
+    target = tmp_path / "identity" / "ed25519.pem"
+    Identity.load_or_create(target)
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+
+
+def test_load_refuses_a_symlink_to_an_existing_key(tmp_path) -> None:
+    """F1: lstat first; a symlink must never be followed into a key file."""
+
+    real = tmp_path / "real.pem"
+    Identity.load_or_create(real)
+    link = tmp_path / "identity.pem"
+    link.symlink_to(real)
+
+    with pytest.raises(
+        ValueError, match="is a symlink; refusing to load an identity through it"
+    ):
+        Identity.load_or_create(link)
+
+
+def test_a_loose_key_directory_is_refused_not_narrowed(tmp_path) -> None:
+    """F1: a group-writable parent lets another account swap the key file."""
+
+    directory = tmp_path / "shared"
+    directory.mkdir()
+    os.chmod(directory, 0o775)
+    with pytest.raises(ValueError, match="0775"):
+        Identity.load_or_create(directory / "ed25519.pem")
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o775
+    assert not (directory / "ed25519.pem").exists()
+
+
+def test_a_private_key_directory_is_used_as_is(tmp_path) -> None:
+    directory = tmp_path / "identity"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    Identity.load_or_create(directory / "ed25519.pem")
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+def test_load_refuses_a_symlinked_key_directory(tmp_path) -> None:
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    os.chmod(real, 0o700)
+    link = tmp_path / "identity"
+    link.symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(
+        ValueError, match="is a symlink; refusing to use it as an identity directory"
+    ):
+        Identity.load_or_create(link / "ed25519.pem")
+
+
+def test_a_parent_with_mode_0500_is_refused_before_creating(tmp_path) -> None:
+    """JR3 R2: a 0o077 bitmask lets 0o500 through, then ``os.open`` escapes."""
+
+    directory = tmp_path / "locked"
+    directory.mkdir()
+    os.chmod(directory, 0o500)
+    try:
+        with pytest.raises(ValueError, match="exactly 0700"):
+            Identity.load_or_create(directory / "ed25519.pem")
+        assert not (directory / "ed25519.pem").exists()
+    finally:
+        os.chmod(directory, 0o700)
+
+
+def test_a_symlink_planted_after_the_lstat_is_a_value_error(tmp_path, monkeypatch):
+    """JR3 R2: ``O_NOFOLLOW`` raises ELOOP; that refusal must be a ValueError."""
+
+    directory = tmp_path / "identity"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    target = directory / "ed25519.pem"
+    Identity.load_or_create(target)
+
+    real_open = os.open
+
+    def racing_open(path, flags, *args, **kwargs):
+        if Path(path) == target and flags & getattr(os, "O_NOFOLLOW", 0):
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", racing_open)
+    with pytest.raises(ValueError, match="cannot be opened as an identity key"):
+        Identity.load_or_create(target)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+def test_load_refuses_a_non_regular_key_file(tmp_path) -> None:
+    directory = tmp_path / "identity"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    target = directory / "ed25519.pem"
+    os.mkfifo(target)
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        Identity.load_or_create(target)
+
+
+def test_a_parent_that_is_a_regular_file_is_a_value_error(tmp_path) -> None:
+    """AC4: an unusable parent is this module's ValueError, not an OSError."""
+
+    blocker = tmp_path / "identity"
+    blocker.write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be used as an identity directory"):
+        Identity.load_or_create(blocker / "ed25519.pem")
+
+
+def test_create_reports_a_write_failure_as_value_error(tmp_path, monkeypatch) -> None:
+    """JR3 R3: the create path's ``OSError`` wrappers are load-bearing."""
+
+    def private_dir(name: str) -> Path:
+        directory = tmp_path / name
+        directory.mkdir()
+        os.chmod(directory, 0o700)
+        return directory
+
+    write_target = private_dir("write-failure") / "ed25519.pem"
+
+    def no_space(descriptor: int, data: object) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "write", no_space)
+    with pytest.raises(ValueError) as write_excinfo:
+        Identity.load_or_create(write_target)
+    monkeypatch.undo()
+    assert "cannot be written" in str(write_excinfo.value)
+    assert str(write_target) in str(write_excinfo.value)
+
+    open_target = private_dir("open-failure") / "ed25519.pem"
+    real_open = os.open
+
+    def refusing_open(path, flags, *args, **kwargs):
+        if Path(path) == open_target and flags & os.O_CREAT:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refusing_open)
+    with pytest.raises(ValueError) as open_excinfo:
+        Identity.load_or_create(open_target)
+    monkeypatch.undo()
+    assert "cannot be created as an identity key" in str(open_excinfo.value)
+    assert str(open_target) in str(open_excinfo.value)

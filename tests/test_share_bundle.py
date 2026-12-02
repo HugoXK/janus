@@ -57,6 +57,22 @@ def _trusted(identity: Identity) -> dict[str, bytes]:
     return {identity.fingerprint(): identity.public_key_bytes()}
 
 
+def test_a_sub_second_expires_at_that_collapses_onto_requested_at_is_rejected() -> None:
+    """JR3 R2: the whole-second normalisation is a validator, not just rendering.
+
+    ``expires_at`` is later than ``requested_at`` in real time but renders as the
+    same whole second, so the document the sender would sign has
+    ``expires_at == requested_at`` and every receiver must refuse it. Catching it
+    at construction keeps that impossible document from being built at all.
+    """
+
+    with pytest.raises(ValidationError, match="expires_at must be after requested_at"):
+        _request(
+            requested_at=datetime(2026, 1, 15, 0, 0, 0, 100000, tzinfo=timezone.utc),
+            expires_at=datetime(2026, 1, 15, 0, 0, 0, 900000, tzinfo=timezone.utc),
+        )
+
+
 def test_issue_22_fixture_bytes_and_snapshot_are_pinned() -> None:
     assert canonical_bytes(THESIS_PAYLOAD) == CANONICAL_PAYLOAD
     request = _request()
@@ -363,4 +379,89 @@ def test_a_payload_that_does_not_round_trip_to_the_signed_bytes_is_malformed() -
     payload["as_of"] = "2026-01-15T01:00:00+01:00"
     verdict = verify_bundle(_resign(payload, identity), _trusted(identity), now=REQUESTED_AT)
     assert verdict.status == "malformed"
-    assert "re-serialise" in verdict.reason
+    assert "as_of" in verdict.reason
+    assert "canonical" in verdict.reason
+
+
+def test_as_of_at_the_calendar_start_is_malformed_not_an_overflow_error() -> None:
+    """A hand-signed as_of whose UTC normalisation overflows must not escape."""
+
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    verdict = verify_bundle(
+        _resign({**payload, "as_of": "0001-01-01T00:00:00+14:00"}, identity),
+        _trusted(identity),
+        now=REQUESTED_AT,
+    )
+    assert verdict.status == "malformed"
+    assert "as_of" in verdict.reason
+
+
+def test_expires_at_at_the_calendar_end_is_malformed_not_an_overflow_error() -> None:
+    """A hand-signed expires_at whose UTC normalisation overflows must not escape."""
+
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    verdict = verify_bundle(
+        _resign({**payload, "expires_at": "9999-12-31T23:59:59-14:00"}, identity),
+        _trusted(identity),
+        now=REQUESTED_AT,
+    )
+    assert verdict.status == "malformed"
+    assert "expires_at" in verdict.reason
+
+
+def test_a_non_canonical_timestamp_names_the_offending_field() -> None:
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    for name, value in (
+        ("as_of", "2026-01-15T00:00:00.000Z"),
+        ("issued_at", "2026-01-15T01:00:00+01:00"),
+    ):
+        verdict = verify_bundle(
+            _resign({**payload, name: value}, identity),
+            _trusted(identity),
+            now=REQUESTED_AT,
+        )
+        assert verdict.status == "malformed", name
+        assert name in verdict.reason, name
+        assert "canonical" in verdict.reason, name
+
+
+def test_a_microsecond_instant_is_truncated_to_whole_seconds() -> None:
+    """The sender's own default carries microseconds; the wire form does not."""
+
+    request = BundleRequest.new(
+        kind="thesis",
+        subject_id="th-001",
+        as_of=datetime(2026, 1, 14, 23, 59, 59, 500000, tzinfo=timezone.utc),
+        payload=dict(THESIS_PAYLOAD),
+        requested_by="alice",
+        requested_at=datetime(2026, 1, 15, 0, 0, 0, 382221, tzinfo=timezone.utc),
+    )
+    view = request.signed_view()
+    assert view["requested_at"] == "2026-01-15T00:00:00Z"
+    assert view["as_of"] == "2026-01-14T23:59:59Z"
+
+    verdict = verify_bundle(sign_bundle(request, _identity()), _trusted(_identity()),
+                            now=REQUESTED_AT)
+    assert verdict.status == "valid"
+
+
+def test_a_fractional_second_timestamp_is_malformed_and_names_the_field() -> None:
+    """The contract says whole seconds; a document that spells a fraction out is refused."""
+
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    for name, value in (
+        ("requested_at", "2026-01-15T00:00:00.382221Z"),
+        ("as_of", "2026-01-15T00:00:00.000Z"),
+    ):
+        verdict = verify_bundle(
+            _resign({**payload, name: value}, identity),
+            _trusted(identity),
+            now=REQUESTED_AT,
+        )
+        assert verdict.status == "malformed", name
+        assert name in verdict.reason, name
+        assert "canonical" in verdict.reason, name

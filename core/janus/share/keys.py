@@ -3,7 +3,12 @@
 The private key lives in one file with mode ``0600``. ``load_or_create`` refuses
 a key another account can read and never rewrites an existing one: losing the
 seed would silently change the fingerprint every receiver has pinned, so a bad
-file is an error, not a rotation. Public keys are raw 32 bytes, base64-encoded
+file is an error, not a rotation.
+
+The key's directory must be exactly ``0700`` and owned by the calling account;
+it is created that way when missing and **refused, never chmod'ed**, when it
+already exists with any other mode. That is an API change: a relative path such
+as ``ed25519.pem`` in a ``0755`` working directory now raises. Public keys are raw 32 bytes, base64-encoded
 when they cross the wire, and the fingerprint is the first 16 hex characters of
 ``sha256(public_bytes)`` so a person can compare two lines by eye.
 """
@@ -44,29 +49,61 @@ class Identity:
     def load_or_create(cls, path: str | Path | None = None) -> "Identity":
         target = Path(path).expanduser() if path else DEFAULT_IDENTITY_PATH.expanduser()
         if os.path.lexists(target):
-            if not target.exists():
+            _require_private_directory(target.parent)
+            info = target.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                # ``lstat`` first: a symlink is refused before ``stat``/``read``
+                # can follow it into another account's key file (F1).
+                if not target.exists():
+                    raise ValueError(
+                        f"{target} is a broken symlink; refusing to create an identity there"
+                    )
                 raise ValueError(
-                    f"{target} is a broken symlink; refusing to create an identity there"
+                    f"{target} is a symlink; refusing to load an identity through it"
                 )
-            _reject_loose_permissions(target)
-            data = target.read_bytes()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(
+                    f"{target} is not a regular file; refusing to load an identity from it"
+                )
+            _reject_loose_permissions(target, info)
+            data = _read_key_bytes(target, info)
             key = serialization.load_pem_private_key(data, password=None)
             if not isinstance(key, Ed25519PrivateKey):
                 raise ValueError(f"{target} does not hold an Ed25519 private key")
             return cls(key)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        # ``mkdir`` is masked by the process umask, which can only clear bits, so
+        # 0o700 is the ceiling: a freshly created directory is private already.
+        # A directory that already exists is checked, never narrowed — it may be
+        # a caller-supplied path whose mode is not ours to change.
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            # ``parents=True`` on a path whose parent is a regular file raises
+            # FileExistsError; callers get this module's ValueError, not an
+            # errno from ``mkdir``.
+            raise ValueError(
+                f"{target.parent} cannot be used as an identity directory: {exc}"
+            ) from exc
+        _require_private_directory(target.parent)
         key = Ed25519PrivateKey.generate()
         pem = key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
-        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError as exc:
+            raise ValueError(
+                f"{target} cannot be created as an identity key: {exc}"
+            ) from exc
         try:
             view = memoryview(pem)
             while view:
                 written = os.write(descriptor, view)
                 view = view[written:]
+        except OSError as exc:
+            raise ValueError(f"{target} cannot be written: {exc}") from exc
         finally:
             os.close(descriptor)
         return cls(key)
@@ -98,8 +135,84 @@ class Identity:
         return self._private_key.sign(data)
 
 
-def _reject_loose_permissions(target: Path) -> None:
-    mode = stat.S_IMODE(target.stat().st_mode)
+def _read_key_bytes(target: Path, info: os.stat_result) -> bytes:
+    """Read the key through one descriptor, refusing a substitution race.
+
+    ``O_NOFOLLOW`` keeps a symlink planted after the ``lstat`` from being
+    followed, and ``fstat`` proves the descriptor still names the inode that was
+    checked — otherwise a swapped file would hand back someone else's key (F1).
+    """
+
+    try:
+        descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        # ``O_NOFOLLOW`` turns a symlink planted after the lstat into ELOOP; a
+        # mode that changed mid-flight can give EACCES. Both are refusals this
+        # module promises as ValueError, not errno escapes.
+        raise ValueError(f"{target} cannot be opened as an identity key: {exc}") from exc
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError(
+                f"{target} is not a regular file; refusing to load an identity from it"
+            )
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            raise ValueError(
+                f"{target} changed while it was being opened; refusing to load "
+                "an identity from it"
+            )
+        _reject_loose_permissions(target, opened)
+        chunks: list[bytes] = []
+        try:
+            while chunk := os.read(descriptor, 65536):
+                chunks.append(chunk)
+        except OSError as exc:
+            raise ValueError(f"{target} cannot be read: {exc}") from exc
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
+
+
+def _require_private_directory(directory: Path) -> None:
+    """The key's directory must be a real directory only its owner can enter.
+
+    A group-writable or world-writable parent lets another account replace the
+    key file before this process reads it; requiring 0o700 keeps the check where
+    the substitution happens. The directory is never chmod'ed: it can be a
+    caller-supplied path, and narrowing it would be a side effect on a path this
+    function does not own.
+    """
+
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        raise ValueError(
+            f"{directory} does not exist; cannot hold an identity key"
+        ) from None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(
+            f"{directory} is a symlink; refusing to use it as an identity directory"
+        )
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"{directory} is not a directory; cannot hold an identity key")
+    if info.st_uid != os.geteuid():
+        raise ValueError(
+            f"{directory} is owned by uid {info.st_uid}, not {os.geteuid()}; "
+            "refusing to load an identity from another account's directory"
+        )
+    mode = stat.S_IMODE(info.st_mode)
+    if mode != 0o700:
+        # Exact, not a 0o077 bitmask: 0o500 has no group/other bits yet an
+        # unreadable directory is not a usable key directory, and the create
+        # path would then fail with a raw EACCES instead of a named refusal.
+        raise ValueError(
+            f"{directory} has mode 0{mode:03o}; an identity directory must be "
+            "exactly 0700"
+        )
+
+
+def _reject_loose_permissions(target: Path, info: os.stat_result) -> None:
+    mode = stat.S_IMODE(info.st_mode)
     if mode & 0o077:
         raise ValueError(
             f"{target} has mode {mode:03o}; an identity key must not be readable "

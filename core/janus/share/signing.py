@@ -5,7 +5,7 @@ import binascii
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -160,10 +160,19 @@ BUNDLE_FIELDS = frozenset(SIGNED_FIELDS)
 
 @dataclass(frozen=True)
 class Verdict:
-    """Outcome of verifying a signed bundle, one status per failure mode."""
+    """Outcome of verifying a signed bundle, one status per failure mode.
+
+    ``request`` carries the :class:`BundleRequest` the verifier built from the
+    bytes it actually checked, so a caller reads the signed instants once and
+    never re-reads the caller-supplied mapping afterwards (a ``dict`` subclass
+    can answer differently on the second access). It is excluded from ``repr``
+    and equality because the verdict's identity is its status and reason; the
+    shape callers serialise does not change.
+    """
 
     status: str
     reason: str = ""
+    request: BundleRequest | None = field(default=None, repr=False, compare=False)
 
     @property
     def valid(self) -> bool:
@@ -222,6 +231,13 @@ def verify_bundle(
     ``requested_at``, an ``expires_at`` at or before ``requested_at``) is
     ``malformed`` on the receiving side too. A signature proves who wrote a
     document, not that the document is a share request worth accepting.
+
+    Timestamps must be re-rendered exactly as :meth:`BundleRequest.signed_bytes`
+    renders them (the ``janus-share/1`` narrowing): ``Z``-suffixed UTC with no
+    fractional seconds, because the archive format has no sub-second field and
+    the sender truncates to the second. A ``+00:00`` suffix, another offset, or
+    any fractional part (``.000Z`` included) is ``malformed`` and names the
+    offending field, so an external sender knows the form to emit.
     """
 
     if isinstance(signed, Mapping):
@@ -230,6 +246,8 @@ def verify_bundle(
         except (TypeError, ValueError, UnicodeError) as exc:
             return Verdict("malformed", str(exc))
     else:
+        if not isinstance(signed, SignedBundle):
+            return Verdict("malformed", "signed bundle must be an object")
         bundle = signed
     if bundle.algorithm != ED25519_ALGORITHM:
         return Verdict("malformed", f"unsupported algorithm: {bundle.algorithm!r}")
@@ -314,9 +332,37 @@ def verify_bundle(
     # form differs from the bytes that were signed.
     try:
         request = BundleRequest.model_validate(payload)
+    except OverflowError:
+        # A hand-signed document can name an instant at the edge of the calendar
+        # (``0001-01-01T00:00:00+14:00``, ``9999-12-31T23:59:59-14:00``). Pydantic
+        # normalises datetimes to UTC, and that conversion overflows; the receiver
+        # must return ``malformed`` rather than let OverflowError escape.
+        for name in ("as_of", "requested_at", "issued_at", "expires_at"):
+            try:
+                _parse_time(payload[name])
+            except OverflowError:
+                return Verdict(
+                    "malformed",
+                    f"{name} is out of the representable timestamp range",
+                )
+            except (TypeError, ValueError):
+                continue
+        return Verdict("malformed", "timestamp is out of the representable range")
     except (TypeError, ValueError, UnicodeError) as exc:
-        return Verdict("malformed", f"payload is not a valid share request: {exc}")
-    if request.signed_bytes() != canonical:
+        return Verdict(
+            "malformed",
+            f"payload is not a valid share request: {_short_reason(exc)}",
+        )
+    canonical_request = request.signed_bytes()
+    if canonical_request != canonical:
+        rendered = request.signed_view()
+        for name in ("as_of", "requested_at", "issued_at", "expires_at"):
+            if payload[name] != rendered[name]:
+                return Verdict(
+                    "malformed",
+                    f"{name} is not in canonical form (Z-suffixed UTC exactly as "
+                    f"signed_bytes() renders it): {payload[name]!r}",
+                )
         return Verdict(
             "malformed",
             "payload is not a valid share request: it does not re-serialise to the "
@@ -327,6 +373,10 @@ def verify_bundle(
     for name in ("as_of", "requested_at", "issued_at", "expires_at"):
         try:
             parsed[name] = _parse_time(payload[name])
+        except OverflowError:
+            return Verdict(
+                "malformed", f"{name} is out of the representable timestamp range"
+            )
         except (TypeError, ValueError) as exc:
             return Verdict("malformed", f"{name} is not an ISO timestamp: {exc}")
     expires_at = parsed["expires_at"]
@@ -335,7 +385,14 @@ def verify_bundle(
         raise ValueError("now must be timezone-aware")
     if moment.astimezone(timezone.utc) > expires_at:
         return Verdict("expired", f"bundle expired at {expires_at.isoformat()}")
-    return Verdict("valid")
+    return Verdict("valid", request=request)
+
+
+def _short_reason(exc: BaseException, limit: int = 400) -> str:
+    """Keep pydantic's ``input_value`` blob out of CLI and audit output."""
+
+    text = str(exc)
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def _trusted_keys(trusted: Mapping[str, bytes | str]) -> set[str]:
