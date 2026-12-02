@@ -1,0 +1,55 @@
+"""The release path must actually call the manifest, the signature and the check.
+
+The card asks for one thing here: a later edit to ``Makefile`` or to the release
+workflow must not silently drop the chain. These are text assertions on purpose —
+no network, no actionlint, no GitHub API — so the test fails in the same second a
+`release manifest` line disappears.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def read(relative: str) -> str:
+    return (REPO_ROOT / relative).read_text(encoding="utf-8")
+
+
+def test_makefile_release_builds_the_sbom_and_the_manifest() -> None:
+    makefile = read("Makefile")
+    release = makefile.split("\nrelease:\n", 1)[1].split("\n\n", 1)[0]
+
+    assert "scripts/release.py" in release
+    assert "generate_sbom.py" in release
+    assert "release manifest" in release
+    assert "--dist dist" in release
+    assert "--out dist/MANIFEST.json" in release
+
+
+def test_release_workflow_signs_and_verifies_before_uploading() -> None:
+    workflow = read(".github/workflows/release.yml")
+
+    assert "generate_sbom.py" in workflow
+    assert "release manifest" in workflow
+    assert "--sign" in workflow
+    assert workflow.count("release verify") >= 1
+    assert '--expect-tag "${GITHUB_REF_NAME#v}"' in workflow
+    assert "secrets.JANUS_RELEASE_KEY" in workflow
+
+    # Fail closed: the signing step gets the secret as an env var, so a repository
+    # without the secret makes `JANUS_RELEASE_KEY is not set` exit 2 and stops the
+    # upload instead of publishing an unsigned release.
+    sign_step = workflow.index("release manifest")
+    env_block = workflow[sign_step : sign_step + 400]
+    assert "JANUS_RELEASE_KEY:" in env_block
+
+
+def test_docs_name_the_hmac_limitation_and_the_install_side_check() -> None:
+    docs = read("docs/RELEASE.md")
+
+    assert "not a public-key signature" in docs
+    assert "release verify" in docs
+    assert "--sig" in docs
+    assert "JANUS_RELEASE_KEY" in docs

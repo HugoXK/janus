@@ -22,6 +22,17 @@ jobs:
       - run: uv build
       - run: npm ci && npm pack --pack-destination ../dist
         working-directory: dsh-plugin
+      - run: uv run python scripts/generate_sbom.py --output dist/SBOM.json
+      # A missing secret must fail the build: `--sign` exits 2 with
+      # `JANUS_RELEASE_KEY is not set`, so an unsigned release never uploads.
+      - name: sign the manifest
+        run: uv run janus release manifest --dist dist --out dist/MANIFEST.json --sign
+        env:
+          JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}
+      - name: verify before publishing
+        run: uv run janus release verify --dist dist --manifest dist/MANIFEST.json --sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}"
+        env:
+          JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}
       - run: docker build -t janus:${{ github.ref_name }} .
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
         with:

@@ -14,20 +14,24 @@ Two properties are deliberate, and everything else follows from them:
   each raises :class:`ReleaseError` before anything is written, so a half
   manifest never reaches a release.
 
-Signing (``MANIFEST.sig``) is the next slice: this module only *declares* the
-signature file name so it is never mistaken for an artifact.
+Signing (``MANIFEST.sig``) is an HMAC over the manifest bytes, using the same
+envelope fields as :mod:`janus.share.signing` (``key_id``/``algorithm``/
+``digest``). It is *not* a public-key signature: it proves the signer held the
+same key, not who the signer was, and the documentation says so. A missing key
+fails closed — the manifest step exits 2 and writes nothing.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Mapping
 
 from .contracts import SCHEMA_VERSION
 
@@ -35,6 +39,8 @@ MANIFEST_NAME = "MANIFEST.json"
 SIGNATURE_NAME = "MANIFEST.sig"
 SBOM_NAME = "SBOM.json"
 MANIFEST_VERSION = 1
+SIGNATURE_ALGORITHM = "hmac-sha256"
+DEFAULT_KEY_ENV = "JANUS_RELEASE_KEY"
 NON_ARTIFACTS = frozenset({MANIFEST_NAME, SIGNATURE_NAME})
 _INIT_VERSION = re.compile(r'(?m)^__version__\s*=\s*"([^"]+)"')
 _SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$")
@@ -264,12 +270,84 @@ def write_manifest(
     return payload
 
 
+def read_signing_key(
+    env_name: str = DEFAULT_KEY_ENV, *, environ: Mapping[str, str] | None = None
+) -> bytes:
+    """Read the HMAC key from ``env_name``; an absent or empty value fails closed.
+
+    The key is returned to the caller and never printed: callers must not put it
+    in an error message, a report field, a file or a log line. The name of the
+    variable is reported instead, so an operator knows what to set.
+    """
+
+    source = os.environ if environ is None else environ
+    value = source.get(env_name, "")
+    if not value:
+        raise ReleaseError(f"{env_name} is not set")
+    return value.encode("utf-8")
+
+
+def sign_manifest_bytes(manifest: bytes, key: bytes, *, key_id: str = "default") -> dict[str, str]:
+    """Sign manifest bytes; the envelope mirrors :class:`janus.share.signing`."""
+
+    return {
+        "algorithm": SIGNATURE_ALGORITHM,
+        "digest": hmac.new(key, manifest, hashlib.sha256).hexdigest(),
+        "key_id": key_id,
+    }
+
+
+def dump_signature(payload: Mapping[str, str]) -> bytes:
+    """Canonical signature bytes: same dump rules as the manifest."""
+
+    return dump_manifest(dict(payload))
+
+
+def write_signature(
+    manifest_path: Path, out: Path, *, key: bytes, key_id: str = "default"
+) -> dict[str, str]:
+    """Write ``out`` over the current bytes of ``manifest_path``, or nothing.
+
+    The signature covers the manifest *file bytes*, so it can be produced and
+    checked by a tool that never rebuilt the manifest. The write is atomic for
+    the same reason :func:`write_manifest` is: no half signature reaches a
+    release.
+    """
+
+    manifest_path = Path(manifest_path)
+    try:
+        manifest = manifest_path.read_bytes()
+    except FileNotFoundError as exc:
+        raise ReleaseError(f"missing: {manifest_path}") from exc
+    except OSError as exc:
+        raise ReleaseError(f"could not read {manifest_path}: {exc}") from exc
+    payload = sign_manifest_bytes(manifest, key, key_id=key_id)
+    out = Path(out)
+    tmp = out.with_name(f".{out.name}.tmp")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(dump_signature(payload))
+        os.replace(tmp, out)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise ReleaseError(f"could not write {out}: {exc}") from exc
+    return payload
+
+
 def _normalise_tag(value: str) -> str:
     return value[1:] if value.startswith("v") else value
 
 
 def verify_dist(
-    dist: Path, manifest_path: Path, *, expect_tag: str | None = None
+    dist: Path,
+    manifest_path: Path,
+    *,
+    expect_tag: str | None = None,
+    signature_path: Path | None = None,
+    key: bytes | None = None,
 ) -> dict[str, Any]:
     """Compare ``dist/`` against a manifest and report every disagreement.
 
@@ -284,6 +362,13 @@ def verify_dist(
     verdict lines anyway: an artifact path that is absolute, carries ``..``, or
     resolves outside ``dist/``. Such an entry is never opened, so one crafted
     path cannot hide the rest of the report or disclose a host file's digest.
+
+    ``signature_path`` checks ``MANIFEST.sig`` over the manifest *file bytes*:
+    a wrong digest is reported as ``signature invalid`` and keeps ``ok`` false
+    even when every artifact matches, so a verified-looking tree cannot be
+    re-signed with another key. A signature that is unreadable, not JSON, or
+    names an unsupported algorithm is bad input and raises, like the other
+    manifest-level defects.
     """
 
     dist = Path(dist)
@@ -291,13 +376,15 @@ def verify_dist(
     if not dist.is_dir():
         raise ReleaseError(f"--dist is not a directory: {dist}")
     try:
-        raw = manifest_path.read_text(encoding="utf-8")
+        raw = manifest_path.read_bytes()
     except FileNotFoundError as exc:
         raise ReleaseError(f"missing: {manifest_path}") from exc
     except OSError as exc:
         raise ReleaseError(f"could not read {manifest_path}: {exc}") from exc
     try:
-        payload = json.loads(raw)
+        payload = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise ReleaseError(f"invalid manifest at {manifest_path}: not UTF-8 ({exc})") from exc
     except json.JSONDecodeError as exc:
         raise ReleaseError(f"invalid manifest JSON at {manifest_path}: {exc}") from exc
     if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
@@ -387,9 +474,52 @@ def verify_dist(
         ):
             errors.append(f"tag mismatch: expected {expect_tag}, manifest has {declared_tag}")
 
+    if signature_path is not None:
+        errors.extend(_verify_signature(manifest_path, raw, Path(signature_path), key))
+
     return {
         "ok": not errors,
         "artifacts": artifacts,
         "errors": errors,
         "input_errors": input_errors,
     }
+
+
+def _verify_signature(
+    manifest_path: Path, manifest: bytes, signature_path: Path, key: bytes | None
+) -> list[str]:
+    """Check ``signature_path`` over ``manifest``; return verdict lines.
+
+    Bad structure raises (:class:`ReleaseError`, exit 2); a digest that simply
+    does not match is a verdict (``signature invalid``, exit 1). The key itself
+    is never echoed, only the variable name to set.
+    """
+
+    try:
+        signature_raw = signature_path.read_bytes()
+    except FileNotFoundError as exc:
+        raise ReleaseError(f"missing: {signature_path}") from exc
+    except OSError as exc:
+        raise ReleaseError(f"could not read {signature_path}: {exc}") from exc
+    try:
+        signature = json.loads(signature_raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise ReleaseError(f"invalid signature at {signature_path}: not UTF-8 ({exc})") from exc
+    except json.JSONDecodeError as exc:
+        raise ReleaseError(f"invalid signature JSON at {signature_path}: {exc}") from exc
+    if not isinstance(signature, dict):
+        raise ReleaseError(f"invalid signature: {signature_path} is not a JSON object")
+    if signature.get("algorithm") != SIGNATURE_ALGORITHM:
+        raise ReleaseError(
+            f"unsupported signature algorithm at {signature_path}: "
+            f"expected {SIGNATURE_ALGORITHM}, found {signature.get('algorithm')!r}"
+        )
+    digest = signature.get("digest")
+    if not isinstance(digest, str) or not isinstance(signature.get("key_id"), str):
+        raise ReleaseError(f"invalid signature: {signature_path} has no digest and key_id")
+    if key is None:
+        raise ReleaseError(f"signature verification needs a key ({DEFAULT_KEY_ENV} is not set)")
+    expected = hmac.new(key, manifest, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, digest):
+        return [f"signature invalid: {signature_path.name} does not sign {manifest_path.name}"]
+    return []
