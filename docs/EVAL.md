@@ -315,10 +315,3 @@ of scoring an empty result as clean.
 
 The suite checks the stated attacks, not the absence of every leak path: a pass
 is a precondition for trusting a replay, not evidence of forecast skill.
-
-## Published numbers
-
-The report with the reproducible baseline and calibration numbers, and the
-script that regenerates them, is [TECHNICAL-REPORT.md](TECHNICAL-REPORT.md). Run
-`uv run python scripts/reproduce_report.py --check` to prove the page still
-matches the code.
