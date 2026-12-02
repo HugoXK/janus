@@ -147,7 +147,17 @@ def _build(
 
 
 class GradientBoostedQuantileModel:
-    """Per-quantile gradient boosting on the pinball loss."""
+    """Per-quantile gradient boosting on the pinball loss.
+
+    Unlike :class:`~janus.forecast.quantiles.EmpiricalQuantileModel` this model
+    needs the feature rows at prediction time, so it matches the
+    ``QuantileModel`` protocol in intent and return type rather than in call
+    signature: ``predict(x, *, horizon=1)`` returns the same
+    ``QuantileForecast`` rows.
+
+    ``seed`` is recorded in ``to_dict`` for provenance only; fitting draws no
+    random numbers, so two runs on the same data already replay exactly.
+    """
 
     def __init__(
         self,
