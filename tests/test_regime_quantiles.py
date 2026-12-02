@@ -141,3 +141,21 @@ def test_predict_rejects_bad_requests() -> None:
         model.predict(regime="risk-on", horizon=0)
     with pytest.raises(ValueError, match="unknown regime: 'bull'"):
         model.predict(regime="bull")
+
+
+def test_zero_weight_rows_do_not_stretch_regime_quantiles() -> None:
+    off = np.linspace(-0.10, -0.02, 20)
+    on = np.linspace(0.02, 0.10, 20)
+    returns = list(off) + list(on)
+    weights = [{"off": 1.0, "on": 0.0}] * 20 + [{"off": 0.0, "on": 1.0}] * 20
+    model = RegimeConditionedQuantiles(quantiles=(0.01, 0.99), min_observations=1)
+    model.fit(returns, weights)
+
+    risk_off = model.predict(regime="off", horizon=1)
+    assert risk_off.pooled is False
+    for tail, value in risk_off.quantiles.quantiles.items():
+        assert -0.10 - 1e-12 <= value <= -0.02 + 1e-12, (tail, value)
+
+    risk_on = model.predict(regime="on", horizon=1)
+    for tail, value in risk_on.quantiles.quantiles.items():
+        assert 0.02 - 1e-12 <= value <= 0.10 + 1e-12, (tail, value)

@@ -82,6 +82,13 @@ def _weighted_quantiles(
 ) -> np.ndarray:
     order = np.argsort(values, kind="stable")
     sorted_values, sorted_weights = values[order], weights[order]
+    # Rows with no weight are not part of this regime: keeping them makes ``xp``
+    # repeat, and ``np.interp`` then reads quantiles off the wrong order
+    # statistics -- a tail outside the regime's own support.
+    positive = sorted_weights > 0.0
+    sorted_values, sorted_weights = sorted_values[positive], sorted_weights[positive]
+    if sorted_values.size == 0:
+        raise ValueError("state weights must carry positive mass")
     cumulative = np.cumsum(sorted_weights)
     total = float(cumulative[-1])
     if total <= 0.0:

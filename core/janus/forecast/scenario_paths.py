@@ -7,8 +7,11 @@ replay of joint history, not a stack of independent draws. The output reuses
 shaped so it can be passed straight to
 :func:`janus.forecast.scenarios.generate_scenario_tree`.
 
-The simulation reads history as of ``as_of`` only; it never invents a return and
-makes no claim about future performance.
+The rows passed in are taken to be the history. This module holds no timestamps,
+so it cannot cut them itself: the caller must filter them to ``as_of`` before
+calling. ``as_of`` is required (``ValueError`` if it is naive), recorded in the
+notes as provenance, and never re-applied to the rows. The simulation never
+invents a return and makes no claim about future performance.
 """
 
 from __future__ import annotations
@@ -135,7 +138,8 @@ def simulate_paths(
     notes = [
         f"block bootstrap of {rows} joint rows, block_size={block_size}, "
         f"horizon_days={horizon_days}, seed={seed}",
-        f"history as of {stamp.isoformat()}; rows after as_of are not used",
+        f"history rows supplied for as_of {stamp.isoformat()}; the caller already "
+        "cut them, this module cannot re-verify the cut",
         "terminal quantiles are simulated paths, not a forecast of realized returns",
     ]
     return PathSimulation(

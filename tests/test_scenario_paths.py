@@ -112,3 +112,31 @@ def test_median_is_not_systematically_shifted() -> None:
     bootstrap = simulation.quantiles_by_asset["a"].quantiles["0.50"]
     empirical = EmpiricalQuantileModel().fit(returns["a"]).predict(horizon=5).quantiles["0.50"]
     assert abs(bootstrap - empirical) < 0.05
+
+
+def test_block_bootstrap_widens_the_terminal_range_on_autocorrelated_rows() -> None:
+    rng = np.random.default_rng(3)
+    rows = 400
+    path = np.zeros(rows)
+    shocks = rng.normal(0.0, 0.01, rows)
+    for index in range(1, rows):
+        path[index] = 0.63 * path[index - 1] + shocks[index]
+    returns = {"a": path}
+
+    def width(block_size: int) -> float:
+        simulation = simulate_paths(
+            returns,
+            as_of=AS_OF,
+            horizon_days=40,
+            n_paths=2000,
+            block_size=block_size,
+            seed=5,
+        )
+        quantiles = simulation.quantiles_by_asset["a"].quantiles
+        return quantiles["0.90"] - quantiles["0.10"]
+
+    iid_rows = width(1)
+    contiguous_blocks = width(5)
+    # Resampling single rows destroys the AR(1) persistence and shrinks the
+    # terminal range; blocks must keep it materially wider.
+    assert contiguous_blocks > 1.3 * iid_rows
