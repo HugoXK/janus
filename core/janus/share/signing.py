@@ -5,7 +5,7 @@ import binascii
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -160,10 +160,19 @@ BUNDLE_FIELDS = frozenset(SIGNED_FIELDS)
 
 @dataclass(frozen=True)
 class Verdict:
-    """Outcome of verifying a signed bundle, one status per failure mode."""
+    """Outcome of verifying a signed bundle, one status per failure mode.
+
+    ``request`` carries the :class:`BundleRequest` the verifier built from the
+    bytes it actually checked, so a caller reads the signed instants once and
+    never re-reads the caller-supplied mapping afterwards (a ``dict`` subclass
+    can answer differently on the second access). It is excluded from ``repr``
+    and equality because the verdict's identity is its status and reason; the
+    shape callers serialise does not change.
+    """
 
     status: str
     reason: str = ""
+    request: BundleRequest | None = field(default=None, repr=False, compare=False)
 
     @property
     def valid(self) -> bool:
@@ -376,7 +385,7 @@ def verify_bundle(
         raise ValueError("now must be timezone-aware")
     if moment.astimezone(timezone.utc) > expires_at:
         return Verdict("expired", f"bundle expired at {expires_at.isoformat()}")
-    return Verdict("valid")
+    return Verdict("valid", request=request)
 
 
 def _short_reason(exc: BaseException, limit: int = 400) -> str:

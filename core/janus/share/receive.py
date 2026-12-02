@@ -77,13 +77,22 @@ def receive_bundle(
     if not verdict.valid:
         return ReceiveResult(status=verdict.status, reason=verdict.reason)
 
-    payload = envelope.payload
+    # Take the request the verifier built while it held the signed bytes. Never
+    # re-read ``envelope.payload`` here: a ``dict`` subclass can answer ``as_of``
+    # differently on this second access, and the signature only ever covered the
+    # value verification saw (JR3 verdict 6156058933).
+    request = verdict.request
+    if request is None:
+        # verify_bundle sets ``request`` on every valid verdict; this branch is
+        # defensive so a future verifier change still produces a verdict rather
+        # than an ``AttributeError`` on ``None``.
+        return ReceiveResult(
+            status="malformed",
+            reason="verification accepted the bundle without carrying its request",
+        )
     try:
-        request = BundleRequest.model_validate(payload)
         canonical_as_of = request.signed_view()["as_of"]
     except (TypeError, ValueError, UnicodeError, OverflowError) as exc:
-        # verify_bundle already validated this document, so this is defensive:
-        # a future verifier change must still produce a verdict.
         return ReceiveResult(
             status="malformed",
             reason=f"payload is not a valid share request: {_short_reason(exc)}",

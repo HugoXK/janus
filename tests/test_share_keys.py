@@ -220,3 +220,40 @@ def test_a_parent_that_is_a_regular_file_is_a_value_error(tmp_path) -> None:
     blocker.write_text("not a directory", encoding="utf-8")
     with pytest.raises(ValueError, match="cannot be used as an identity directory"):
         Identity.load_or_create(blocker / "ed25519.pem")
+
+
+def test_create_reports_a_write_failure_as_value_error(tmp_path, monkeypatch) -> None:
+    """JR3 R3: the create path's ``OSError`` wrappers are load-bearing."""
+
+    def private_dir(name: str) -> Path:
+        directory = tmp_path / name
+        directory.mkdir()
+        os.chmod(directory, 0o700)
+        return directory
+
+    write_target = private_dir("write-failure") / "ed25519.pem"
+
+    def no_space(descriptor: int, data: object) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "write", no_space)
+    with pytest.raises(ValueError) as write_excinfo:
+        Identity.load_or_create(write_target)
+    monkeypatch.undo()
+    assert "cannot be written" in str(write_excinfo.value)
+    assert str(write_target) in str(write_excinfo.value)
+
+    open_target = private_dir("open-failure") / "ed25519.pem"
+    real_open = os.open
+
+    def refusing_open(path, flags, *args, **kwargs):
+        if Path(path) == open_target and flags & os.O_CREAT:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refusing_open)
+    with pytest.raises(ValueError) as open_excinfo:
+        Identity.load_or_create(open_target)
+    monkeypatch.undo()
+    assert "cannot be created as an identity key" in str(open_excinfo.value)
+    assert str(open_target) in str(open_excinfo.value)

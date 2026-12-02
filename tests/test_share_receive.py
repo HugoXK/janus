@@ -208,3 +208,99 @@ def test_receive_reads_the_caller_mapping_once() -> None:
     assert shifting.reads == 1
     assert result.status == "valid"
     assert result.as_of == AS_OF
+
+
+SIGNED_AS_OF = "2026-01-01T00:00:00Z"
+SHIFTED_AS_OF = "2026-01-02T00:00:00Z"
+
+
+def _request_with_signed_as_of() -> BundleRequest:
+    """``_request()`` with ``as_of`` on 2026-01-01, before ``requested_at``."""
+
+    base = _request()
+    return BundleRequest(
+        id=base.id,
+        kind=base.kind,
+        subject_id=base.subject_id,
+        as_of=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        payload=dict(THESIS_PAYLOAD),
+        requested_at=base.requested_at,
+        requested_by=base.requested_by,
+        expires_at=base.expires_at,
+        nonce=base.nonce,
+    )
+
+
+class _ShiftingPayload(dict):
+    """A payload that answers ``as_of`` honestly for N reads, then lies.
+
+    Calibration (JR3, verdict ``6156058933``): on the parked head ``e2e5b92``
+    ``verify_bundle`` reads ``as_of`` four times (twice in the field-type loop,
+    once in ``BundleRequest.model_validate``, once in the timestamp-parse loop)
+    and ``receive_bundle``'s post-verification re-validation makes the fifth
+    read. The fifth is the one that returned the unsigned instant, so
+    ``flip_after = 3`` keeps the verified request on ``2026-01-01`` and makes the
+    old re-read see ``2026-01-02``. Both ``__getitem__`` and ``get`` count.
+    """
+
+    def __init__(self, payload: dict, *, flip_after: int) -> None:
+        super().__init__(payload)
+        self.flip_after = flip_after
+        self.reads = 0
+
+    def _as_of(self) -> str:
+        self.reads += 1
+        return SIGNED_AS_OF if self.reads <= self.flip_after else SHIFTED_AS_OF
+
+    def __getitem__(self, key: str) -> object:
+        if key == "as_of":
+            return self._as_of()
+        return dict.__getitem__(self, key)
+
+    def get(self, key: str, default: object = None) -> object:
+        if key == "as_of":
+            return self._as_of()
+        return dict.get(self, key, default)
+
+
+def test_receive_uses_the_request_verified_by_the_signature_check() -> None:
+    """JR3 R3: ``receive_bundle`` must not re-read the caller's payload.
+
+    A ``dict`` subclass answers ``as_of`` genuinely while the verifier looks at
+    it (``2026-01-01T00:00:00Z``, the signed instant) and with a different, also
+    valid instant (``2026-01-02T00:00:00Z``) on the post-verification read. The
+    accepted result must carry the instant the signature actually covered, so
+    it has to be built from the ``BundleRequest`` the verifier already built.
+    """
+
+    identity = _identity()
+    signed = sign_bundle(_request_with_signed_as_of(), identity)
+    assert signed.payload["as_of"] == SIGNED_AS_OF
+
+    envelope = signed.to_dict()
+    payload = _ShiftingPayload(envelope["payload"], flip_after=3)
+    envelope["payload"] = payload
+
+    result = receive_bundle(envelope, _trusted(identity), now=REQUESTED_AT)
+
+    assert result.status == "valid"
+    assert result.accepted is True
+    assert result.as_of == SIGNED_AS_OF
+    assert result.request is not None
+    assert result.request.signed_view()["as_of"] == SIGNED_AS_OF
+    # The fix consumes the verified request: verification's four reads are all,
+    # and the parked head's fifth read (the one that returned the lie) is gone.
+    assert payload.reads == 4
+
+    # Control: with the shift active from the very first read the same call must
+    # be refused, which proves the subclass really moves the value and the
+    # assertion above is not vacuous. On the parked head the refusal surfaces as
+    # ``malformed`` (the canonical-form check); ``canonical_bytes`` serialises
+    # the real dict items, so only the later field reads shift.
+    control_envelope = signed.to_dict()
+    control_envelope["payload"] = _ShiftingPayload(
+        control_envelope["payload"], flip_after=0
+    )
+    control = receive_bundle(control_envelope, _trusted(identity), now=REQUESTED_AT)
+    assert control.accepted is False
+    assert control.status != "valid"
