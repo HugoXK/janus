@@ -15,7 +15,7 @@ manifest diff means the artifacts really changed.
 
 ```sh
 uv build
-python3 scripts/generate_sbom.py --out dist/SBOM.json
+python3 scripts/generate_sbom.py --output dist/SBOM.json
 uv run janus release manifest --dist dist --out dist/MANIFEST.json
 ```
 
@@ -25,18 +25,46 @@ uv run janus release manifest --dist dist --out dist/MANIFEST.json
 disagree, or when the shared value is not a semantic version (`X.Y.Z` with an
 optional pre-release/build suffix), the command exits `2` and names the problem —
 a manifest never records a version the release check would reject. `--tag`
-overrides the tag default (`v<version>`); the next slice wires `${GITHUB_REF_NAME}`
-from the workflow into that flag, no workflow step passes it yet.
+overrides the tag default (`v<version>`). The release workflow passes
+`${GITHUB_REF_NAME#v}` to `--expect-tag` on the verify step, so a tag build cannot
+publish a manifest that names a different version.
 
 The command fails closed (exit `2`, nothing written) when `--dist` is not a
 directory, when it holds no artifacts besides the SBOM, or when `SBOM.json` is
 missing.
 
+## Sign the manifest
+
+```sh
+JANUS_RELEASE_KEY=… uv run janus release manifest --dist dist --out dist/MANIFEST.json --sign
+```
+
+`--sign` writes `MANIFEST.sig` next to the manifest: an HMAC-SHA256 over the
+manifest **file bytes**, with the same envelope fields as the shared signing
+module — `{key_id, algorithm: "hmac-sha256", digest}` (`--key-id` defaults to
+`default`). Signing the same manifest twice produces byte-identical output, and
+the signature contains no clock field.
+
+The key is read only from the environment variable named by `--key-env`
+(default `JANUS_RELEASE_KEY`), never from a flag and never written anywhere. When
+that variable is absent or empty the command exits `2` with
+`JANUS_RELEASE_KEY is not set` and writes neither the manifest nor the signature:
+a release without a key is a release that was not signed, and the workflow treats
+it as a failed build.
+
 ## Verify before installing
 
 ```sh
-uv run janus release verify --dist dist --manifest dist/MANIFEST.json --expect-tag v0.1.0
+uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
+    --sig dist/MANIFEST.sig --expect-tag v0.1.0
 ```
+
+`--sig` checks the signature against the manifest bytes and reports
+`signature invalid: …` when they disagree. That error keeps `ok` false even when
+every artifact still matches, so a tree that verifies by bytes cannot be
+re-labelled with somebody else's manifest. An unreadable signature, one that is
+not JSON, or one whose `algorithm` is not `hmac-sha256` is bad input: exit `2`,
+like the other manifest-level defects.
 
 From an installed wheel without the console script, the module form is
 `python -m janus release verify ...` (the package ships `core/janus/__main__.py`
@@ -87,10 +115,13 @@ check. Every other file under `dist/` is an artifact.
 
 ## Limitations
 
-This slice brings **integrity**, not **authenticity**. The manifest proves that
-the bytes in `dist/` are the bytes the manifest was written over; it does not
-prove who wrote them, because nothing is signed yet. Signing the manifest
-(HMAC over the canonical JSON, `MANIFEST.sig`) is the next slice, together with
-wiring `make release` and the release workflow to build and check it. A release
-that has not been signed should not be described as a verified supply chain; the
-manifest proves the bytes match, not that the manifest itself came from us.
+This is **integrity with a shared secret**, not **authenticity**. The manifest
+proves that the bytes in `dist/` are the bytes the manifest was written over, and
+`MANIFEST.sig` proves that whoever signed it held the same HMAC key. That is
+**not a public-key signature**: it cannot prove *who* signed, it cannot be
+checked without the same secret, and it does not protect against the publisher
+itself. A party that obtains `JANUS_RELEASE_KEY` can forge a release that
+verifies, which is why the key lives only in the release environment and is never
+committed, printed or shared in a chat. A release that has not been signed should
+not be described as a verified supply chain; the manifest proves the bytes match,
+not that the manifest itself came from us.

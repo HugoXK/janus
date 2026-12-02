@@ -155,8 +155,9 @@ from .memory.spans import SpanStore
 from .review.report import build_research_report
 from .thesis.lifecycle import LifecycleError
 from .memory.snapshot_archive import export_snapshot, import_snapshot, verify_snapshot
-from .release import ReleaseError, verify_dist
+from .release import DEFAULT_KEY_ENV, SIGNATURE_NAME, ReleaseError, read_signing_key, verify_dist
 from .release import write_manifest as write_release_manifest
+from .release import write_signature
 from .memory.store import JanusStore
 
 
@@ -4360,12 +4361,27 @@ def release_manifest(
     out: Path = typer.Option(..., "--out", help="Path of the MANIFEST.json to write"),
     root: Path = typer.Option(Path("."), "--root", help="Repository root holding the version files"),
     tag: str = typer.Option("", "--tag", help="Release tag; defaults to v<version>"),
+    sign: bool = typer.Option(
+        False, "--sign", help=f"Also write {SIGNATURE_NAME} over the manifest bytes"
+    ),
+    key_env: str = typer.Option(
+        DEFAULT_KEY_ENV, "--key-env", help="Environment variable holding the HMAC key"
+    ),
+    key_id: str = typer.Option(
+        "default", "--key-id", help="Key identifier recorded in the signature"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Write a deterministic manifest for the artifacts in --dist."""
 
     try:
+        # Resolve the key first: a missing key must fail before anything is written.
+        key = read_signing_key(key_env) if sign else None
         payload = write_release_manifest(dist, out, root=root, tag=tag)
+        signature = None
+        if key is not None:
+            signature_path = Path(out).with_name(SIGNATURE_NAME)
+            signature = write_signature(Path(out), signature_path, key=key, key_id=key_id)
     except ReleaseError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -4376,6 +4392,8 @@ def release_manifest(
         f"manifest {out} artifacts {len(payload['artifacts'])} "
         f"tag {payload['versions']['tag']} sbom {payload['sbom']['sha256']}"
     )
+    if signature is not None:
+        typer.echo(f"signature {Path(out).with_name(SIGNATURE_NAME)} key_id {signature['key_id']}")
 
 
 @release_app.command("verify")
@@ -4385,12 +4403,25 @@ def release_verify(
     expect_tag: Optional[str] = typer.Option(
         None, "--expect-tag", help="Fail unless the manifest tag matches, e.g. v0.2.0"
     ),
+    signature: Optional[Path] = typer.Option(
+        None, "--sig", help=f"Check {SIGNATURE_NAME} over the manifest bytes"
+    ),
+    key_env: str = typer.Option(
+        DEFAULT_KEY_ENV, "--key-env", help="Environment variable holding the HMAC key"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Verify --dist against its manifest; one changed byte fails."""
 
     try:
-        report = verify_dist(dist, manifest, expect_tag=expect_tag)
+        key = read_signing_key(key_env) if signature is not None else None
+        report = verify_dist(
+            dist,
+            manifest,
+            expect_tag=expect_tag,
+            signature_path=signature,
+            key=key,
+        )
     except ReleaseError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
