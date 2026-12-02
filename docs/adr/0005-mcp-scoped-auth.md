@@ -64,3 +64,21 @@ process convention.
   ledger). Reopen this decision if a hash chain is required, if a hosted or
   remote transport is added, or if approvals need to bind to a human identity
   rather than a local token.
+
+## Amendment: declared tool registry (2026-12-02, #299)
+
+The scope list stopped being a hand-maintained literal. Every tool is declared by
+one file, `core/janus/mcp/tools/<tool>.toml`, carrying `name`, `scope`,
+`description`, and `order`. `janus.mcp.registry` is the only reader, and
+`auth.TOOL_SCOPES` / `server.TOOLS` are derived from it, so two PRs that add
+different tools touch different files instead of the same append point.
+
+The tool table in `docs/MCP.md` is a checked-in mirror between the
+`BEGIN GENERATED: mcp-tools` / `END GENERATED: mcp-tools` markers.
+`scripts/gen_mcp_registry.py --write` regenerates it; `--check` exits non-zero
+naming the file when it drifts, and `tests/test_mcp_registry.py` runs the check
+inside `uv run pytest`. A contributor never hand-merges a scope list: resolve a
+conflict in the generated block with `--write`, then prove it with `--check`.
+
+The registry files ship inside the wheel (`importlib.resources` reads them), so a
+wheel install cannot fail at import because a TOML file was left out.

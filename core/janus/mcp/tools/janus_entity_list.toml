@@ -1,0 +1,4 @@
+name = "janus_entity_list"
+scope = "read"
+description = "List entities in the graph"
+order = 14

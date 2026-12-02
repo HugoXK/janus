@@ -1,0 +1,4 @@
+name = "janus_entity_show"
+scope = "read"
+description = "Show an entity with its aliases"
+order = 13

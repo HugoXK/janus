@@ -18,6 +18,7 @@ from janus.mcp.auth import (
     TokenRegistry,
     canonical_argument_hash,
 )
+from janus.mcp.registry import diff_tool_sets
 from janus.mcp.service import JanusService
 from janus.memory.store import JanusStore
 
@@ -549,7 +550,8 @@ READ_INVOCATIONS = {
 
 def test_read_scope_matrix_covers_every_read_tool() -> None:
     read_tools = {name for name, scope in TOOL_SCOPES.items() if scope == "read"}
-    assert set(READ_INVOCATIONS) == read_tools
+    drift = diff_tool_sets(read_tools, set(READ_INVOCATIONS), kind="read tool")
+    assert not drift, f"READ_INVOCATIONS drifted from the declared registry: {drift}"
 
 
 @pytest.mark.parametrize(

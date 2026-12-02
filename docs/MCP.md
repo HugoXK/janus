@@ -17,6 +17,10 @@ The default store is the configured SQLite database. Tests inject
 
 ## Tools
 
+<!-- BEGIN GENERATED: mcp-tools -->
+<!-- Generated from core/janus/mcp/tools/ by scripts/gen_mcp_registry.py;
+     do not edit this table by hand. Add a tool file, then run --write. -->
+
 | Tool | Purpose |
 | --- | --- |
 | `janus_as_of_query` | Read observations published at or before an as-of time |
@@ -53,7 +57,10 @@ The default store is the configured SQLite database. Tests inject
 | `janus_bundle_verify` | Recompute a research bundle's hashes and embedded snapshot |
 | `janus_leakage_fuzz` | Future-row, restatement, duplicate, and shuffle attacks on a temporal guard |
 | `janus_liquidity` | As-of ADV, spread proxies, impact and position capacity |
-
+| `janus_version` | Return the Janus version |
+| `janus_security_resolve` | Resolve a symbol to its security master row at an as-of time |
+| `janus_universe_members` | Return the point-in-time members of a universe |
+<!-- END GENERATED: mcp-tools -->
 ## Resources
 
 | URI | Payload |

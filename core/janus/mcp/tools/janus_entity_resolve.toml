@@ -1,0 +1,4 @@
+name = "janus_entity_resolve"
+scope = "read"
+description = "Resolve a ticker, CIK, or name alias"
+order = 12

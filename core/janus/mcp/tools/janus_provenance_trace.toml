@@ -1,0 +1,4 @@
+name = "janus_provenance_trace"
+scope = "read"
+description = "Resolve an observation to its citation and raw source"
+order = 19

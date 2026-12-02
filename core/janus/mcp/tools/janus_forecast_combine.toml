@@ -1,0 +1,4 @@
+name = "janus_forecast_combine"
+scope = "read"
+description = "Inverse-Brier weighted stack of a thesis's open forecasts"
+order = 8

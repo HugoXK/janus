@@ -1,0 +1,4 @@
+name = "janus_review_debrief"
+scope = "write"
+description = "Attribution, calibration, and lessons"
+order = 10
