@@ -5,7 +5,7 @@ import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -104,28 +104,41 @@ class FactorPanel:
 PANEL_COLUMNS = ("date", "symbol", "close", "volume")
 
 
-def load_panel_csv(path: Any) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load a long ``date,symbol,close,volume`` CSV into wide panels."""
+def load_panel_csv(
+    path: Any, *, require_volume: bool = True
+) -> tuple[pd.DataFrame, Optional[pd.DataFrame]]:
+    """Load a long ``date,symbol,close[,volume]`` CSV into wide panels.
 
+    ``require_volume=False`` accepts a close-only panel and returns ``None`` for
+    the volume frame; the default keeps the factor contract unchanged.
+    """
+
+    columns = PANEL_COLUMNS if require_volume else ("date", "symbol", "close")
     try:
         frame = pd.read_csv(path)
     except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         raise FactorInputError(f"invalid input — cannot read {path}: {exc}") from exc
-    missing = [column for column in PANEL_COLUMNS if column not in frame.columns]
+    missing = [column for column in columns if column not in frame.columns]
     if missing:
         raise FactorInputError("invalid input — missing column(s): " + ", ".join(missing))
     try:
         frame["date"] = pd.to_datetime(frame["date"], utc=True)
         frame["close"] = frame["close"].astype(float)
-        frame["volume"] = frame["volume"].astype(float)
+        if require_volume:
+            frame["volume"] = frame["volume"].astype(float)
     except (TypeError, ValueError) as exc:
         raise FactorInputError(f"invalid input — {exc}") from exc
-    if frame[["close", "volume"]].isna().any().any():
+    checked = ["close", "volume"] if require_volume else ["close"]
+    if frame[checked].isna().any().any():
         raise FactorInputError("invalid input — missing close or volume")
     if frame.duplicated(["date", "symbol"]).any():
         raise FactorInputError("invalid input — duplicate (date, symbol) row")
     prices = frame.pivot(index="date", columns="symbol", values="close").sort_index()
-    volumes = frame.pivot(index="date", columns="symbol", values="volume").sort_index()
+    volumes = (
+        frame.pivot(index="date", columns="symbol", values="volume").sort_index()
+        if require_volume
+        else None
+    )
     if prices.isna().any().any():
         raise FactorInputError(
             "invalid input — panel is missing a close for at least one (date, symbol)"
