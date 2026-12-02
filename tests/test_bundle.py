@@ -167,6 +167,85 @@ def test_tampering_with_the_report_is_detected(tmp_path: Path) -> None:
     assert any(error.startswith("hash mismatch: report.json") for error in result.errors)
 
 
+def test_verify_rejects_undeclared_file(tmp_path: Path) -> None:
+    """#301: a file added after creation must fail verification, not be ignored."""
+
+    out = _bundle(tmp_path)
+    assert verify_bundle(out).ok is True
+
+    (out / "claim-report.json").write_text(
+        json.dumps({"brier": 0.0, "note": "injected"}), encoding="utf-8"
+    )
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert "undeclared file: claim-report.json" in result.errors
+
+
+def test_verify_rejects_undeclared_file_in_a_subdirectory(tmp_path: Path) -> None:
+    out = _bundle(tmp_path)
+    (out / "models" / "extra.json").write_text("{}", encoding="utf-8")
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert "undeclared file: models/extra.json" in result.errors
+
+
+def test_an_undeclared_file_does_not_hide_a_declared_hash_mismatch(tmp_path: Path) -> None:
+    """Walking the directory must not turn the digest loop into a weaker check."""
+
+    out = _bundle(tmp_path)
+    (out / "report.json").write_text(json.dumps({"brier": 0.01, "n": 40}))
+    (out / "claim-report.json").write_text("{}", encoding="utf-8")
+
+    errors = verify_bundle(out).errors
+    assert "undeclared file: claim-report.json" in errors
+    assert any(error.startswith("hash mismatch: report.json") for error in errors)
+
+
+def test_a_regular_file_as_out_is_a_bundle_error_not_a_traceback(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    out = tmp_path / "bundle.txt"
+    out.write_text("not a directory", encoding="utf-8")
+
+    with pytest.raises(BundleExistsError, match="not a directory"):
+        create_bundle(
+            out,
+            as_of=AS_OF,
+            code_version="abc123",
+            snapshot_dir=inputs["snapshot_dir"],
+            model_path=inputs["model_path"],
+            report_path=inputs["report_path"],
+            forecasts=json.loads(inputs["forecasts_path"].read_text()),
+        )
+    assert out.read_text(encoding="utf-8") == "not a directory"
+
+    result = runner.invoke(
+        app,
+        [
+            "bundle",
+            "create",
+            "--out",
+            str(out),
+            "--snapshot",
+            str(inputs["snapshot_dir"]),
+            "--as-of",
+            AS_OF.isoformat(),
+            "--code-version",
+            "abc123",
+            "--model",
+            str(inputs["model_path"]),
+            "--report",
+            str(inputs["report_path"]),
+            "--forecasts",
+            str(inputs["forecasts_path"]),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "Traceback" not in result.output
+    assert "not a directory" in result.output
+
+
 def test_tampering_with_the_bundle_identity_is_detected(tmp_path: Path) -> None:
     out = _bundle(tmp_path)
     manifest_path = out / "manifest.json"

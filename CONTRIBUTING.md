@@ -23,6 +23,20 @@ are never part of the sdist (`[tool.hatch.build.targets.sdist]` excludes them),
 and `tests/test_packaging_build_root.py` proves the build still works when they
 are present.
 
+## First contribution
+
+Everything you need to land a docs or test PR is on two pages:
+
+- `docs/CODE-TOUR.md` — where each part of the tree lives and the one command
+  that exercises it.
+- `docs/REVIEW-CHECKLIST.md` — the five gates, what a reviewer checks, and how a
+  merge is allowed to happen.
+
+The short version: take a card that is `state:ready`, one issue gets one branch
+and one PR, run the gates on the tip, and put the command output in the PR body.
+You do not need private context to start; if a page is missing a detail, that is
+a docs card worth filing after the issue freeze.
+
 ## Principles
 
 - **Point-in-time or it didn't happen.** Every feature that reads data must
