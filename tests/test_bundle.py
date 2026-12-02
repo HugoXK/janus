@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -31,6 +32,25 @@ from janus.memory.store import JanusStore
 
 AS_OF = datetime(2026, 1, 3, tzinfo=timezone.utc)
 runner = CliRunner()
+
+
+def _run_bounded(call, seconds: float = 10.0):
+    """Run ``call`` with a deadline so an unguarded FIFO read fails, not hangs.
+
+    ``verify_bundle`` and the CLI open side files directly; if the ``is_file()``
+    guards regress, the read blocks forever and takes the whole suite with it.
+    """
+
+    out: dict[str, object] = {}
+
+    def target() -> None:
+        out["value"] = call()
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), f"{call!r} blocked (FIFO not guarded)"
+    return out["value"]
 
 
 def _snapshot(tmp_path: Path) -> Path:
@@ -189,6 +209,35 @@ def test_verify_rejects_undeclared_file_in_a_subdirectory(tmp_path: Path) -> Non
     result = verify_bundle(out)
     assert result.ok is False
     assert "undeclared file: models/extra.json" in result.errors
+
+
+def test_verify_reports_directory_entry(tmp_path: Path) -> None:
+    """#304: an entry naming a directory is a verdict, never a traceback."""
+
+    out = _bundle(tmp_path)
+    manifest_path = out / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"].append(
+        {"path": "snapshot", "role": "snapshot", "sha256": "0" * 64, "bytes": 0}
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    result = verify_bundle(out)
+
+    assert result.ok is False
+    assert "entry is not a file: snapshot" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert "entry is not a file: snapshot" in cli.output
+
+    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    assert payload["ok"] is False
+    assert "entry is not a file: snapshot" in payload["errors"]
+
+    manifest["files"].pop()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert verify_bundle(out).ok is True
 
 
 def test_an_undeclared_file_does_not_hide_a_declared_hash_mismatch(tmp_path: Path) -> None:
@@ -518,3 +567,134 @@ def test_service_verifies_a_bundle(tmp_path: Path) -> None:
     missing = service.bundle_verify(str(tmp_path / "nope"))
     assert missing["ok"] is False
     assert missing["errors"] == ["missing manifest.json"]
+
+
+def test_verify_reports_a_directory_in_the_embedded_snapshot(tmp_path: Path) -> None:
+    """#304: the nested archive has its own digest loop; it needs the same guard."""
+
+    out = _bundle(tmp_path)
+    member = out / "snapshot" / "observations.json"
+    member.unlink()
+    member.mkdir()
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert "snapshot: entry is not a file: observations.json" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert "snapshot: entry is not a file: observations.json" in cli.output
+
+    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    assert payload["ok"] is False
+    assert "snapshot: entry is not a file: observations.json" in payload["errors"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+def test_verify_reports_a_fifo_in_the_embedded_snapshot(tmp_path: Path) -> None:
+    """#304: a FIFO must give a verdict instead of blocking inside open()."""
+
+    out = _bundle(tmp_path)
+    member = out / "snapshot" / "observations.json"
+    member.unlink()
+    os.mkfifo(member)
+
+    result = _run_bounded(lambda: verify_bundle(out))
+    assert result.ok is False
+    assert "snapshot: entry is not a file: observations.json" in result.errors
+
+    cli = _run_bounded(lambda: runner.invoke(app, ["bundle", "verify", str(out)]))
+    assert cli.exit_code == 1
+    assert "snapshot: entry is not a file: observations.json" in cli.output
+
+    payload = _run_bounded(
+        lambda: JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    )
+    assert payload["ok"] is False
+    assert "snapshot: entry is not a file: observations.json" in payload["errors"]
+
+
+@pytest.mark.parametrize("name", ["report.json", "forecasts.json"])
+def test_verify_reports_a_directory_named_like_a_side_report(
+    tmp_path: Path, name: str
+) -> None:
+    """#304: the top-level report/forecast re-read must not open a directory."""
+
+    out = _bundle(tmp_path)
+    member = out / name
+    member.unlink()
+    member.mkdir()
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    assert f"entry is not a file: {name}" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert f"entry is not a file: {name}" in cli.output
+
+    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    assert payload["ok"] is False
+    assert f"entry is not a file: {name}" in payload["errors"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+@pytest.mark.parametrize("name", ["report.json", "forecasts.json"])
+def test_verify_reports_a_fifo_named_like_a_side_report(tmp_path: Path, name: str) -> None:
+    """#304: a FIFO at the same path must give a verdict instead of blocking."""
+
+    out = _bundle(tmp_path)
+    member = out / name
+    member.unlink()
+    os.mkfifo(member)
+
+    result = _run_bounded(lambda: verify_bundle(out))
+    assert result.ok is False
+    assert f"entry is not a file: {name}" in result.errors
+
+    cli = _run_bounded(lambda: runner.invoke(app, ["bundle", "verify", str(out)]))
+    assert cli.exit_code == 1
+    assert f"entry is not a file: {name}" in cli.output
+
+
+@pytest.mark.parametrize("member_path", ["manifest.json", "snapshot/manifest.json"])
+def test_verify_reports_a_directory_as_an_archive_manifest(
+    tmp_path: Path, member_path: str
+) -> None:
+    """#304: an archive manifest that is a directory must give a verdict, not raise."""
+
+    out = _bundle(tmp_path)
+    member = out / member_path
+    member.unlink()
+    member.mkdir()
+
+    result = verify_bundle(out)
+    assert result.ok is False
+    prefix = "snapshot: " if member_path.startswith("snapshot/") else ""
+    assert f"{prefix}manifest.json is not a file" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert f"{prefix}manifest.json is not a file" in cli.output
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+@pytest.mark.parametrize("member_path", ["manifest.json", "snapshot/manifest.json"])
+def test_verify_reports_a_fifo_as_an_archive_manifest(
+    tmp_path: Path, member_path: str
+) -> None:
+    """#304: a FIFO at either archive manifest must not block inside open()."""
+
+    out = _bundle(tmp_path)
+    member = out / member_path
+    member.unlink()
+    os.mkfifo(member)
+
+    result = _run_bounded(lambda: verify_bundle(out))
+    assert result.ok is False
+    prefix = "snapshot: " if member_path.startswith("snapshot/") else ""
+    assert f"{prefix}manifest.json is not a file" in result.errors
+
+    cli = _run_bounded(lambda: runner.invoke(app, ["bundle", "verify", str(out)]))
+    assert cli.exit_code == 1
+    assert f"{prefix}manifest.json is not a file" in cli.output

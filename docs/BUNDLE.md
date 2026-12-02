@@ -58,11 +58,13 @@ never overwrites an existing run.
 `janus bundle verify <dir>` checks:
 
 - every manifest path is relative and stays inside the bundle;
-- every listed file exists, matches its SHA-256, and matches its byte size;
+- every listed file exists, is a regular file, matches its SHA-256, and matches
+  its byte size;
 - the manifest carries one entry for each of the `snapshot`, `model`, `report`,
   and `forecasts` roles;
-- the embedded snapshot still passes `janus archive verify`, and its
-  `snapshot_hash` matches the value recorded in the bundle manifest;
+- every embedded snapshot member exists and is a regular file, the snapshot
+  still passes `janus archive verify`, and its `snapshot_hash` matches the value
+  recorded in the bundle manifest;
 - `report.json` and `forecasts.json` still parse;
 - the recomputed bundle id matches.
 

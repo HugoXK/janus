@@ -374,6 +374,10 @@ def verify_bundle(path: Path) -> BundleVerification:
     manifest_path = target / "manifest.json"
     if not manifest_path.exists():
         return BundleVerification(False, ("missing manifest.json",), "")
+    # exists() is true for a directory and for a FIFO: reading either raises an
+    # OSError or blocks inside open(), so answer with a verdict instead.
+    if not manifest_path.is_file():
+        return BundleVerification(False, ("manifest.json is not a file",), "")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -404,7 +408,6 @@ def verify_bundle(path: Path) -> BundleVerification:
             errors.append(f"duplicate path in manifest: {name}")
             continue
         seen.add(name)
-        roles.add(str(entry.get("role", "")))
         candidate = target / name
         if candidate.is_symlink():
             errors.append(
@@ -418,6 +421,10 @@ def verify_bundle(path: Path) -> BundleVerification:
         if not candidate.exists():
             errors.append(f"missing file: {name}")
             continue
+        if not candidate.is_file():
+            errors.append(f"entry is not a file: {name}")
+            continue
+        roles.add(str(entry.get("role", "")))
         if _digest(candidate) != entry.get("sha256"):
             errors.append(f"hash mismatch: {name}")
         if candidate.stat().st_size != entry.get("bytes"):
@@ -449,7 +456,11 @@ def verify_bundle(path: Path) -> BundleVerification:
 
     for name, expected in (("report.json", "report"), ("forecasts.json", "forecasts")):
         candidate = target / name
-        if not candidate.exists():
+        # The entry loop above already reported a non-regular name; opening it
+        # here would raise an OSError (directory) or block inside open() (FIFO)
+        # instead of returning a verdict. is_file() is False for both and
+        # follows symlinks, so the symlink test stays explicit.
+        if not candidate.is_file() or candidate.is_symlink():
             continue
         try:
             json.loads(candidate.read_text(encoding="utf-8"))
