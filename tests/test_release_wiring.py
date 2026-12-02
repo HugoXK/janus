@@ -32,10 +32,22 @@ def test_release_workflow_signs_and_verifies_before_uploading() -> None:
     workflow = read(".github/workflows/release.yml")
 
     assert "generate_sbom.py" in workflow
-    assert "release manifest" in workflow
-    assert "--sign" in workflow
-    assert workflow.count("release verify") >= 1
-    assert '--expect-tag "${GITHUB_REF_NAME#v}"' in workflow
+    assert '--sign' in workflow
+    # Match the command lines, not any occurrence: a comment mentioning "--sign"
+    # must not keep this green after the run line loses it.
+    sign_command = (
+        "uv run janus release manifest --dist dist --out dist/MANIFEST.json --sign"
+    )
+    verify_command = (
+        "uv run janus release verify --dist dist --manifest dist/MANIFEST.json "
+        '--sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}"'
+    )
+    assert sign_command in workflow
+    assert verify_command in workflow
+    assert workflow.count("release verify") == 1
+    # The check must run after the signature exists and before anything uploads.
+    assert workflow.index(sign_command) < workflow.index(verify_command)
+    assert workflow.index(verify_command) < workflow.index("action-gh-release")
     assert "secrets.JANUS_RELEASE_KEY" in workflow
 
     # Fail closed: the signing step gets the secret as an env var, so a repository

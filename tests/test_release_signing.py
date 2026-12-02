@@ -163,6 +163,31 @@ def test_missing_signature_file_fails_closed(tmp_path: Path) -> None:
     assert f"missing: {signature}" in str(excinfo.value)
 
 
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "\u00fc" * 64,  # non-ASCII: hmac.compare_digest raises TypeError on this
+        "A" * 64,  # uppercase hex is not the shape verify_dist writes
+        "0" * 63,
+        "0" * 65,
+        "z" * 64,
+        "",
+    ],
+)
+def test_a_malformed_digest_is_bad_input_not_a_crash(tmp_path: Path, digest: str) -> None:
+    """A crafted digest reaches ReleaseError (exit 2), never a TypeError traceback."""
+
+    _, dist, manifest, signature, key = signed(tmp_path)
+    payload = json.loads(signature.read_text(encoding="utf-8"))
+    payload["digest"] = digest
+    signature.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+
+    with pytest.raises(ReleaseError) as excinfo:
+        verify_dist(dist, manifest, signature_path=signature, key=key)
+    assert "digest is not a 64-character lowercase hex sha256" in str(excinfo.value)
+    assert KEY not in str(excinfo.value)
+
+
 def test_cli_sign_without_a_key_exits_two_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -318,3 +343,36 @@ def test_cli_verify_with_a_signature_and_no_key_exits_two(
 
     assert result.exit_code == 2
     assert f"{KEY_ENV} is not set" in result.output
+
+
+def test_cli_verify_reports_a_crafted_digest_as_bad_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seat-2 repro: a non-ASCII digest used to be rc 1 + TypeError traceback."""
+
+    _, dist, manifest, signature, _ = signed(tmp_path)
+    monkeypatch.setenv(KEY_ENV, KEY)
+    payload = json.loads(signature.read_text(encoding="utf-8"))
+    payload["digest"] = "\u00fc" * 64
+    signature.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "release",
+            "verify",
+            "--dist",
+            str(dist),
+            "--manifest",
+            str(manifest),
+            "--sig",
+            str(signature),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "error: invalid signature:" in result.output
+    assert "digest is not a 64-character lowercase hex sha256" in result.output
+    assert "Traceback" not in result.output
+    assert "TypeError" not in result.output

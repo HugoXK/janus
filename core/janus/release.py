@@ -43,6 +43,11 @@ SIGNATURE_ALGORITHM = "hmac-sha256"
 DEFAULT_KEY_ENV = "JANUS_RELEASE_KEY"
 NON_ARTIFACTS = frozenset({MANIFEST_NAME, SIGNATURE_NAME})
 _INIT_VERSION = re.compile(r'(?m)^__version__\s*=\s*"([^"]+)"')
+# A digest is lowercase hex sha256 and nothing else: anything outside that shape
+# is bad input (exit 2), never a comparison. Handing arbitrary text to
+# ``hmac.compare_digest`` raises ``TypeError`` for non-ASCII, which would turn a
+# malformed signature file into a traceback inside the install-side verifier.
+_SHA256_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$")
 
 
@@ -517,6 +522,14 @@ def _verify_signature(
     digest = signature.get("digest")
     if not isinstance(digest, str) or not isinstance(signature.get("key_id"), str):
         raise ReleaseError(f"invalid signature: {signature_path} has no digest and key_id")
+    if not _SHA256_DIGEST.match(digest):
+        # Validated before the comparison: ``hmac.compare_digest`` raises
+        # ``TypeError`` on non-ASCII text, and a malformed signature file is bad
+        # input (exit 2), not a crash.
+        raise ReleaseError(
+            f"invalid signature: {signature_path} digest is not a 64-character "
+            "lowercase hex sha256"
+        )
     if key is None:
         raise ReleaseError(f"signature verification needs a key ({DEFAULT_KEY_ENV} is not set)")
     expected = hmac.new(key, manifest, hashlib.sha256).hexdigest()
