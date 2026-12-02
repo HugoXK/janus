@@ -638,17 +638,47 @@ def serve(
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
     port: int = typer.Option(8766, "--port", help="Bind port"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    team_tokens: Optional[Path] = typer.Option(
+        None, "--team-tokens", help="JSON token table for scoped team mode"
+    ),
+    audit_log: Optional[Path] = typer.Option(
+        None, "--audit-log", help="JSONL file for denied requests"
+    ),
 ) -> None:
     """Serve the local JSON API used by the DSH plugin."""
 
+    from .mcp.team_auth import DenialAudit, TeamAuth
     from .server import make_server
 
     load_settings()
+    if audit_log is not None and team_tokens is None:
+        raise typer.BadParameter(
+            "--audit-log needs --team-tokens: denials are only audited in team mode"
+        )
+    team_auth = None
+    if team_tokens is not None:
+        try:
+            config = json.loads(team_tokens.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise typer.BadParameter(
+                f"cannot read --team-tokens {team_tokens}: {exc}"
+            ) from exc
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(
+                f"--team-tokens {team_tokens} is not valid JSON: {exc}"
+            ) from exc
+        try:
+            team_auth = TeamAuth.from_config(
+                config, audit=DenialAudit(audit_log)
+            )
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
     server = make_server(
         _open_store(db),
         host=host,
         port=port,
-        token=os.environ.get("JANUS_API_TOKEN") or None,
+        token=None if team_auth is not None else (os.environ.get("JANUS_API_TOKEN") or None),
+        team_auth=team_auth,
     )
     bound_port = server.server_address[1]
     typer.echo(f"janus api on http://{host}:{bound_port}")

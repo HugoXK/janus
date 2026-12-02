@@ -25,6 +25,18 @@
   bearer gate, the page sends a strict same-origin CSP, and unknown
   `/assets/*` paths answer 404 instead of the page (#54).
 
+### Security
+
+- Team token mode is hardened (#339). Configured secrets must be at least 32
+  characters or startup names the token and refuses. Tokens that never resolve
+  share one process-wide bucket (100 burst, 10/s refill) and answer `429` with
+  `Retry-After` once it is empty, so guessing costs time. The denial audit keeps
+  the newest 1000 lines in memory, rotates its JSONL to `<name>.1` at 1 MiB, is
+  owner-only (`0600`), and names a known caller by `token_id` rather than a hash
+  of its secret; an unknown token gets only a salted HMAC prefix. CORS now
+  echoes loopback origins instead of sending `*` on every reply, and an
+  authorized response carries `X-Janus-Principal` (`docs/MCP.md`).
+
 ## [0.1.0]
 
 Initial local-first research agent scaffold: bitemporal memory, analysis,

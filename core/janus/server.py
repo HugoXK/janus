@@ -7,8 +7,8 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Optional
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Mapping, Optional, cast
+from urllib.parse import parse_qs, urlparse, urlsplit
 from uuid import uuid4
 
 from . import __version__
@@ -16,6 +16,7 @@ from .api_schema import openapi_document
 from .config import load_settings
 from .contracts import SCHEMA_VERSION
 from .mcp.service import JanusService
+from .mcp.team_auth import AuthError, TeamAuth
 from .memory.store import JanusStore, open_store
 
 WEB_DIR = Path(__file__).resolve().with_name("web")
@@ -29,6 +30,28 @@ WEB_CSP = (
     "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
     "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'"
 )
+
+CORS_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _cors_origin(origin: Optional[str]) -> Optional[str]:
+    """Return a loopback ``Origin`` to echo, or ``None`` for anything else.
+
+    The API binds localhost and the bundled page is same-origin, so the only
+    legitimate cross-origin callers are local tools (the DSH plugin on another
+    loopback port). Echoing just those origins keeps a wildcard off every reply
+    while leaving a plain browser client working.
+    """
+
+    if not origin:
+        return None
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if parsed.hostname not in CORS_ALLOWED_HOSTS:
+        return None
+    return origin
+
 
 PANEL_HINTS = {
     "market": "materialize market features and build the market dashboard",
@@ -130,14 +153,22 @@ class _Metrics:
 class JanusHandler(BaseHTTPRequestHandler):
     service: JanusService
     token: Optional[str] = None
+    team_auth: Optional[TeamAuth] = None
     metrics: _Metrics = _Metrics()
     request_id: str = ""
+    principal: Optional[str] = None
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        origin = _cors_origin(self.headers.get("Origin"))
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers", "Content-Type, Authorization"
+            )
+            self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
     def _authorized(self) -> bool:
@@ -146,6 +177,47 @@ class JanusHandler(BaseHTTPRequestHandler):
         supplied = self.headers.get("Authorization", "")
         expected = f"Bearer {self.token}"
         return hmac.compare_digest(supplied, expected)
+
+    def _authorize(self, route: str) -> bool:
+        """Check the shared token or, in team mode, the scoped token table.
+
+        A refusal answers here: the reason and headers come from the auth layer, so
+        the handler never invents a status, and a denial is already audited there.
+        """
+
+        if self.team_auth is not None:
+            try:
+                # ``http.client.HTTPMessage`` is mapping-like but not a
+                # ``Mapping`` subclass; the auth layer only calls ``.get``.
+                headers = cast(Mapping[str, str], self.headers)
+                principal = self.team_auth.authorize(
+                    headers, required="read", route=route
+                )
+            except AuthError as exc:
+                if exc.status == 401:
+                    # One body for missing, malformed and unknown tokens: the
+                    # detailed reason lives in the audit line, not in the reply.
+                    body = {
+                        "error": "unauthorized",
+                        "message": "request denied: authentication required",
+                    }
+                else:
+                    body = {
+                        "error": exc.reason,
+                        "message": f"request denied: {exc.reason}",
+                    }
+                if exc.status != 401 and exc.required is not None:
+                    body["required_scope"] = exc.required
+                self.metrics.record_error()
+                self._json(exc.status, body, headers=exc.headers())
+                return False
+            self.principal = principal.token_id
+            return True
+        if not self._authorized():
+            self.metrics.record_error()
+            self._json(401, {"error": "unauthorized"})
+            return False
+        return True
 
     @staticmethod
     def _static_name(path: str) -> Optional[str]:
@@ -215,8 +287,7 @@ class JanusHandler(BaseHTTPRequestHandler):
             if parsed.path.startswith("/assets/"):
                 self._json(404, {"error": "not_found", "path": parsed.path})
                 return
-            if not self._authorized():
-                self._json(401, {"error": "unauthorized"})
+            if not self._authorize(parsed.path):
                 return
             if parsed.path == "/api/panels":
                 self._json(
@@ -299,12 +370,25 @@ class JanusHandler(BaseHTTPRequestHandler):
             self.metrics.record_error()
             self._json(400, {"error": type(exc).__name__, "message": str(exc)})
 
-    def _json(self, status: int, payload: Any) -> None:
+    def _json(
+        self,
+        status: int,
+        payload: Any,
+        *,
+        headers: Optional[dict[str, str]] = None,
+    ) -> None:
         body = json.dumps(payload, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = _cors_origin(self.headers.get("Origin"))
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        if self.principal:
+            self.send_header("X-Janus-Principal", self.principal)
         if self.request_id:
             self.send_header("X-Request-ID", self.request_id)
         self.end_headers()
@@ -320,12 +404,20 @@ def make_server(
     host: str = "127.0.0.1",
     port: int = 8766,
     token: Optional[str] = None,
+    team_auth: Optional[TeamAuth] = None,
 ) -> ThreadingHTTPServer:
+    if token is not None and team_auth is not None:
+        raise ValueError("pass either token or team_auth, not both")
     service = JanusService(store or open_store(load_settings().database))
     handler = type(
         "BoundJanusHandler",
         (JanusHandler,),
-        {"service": service, "token": token, "metrics": _Metrics()},
+        {
+            "service": service,
+            "token": token,
+            "team_auth": team_auth,
+            "metrics": _Metrics(),
+        },
     )
     return ThreadingHTTPServer((host, port), handler)
 
@@ -336,8 +428,11 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8766,
     token: Optional[str] = None,
+    team_auth: Optional[TeamAuth] = None,
 ) -> None:
-    server = make_server(store, host=host, port=port, token=token)
+    server = make_server(
+        store, host=host, port=port, token=token, team_auth=team_auth
+    )
     try:
         server.serve_forever()
     finally:
