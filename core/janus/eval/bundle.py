@@ -418,6 +418,9 @@ def verify_bundle(path: Path) -> BundleVerification:
         if not candidate.exists():
             errors.append(f"missing file: {name}")
             continue
+        if not candidate.is_file():
+            errors.append(f"entry is not a file: {name}")
+            continue
         if _digest(candidate) != entry.get("sha256"):
             errors.append(f"hash mismatch: {name}")
         if candidate.stat().st_size != entry.get("bytes"):

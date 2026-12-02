@@ -191,6 +191,35 @@ def test_verify_rejects_undeclared_file_in_a_subdirectory(tmp_path: Path) -> Non
     assert "undeclared file: models/extra.json" in result.errors
 
 
+def test_verify_reports_directory_entry(tmp_path: Path) -> None:
+    """#304: an entry naming a directory is a verdict, never a traceback."""
+
+    out = _bundle(tmp_path)
+    manifest_path = out / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"].append(
+        {"path": "snapshot", "role": "snapshot", "sha256": "0" * 64, "bytes": 0}
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    result = verify_bundle(out)
+
+    assert result.ok is False
+    assert "entry is not a file: snapshot" in result.errors
+
+    cli = runner.invoke(app, ["bundle", "verify", str(out)])
+    assert cli.exit_code == 1
+    assert "entry is not a file: snapshot" in cli.output
+
+    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    assert payload["ok"] is False
+    assert "entry is not a file: snapshot" in payload["errors"]
+
+    manifest["files"].pop()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert verify_bundle(out).ok is True
+
+
 def test_an_undeclared_file_does_not_hide_a_declared_hash_mismatch(tmp_path: Path) -> None:
     """Walking the directory must not turn the digest loop into a weaker check."""
 
