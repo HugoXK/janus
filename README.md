@@ -283,6 +283,11 @@ make demo
 make test
 ```
 
+To see the loop end to end — brief, forecast and settlement, calibration — run
+the three case studies in [docs/EXAMPLES.md](docs/EXAMPLES.md). The published
+numbers and their reproduction script are in
+[docs/TECHNICAL-REPORT.md](docs/TECHNICAL-REPORT.md).
+
 A plain `pip` fallback:
 
 ```bash
