@@ -124,5 +124,51 @@ def test_load_refuses_a_symlink_to_an_existing_key(tmp_path) -> None:
     link = tmp_path / "identity.pem"
     link.symlink_to(real)
 
-    with pytest.raises(ValueError, match="symlink"):
+    with pytest.raises(
+        ValueError, match="is a symlink; refusing to load an identity through it"
+    ):
         Identity.load_or_create(link)
+
+
+def test_a_loose_key_directory_is_refused_not_narrowed(tmp_path) -> None:
+    """F1: a group-writable parent lets another account swap the key file."""
+
+    directory = tmp_path / "shared"
+    directory.mkdir()
+    os.chmod(directory, 0o775)
+    with pytest.raises(ValueError, match="0775"):
+        Identity.load_or_create(directory / "ed25519.pem")
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o775
+    assert not (directory / "ed25519.pem").exists()
+
+
+def test_a_private_key_directory_is_used_as_is(tmp_path) -> None:
+    directory = tmp_path / "identity"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    Identity.load_or_create(directory / "ed25519.pem")
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+def test_load_refuses_a_symlinked_key_directory(tmp_path) -> None:
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    os.chmod(real, 0o700)
+    link = tmp_path / "identity"
+    link.symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        Identity.load_or_create(link / "ed25519.pem")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo is not available")
+def test_load_refuses_a_non_regular_key_file(tmp_path) -> None:
+    directory = tmp_path / "identity"
+    directory.mkdir()
+    os.chmod(directory, 0o700)
+    target = directory / "ed25519.pem"
+    os.mkfifo(target)
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        Identity.load_or_create(target)

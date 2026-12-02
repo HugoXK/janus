@@ -167,3 +167,13 @@ def test_receive_requires_an_aware_now() -> None:
     signed = sign_bundle(_request(), identity)
     with pytest.raises(ValueError, match="timezone-aware"):
         receive_bundle(signed.to_dict(), _trusted(identity), now=datetime(2026, 1, 15))
+
+
+def test_receive_refuses_a_non_object_envelope_instead_of_raising() -> None:
+    """JSON ``null``/``[]``/a string parses, but is not a signed bundle."""
+
+    identity = _identity()
+    for broken in (None, [], "{}", 3, True):
+        result = receive_bundle(broken, _trusted(identity), now=REQUESTED_AT)  # type: ignore[arg-type]
+        assert result.status == "malformed"
+        assert result.accepted is False

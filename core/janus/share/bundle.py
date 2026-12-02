@@ -60,7 +60,14 @@ def canonical_bytes(document: Any) -> bytes:
 
 
 def _iso_utc(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    # The wire form is whole seconds: ``janus-share/1`` has no fractional-second
+    # rendering, so an instant carrying microseconds is truncated here and the
+    # validator below truncates it on the object too. A document that spells a
+    # fraction out therefore re-serialises differently and is ``malformed`` on
+    # the receiving side, which is the same rule a sender applies.
+    return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace(
+        "+00:00", "Z"
+    )
 
 
 class BundleRequest(UtcModel):
@@ -90,6 +97,14 @@ class BundleRequest(UtcModel):
         if not value or not value.strip():
             raise ValueError(f"{info.field_name} must not be empty")
         return value
+
+    @field_validator("as_of", "requested_at", "expires_at", "issued_at")
+    @classmethod
+    def _whole_seconds(cls, value: datetime | None) -> datetime | None:
+        # ``utcnow()`` carries microseconds; the signed document has whole
+        # seconds, so normalise at the model boundary instead of only when
+        # rendering, or two code paths would disagree about what was signed.
+        return None if value is None else value.replace(microsecond=0)
 
     @field_validator("kind")
     @classmethod

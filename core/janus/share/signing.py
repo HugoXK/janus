@@ -223,11 +223,12 @@ def verify_bundle(
     ``malformed`` on the receiving side too. A signature proves who wrote a
     document, not that the document is a share request worth accepting.
 
-    Timestamps must be canonical: ``Z``-suffixed UTC without fractional seconds,
-    exactly as :meth:`BundleRequest.signed_bytes` renders them (the
-    ``janus-share/1`` narrowing). Any other rendering of the same instant —
-    ``+00:00``, another offset, fractional seconds — is ``malformed`` and names
-    the offending field, so an external sender knows the form to emit.
+    Timestamps must be re-rendered exactly as :meth:`BundleRequest.signed_bytes`
+    renders them (the ``janus-share/1`` narrowing): ``Z``-suffixed UTC with no
+    fractional seconds, because the archive format has no sub-second field and
+    the sender truncates to the second. A ``+00:00`` suffix, another offset, or
+    any fractional part (``.000Z`` included) is ``malformed`` and names the
+    offending field, so an external sender knows the form to emit.
     """
 
     if isinstance(signed, Mapping):
@@ -236,6 +237,8 @@ def verify_bundle(
         except (TypeError, ValueError, UnicodeError) as exc:
             return Verdict("malformed", str(exc))
     else:
+        if not isinstance(signed, SignedBundle):
+            return Verdict("malformed", "signed bundle must be an object")
         bundle = signed
     if bundle.algorithm != ED25519_ALGORITHM:
         return Verdict("malformed", f"unsupported algorithm: {bundle.algorithm!r}")
@@ -341,18 +344,15 @@ def verify_bundle(
             "malformed",
             f"payload is not a valid share request: {_short_reason(exc)}",
         )
-    try:
-        canonical_request = request.signed_bytes()
-    except OverflowError:
-        return Verdict("malformed", "timestamp is out of the representable range")
+    canonical_request = request.signed_bytes()
     if canonical_request != canonical:
         rendered = request.signed_view()
         for name in ("as_of", "requested_at", "issued_at", "expires_at"):
             if payload[name] != rendered[name]:
                 return Verdict(
                     "malformed",
-                    f"{name} is not in canonical form (Z-suffixed UTC, no fractional "
-                    f"seconds): {payload[name]!r}",
+                    f"{name} is not in canonical form (Z-suffixed UTC exactly as "
+                    f"signed_bytes() renders it): {payload[name]!r}",
                 )
         return Verdict(
             "malformed",

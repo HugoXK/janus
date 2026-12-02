@@ -410,3 +410,42 @@ def test_a_non_canonical_timestamp_names_the_offending_field() -> None:
         assert verdict.status == "malformed", name
         assert name in verdict.reason, name
         assert "canonical" in verdict.reason, name
+
+
+def test_a_microsecond_instant_is_truncated_to_whole_seconds() -> None:
+    """The sender's own default carries microseconds; the wire form does not."""
+
+    request = BundleRequest.new(
+        kind="thesis",
+        subject_id="th-001",
+        as_of=datetime(2026, 1, 14, 23, 59, 59, 500000, tzinfo=timezone.utc),
+        payload=dict(THESIS_PAYLOAD),
+        requested_by="alice",
+        requested_at=datetime(2026, 1, 15, 0, 0, 0, 382221, tzinfo=timezone.utc),
+    )
+    view = request.signed_view()
+    assert view["requested_at"] == "2026-01-15T00:00:00Z"
+    assert view["as_of"] == "2026-01-14T23:59:59Z"
+
+    verdict = verify_bundle(sign_bundle(request, _identity()), _trusted(_identity()),
+                            now=REQUESTED_AT)
+    assert verdict.status == "valid"
+
+
+def test_a_fractional_second_timestamp_is_malformed_and_names_the_field() -> None:
+    """The contract says whole seconds; a document that spells a fraction out is refused."""
+
+    identity = _identity()
+    payload = dict(sign_bundle(_request(), identity).payload)
+    for name, value in (
+        ("requested_at", "2026-01-15T00:00:00.382221Z"),
+        ("as_of", "2026-01-15T00:00:00.000Z"),
+    ):
+        verdict = verify_bundle(
+            _resign({**payload, name: value}, identity),
+            _trusted(identity),
+            now=REQUESTED_AT,
+        )
+        assert verdict.status == "malformed", name
+        assert name in verdict.reason, name
+        assert "canonical" in verdict.reason, name

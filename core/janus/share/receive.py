@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from .bundle import BundleRequest
-from .signing import SignedBundle, verify_bundle
+from .signing import SignedBundle, _short_reason, verify_bundle
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,7 @@ def receive_bundle(
         # a race or a future verifier change must still produce a verdict.
         return ReceiveResult(
             status="malformed",
-            reason=f"payload is not a valid share request: {exc}",
+            reason=f"payload is not a valid share request: {_short_reason(exc)}",
         )
     return ReceiveResult(
         status="valid",

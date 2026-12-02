@@ -44,6 +44,7 @@ class Identity:
     def load_or_create(cls, path: str | Path | None = None) -> "Identity":
         target = Path(path).expanduser() if path else DEFAULT_IDENTITY_PATH.expanduser()
         if os.path.lexists(target):
+            _require_private_directory(target.parent)
             info = target.lstat()
             if stat.S_ISLNK(info.st_mode):
                 # ``lstat`` first: a symlink is refused before ``stat``/``read``
@@ -55,16 +56,22 @@ class Identity:
                 raise ValueError(
                     f"{target} is a symlink; refusing to load an identity through it"
                 )
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(
+                    f"{target} is not a regular file; refusing to load an identity from it"
+                )
             _reject_loose_permissions(target, info)
-            data = target.read_bytes()
+            data = _read_key_bytes(target, info)
             key = serialization.load_pem_private_key(data, password=None)
             if not isinstance(key, Ed25519PrivateKey):
                 raise ValueError(f"{target} does not hold an Ed25519 private key")
             return cls(key)
+        # ``mkdir`` is masked by the process umask, which can only clear bits, so
+        # 0o700 is the ceiling: a freshly created directory is private already.
+        # A directory that already exists is checked, never narrowed — it may be
+        # a caller-supplied path whose mode is not ours to change.
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        # ``mkdir`` is masked by the process umask (0002 leaves 0o775), so set the
-        # key directory explicitly: a private key must not be listable by others.
-        os.chmod(target.parent, 0o700)
+        _require_private_directory(target.parent)
         key = Ed25519PrivateKey.generate()
         pem = key.private_bytes(
             serialization.Encoding.PEM,
@@ -106,6 +113,70 @@ class Identity:
 
     def sign(self, data: bytes) -> bytes:
         return self._private_key.sign(data)
+
+
+def _read_key_bytes(target: Path, info: os.stat_result) -> bytes:
+    """Read the key through one descriptor, refusing a substitution race.
+
+    ``O_NOFOLLOW`` keeps a symlink planted after the ``lstat`` from being
+    followed, and ``fstat`` proves the descriptor still names the inode that was
+    checked — otherwise a swapped file would hand back someone else's key (F1).
+    """
+
+    descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError(
+                f"{target} is not a regular file; refusing to load an identity from it"
+            )
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            raise ValueError(
+                f"{target} changed while it was being opened; refusing to load "
+                "an identity from it"
+            )
+        _reject_loose_permissions(target, opened)
+        chunks: list[bytes] = []
+        while chunk := os.read(descriptor, 65536):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
+
+
+def _require_private_directory(directory: Path) -> None:
+    """The key's directory must be a real directory only its owner can enter.
+
+    A group-writable or world-writable parent lets another account replace the
+    key file before this process reads it; requiring 0o700 keeps the check where
+    the substitution happens. The directory is never chmod'ed: it can be a
+    caller-supplied path, and narrowing it would be a side effect on a path this
+    function does not own.
+    """
+
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        raise ValueError(
+            f"{directory} does not exist; cannot hold an identity key"
+        ) from None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(
+            f"{directory} is a symlink; refusing to use it as an identity directory"
+        )
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"{directory} is not a directory; cannot hold an identity key")
+    if info.st_uid != os.geteuid():
+        raise ValueError(
+            f"{directory} is owned by uid {info.st_uid}, not {os.geteuid()}; "
+            "refusing to load an identity from another account's directory"
+        )
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077:
+        raise ValueError(
+            f"{directory} has mode 0{mode:03o}; an identity directory must not be "
+            "writable or listable by group or others (expected 0700)"
+        )
 
 
 def _reject_loose_permissions(target: Path, info: os.stat_result) -> None:
