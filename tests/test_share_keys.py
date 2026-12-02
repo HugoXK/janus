@@ -172,3 +172,12 @@ def test_load_refuses_a_non_regular_key_file(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="not a regular file"):
         Identity.load_or_create(target)
+
+
+def test_a_parent_that_is_a_regular_file_is_a_value_error(tmp_path) -> None:
+    """AC4: an unusable parent is this module's ValueError, not an OSError."""
+
+    blocker = tmp_path / "identity"
+    blocker.write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be used as an identity directory"):
+        Identity.load_or_create(blocker / "ed25519.pem")

@@ -70,7 +70,15 @@ class Identity:
         # 0o700 is the ceiling: a freshly created directory is private already.
         # A directory that already exists is checked, never narrowed — it may be
         # a caller-supplied path whose mode is not ours to change.
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            # ``parents=True`` on a path whose parent is a regular file raises
+            # FileExistsError; callers get this module's ValueError, not an
+            # errno from ``mkdir``.
+            raise ValueError(
+                f"{target.parent} cannot be used as an identity directory: {exc}"
+            ) from exc
         _require_private_directory(target.parent)
         key = Ed25519PrivateKey.generate()
         pem = key.private_bytes(
