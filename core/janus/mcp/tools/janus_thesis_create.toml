@@ -1,0 +1,4 @@
+name = "janus_thesis_create"
+scope = "write"
+description = "Create a thesis with falsifiers"
+order = 1

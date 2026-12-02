@@ -1,0 +1,4 @@
+name = "janus_conformal"
+scope = "read"
+description = "Split-conformal direction sets and return intervals from settled forecasts"
+order = 29

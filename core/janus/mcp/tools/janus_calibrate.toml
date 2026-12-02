@@ -1,0 +1,4 @@
+name = "janus_calibrate"
+scope = "read"
+description = "Calibration report over settled predictions"
+order = 11

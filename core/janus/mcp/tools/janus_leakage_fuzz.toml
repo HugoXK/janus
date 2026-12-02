@@ -1,0 +1,4 @@
+name = "janus_leakage_fuzz"
+scope = "read"
+description = "Future-row, restatement, duplicate, and shuffle attacks on a temporal guard"
+order = 32

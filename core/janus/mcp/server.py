@@ -8,6 +8,7 @@ from typing import Any, Callable, Optional
 from ..config import load_settings
 from ..memory.store import JanusStore, open_store
 from .auth import AuthorizationError, Authorizer, authorizer_from_env
+from .registry import load_registry
 from .service import JanusService
 
 def _server_class() -> Any:
@@ -25,45 +26,7 @@ def _server_class() -> Any:
         return MCPServer
 
 
-TOOLS = [
-    "janus_version",
-    "janus_as_of_query",
-    "janus_thesis_create",
-    "janus_thesis_list",
-    "janus_thesis_transition",
-    "janus_thesis_status",
-    "janus_thesis_verify",
-    "janus_forecast_create",
-    "janus_forecast_list",
-    "janus_forecast_combine",
-    "janus_forecast_settle",
-    "janus_review_debrief",
-    "janus_calibrate",
-    "janus_entity_resolve",
-    "janus_entity_show",
-    "janus_entity_list",
-    "janus_security_resolve",
-    "janus_universe_members",
-    "janus_corporate_actions",
-    "janus_adjust_price",
-    "janus_source_spans",
-    "janus_source_citation",
-    "janus_quality",
-    "janus_conformal",
-    "janus_calibration_online",
-    "janus_liquidity",
-    "janus_persona_list",
-    "janus_beliefbench_run",
-    "janus_counterfactual_replay",
-    "janus_persona_tournament",
-    "janus_provenance_trace",
-    "janus_mcp_approval_list",
-    "janus_mcp_approval_decide",
-    "janus_scenario_tree",
-    "janus_quantile_forecast",
-    "janus_bundle_verify",
-    "janus_leakage_fuzz",
-]
+TOOLS = list(load_registry().names)
 
 RESOURCES = [
     "janus://theses",

@@ -1,0 +1,4 @@
+name = "janus_persona_tournament"
+scope = "read"
+description = "Compare all personas on one fixed scenario set"
+order = 18

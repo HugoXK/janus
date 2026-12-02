@@ -1,0 +1,4 @@
+name = "janus_universe_members"
+scope = "read"
+description = "Return the point-in-time members of a universe"
+order = 36

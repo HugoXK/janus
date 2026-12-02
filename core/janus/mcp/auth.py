@@ -31,51 +31,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from .registry import load_registry
+
 READ = "read"
 WRITE = "write"
 ADMIN = "admin"
 SCOPES = frozenset({READ, WRITE, ADMIN})
 
-#: One scope per MCP tool. A name that is missing here is denied at runtime.
-TOOL_SCOPES: dict[str, str] = {
-    "janus_version": READ,
-    "janus_as_of_query": READ,
-    "janus_thesis_create": WRITE,
-    "janus_thesis_list": READ,
-    "janus_thesis_transition": WRITE,
-    "janus_thesis_status": READ,
-    "janus_thesis_verify": READ,
-    "janus_forecast_create": WRITE,
-    "janus_forecast_list": READ,
-    "janus_forecast_combine": READ,
-    "janus_forecast_settle": WRITE,
-    "janus_review_debrief": WRITE,
-    "janus_calibrate": READ,
-    "janus_quality": READ,
-    "janus_conformal": READ,
-    "janus_calibration_online": READ,
-    "janus_bundle_verify": READ,
-    "janus_leakage_fuzz": READ,
-    "janus_liquidity": READ,
-    "janus_entity_resolve": READ,
-    "janus_entity_show": READ,
-    "janus_entity_list": READ,
-    "janus_security_resolve": READ,
-    "janus_universe_members": READ,
-    "janus_persona_list": READ,
-    "janus_beliefbench_run": READ,
-    "janus_counterfactual_replay": READ,
-    "janus_persona_tournament": READ,
-    "janus_scenario_tree": READ,
-    "janus_quantile_forecast": READ,
-    "janus_corporate_actions": READ,
-    "janus_adjust_price": READ,
-    "janus_source_spans": READ,
-    "janus_source_citation": READ,
-    "janus_provenance_trace": READ,
-    "janus_mcp_approval_list": ADMIN,
-    "janus_mcp_approval_decide": ADMIN,
-}
+#: One scope per MCP tool, derived from the declared registry (#299). A name
+#: that is missing from ``janus/mcp/tools/`` is denied at runtime and fails the
+#: registry tests at build time.
+TOOL_SCOPES: dict[str, str] = load_registry().scopes
 
 #: One scope per MCP resource. A name that is missing here is denied.
 RESOURCE_SCOPES: dict[str, str] = {

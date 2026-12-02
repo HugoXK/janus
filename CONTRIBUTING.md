@@ -64,6 +64,10 @@ directly.
 - A PR needs a review and green checks before merge.
 - Required checks: `tests-ok`, `review-gate`, and `merge-gate`.
 - Add or update tests.
+- Adding an MCP tool is one file under `core/janus/mcp/tools/` plus
+  `python scripts/gen_mcp_registry.py --write`; the tool table in
+  `docs/MCP.md` is generated and `--check` (run by `uv run pytest`)
+  fails when it drifts. Do not edit that table by hand.
 - Keep the demo working: `uv run janus demo`.
 - Update the relevant ADR or doc when a design decision changes.
 - Do not commit API keys, broker credentials, or licensed data.

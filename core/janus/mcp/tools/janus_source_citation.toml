@@ -1,0 +1,4 @@
+name = "janus_source_citation"
+scope = "read"
+description = "Citation with span, locator, and excerpt"
+order = 23

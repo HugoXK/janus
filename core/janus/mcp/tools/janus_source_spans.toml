@@ -1,0 +1,4 @@
+name = "janus_source_spans"
+scope = "read"
+description = "Source spans attached to one observation"
+order = 22
