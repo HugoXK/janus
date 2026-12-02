@@ -25,6 +25,17 @@ from .analysis.factors import (
     factor_exposures,
     load_panel_csv,
 )
+from .analysis.event_templates import (
+    DEFAULT_MIN_N,
+    DEFAULT_SURPRISE_THRESHOLD_PCT,
+    DEFAULT_WINDOWS,
+    EventTemplateDataError,
+    EventTemplateInputError,
+    apply_template,
+    build_templates,
+    load_events_csv,
+    load_template,
+)
 from .brief.schedule import (
     BriefRunError,
     BriefScheduleError,
@@ -188,6 +199,8 @@ eval_app = typer.Typer(
 )
 factors_app = typer.Typer(help="Cross-sectional factor exposures.")
 app.add_typer(factors_app, name="factors")
+events_app = typer.Typer(help="Empirical event impact templates.")
+app.add_typer(events_app, name="events")
 risk_app = typer.Typer(help="Write, approve and verify model risk cards.")
 briefs_app = typer.Typer(help="Run the scheduled daily brief once.")
 app.add_typer(briefs_app, name="briefs")
@@ -3186,6 +3199,122 @@ def factors_exposure(
         "factor_versions "
         + " ".join(f"{name}={version}" for name, version in payload["factor_versions"].items())
     )
+@events_app.command("template")
+def events_template(
+    events_path: Path = typer.Option(..., "--events", help="Event CSV"),
+    prices_path: Path = typer.Option(..., "--prices", help="Long panel CSV (date,symbol,close)"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    out: Path = typer.Option(..., "--out", help="Write the template JSON to this path"),
+    windows: str = typer.Option("1,5", "--windows", help="Comma-separated session windows"),
+    min_n: int = typer.Option(
+        DEFAULT_MIN_N, "--min-n", help="Minimum observations for a usable cell"
+    ),
+    surprise_threshold_pct: float = typer.Option(
+        DEFAULT_SURPRISE_THRESHOLD_PCT,
+        "--surprise-threshold",
+        help="Absolute surprise, in percent, that separates outlier buckets",
+    ),
+    benchmark: Optional[str] = typer.Option(
+        None, "--benchmark", help="Panel symbol whose same-window return is subtracted"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Build a point-in-time event impact template from explicit events and prices."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        parsed = tuple(sorted({int(part) for part in windows.split(",") if part.strip()}))
+    except ValueError as exc:
+        raise typer.BadParameter("--windows must be comma-separated session counts") from exc
+    try:
+        events = load_events_csv(events_path)
+        prices, _ = load_panel_csv(prices_path, require_volume=False)
+        template = build_templates(
+            events,
+            prices,
+            as_of=stamp,
+            windows=parsed or DEFAULT_WINDOWS,
+            min_n=min_n,
+            benchmark=benchmark,
+            surprise_threshold_pct=surprise_threshold_pct,
+        )
+    except EventTemplateInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except (FactorInputError, FactorDataError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except EventTemplateDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    payload = template.to_dict()
+    out.write_text(
+        json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    if as_json:
+        _emit_json(payload)
+        return
+    excluded = payload["provenance"]["excluded"]
+    typer.echo(f"template_hash {payload['template_hash']}")
+    typer.echo(
+        f"events {payload['provenance']['events']} cells {len(payload['cells'])} "
+        f"windows {' '.join(str(window) for window in payload['windows'])}"
+    )
+    typer.echo(
+        "excluded "
+        + " ".join(
+            [f"after_as_of={template.after_as_of}"]
+            + [f"{reason}={count}" for reason, count in sorted(excluded.items())]
+        )
+    )
+    typer.echo(f"wrote {out}")
+
+
+@events_app.command("apply")
+def events_apply(
+    template_path: Path = typer.Option(..., "--template", help="Template JSON to read"),
+    event_type: str = typer.Option(..., "--event-type", help="Event type bucket"),
+    regime: str = typer.Option(..., "--regime", help="Regime bucket"),
+    surprise_pct: float = typer.Option(..., "--surprise-pct", help="Surprise, in percent"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Read one template cell; a missing or thin cell exits 3 instead of guessing."""
+
+    try:
+        template = load_template(template_path)
+        impact = apply_template(
+            template,
+            event_type=event_type,
+            regime=regime,
+            surprise_pct=surprise_pct,
+        )
+    except EventTemplateInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except EventTemplateDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    payload = impact.to_dict()
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"{payload['event_type']} regime={payload['regime']} "
+        f"surprise_bucket={payload['surprise_bucket']}"
+    )
+    for window in payload["windows"]:
+        quantiles = window["quantiles"]
+        typer.echo(
+            f"window {window['window']} n={window['n']} mean={window['mean']:.6f} "
+            f"p10={quantiles['p10']:.6f} p50={quantiles['p50']:.6f} "
+            f"p90={quantiles['p90']:.6f}"
+        )
+    typer.echo(f"template_hash {payload['template_hash']}")
+
+
 @eval_app.command("leakage")
 def eval_leakage(
     fixture: Path = typer.Option(
