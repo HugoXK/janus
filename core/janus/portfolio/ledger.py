@@ -288,18 +288,21 @@ class PortfolioLedger:
             if high_water_cents > 0
             else 0.0
         )
+        cash = _money(cash_cents)
+        nav = _money(nav_cents)
+        high_water_mark = _money(high_water_cents)
         state_payload = {
             "account_id": account_id,
             "currency": currency,
             "as_of": _stamp_text(stamp),
-            "cash": _money(cash_cents),
+            "cash": cash,
             "positions": {
                 symbol: position.to_dict()
                 for symbol, position in sorted(positions.items())
             },
-            "nav": _money(nav_cents),
+            "nav": nav,
             "weights": dict(sorted(weights.items())),
-            "high_water_mark": _money(high_water_cents),
+            "high_water_mark": high_water_mark,
             "drawdown": drawdown,
             "unpriced": sorted(unpriced),
         }
@@ -307,11 +310,11 @@ class PortfolioLedger:
             account_id=account_id,
             currency=currency,
             as_of=stamp,
-            cash=state_payload["cash"],
+            cash=cash,
             positions=positions,
-            nav=state_payload["nav"],
+            nav=nav,
             weights=weights,
-            high_water_mark=state_payload["high_water_mark"],
+            high_water_mark=high_water_mark,
             drawdown=drawdown,
             unpriced=tuple(sorted(unpriced)),
             state_hash=_digest(state_payload),
