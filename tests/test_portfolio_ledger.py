@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 
 import pytest
 
 from janus.memory.store import JanusStore
 from janus.portfolio.ledger import (
     PortfolioError,
+    PortfolioIntegrityError,
     PortfolioLedger,
     PortfolioNotFound,
+    _canonical,
+    _digest,
 )
 
 T0 = "2026-03-01T00:00:00+00:00"
@@ -319,3 +323,133 @@ def test_state_before_the_account_opened_is_refused(ledger: PortfolioLedger) -> 
     _open(ledger)
     with pytest.raises(PortfolioError, match="precedes account opening"):
         ledger.state("acct", as_of="2026-02-01T00:00:00+00:00")
+
+
+class _PausingLedger(PortfolioLedger):
+    """Pause after the guard read, inside the write transaction."""
+
+    def __init__(self, store: JanusStore) -> None:
+        super().__init__(store)
+        self.pause = False
+        self.reached = threading.Event()
+        self.release = threading.Event()
+
+    def _next_seq(self, account_id: str) -> int:
+        if self.pause:
+            self.reached.set()
+            assert self.release.wait(10), "paused writer was never released"
+        return super()._next_seq(account_id)
+
+
+def test_second_writer_cannot_oversell_while_the_first_holds_the_account(
+    tmp_path,
+) -> None:
+    path = tmp_path / "two-writers.sqlite"
+    store_a = JanusStore(path)
+    store_b = JanusStore(path)
+    try:
+        ledger_a = _PausingLedger(store_a)
+        ledger_b = PortfolioLedger(store_b)
+        ledger_a.open_account("acct", as_of=T0, opening_cash=1_000.0)
+        ledger_a.record_fill(
+            "acct", as_of=T1, symbol="AAPL", side="buy", quantity=10, price=10.0,
+            source="seed",
+        )
+
+        ledger_a.pause = True
+        errors: dict[str, BaseException] = {}
+
+        def sell_a() -> None:
+            try:
+                ledger_a.record_fill(
+                    "acct", as_of=T2, symbol="AAPL", side="sell", quantity=10,
+                    price=10.0, source="a",
+                )
+            except BaseException as exc:  # pragma: no cover - failure path
+                errors["A"] = exc
+
+        thread_a = threading.Thread(target=sell_a, daemon=True)
+        thread_a.start()
+        assert ledger_a.reached.wait(10), "first writer never reached the append"
+
+        done_b = threading.Event()
+
+        def sell_b() -> None:
+            try:
+                ledger_b.record_fill(
+                    "acct", as_of=T2, symbol="AAPL", side="sell", quantity=10,
+                    price=10.0, source="b",
+                )
+            except BaseException as exc:
+                errors["B"] = exc
+            finally:
+                done_b.set()
+
+        thread_b = threading.Thread(target=sell_b, daemon=True)
+        thread_b.start()
+        # The second writer must block on BEGIN IMMEDIATE; if it can finish
+        # while the first still holds the account, its guard read was stale.
+        assert not done_b.wait(0.5), "second writer got through the open account"
+
+        ledger_a.release.set()
+        thread_a.join(10)
+        thread_b.join(10)
+
+        assert "A" not in errors
+        rejection = errors.get("B")
+        assert isinstance(rejection, PortfolioError), rejection
+        assert "long-only" in str(rejection)
+
+        rows = store_a.connection.execute(
+            "SELECT kind FROM portfolio_event ORDER BY seq"
+        ).fetchall()
+        assert [row["kind"] for row in rows] == ["open", "fill", "fill"]
+        state = ledger_b.state("acct", as_of=T2)
+        assert state.positions == {}
+        assert state.cash == pytest.approx(1_000.0)
+    finally:
+        store_a.close()
+        store_b.close()
+
+
+def test_replay_reports_an_oversold_ledger_as_an_integrity_error(
+    ledger: PortfolioLedger,
+) -> None:
+    _open(ledger)
+    ledger.record_fill(
+        "acct", as_of=T1, symbol="AAPL", side="buy", quantity=10, price=10.0,
+        source="t",
+    )
+    ledger.record_fill(
+        "acct", as_of=T2, symbol="AAPL", side="sell", quantity=10, price=10.0,
+        source="t",
+    )
+    payload = {
+        "symbol": "AAPL",
+        "side": "sell",
+        "quantity": 10,
+        "price": 10.0,
+        "fees": 0.0,
+        "source": "tamper",
+    }
+    record = {
+        "account_id": "acct",
+        "seq": 4,
+        "kind": "fill",
+        "as_of": T3,
+        "payload": payload,
+    }
+    ledger.store.connection.execute(
+        """
+        INSERT INTO portfolio_event
+        (event_id, account_id, seq, kind, as_of, payload, digest)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        ("tampered", "acct", 4, "fill", T3, _canonical(payload), _digest(record)),
+    )
+    ledger.store.connection.commit()
+
+    with pytest.raises(PortfolioIntegrityError) as excinfo:
+        ledger.state("acct", as_of=T3)
+    assert "long-only invariant" in str(excinfo.value)
+    assert "sells 10 AAPL against a stored holding of 0" in str(excinfo.value)

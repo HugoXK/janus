@@ -13,10 +13,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from uuid import uuid4
 
 from ..memory.audit import AuditChain
@@ -226,6 +227,13 @@ class PortfolioLedger:
                     holding.cost_cents += notional + fees
                     holding.last_fill_price = float(payload["price"])
                 elif payload["side"] == "sell":
+                    if quantity <= 0 or quantity > holding.quantity:
+                        raise PortfolioIntegrityError(
+                            f"portfolio event {event['event_id']} sells {quantity} "
+                            f"{symbol} against a stored holding of "
+                            f"{holding.quantity}: the long-only invariant is "
+                            f"broken in the ledger"
+                        )
                     cash_cents += notional - fees
                     if holding.quantity == quantity:
                         holding.quantity = 0
@@ -365,6 +373,10 @@ class PortfolioLedger:
     ) -> None:
         stamp = _aware(as_of)
         with self.store.locked():
+            connection = self.store.connection
+            # The caller may already hold the write transaction (record_fill,
+            # record_mark): then the guard read and this insert commit together.
+            owns_transaction = not connection.in_transaction
             # Allocate the sequence while holding the lock: two writers must not
             # compute the same seq and then race the UNIQUE(account_id, seq).
             record = {
@@ -376,9 +388,7 @@ class PortfolioLedger:
             }
             event_id = uuid4().hex
             digest = _digest(record)
-            connection = self.store.connection
-            started = not connection.in_transaction
-            if started:
+            if owns_transaction:
                 connection.execute("BEGIN IMMEDIATE")
             try:
                 connection.execute(
@@ -409,10 +419,38 @@ class PortfolioLedger:
                     recorded_at=stamp,
                     commit=False,
                 )
-                connection.commit()
+                if owns_transaction:
+                    connection.commit()
             except BaseException:
-                connection.rollback()
+                if owns_transaction:
+                    connection.rollback()
                 raise
+
+    @contextmanager
+    def _write_txn(self) -> Iterator[None]:
+        """Hold one ``BEGIN IMMEDIATE`` transaction across read and write.
+
+        The long-only guard reads state and then appends; if that read happened
+        outside the write transaction, two writers could both see the same
+        holding and both sell it. ``BEGIN IMMEDIATE`` takes SQLite's write lock
+        before the guard reads, so a second writer blocks here and re-reads the
+        committed state instead of a snapshot the first writer is about to
+        change.
+        """
+
+        connection = self.store.connection
+        owns_transaction = not connection.in_transaction
+        if owns_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            if owns_transaction:
+                connection.rollback()
+            raise
+        else:
+            if owns_transaction:
+                connection.commit()
 
     def open_account(
         self,
@@ -526,7 +564,7 @@ class PortfolioLedger:
         if not isinstance(source, str) or not source.strip():
             raise PortfolioError("source must be a non-empty string")
 
-        with self.store.locked():
+        with self.store.locked(), self._write_txn():
             _, opened = self._account(account_id)
             if stamp.isoformat() < opened:
                 raise PortfolioError(
@@ -572,7 +610,7 @@ class PortfolioLedger:
         price_value = _positive(price, "price")
         if not isinstance(source, str) or not source.strip():
             raise PortfolioError("source must be a non-empty string")
-        with self.store.locked():
+        with self.store.locked(), self._write_txn():
             _, opened = self._account(account_id)
             if stamp.isoformat() < opened:
                 raise PortfolioError(
