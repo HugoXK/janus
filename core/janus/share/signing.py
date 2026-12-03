@@ -305,8 +305,18 @@ def verify_bundle(
         pinned = _trusted_keys(trusted)
     except (binascii.Error, TypeError, ValueError) as exc:
         return Verdict("malformed", f"trusted key set is not readable: {exc}")
-    if base64.b64encode(public_key).decode("ascii") not in pinned:
-        return Verdict("unknown_signer", "signer is not in the trusted set")
+    # The trust anchor is the fingerprint, not "any key in the file": a map that
+    # happens to carry the right raw key under another label must not validate a
+    # bundle, or an operator's "who signed this" answer would be improvised by
+    # the sender rather than pinned by the receiver.
+    trusted_key = pinned.get(fingerprint)
+    if trusted_key is None:
+        return Verdict("unknown_signer", "signer fingerprint is not in the trusted set")
+    if trusted_key != base64.b64encode(public_key).decode("ascii"):
+        return Verdict(
+            "invalid_signature",
+            "the trusted key for this fingerprint does not match the carried public key",
+        )
     try:
         canonical = canonical_bundle_bytes(payload)
     except (TypeError, ValueError, UnicodeError) as exc:
@@ -383,7 +393,10 @@ def verify_bundle(
     moment = now if now is not None else datetime.now(timezone.utc)
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    if moment.astimezone(timezone.utc) > expires_at:
+    # The expiry instant itself is already too late, matching ``sign_approved``
+    # (``moment >= expires_at``): sender and receiver must not disagree about
+    # whether the same instant is still inside the approval window.
+    if moment.astimezone(timezone.utc) >= expires_at:
         return Verdict("expired", f"bundle expired at {expires_at.isoformat()}")
     return Verdict("valid", request=request)
 
@@ -395,15 +408,18 @@ def _short_reason(exc: BaseException, limit: int = 400) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-def _trusted_keys(trusted: Mapping[str, bytes | str]) -> set[str]:
+def _trusted_keys(trusted: Mapping[str, bytes | str]) -> dict[str, str]:
+    """Fingerprint → base64 raw public key, so a trust decision is by identity."""
+
     if not isinstance(trusted, Mapping):
         raise TypeError("trusted must map a fingerprint to raw public key bytes")
-    keys: set[str] = set()
-    for value in trusted.values():
+    keys: dict[str, str] = {}
+    for name, value in trusted.items():
         if isinstance(value, str):
-            keys.add(base64.b64encode(base64.b64decode(value, validate=True)).decode("ascii"))
+            encoded = base64.b64encode(base64.b64decode(value, validate=True)).decode("ascii")
         else:
-            keys.add(base64.b64encode(bytes(value)).decode("ascii"))
+            encoded = base64.b64encode(bytes(value)).decode("ascii")
+        keys[str(name)] = encoded
     return keys
 
 

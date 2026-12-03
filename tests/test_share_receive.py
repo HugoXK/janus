@@ -30,7 +30,7 @@ AS_OF = "2026-01-15T00:00:00Z"
 
 def _request() -> BundleRequest:
     return BundleRequest(
-        id="req-1",
+        id="0123456789abcdef0123456789abcdef",
         kind="thesis",
         subject_id="th-001",
         as_of=REQUESTED_AT,
@@ -38,7 +38,7 @@ def _request() -> BundleRequest:
         requested_at=REQUESTED_AT,
         requested_by="alice",
         expires_at=REQUESTED_AT + timedelta(days=1),
-        nonce="nonce-1",
+        nonce="fedcba9876543210fedcba9876543210",
     )
 
 
