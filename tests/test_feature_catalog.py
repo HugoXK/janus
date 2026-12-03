@@ -372,6 +372,33 @@ def test_a_row_cannot_be_deprecated_before_it_is_recorded(tmp_path: Path) -> Non
         _record(catalog, recorded_at=AS_OF, deprecated_at=AS_OF)
 
 
+def test_an_update_cannot_cross_the_two_clocks_either(tmp_path: Path) -> None:
+    """The update path is where the hole was: an existing row, a new stamp.
+
+    Deprecating an already recorded row at a stamp *before* its stored
+    ``recorded_at`` crosses the pair on write. The default ``recorded_at`` keeps
+    the stored clock (that is the documented edit path), so the substituted
+    clock has to be re-checked -- otherwise the row is visible at no clock and
+    neither B1 nor B2 can repair it.
+    """
+
+    catalog = _catalog(tmp_path)  # recorded_at = AS_OF - 10d
+    _record(catalog)
+    with pytest.raises(CatalogInputError, match="cannot be deprecated at"):
+        _record(
+            catalog,
+            deprecated_at=AS_OF - timedelta(days=20),
+            expect_digest=_digest(catalog),
+            recorded_at=None,
+        )
+
+    row = catalog.store.connection.execute(
+        "SELECT recorded_at, deprecated_at FROM feature_catalog WHERE name = 'momentum'"
+    ).fetchone()
+    assert row["deprecated_at"] is None
+    assert [entry["name"] for entry in catalog.catalog(AS_OF)["entries"]] == ["momentum"]
+
+
 def test_the_catalog_is_deterministic_and_ordered(tmp_path: Path) -> None:
     first = _catalog(tmp_path)
     _record(first, name="value_ratio", recorded_at=AS_OF - timedelta(days=20))

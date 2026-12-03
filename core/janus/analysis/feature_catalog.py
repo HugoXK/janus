@@ -254,6 +254,15 @@ class FeatureCatalog:
                     stamp = existing["recorded_at"]
                     record["recorded_at"] = stamp
                     digest = _digest(record)
+                # The substituted clock has to clear the same bar: a row whose
+                # stored ``recorded_at`` is already at or after the deprecation
+                # stamp this update sets would be crossed on write, and the two
+                # guards above would then lock it out of every repair.
+                if deprecation is not None and stamp >= deprecation:
+                    raise CatalogInputError(
+                        f"deprecated_at: {name} {version} cannot be deprecated at "
+                        f"{deprecation}, which is not after recorded_at {stamp}"
+                    )
 
                 changed = [
                     field
