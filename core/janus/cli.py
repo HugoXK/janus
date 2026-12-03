@@ -2511,17 +2511,23 @@ def calibration_recalibrate(
     adds a new version instead of mutating the old one.
     """
 
-    from .forecast.recalibration import InsufficientRecalibration
+    from .forecast.recalibration import (
+        MAX_WINDOW_DAYS,
+        InsufficientRecalibration,
+        RecalibrationError,
+    )
 
     stamp = _as_of_option(as_of)
     if window_days < 1:
         raise typer.BadParameter("--window-days must be positive")
+    if window_days > MAX_WINDOW_DAYS:
+        raise typer.BadParameter(f"--window-days must be at most {MAX_WINDOW_DAYS}")
     if min_samples < 1:
         raise typer.BadParameter("--min-samples must be positive")
-    if half_life_days <= 0.0:
-        raise typer.BadParameter("--half-life-days must be positive")
-    if min_effective <= 0.0:
-        raise typer.BadParameter("--min-effective must be positive")
+    if not math.isfinite(half_life_days) or half_life_days <= 0.0:
+        raise typer.BadParameter("--half-life-days must be finite and positive")
+    if not math.isfinite(min_effective) or min_effective <= 0.0:
+        raise typer.BadParameter("--min-effective must be finite and positive")
 
     try:
         payload = _service(db).recalibrate(
@@ -2532,10 +2538,13 @@ def calibration_recalibrate(
             min_effective=min_effective,
         )
     except InsufficientRecalibration as exc:
-        typer.echo(f"recalibration: {exc}")
+        typer.echo(f"recalibration: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+    except RecalibrationError as exc:
+        typer.echo(f"recalibration: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     except sqlite3.Error as exc:
-        typer.echo(f"error [calibration]: {exc}")
+        typer.echo(f"error [calibration]: {exc}", err=True)
         raise typer.Exit(code=2) from exc
 
     if as_json:

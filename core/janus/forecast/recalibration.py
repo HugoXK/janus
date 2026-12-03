@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable
@@ -31,6 +32,10 @@ from .online_calibration import (
 RECALIBRATION_VERSION = "calibration-recalibrate-v1"
 DEFAULT_WINDOW_DAYS = 180
 DEFAULT_MIN_SAMPLES = 20
+#: A window wider than a century cannot be meaningfully settled, and without a
+#: bound ``stamp - timedelta(days=window_days)`` raises ``OverflowError`` instead
+#: of a typed error.
+MAX_WINDOW_DAYS = 36500
 
 
 class RecalibrationError(ValueError):
@@ -98,8 +103,18 @@ def build_calibration_version(
     stamp = _aware(as_of, "as_of")
     if isinstance(window_days, bool) or not isinstance(window_days, int) or window_days < 1:
         raise RecalibrationError("window_days must be a positive integer")
+    if window_days > MAX_WINDOW_DAYS:
+        raise RecalibrationError(
+            f"window_days must be at most {MAX_WINDOW_DAYS}"
+        )
     if isinstance(min_samples, bool) or not isinstance(min_samples, int) or min_samples < 1:
         raise RecalibrationError("min_samples must be a positive integer")
+    for label, value in (("half_life_days", half_life_days), ("min_effective", min_effective)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RecalibrationError(f"{label} must be a number")
+        number = float(value)
+        if not math.isfinite(number) or number <= 0.0:
+            raise RecalibrationError(f"{label} must be finite and positive")
 
     window_start = stamp - timedelta(days=window_days)
     selected: list[OnlineSample] = []

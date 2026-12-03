@@ -185,9 +185,9 @@ def test_below_floor_reports_insufficient_sample_and_writes_nothing(
         ],
     )
     assert result.exit_code == 1
-    assert "insufficient_sample" in result.stdout
-    assert "samples=8" in result.stdout
-    assert "needs=20" in result.stdout
+    assert "insufficient_sample" in (result.stdout + result.stderr)
+    assert "samples=8" in (result.stdout + result.stderr)
+    assert "needs=20" in (result.stdout + result.stderr)
     assert _rows(db) == []
 
 
@@ -245,7 +245,7 @@ def test_a_failed_write_leaves_the_previous_version_intact(
         ],
     )
     assert result.exit_code == 2
-    assert "disk I/O error" in result.stdout
+    assert "disk I/O error" in (result.stdout + result.stderr)
     # The previous calibrator is still the newest and only row.
     assert _rows(db) == before
 
@@ -284,4 +284,70 @@ def test_a_scoped_service_denies_the_write_and_stores_nothing(
         service.recalibrate(AS_OF, window_days=400)
     assert excinfo.value.code == "scope_denied"
     store.close()
+    assert _rows(db) == []
+
+
+def test_non_finite_and_out_of_range_knobs_are_exit_2_not_a_traceback(
+    tmp_path: Path,
+) -> None:
+    """Misconfiguration and thin data must not share an exit status.
+
+    ``half_life_days=inf``/``min_effective=nan`` used to escape as an uncaught
+    ``InvalidOnlineSample`` and ``window_days=3_000_000`` as an ``OverflowError``,
+    both printing a traceback and exiting 1 — the same status a thin cohort uses.
+    """
+
+    db = tmp_path / "janus.db"
+    _seed(JanusStore(str(db))).close()
+
+    cases = {
+        ("--half-life-days", "inf"): "half-life-days",
+        ("--min-effective", "nan"): "min-effective",
+        ("--window-days", "3000000"): "window-days",
+        ("--window-days", "0"): "window-days",
+        ("--min-samples", "0"): "min-samples",
+    }
+    for (flag, value), needle in cases.items():
+        result = runner.invoke(
+            app,
+            [
+                "calibration",
+                "recalibrate",
+                "--as-of",
+                AS_OF.isoformat(),
+                "--db",
+                str(db),
+                flag,
+                value,
+            ],
+        )
+        output = (result.stdout + result.stderr).lower()
+        assert result.exit_code == 2, (flag, value, output)
+        assert needle in output, (flag, value, output)
+        assert "traceback" not in output, (flag, value, output)
+    assert _rows(db) == []
+
+
+def test_a_typed_recalibration_error_exits_2_with_a_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``RecalibrationError`` is a caller mistake, not thin data."""
+
+    from janus.forecast.recalibration import RecalibrationError
+    from janus.mcp.service import JanusService
+
+    db = tmp_path / "janus.db"
+    _seed(JanusStore(str(db))).close()
+
+    def _explode(self, *args, **kwargs):  # noqa: ANN001, ANN202 - test double
+        raise RecalibrationError("duplicate prediction id: p1")
+
+    monkeypatch.setattr(JanusService, "recalibrate", _explode)
+
+    result = runner.invoke(
+        app,
+        ["calibration", "recalibrate", "--as-of", AS_OF.isoformat(), "--db", str(db)],
+    )
+    assert result.exit_code == 2
+    assert "duplicate prediction id" in (result.stdout + result.stderr)
     assert _rows(db) == []
