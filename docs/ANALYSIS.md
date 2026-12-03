@@ -65,7 +65,10 @@ feature_store.history("AAPL", "rsi_14")
 
 `core/janus/analysis/dashboards.py` defines:
 
-- `MarketDashboard`: regime, breadth, volatility, indices, `features_hash`.
+- `MarketDashboard`: regime, breadth, volatility, indices, `features_hash`,
+  and an optional `drift` block per horizon and per regime (calibration
+  monitoring; see `docs/FORECASTING.md`). It defaults to `{}`, so a payload
+  built without ledger evidence is unchanged.
 - `SectorRow` / `SectorDashboard`: relative return, RS ratio, RS momentum,
   quadrant, breadth.
 - `StockDashboard`: close, feature dict, `features_hash`.

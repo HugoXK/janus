@@ -92,6 +92,38 @@ def _fixture(panel: str) -> dict[str, Any]:
             volatility={"percentile": 0.41, "vix": 16.8},
             indices={"SPX": 6025.0, "NDX": 21480.0},
             features_hash="fixture-market",
+            drift={
+                "version": "calibration-drift-dashboard-v1",
+                "as_of": as_of.isoformat(),
+                "status": "ok",
+                "recent_samples": 42,
+                "baseline_samples": 60,
+                "min_samples": 20,
+                "by_horizon": {
+                    "1M": {
+                        "status": "ok",
+                        "recent_brier": 0.118,
+                        "reference_brier": 0.104,
+                        "delta": 0.014,
+                        "threshold": 0.05,
+                        "samples": 42,
+                        "n_recent": 18,
+                        "n_baseline": 24,
+                    }
+                },
+                "by_regime": {
+                    "risk-on": {
+                        "status": "ok",
+                        "recent_brier": 0.112,
+                        "reference_brier": 0.101,
+                        "delta": 0.011,
+                        "threshold": 0.05,
+                        "samples": 42,
+                        "n_recent": 18,
+                        "n_baseline": 24,
+                    }
+                },
+            },
         )
     elif panel == "sector":
         import pandas as pd

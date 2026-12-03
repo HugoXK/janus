@@ -415,6 +415,47 @@ The CLI exits 1 when the pooled fit is `insufficient_data` and prints the
 weighted Brier before/after plus `alarm=ALARM|ok`. `--json` always emits the full
 report, including provenance prediction ids and the stated limitations.
 
+## Calibration drift on the dashboard
+
+The market dashboard carries a `drift` block so a panel can show whether
+reliability moved without re-running a report by hand. `build_market_dashboard`
+accepts `drift=` and `MarketDashboard.drift` defaults to `{}`, so a payload built
+without ledger evidence is unchanged; the panel fixture shows the shape.
+
+The block is shaped per horizon and per regime:
+
+```json
+"drift": {
+  "status": "ok",                 // ok | drift | insufficient_sample
+  "recent_samples": 42,
+  "baseline_samples": 60,
+  "min_samples": 20,
+  "window": {"recent_days": 30, "baseline_days": 90, "recent_from": "...", "baseline_from": "..."},
+  "thresholds": {"brier": 0.05, "log_loss": 0.1, "ece": 0.05},
+  "by_horizon": {"1M": {"status": "ok", "recent_brier": 0.118, "reference_brier": 0.104,
+                         "delta": 0.014, "threshold": 0.05, "samples": 42,
+                         "n_recent": 18, "n_baseline": 24}},
+  "by_regime": {"risk-on": {"...": "same keys"}},
+  "digest": "..."
+}
+```
+
+- The statistic is the recent-versus-baseline comparison already defined in
+  `forecast/drift.py`: the recent window is `(as_of - recent_days, as_of]` and
+  the baseline is the equally sized window immediately before it. Thresholds are
+  per metric and default to `brier=0.05`, `log_loss=0.10`, `ece=0.05`.
+- `status` is `drift` when any slice's Brier delta reaches its threshold, `ok`
+  when every slice is below it, and `insufficient_sample` when a cohort has fewer
+  than `min_samples` settled outcomes. Below the floor the block still reports
+  the counts (`recent_samples`, `baseline_samples`, `min_samples`) so the panel
+  can name the gap instead of hiding the panel.
+- Only outcomes settled at or before `as_of` count, and `as_of` cuts both
+  cohorts. A naive timestamp is rejected by the CLI and by the service; it is
+  never coerced to UTC.
+- `disagreement`-style labels do not apply here: drift is a cohort comparison,
+  not a confidence score, and a `stable`/`ok` reading is not a promise about
+  future reliability.
+
 ## Settlement
 
 `SettlementService` resolves a prediction through a resolver and writes the

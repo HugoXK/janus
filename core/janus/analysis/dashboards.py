@@ -32,6 +32,9 @@ class MarketDashboard(UtcModel):
     regime_probabilities: dict[str, float] = {}
     regime_stability: float | None = None
     regime_model: str | None = None
+    # Calibration drift per horizon and per regime (#42). Empty when the panel
+    # was built without ledger evidence, so existing payloads are unchanged.
+    drift: dict[str, Any] = {}
 
 
 class SectorRow(UtcModel):
@@ -69,6 +72,7 @@ def build_market_dashboard(
     regime_probabilities: dict[str, float] | None = None,
     regime_stability: float | None = None,
     regime_model: str | None = None,
+    drift: dict[str, Any] | None = None,
 ) -> MarketDashboard:
     return MarketDashboard(
         as_of=as_of,
@@ -85,6 +89,7 @@ def build_market_dashboard(
             None if regime_stability is None else _finite(regime_stability)
         ),
         regime_model=regime_model,
+        drift=dict(drift or {}),
     )
 
 
