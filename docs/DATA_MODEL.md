@@ -135,13 +135,25 @@ Metadata about a feature set, one row per `(name, version)`: `description`,
 does, `recorded_at` included. The row is not an append-only ledger: a field may
 be revised when the caller passes the current digest as `expect_digest`, and a
 change without it is a `CatalogConflict` naming the changed fields rather than a
-silent overwrite. Two rules constrain the revision:
+silent overwrite. Three rules constrain the revision:
 
 - `recorded_at` is monotonic — an update whose stamp is earlier than the stored
   one is a `CatalogInputError`, because visibility is read off that field and a
-  backwards move would leak a later registration into an earlier view.
+  backwards move would leak a later registration into an earlier view. An
+  unchanged row is the one exception: it is a no-op and returns before this
+  check, so a replay with any stamp writes nothing.
 - `deprecated_at` is final at the value it was first set to; changing it to a
   different stamp is a `CatalogInputError`, and so is clearing it.
+- The two clocks must not cross. A row is visible only where
+  `recorded_at <= as_of < deprecated_at`, so a stamp at or after the row's own
+  deprecation stamp would hide an already published row at every clock — and the
+  two rules above would then refuse both ways back. An explicit `recorded_at`
+  at or after `deprecated_at` is a `CatalogInputError`; an edit that repeats the
+  final `deprecated_at` with the default `recorded_at=utcnow()` keeps the stored
+  read clock instead of moving it forward, which is what makes the documented
+  edit path ("pass the current digest and the same stamp") safe. A new row whose
+  deprecation stamp is not after its `recorded_at` is refused for the same
+  reason.
 
 Re-recording the same content is a no-op whatever stamp the caller supplies: it
 returns the stored digest and writes nothing, so a retry with the default

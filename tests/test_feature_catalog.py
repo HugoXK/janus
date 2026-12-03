@@ -58,16 +58,27 @@ def _record(catalog: FeatureCatalog, name: str = "momentum", **overrides: object
 
 
 def _materialize(
-    store: JanusStore, *, name: str, computed_at: datetime, version: str = "v1"
+    store: JanusStore,
+    *,
+    name: str,
+    computed_at: datetime,
+    as_of: datetime | None = None,
+    version: str = "v1",
 ) -> None:
     """Materialize a value and pin ``computed_at`` so age arithmetic is exact.
 
     ``computations`` stamp the wall clock at write time; the catalog's SLO is a
-    statement about that stamp, so the test sets it instead of sleeping.
+    statement about that stamp, so the test sets it instead of sleeping. The
+    value's own ``as_of`` is the materialisation clock unless ``as_of`` is given
+    separately, which is how a test builds "present at this clock, computed
+    later" -- the shape the read clock has to hide.
     """
 
     FeatureStore(store).materialize(
-        "ACME", computed_at, {name: 0.5, "feature_version": version}, version=version
+        "ACME",
+        as_of or computed_at,
+        {name: 0.5, "feature_version": version},
+        version=version,
     )
     with store.locked():
         with store.connection:
@@ -224,11 +235,27 @@ def test_a_stamp_that_is_not_a_datetime_is_a_typed_error(tmp_path: Path) -> None
 
 
 def test_a_materialisation_after_the_clock_is_not_aged_in(tmp_path: Path) -> None:
+    """A value computed after the read clock is absent, not age zero.
+
+    The read clock is checked before the arithmetic: the older predicate
+    (``computed_at <= as_of`` was not applied at all) reported the future row
+    and clamped its negative age to zero, claiming freshness at a clock that
+    had not reached it yet.
+    """
+
     catalog = _catalog(tmp_path)
     _record(catalog, freshness_slo_seconds=3600)
     _materialize(
-        catalog.store, name="momentum", computed_at=AS_OF + timedelta(seconds=600)
+        catalog.store,
+        name="momentum",
+        computed_at=AS_OF + timedelta(seconds=600),
+        as_of=AS_OF - timedelta(days=2),
     )
+
+    earlier = catalog.show("momentum", AS_OF - timedelta(days=1))
+    assert earlier["last_computed_at"] is None
+    assert earlier["age_seconds"] is None
+    assert earlier["stale"] is True
 
     entry = catalog.show("momentum", AS_OF)
     assert entry["last_computed_at"] is None
@@ -279,6 +306,70 @@ def test_a_deprecated_row_cannot_be_revived(tmp_path: Path) -> None:
             expect_digest=_digest(catalog),
             recorded_at=AS_OF,
         )
+
+
+def test_editing_a_deprecated_row_keeps_its_read_clock(tmp_path: Path) -> None:
+    """An edit that repeats the final deprecation stamp must not hide the row.
+
+    ``catalog()`` needs ``recorded_at <= as_of < deprecated_at``. The documented
+    update path passes the current digest and the same ``deprecated_at``, so
+    storing the default ``recorded_at=utcnow()`` beside a past deprecation stamp
+    made the row visible at no clock at all -- and the two guards then refused
+    every way back, leaving direct SQL as the only recovery.
+    """
+
+    catalog = _catalog(tmp_path)
+    first = _record(catalog)
+    retired = AS_OF - timedelta(days=5)
+    deprecated = _record(catalog, deprecated_at=retired, expect_digest=first)
+    stored = catalog.store.connection.execute(
+        "SELECT recorded_at, deprecated_at FROM feature_catalog WHERE name = 'momentum'"
+    ).fetchone()
+
+    revised = _record(
+        catalog,
+        description="12-1 momentum, revised",
+        deprecated_at=retired,
+        expect_digest=deprecated,
+        recorded_at=None,
+    )
+    assert revised != deprecated
+
+    row = catalog.store.connection.execute(
+        "SELECT recorded_at, deprecated_at FROM feature_catalog WHERE name = 'momentum'"
+    ).fetchone()
+    assert row["recorded_at"] == stored["recorded_at"]
+    assert row["deprecated_at"] == stored["deprecated_at"]
+
+    before = catalog.catalog(retired - timedelta(seconds=1))
+    assert [entry["name"] for entry in before["entries"]] == ["momentum"]
+    assert before["entries"][0]["description"] == "12-1 momentum, revised"
+
+
+def test_an_explicit_recorded_at_cannot_cross_the_deprecation_stamp(
+    tmp_path: Path,
+) -> None:
+    catalog = _catalog(tmp_path)
+    _record(catalog)
+    retired = AS_OF - timedelta(days=5)
+    _record(catalog, deprecated_at=retired, expect_digest=_digest(catalog))
+
+    with pytest.raises(CatalogInputError, match="not before its deprecation stamp"):
+        _record(
+            catalog,
+            description="12-1 momentum, revised",
+            recorded_at=retired + timedelta(days=1),
+            deprecated_at=retired,
+            expect_digest=_digest(catalog),
+        )
+
+
+def test_a_row_cannot_be_deprecated_before_it_is_recorded(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+    with pytest.raises(CatalogInputError, match="cannot be deprecated at"):
+        _record(catalog, recorded_at=AS_OF, deprecated_at=AS_OF - timedelta(days=1))
+    with pytest.raises(CatalogInputError, match="cannot be deprecated at"):
+        _record(catalog, recorded_at=AS_OF, deprecated_at=AS_OF)
 
 
 def test_the_catalog_is_deterministic_and_ordered(tmp_path: Path) -> None:

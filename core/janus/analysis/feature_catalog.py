@@ -152,7 +152,10 @@ class FeatureCatalog:
         version = version.strip()
         entries = self._lineage(lineage)
         slo = self._slo(freshness_slo_seconds)
-        stamp = _stamp(recorded_at or utcnow(), "recorded_at")
+        explicit_stamp = recorded_at is not None
+        stamp = _stamp(
+            recorded_at if recorded_at is not None else utcnow(), "recorded_at"
+        )
         deprecation = (
             None if deprecated_at is None else _stamp(deprecated_at, "deprecated_at")
         )
@@ -173,6 +176,14 @@ class FeatureCatalog:
             with self.store.connection:
                 existing = self._row(name, version)
                 if existing is None:
+                    # B3: a new row is visible at no clock if it is recorded at
+                    # or after its own deprecation stamp -- ``catalog()`` needs
+                    # ``recorded_at <= as_of < deprecated_at``.
+                    if deprecation is not None and stamp >= deprecation:
+                        raise CatalogInputError(
+                            f"deprecated_at: {name} {version} cannot be deprecated at "
+                            f"{deprecation}, which is not after recorded_at {stamp}"
+                        )
                     self.store.connection.execute(
                         """
                         INSERT INTO feature_catalog
@@ -226,6 +237,23 @@ class FeatureCatalog:
                             f"{existing['deprecated_at']} and that stamp is final "
                             f"(refusing {deprecation})"
                         )
+
+                # B3: the two clocks frame the window a row is visible in, so
+                # they must not cross. An update whose stamp lands at or after
+                # the (final) deprecation stamp would hide a row that was
+                # already published -- and B1 and B2 above would then refuse
+                # both ways back, leaving only direct SQL as a recovery. An
+                # implicit ``utcnow()`` on the documented edit path therefore
+                # keeps the stored read clock instead of moving it forward.
+                if deprecation is not None and stamp >= deprecation:
+                    if explicit_stamp:
+                        raise CatalogInputError(
+                            f"recorded_at: {name} {version} cannot move to {stamp}, "
+                            f"which is not before its deprecation stamp {deprecation}"
+                        )
+                    stamp = existing["recorded_at"]
+                    record["recorded_at"] = stamp
+                    digest = _digest(record)
 
                 changed = [
                     field
