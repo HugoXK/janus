@@ -20,6 +20,7 @@ from janus.forecast.combination import (
     COMBINATION_VERSION,
     InsufficientCombinationHistory,
     InsufficientDiversity,
+    InsufficientMembers,
     InvalidCombinationInput,
     MemberForecast,
     MemberOutcome,
@@ -113,7 +114,10 @@ def test_members_below_the_history_floor_fail_closed() -> None:
     members = [_member("good", 0.8), _member("thin", 0.4)]
     history = _rows("good", 0.9, 1, count=10) + _rows("thin", 0.8, 1, count=3)
 
-    with pytest.raises(InsufficientCombinationHistory, match="thin has 3"):
+    # #41 changed the shape of this refusal: the thin member is excluded with a
+    # reason instead of failing the whole stack, and what survives is then
+    # judged by the ordinary diversity floor.
+    with pytest.raises(InsufficientDiversity, match="1 members; need at least 2"):
         combine_forecasts(members, history, as_of=AS_OF, min_history=10)
 
 
@@ -408,3 +412,221 @@ def test_duplicate_member_error_names_the_colliding_predictions() -> None:
     message = str(excinfo.value)
     assert "prediction-a" in message
     assert "prediction-b" in message
+
+
+# --- #41 ensemble disagreement, ensemble Brier, and named exclusions --------
+
+
+def test_disagreement_is_the_spread_of_member_probabilities() -> None:
+    members = [_member("low", 0.2), _member("high", 0.8)]
+    history = _rows("low", 0.5, 0) + _rows("high", 0.9, 1)
+
+    report = combine_forecasts(members, history, as_of=AS_OF, max_weight=1.0)
+
+    assert report.disagreement == pytest.approx(0.6)
+    expected_brier = sum(weight.weight * weight.brier for weight in report.weights)
+    assert report.ensemble_brier == pytest.approx(expected_brier)
+    assert 0.0 <= report.ensemble_brier <= 1.0
+
+    payload = report.to_dict()
+    assert payload["disagreement"] == pytest.approx(0.6)
+    assert payload["ensemble_brier"] == pytest.approx(expected_brier)
+
+
+def test_member_below_the_history_floor_is_excluded_with_a_reason() -> None:
+    members = [_member("good", 0.8), _member("mid", 0.4), _member("thin", 0.2)]
+    history = (
+        _rows("good", 0.9, 1) + _rows("mid", 0.8, 1) + _rows("thin", 0.5, 0, count=3)
+    )
+
+    report = combine_forecasts(
+        members, history, as_of=AS_OF, max_weight=1.0, min_history=10
+    )
+
+    # The thin member is dropped, not given a zero weight: a zero-weight member
+    # would still be counted in effective_members and in the digest.
+    assert [weight.member for weight in report.weights] == ["good", "mid"]
+    assert all(weight.weight > 0.0 for weight in report.weights)
+    assert report.effective_members == pytest.approx(
+        1.0 / sum(weight.weight**2 for weight in report.weights)
+    )
+    excluded = {item.member: item for item in report.excluded}
+    assert set(excluded) == {"thin"}
+    assert excluded["thin"].samples == 3
+    assert "3 settled outcomes" in excluded["thin"].reason
+    assert "need at least 10" in excluded["thin"].reason
+    assert report.probability == pytest.approx(0.8 * 0.8 + 0.2 * 0.4)
+
+    payload = report.to_dict()
+    assert len(payload["excluded"]) == 1
+    entry = payload["excluded"][0]
+    assert entry["member"] == "thin"
+    assert entry["reason"] == excluded["thin"].reason
+    assert entry["samples"] == 3
+    assert entry["min_history"] == 10
+    assert entry["prediction_id"] == "pred-thin"
+
+    # Same inputs, same as_of, same digest; the exclusion is part of the hash,
+    # so a different exclusion set cannot reuse the old digest.
+    again = combine_forecasts(
+        members, history, as_of=AS_OF, max_weight=1.0, min_history=10
+    )
+    assert again.digest == report.digest
+    assert again.to_dict() == payload
+
+    other_rows = (
+        _rows("good", 0.9, 1) + _rows("mid", 0.8, 1) + _rows("thin", 0.5, 0, count=4)
+    )
+    other = combine_forecasts(
+        members, other_rows, as_of=AS_OF, max_weight=1.0, min_history=10
+    )
+    assert other.digest != report.digest
+
+
+def test_no_surviving_member_raises_insufficient_members() -> None:
+    members = [_member("good", 0.8), _member("thin", 0.4)]
+    history = _rows("good", 0.9, 1, count=5) + _rows("thin", 0.8, 1, count=3)
+
+    with pytest.raises(InsufficientMembers) as excinfo:
+        combine_forecasts(members, history, as_of=AS_OF, min_history=10)
+
+    error = excinfo.value
+    assert error.code == "insufficient_members"
+    assert "good has 5 settled outcomes" in str(error)
+    assert "thin has 3 settled outcomes" in str(error)
+
+
+def _family_store() -> tuple[JanusStore, str]:
+    store = JanusStore(":memory:")
+    thesis = ThesisTracker(store).create(
+        entity_id="ACME", statement="...", horizon="1M", as_of=BASE
+    )
+    ledger = PredictionLedger(store)
+    for model, quantiles, probability in (
+        ("logit-v1", None, 0.7),
+        ("quant-v1", {"0.1": -0.02, "0.5": 0.0, "0.9": 0.03}, 0.6),
+        ("regime-up-v1", None, 0.5),
+    ):
+        settled = ledger.record(
+            thesis_id=thesis.id,
+            target="direction",
+            horizon="1M",
+            as_of=BASE,
+            model_version=model,
+            features_hash=f"hist-{model}",
+            probability=0.6,
+            quantiles=quantiles,
+        )
+        ledger.settle(
+            settled.id,
+            realized_value={"direction": "up"},
+            source="test",
+            realized_at=BASE + timedelta(days=1),
+            score=1.0,
+        )
+        ledger.record(
+            thesis_id=thesis.id,
+            target="direction",
+            horizon="1M",
+            as_of=AS_OF,
+            model_version=model,
+            features_hash=f"live-{model}",
+            probability=probability,
+            quantiles=quantiles,
+        )
+    return store, thesis.id
+
+
+def test_service_names_the_contributing_families() -> None:
+    store, thesis_id = _family_store()
+
+    payload = JanusService(store).combine_forecasts(
+        thesis_id, AS_OF, max_weight=1.0, min_history=1
+    )
+
+    families = {member["member"]: member["family"] for member in payload["members"]}
+    assert families == {
+        "logit-v1:1M": "logistic",
+        "quant-v1:1M": "quantile",
+        "regime-up-v1:1M": "regime",
+    }
+    assert payload["families"]["missing"] == []
+    contributed = {
+        entry["family"]: entry["members"] for entry in payload["families"]["contributed"]
+    }
+    assert contributed == {
+        "logistic": ["logit-v1:1M"],
+        "quantile": ["quant-v1:1M"],
+        "regime": ["regime-up-v1:1M"],
+    }
+
+
+def test_service_names_a_missing_family_with_its_reason() -> None:
+    store, thesis_id = _ledger_store()
+
+    payload = JanusService(store).combine_forecasts(thesis_id, AS_OF)
+
+    assert [entry["family"] for entry in payload["families"]["contributed"]] == [
+        "logistic"
+    ]
+    missing = {
+        entry["family"]: entry["reason"] for entry in payload["families"]["missing"]
+    }
+    assert set(missing) == {"quantile", "regime"}
+    assert "quantile" in missing["quantile"]
+    assert "regime" in missing["regime"]
+    assert all(reason for reason in missing.values())
+
+
+def test_cli_prints_disagreement_and_ensemble_brier_with_member_brier(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "janus.db"
+    store, thesis_id = _ledger_store(path=str(db))
+    store.close()
+
+    result = runner.invoke(
+        app,
+        [
+            "forecast",
+            "combine",
+            thesis_id,
+            "--as-of",
+            AS_OF.isoformat(),
+            "--db",
+            str(db),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "combined p=0.500000" in result.output
+    assert "disagreement=0.6000" in result.output
+    assert "ensemble_brier=" in result.output
+    assert "- bad-model:1M weight=0.5000" in result.output
+    assert "brier=0.0100" in result.output
+    assert "brier=0.8100" in result.output
+    # Weighted member Brier of the two capped members: 0.5*0.01 + 0.5*0.81.
+    assert "ensemble_brier=0.4100" in result.output
+
+
+def test_cli_no_surviving_member_exits_one_with_the_code(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    store, thesis_id = _ledger_store(count=5, path=str(db))
+    store.close()
+
+    result = runner.invoke(
+        app,
+        [
+            "forecast",
+            "combine",
+            thesis_id,
+            "--as-of",
+            AS_OF.isoformat(),
+            "--db",
+            str(db),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "insufficient_members" in result.output
+    assert "need at least 10" in result.output
