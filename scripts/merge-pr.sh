@@ -17,4 +17,7 @@ gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" \
 GH_REPO="$REPO" GH_TOKEN="${GH_TOKEN:-$(gh auth token)}" \
   python3 "$ROOT/.github/scripts/merge_gate.py" --veto-only --pr "$PR"
 
-gh pr merge "$PR" -R "$REPO" --merge --delete-branch
+# Pin the merge to the sha the gate above checked: if a new commit lands between
+# the gate and here, the merge is refused instead of merging an unverdicted head.
+echo "Matching head $HEAD"
+gh pr merge "$PR" -R "$REPO" --merge --delete-branch --match-head-commit "$HEAD"
