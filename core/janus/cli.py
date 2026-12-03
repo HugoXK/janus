@@ -2234,6 +2234,38 @@ def review_calibration(
     )
 
 
+@review_app.command("audit")
+def review_audit(
+    decision: str = typer.Option(..., "--decision", help="Prediction id"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Point-in-time timestamp (default: now)"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Emit the audit bundle for one decision at a point in time."""
+
+    from .review.audit import AuditError, build_bundle
+
+    stamp = _as_of_option(as_of) if as_of is not None else datetime.now(timezone.utc)
+    try:
+        bundle = build_bundle(_open_store(db), decision, as_of=stamp)
+    except AuditError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if as_json:
+        _emit_json(bundle)
+        return
+    present = ",".join(
+        name
+        for name in ("thesis", "evidence", "forecast", "outcome", "review")
+        if bundle.get(name) is not None
+    )
+    typer.echo(
+        f"audit {decision} at {bundle['as_of']} "
+        f"digest={bundle['digest']['components'][:12]} present={present}"
+    )
+
+
 @thesis_app.command("transition")
 def thesis_transition(
     thesis_id: str = typer.Argument(..., help="Thesis id"),

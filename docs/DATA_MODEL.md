@@ -571,3 +571,40 @@ different questions:
 
 - What could have been known at time T? (`published_at <= T`)
 - What did this system actually know at time T? (`observed_at <= T`)
+
+## Decision audit bundles (#48)
+
+A decision is only auditable if every component that produced it can be
+recovered from one artifact, later, without the originating database.
+`janus review audit --decision <prediction id> --as-of <stamp> --json` emits
+exactly that artifact (`core/janus/review/audit.py`).
+
+The bundle always carries the same six component keys:
+
+| Key | Row | Timestamp used for the as-of cut |
+| --- | --- | --- |
+| `thesis` | row named by `prediction.thesis_id` | `thesis.as_of` |
+| `evidence` | `observation` rows for `thesis.entity_id` | `published_at` |
+| `forecast` | `prediction` row `decision_id` | `prediction.as_of` |
+| `outcome` | row named by `prediction.outcome_id` | `outcome.realized_at` |
+| `review` | latest `review` for the prediction | `review.created_at` |
+| `signature` | none yet | — |
+
+Top level: `as_of`, `decision_id` and `digest`. The schema has no
+`knowledge_time` column, so the bundle does not invent one: each component
+keeps its own timestamp, and a component the world could not have known at
+`as_of` is recorded as `null` (never dropped). Evidence uses `published` mode
+with the validity window, i.e. exactly `query_observations_as_of`.
+
+`digest.components` hashes the canonical JSON of the six components
+(sorted keys, no whitespace, no NaN); `digest.parts` holds the same hash per
+component. `verify_bundle(bundle)` recomputes both and returns
+`(False, "<key>")` for a tampered component — a refusal, not an exception —
+so a stored bundle can be checked offline by a third party. The bundle is
+integrity-checked, not signed: no signing key material lives in the
+repository, so `signature` stays `null`.
+
+`as_of` must be timezone-aware. A decision whose `prediction.as_of` is later
+than `as_of` raises `AuditError("decision not yet known at <as_of>")`; a
+decision with no `prediction` row, or whose thesis row is gone, raises
+`AuditError("missing: <key>")`.

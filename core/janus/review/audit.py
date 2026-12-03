@@ -1,0 +1,203 @@
+"""Decision audit bundles (#48).
+
+A decision is only auditable when every component that produced it can be
+recovered from a single artifact, later, without the originating database.
+``build_bundle`` freezes the six components of one decision at a point in time
+and ``verify_bundle`` recomputes their digests, so a stored bundle can be
+handed to a third party and checked offline.
+
+The schema has no ``knowledge_time`` column, so the bundle does not invent one.
+Each component keeps its own timestamp (``thesis.as_of``, ``prediction.as_of``,
+``outcome.realized_at``, ``review.created_at``, ``observation.published_at``)
+and a component the world could not have known at ``as_of`` is recorded as
+``null`` instead of being silently dropped: the bundle always carries the same
+six keys.
+
+The bundle is integrity-checked, not signed: the repository holds no signing
+key material, so ``signature`` stays ``null`` and tamper evidence comes from the
+SHA-256 digests over canonical JSON.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Mapping, Optional
+
+from ..memory.models import Observation, Outcome, Prediction, Review, Thesis
+from ..memory.store import JanusStore
+
+COMPONENTS: tuple[str, ...] = (
+    "thesis",
+    "evidence",
+    "forecast",
+    "outcome",
+    "review",
+    "signature",
+)
+
+
+class AuditError(ValueError):
+    """A bundle cannot be built without inventing a component."""
+
+
+def _stamp(value: datetime) -> str:
+    """Normalize a caller-supplied ``as_of`` to UTC ISO-8601."""
+
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        raise AuditError("as_of must be timezone-aware")
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _row_stamp(value: datetime) -> str:
+    """Normalize a stored timestamp; rows older than the model guard count as UTC."""
+
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        return value.replace(tzinfo=timezone.utc).isoformat()
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _canonical(payload: Any) -> bytes:
+    """Canonical JSON: sorted keys, no whitespace, no NaN, enums by value."""
+
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+        default=_default,
+    ).encode("utf-8")
+
+
+def _default(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return _row_stamp(value)
+    if isinstance(value, Enum):
+        return value.value
+    raise TypeError(f"{type(value).__name__} is not JSON-serializable")
+
+
+def _sha(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _payload(model: Any) -> Any:
+    return model.model_dump(mode="json")
+
+
+def build_bundle(
+    store: JanusStore, decision_id: str, *, as_of: datetime
+) -> dict[str, Any]:
+    """Freeze one decision and everything known about it at ``as_of``.
+
+    ``decision_id`` is the prediction id. ``as_of`` must be timezone-aware: a
+    naive stamp would silently pick the machine's local zone and make the
+    bundle machine-dependent.
+
+    Raises ``AuditError`` when the decision is not known at ``as_of`` or when a
+    component that the decision itself requires (its thesis, its forecast) has
+    no row. Absent optional components are recorded as ``null``.
+    """
+
+    clock = _stamp(as_of)
+    if not isinstance(decision_id, str) or not decision_id:
+        raise AuditError("decision_id must be a non-empty string")
+
+    prediction: Optional[Prediction] = store.get_prediction(decision_id)
+    if prediction is None:
+        raise AuditError(f"missing: forecast ({decision_id})")
+    if clock < _row_stamp(prediction.as_of):
+        raise AuditError(f"decision not yet known at {clock}")
+
+    thesis: Optional[Thesis] = store.get_thesis(prediction.thesis_id)
+    if thesis is None:
+        raise AuditError(f"missing: thesis ({prediction.thesis_id})")
+
+    thesis_payload: Optional[dict[str, Any]] = None
+    evidence: list[dict[str, Any]] = []
+    if _row_stamp(thesis.as_of) <= clock:
+        thesis_payload = _payload(thesis)
+        observations: list[Observation] = store.query_observations_as_of(
+            thesis.entity_id, as_of, mode="published"
+        )
+        evidence = [
+            _payload(observation)
+            for observation in observations
+            if _row_stamp(observation.published_at) <= clock
+        ]
+
+    outcome_payload: Optional[dict[str, Any]] = None
+    if prediction.outcome_id is not None:
+        outcome: Optional[Outcome] = store.get_outcome(prediction.outcome_id)
+        if outcome is not None and _row_stamp(outcome.realized_at) <= clock:
+            outcome_payload = _payload(outcome)
+
+    review_payload: Optional[dict[str, Any]] = None
+    reviews: list[Review] = store.list_reviews(prediction_id=decision_id)
+    visible = [item for item in reviews if _row_stamp(item.created_at) <= clock]
+    if visible:
+        latest = max(visible, key=lambda item: (_row_stamp(item.created_at), item.id))
+        review_payload = _payload(latest)
+
+    components: dict[str, Any] = {
+        "thesis": thesis_payload,
+        "evidence": evidence,
+        "forecast": _payload(prediction),
+        "outcome": outcome_payload,
+        "review": review_payload,
+        "signature": None,
+    }
+    parts = {name: _sha(_canonical(components[name])) for name in COMPONENTS}
+
+    bundle: dict[str, Any] = {
+        "as_of": clock,
+        "decision_id": decision_id,
+        "digest": {
+            "components": _sha(_canonical(components)),
+            "parts": parts,
+        },
+    }
+    bundle.update(components)
+    return bundle
+
+
+def verify_bundle(bundle: Mapping[str, Any]) -> tuple[bool, str]:
+    """Recompute the digests of a bundle and name the first component that moved.
+
+    Returns ``(True, "")`` for an intact bundle and ``(False, "<key>")`` for a
+    tampered one; a tampered bundle is a normal answer, not an exception, so a
+    caller can record the refusal and continue.
+    """
+
+    if not isinstance(bundle, Mapping):
+        return False, "bundle"
+    for name in ("decision_id", "as_of"):
+        value = bundle.get(name)
+        if not isinstance(value, str) or not value:
+            return False, name
+
+    components = {name: bundle.get(name) for name in COMPONENTS}
+    digest = bundle.get("digest")
+    if not isinstance(digest, Mapping):
+        return False, "digest"
+    parts = digest.get("parts")
+    if not isinstance(parts, Mapping):
+        return False, "digest"
+
+    for name in COMPONENTS:
+        try:
+            actual = _sha(_canonical(components[name]))
+        except (TypeError, ValueError):
+            return False, name
+        if parts.get(name) != actual:
+            return False, name
+
+    try:
+        whole = _sha(_canonical(components))
+    except (TypeError, ValueError):
+        return False, "digest"
+    if digest.get("components") != whole:
+        return False, "digest"
+    return True, ""
