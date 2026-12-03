@@ -120,21 +120,30 @@ class AuditLog:
             _fsync_dir(self.path.parent)
         return record
 
-    @staticmethod
-    def _repair_tail(descriptor: int) -> None:
-        """Truncate a trailing partial or unparseable line, keeping the rest.
+    def _repair_tail(self, descriptor: int) -> None:
+        """Make the log end on a record boundary before this append.
 
-        Only a *trailing* run of bad lines is dropped: a torn last line from a
-        crash, or one that ends with a newline but is not valid JSON. A bad line
-        anywhere before a valid one is real corruption and is left for
-        :meth:`events` to raise on.
+        Three shapes, and only the tail is ever touched:
+
+        * complete records plus a torn trailing fragment — truncate to the end
+          of the last complete record;
+        * complete records whose last one lost its newline — keep it and write
+          the missing separator (never ``ftruncate`` past the end: that would
+          leave a hole and merge two records into one unparseable line);
+        * nothing parseable at all — refuse, because the log is the replay
+          store and an unreadable non-empty log may be hiding an ``accepted``
+          record whose nonce a caller would otherwise be free to replay.
+
+        A bad line that is followed by a valid one is real corruption, not a
+        torn tail, and is left for :meth:`events` to raise on.
         """
 
         size = os.fstat(descriptor).st_size
         if size == 0:
             return
         lines = os.pread(descriptor, size, 0).split(b"\n")
-        if lines and lines[-1] == b"":
+        terminated = bool(lines) and lines[-1] == b""
+        if terminated:
             lines.pop()
         keep = len(lines)
         while keep > 0:
@@ -148,11 +157,18 @@ class AuditLog:
                 keep -= 1
                 continue
             break
+        if keep == 0:
+            raise ValueError(
+                f"audit log {self.path} has no parseable record; refusing to "
+                "append onto a log that cannot be read as the replay store"
+            )
         offset = len(b"\n".join(lines[:keep]))
-        if keep:
-            offset += 1  # the newline that terminated the last kept record
-        if offset != size:
-            os.ftruncate(descriptor, offset)
+        if keep == len(lines) and not terminated:
+            os.write(descriptor, b"\n")
+            return
+        end = offset + 1
+        if end != size:
+            os.ftruncate(descriptor, end)
 
     def events(self) -> list[dict[str, Any]]:
         if not self.path.exists():

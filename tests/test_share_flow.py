@@ -941,3 +941,60 @@ def test_cli_accept_types_an_unwritable_audit_log_as_exit_2(tmp_path: Path) -> N
     assert result.exit_code == 2, result.output
     assert "refused" in result.output
     assert "Traceback" not in result.output
+
+
+def test_a_record_that_lost_only_its_newline_keeps_its_nonce(tmp_path: Path) -> None:
+    """The one-byte tear: the log must not grow a NUL and swallow a record.
+
+    Security's repro on ``2bd9f2c0``: truncating just the final newline made
+    ``_repair_tail`` compute an offset one past the end, ``ftruncate`` extended
+    the file, the next ``accepted`` line merged into a single unparseable line,
+    ``accepted_nonces()`` returned an empty set and the same bundle was accepted
+    again — and the following append truncated the whole log to zero.
+    """
+
+    log = _audit(tmp_path)
+    identity = _identity()
+    trusted = _trusted(identity)
+    moment = REQUESTED_AT + timedelta(minutes=1)
+    first = sign_bundle(_request(), identity)
+    assert accept(first, trusted, log, now=moment).status == "valid"
+
+    written = log.path.read_bytes()
+    assert written.endswith(b"\n")
+    log.path.write_bytes(written[:-1])
+
+    second = sign_bundle(_request(), identity)
+    assert accept(second, trusted, log, now=moment).status == "valid"
+
+    raw = log.path.read_bytes()
+    assert b"\x00" not in raw
+    assert log.accepted_nonces() == {
+        first.payload["nonce"],
+        second.payload["nonce"],
+    }
+    assert accept(second, trusted, log, now=moment).status == "replayed"
+
+    third = sign_bundle(_request(), identity)
+    assert accept(third, trusted, log, now=moment).status == "valid"
+    assert log.accepted_nonces() == {
+        first.payload["nonce"],
+        second.payload["nonce"],
+        third.payload["nonce"],
+    }
+
+
+def test_an_unparseable_non_empty_log_is_refused_not_truncated(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    original = b'{"event": "accepted"'
+    log.path.write_bytes(original)
+
+    with pytest.raises(ValueError, match="no parseable record"):
+        log.append(
+            "requested",
+            request_id="0" * 32,
+            actor="operator",
+            at=REQUESTED_AT,
+        )
+
+    assert log.path.read_bytes() == original
