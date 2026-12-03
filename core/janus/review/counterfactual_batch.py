@@ -20,7 +20,7 @@ FLAT_EPSILON = 1e-12
 _METRIC_ORDER = ("probability", "evidence_count")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Variant:
     """One counterfactual configuration to replay against the baseline.
 
@@ -30,25 +30,32 @@ class Variant:
     """
 
     name: str
-    evidence_ids: Optional[Sequence[str]] = field(default=None, kw_only=True)
-    persona_id: Optional[str] = field(default=None, kw_only=True)
-    feature_overrides: Optional[Mapping[str, float]] = field(
-        default=None, kw_only=True
-    )
+    evidence_ids: tuple[str, ...] = ()
+    persona_id: Optional[str] = None
+    feature_overrides: Mapping[str, float] = field(default_factory=dict)
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        name: str,
+        *,
+        evidence_ids: Optional[Sequence[str]] = None,
+        persona_id: Optional[str] = None,
+        feature_overrides: Optional[Mapping[str, float]] = None,
+    ) -> None:
+        object.__setattr__(self, "name", name)
         object.__setattr__(
             self,
             "evidence_ids",
-            tuple(sorted({str(value) for value in (self.evidence_ids or ())})),
+            tuple(sorted({str(value) for value in (evidence_ids or ())})),
         )
+        object.__setattr__(self, "persona_id", persona_id)
         object.__setattr__(
             self,
             "feature_overrides",
             dict(
                 sorted(
                     (str(key), float(value))
-                    for key, value in (self.feature_overrides or {}).items()
+                    for key, value in (feature_overrides or {}).items()
                 )
             ),
         )
