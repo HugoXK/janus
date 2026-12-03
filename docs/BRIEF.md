@@ -46,6 +46,49 @@ There is deliberately **no render timestamp** in the output. The header prints
 same question differ, which the determinism requirement forbids. `as_of` is the
 only clock the brief has.
 
+## Citation audit
+
+`janus audit citations --as-of <ISO timestamp> [--watchlist A,B] [--benchmark SPY] [--min-coverage 0.66] [--json]`
+reads the same four-section payload as `janus brief` and treats every fact line
+as one claim. It does not change the brief or write to the store.
+
+Sources appear in three shapes: one observation id (`regime`), a comma-joined
+list of ids (`breadth`, `watchlist changes`), and `thesis:<id>` (`thesis
+alerts`). Each token is resolved independently, so a mixed source would be
+scored by its weakest part:
+
+| ref resolves to | strength |
+| --- | --- |
+| an exact span (`janus spans list <id>` is non-empty) | 3 |
+| a stored observation, or a stored thesis | 2 |
+| unresolved | 0 |
+
+`breadth` cites only the latest close while its moving average reads 200 closes
+per entity, so every breadth claim is capped at 2 and carries `window_uncited`.
+`watchlist changes` cites the first and last close of its 7-day window and is
+not capped.
+
+`coverage = cited / (claims - lookahead)` and
+`strength_score = sum(strength) / (3 * (claims - lookahead))`. A lookahead claim
+(an observation published after `as_of`, or a thesis created after it) leaves
+both numerator and denominator and is listed separately. `insufficient data —`
+lines are not claims and never enter either denominator. A zero denominator
+gives `status=no_claims` with no score — never `0.0` or `nan`. Floats round to 6
+places; `audit_hash` is the sha256 of the canonical JSON without itself.
+
+Exit codes: 0 when coverage clears `--min-coverage` and no claim has an
+unresolved ref or lookahead; 3 when the audit fails; 2 for a bad argument; 1
+when the store cannot be opened.
+
+Limitations:
+
+- Only structured brief fact lines are claims; free text is not parsed.
+- Conflict status uses the existing `conflict_key` semantics, so unkeyed
+  headlines are not conflicts.
+- Breadth's 200-close window is flagged, not cited line by line.
+- The score measures citation traceability, not whether a claim is correct, and
+  is not investment advice.
+
 ## Insufficient data
 
 A section with nothing usable prints one line instead of an empty heading:

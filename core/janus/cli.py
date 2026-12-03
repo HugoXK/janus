@@ -193,7 +193,9 @@ deadletter_app = typer.Typer(
 )
 mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
-audit_app = typer.Typer(help="Verify and export the tamper-evident audit chain.")
+audit_app = typer.Typer(
+    help="Verify the tamper-evident audit chain and audit brief citations."
+)
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
 transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
 consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
@@ -1039,6 +1041,114 @@ def audit_verify(
             f"audit chain OK: {report.count} entries, "
             f"head {report.head_hash[:12]}{marker}"
         )
+
+
+def _audit_watchlist(raw: Optional[str]) -> tuple[str, ...]:
+    """Parse ``--watchlist`` for the audit, refusing empty items.
+
+    The brief filters empty items silently because it is a view; the audit is a
+    gate, so an empty item is a usage error instead of a quietly different
+    watchlist.
+    """
+
+    if raw is None:
+        return tuple(_brief_watchlist(None))
+    items = [item.strip() for item in raw.split(",")]
+    if any(not item for item in items):
+        raise typer.BadParameter("--watchlist contains an empty item")
+    return tuple(items)
+
+
+@audit_app.command("citations")
+def audit_citations(
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp with a timezone offset"
+    ),
+    watchlist: Optional[str] = typer.Option(
+        None, "--watchlist", help="Comma-separated entities for the brief"
+    ),
+    benchmark: str = typer.Option(
+        "SPY", "--benchmark", help="Entity whose price history defines the regime"
+    ),
+    min_coverage: float = typer.Option(
+        0.66, "--min-coverage", help="Required cited-claim coverage in [0, 1]"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Audit every fact line in the four-section brief for citation coverage.
+
+    Citation traceability is not correctness, and this is not investment
+    advice. Exit codes: 0 when coverage clears the threshold and no claim has
+    an unresolved ref or lookahead; 3 when the audit fails; 2 for a bad
+    argument; 1 when the store cannot be opened.
+    """
+
+    from .brief.render import BriefRangeError
+    from .eval.citation_audit import audit_brief
+
+    stamp = _stamp_option(as_of)
+    if not math.isfinite(min_coverage) or not (0.0 <= min_coverage <= 1.0):
+        raise typer.BadParameter("--min-coverage must be between 0 and 1")
+    entities = _audit_watchlist(watchlist)
+    load_settings()
+    try:
+        audit = audit_brief(
+            _open_store(db), stamp, watchlist=entities, benchmark=benchmark
+        )
+    except BriefRangeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    payload = audit.to_dict()
+    if as_json:
+        _emit_json(payload)
+    else:
+        coverage = payload.get("coverage")
+        score = payload.get("strength_score")
+        coverage_text = "no_claims" if coverage is None else f"{coverage:.6f}"
+        score_text = "no_claims" if score is None else f"{score:.6f}"
+        typer.echo(
+            f"claims={payload['claims']} cited={payload['cited']} "
+            f"coverage={coverage_text} strength_score={score_text} "
+            f"status={payload['status']}"
+        )
+        for claim in payload["claim_details"]:
+            kinds = ",".join(ref["kind"] for ref in claim["refs"]) or "-"
+            issues = ",".join(claim["issues"]) or "-"
+            conflict = " conflict=true" if claim["conflict"] else ""
+            typer.echo(
+                f"{claim['section']} {claim['text_digest']} "
+                f"strength={claim['strength']} kinds={kinds} issues={issues}{conflict}"
+            )
+        for item in payload["insufficient"]:
+            typer.echo(f"insufficient {item['section']} {item['text_digest']}")
+
+    reasons: list[str] = []
+    coverage_value = payload.get("coverage")
+    if coverage_value is None:
+        if payload["lookahead"] == 0:
+            reasons.append("no claims to audit")
+    elif coverage_value < min_coverage:
+        detail = ""
+        if payload["uncited_claims"]:
+            first = payload["uncited_claims"][0]
+            detail = f" (first uncited: {first['section']}/{first['text_digest']})"
+        reasons.append(
+            f"coverage {coverage_value:.6f} below --min-coverage "
+            f"{min_coverage:.6f}{detail}"
+        )
+    unresolved = payload["unresolved_claims"]
+    if unresolved:
+        first = unresolved[0]
+        reasons.append(f"unresolved refs in {first['section']}/{first['text_digest']}")
+    lookahead = payload["lookahead_claims"]
+    if lookahead:
+        first = lookahead[0]
+        reasons.append(f"lookahead in {first['section']}/{first['text_digest']}")
+    if reasons:
+        typer.echo("citation audit FAILED: " + "; ".join(reasons), err=True)
+        raise typer.Exit(code=3)
 
 
 @audit_app.command("backfill")
