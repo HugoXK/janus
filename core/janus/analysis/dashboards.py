@@ -26,6 +26,12 @@ class MarketDashboard(UtcModel):
     volatility: dict[str, float]
     indices: dict[str, float]
     features_hash: str
+    # Additive surface for the probabilistic regime model (#34). The rule-based
+    # `regime` label above stays the default field; these fields are empty when
+    # no model has run, so an existing dashboard payload is unchanged.
+    regime_probabilities: dict[str, float] = {}
+    regime_stability: float | None = None
+    regime_model: str | None = None
 
 
 class SectorRow(UtcModel):
@@ -60,6 +66,9 @@ def build_market_dashboard(
     volatility: dict[str, float],
     indices: dict[str, float],
     features_hash: str,
+    regime_probabilities: dict[str, float] | None = None,
+    regime_stability: float | None = None,
+    regime_model: str | None = None,
 ) -> MarketDashboard:
     return MarketDashboard(
         as_of=as_of,
@@ -68,6 +77,14 @@ def build_market_dashboard(
         volatility={key: _finite(value) for key, value in volatility.items()},
         indices={key: _finite(value) for key, value in indices.items()},
         features_hash=features_hash,
+        regime_probabilities={
+            key: _finite(value)
+            for key, value in (regime_probabilities or {}).items()
+        },
+        regime_stability=(
+            None if regime_stability is None else _finite(regime_stability)
+        ),
+        regime_model=regime_model,
     )
 
 

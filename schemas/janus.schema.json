@@ -29,6 +29,38 @@
           "title": "Regime",
           "type": "string"
         },
+        "regime_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regime Model"
+        },
+        "regime_probabilities": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {},
+          "title": "Regime Probabilities",
+          "type": "object"
+        },
+        "regime_stability": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regime Stability"
+        },
         "volatility": {
           "additionalProperties": {
             "type": "number"
