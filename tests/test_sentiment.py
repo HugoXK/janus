@@ -193,6 +193,17 @@ def test_cli_emits_fixture_keys_and_usage_errors() -> None:
         assert key in payload
     assert payload["sentiment_items"] == 3
 
+    human = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(FIXTURE)],
+    )
+    assert human.exit_code == 0, human.output
+    assert "sentiment_score" in human.output
+    assert "items 3 used" in human.output
+    assert "future dropped" in human.output
+    assert "aged dropped" in human.output
+    assert "half_life 24h" in human.output
+
     missing = runner.invoke(
         app,
         ["sentiment", "features", "--as-of", AS_OF.isoformat(),
@@ -284,6 +295,21 @@ def test_participating_row_is_still_validated_loudly() -> None:
     )
     with pytest.raises(SentimentInputError):
         sentiment_features([bogus], as_of=AS_OF)
+
+
+def test_numeric_string_score_is_coerced_not_rejected() -> None:
+    """B2: a numeric string is coerced once and the coercion is kept."""
+
+    row = {
+        "source": "wire-primary",
+        "published_at": "2026-02-23T23:00:00+00:00",
+        "score": "0.5",
+        "credibility": "primary",
+    }
+    result = sentiment_features([row], as_of=AS_OF)
+
+    assert result["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+    assert result["coverage"]["items_used"] == 1
 
 
 def test_naive_future_timestamp_is_still_rejected() -> None:
@@ -416,6 +442,9 @@ def test_cli_malformed_fixture_exits_2(tmp_path: Path) -> None:
     broken.write_text('{"not": "a list"}')
     not_a_list = runner.invoke(app, base + [str(broken), "--json"])
     assert not_a_list.exit_code == 2, not_a_list.output
+    # Bare exit 2 also passes when the command does not exist at base, so the
+    # typed message is what pins this to the real refusal (N1).
+    assert "invalid sentiment input" in not_a_list.output
 
     bad_json = tmp_path / "bad.json"
     bad_json.write_text("{bad json")
@@ -429,6 +458,32 @@ def test_cli_malformed_fixture_exits_2(tmp_path: Path) -> None:
     )
     unknown_tier = runner.invoke(app, base + [str(bad_tier), "--json"])
     assert unknown_tier.exit_code == 2, unknown_tier.output
+
+
+def test_cli_string_score_is_scored_not_a_traceback(tmp_path: Path) -> None:
+    """B2: a numeric string reaches the weighted sum as a number, exit 0."""
+
+    fixture = tmp_path / "string-score.json"
+    fixture.write_text(
+        json.dumps(
+            [
+                {
+                    "source": "wire-primary",
+                    "published_at": "2026-02-23T23:00:00+00:00",
+                    "score": "0.5",
+                    "credibility": "primary",
+                }
+            ]
+        )
+    )
+    result = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(fixture),
+         "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+    assert "Traceback" not in result.output
 
 
 def test_cli_undecodable_fixture_exits_2(tmp_path: Path) -> None:
