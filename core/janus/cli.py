@@ -433,6 +433,8 @@ def blob_gc(
 
 
 def _open_store(db: Optional[str]) -> JanusStore:
+    import sqlite3
+
     from .memory.encryption import EncryptionError
     from .memory.store import open_store
 
@@ -441,6 +443,14 @@ def _open_store(db: Optional[str]) -> JanusStore:
         return open_store(db or settings.database)
     except EncryptionError as exc:
         typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except (sqlite3.Error, OSError) as exc:
+        # A store that cannot be opened is a documented exit 1, not a crash:
+        # a missing directory, a path that is a directory, a corrupt file and
+        # an unreadable path all land here. Callers get one stable line they
+        # can match on, instead of a traceback nothing promises.
+        detail = str(exc).strip() or exc.__class__.__name__
+        typer.echo(f"error [store_unavailable]: cannot open store: {detail}", err=True)
         raise typer.Exit(code=1) from exc
 
 

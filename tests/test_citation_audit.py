@@ -263,6 +263,12 @@ def _run(db: Path, *extra: str):
     )
 
 
+def _combined(result) -> str:
+    """Stdout plus stderr: failure lines are written to stderr on purpose."""
+
+    return result.output + getattr(result, "stderr", "")
+
+
 @pytest.fixture(scope="module")
 def seeded_db(tmp_path_factory) -> Path:
     """One on-disk store for the CLI tests: per-insert fsync is the slow part."""
@@ -323,6 +329,28 @@ def test_cli_rejects_bad_min_coverage_and_empty_watchlist(seeded_db: Path) -> No
     assert "empty" in empty.output
 
 
+@pytest.mark.parametrize(
+    "kind", ["missing_parent_dir", "path_is_a_directory", "corrupt_file"]
+)
+def test_cli_unopenable_store_exits_1_with_one_stable_line(
+    tmp_path: Path, kind: str
+) -> None:
+    db = tmp_path / "janus.db"
+    if kind == "missing_parent_dir":
+        db = tmp_path / "no" / "such" / "dir" / "janus.db"
+    elif kind == "path_is_a_directory":
+        db.mkdir()
+    else:
+        db.write_bytes(b"this is not a sqlite database")
+
+    result = _run(db, "--watchlist", "ACME")
+
+    text = _combined(result)
+    assert result.exit_code == 1, text
+    assert "error [store_unavailable]: cannot open store:" in text
+    assert "Traceback" not in text
+
+
 def test_cli_unresolved_ref_exits_3_and_names_section_and_digest(
     seeded_db: Path, monkeypatch
 ) -> None:
@@ -344,6 +372,12 @@ def test_cli_unresolved_ref_exits_3_and_names_section_and_digest(
     audit = json.loads(result.stdout if hasattr(result, "stdout") else result.output)
     unresolved = audit["unresolved_claims"]
     assert unresolved and unresolved[0]["section"] == "thesis alerts"
+    # The stable failure line, not just the roster, must name section and digest:
+    # dropping either from core/janus/cli.py::audit_citations has to fail here.
+    assert (
+        f"unresolved refs in thesis alerts/{unresolved[0]['text_digest']}"
+        in _combined(result)
+    )
 
 
 def test_cli_no_claims_exits_3_instead_of_reporting_full_coverage(
