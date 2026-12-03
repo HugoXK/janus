@@ -92,6 +92,32 @@ or before the requested time, so a later restatement cannot leak into an earlier
 view. `features_hash` identifies the vector; `source_hash` points at the input
 snapshot.
 
+Read, write and trace a vector from the terminal (no feature math is computed
+here; `--features` is a declared JSON object of `name -> value`):
+
+- `janus features materialize --entity-id ID --as-of ISO --features FILE
+  [--version v1] [--source-hash H] [--allow-revision] [--json]` stores the
+  vector and prints `features_hash`, `source_hash` and the normalized as-of
+  stamp. The same call twice is idempotent: same `features_hash`, no new rows.
+  Different values for the same `(entity_id, as_of, version)` exit `1` with the
+  `FeatureConflict` line naming the entity, as-of and version, and leave the
+  stored vector untouched; `--allow-revision` is the only way to overwrite, and
+  it is an explicit rewrite, never a silent one.
+- `janus features show --entity-id ID --as-of ISO [--version v1]
+  [--names a,b] [--json]` prints the latest vector at or before the stamp with
+  `features_hash`, `source_hash` and `as_of`. An unknown entity, or a name in
+  `--names` that the vector does not carry, exits `1` with `not found: ...`;
+  an empty object is never printed as a success.
+- `janus features history --entity-id ID --name NAME --as-of ISO
+  [--version v1] [--limit 100] [--json]` returns rows at or before the cut,
+  newest first (ties by name), each with its `features_hash` and `source_hash`;
+  two runs with the same flags print identical JSON. An empty cut exits `1`
+  with `not found: ...`.
+
+Exit codes: `0` success; `1` conflict, not found, or unknown version; `2` an
+argument error — a naive `--as-of` without an offset, a missing or non-JSON
+`--features` file, and the like.
+
 ### `audit_entry` / `audit_meta`
 
 `audit_entry` is the append-only hash chain over recorded events. `seq` is the

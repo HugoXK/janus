@@ -116,7 +116,7 @@ class FeatureStore:
             if latest is None:
                 return None
             sql = (
-                "SELECT name, value, features_hash FROM feature_value "
+                "SELECT name, value, features_hash, source_hash FROM feature_value "
                 "WHERE entity_id = ? AND version = ? AND as_of = ?"
             )
             params: list[object] = [entity_id, version, latest]
@@ -127,7 +127,13 @@ class FeatureStore:
             rows = self.store.connection.execute(sql, params).fetchall()
         features = {row["name"]: json.loads(row["value"]) for row in rows}
         digest = rows[0]["features_hash"] if rows else ""
-        return {"as_of": latest, "features": features, "features_hash": digest}
+        source = rows[0]["source_hash"] if rows else ""
+        return {
+            "as_of": latest,
+            "features": features,
+            "features_hash": digest,
+            "source_hash": source,
+        }
 
     def get(
         self,
@@ -147,17 +153,27 @@ class FeatureStore:
         *,
         version: str = "v1",
         limit: int = 100,
+        as_of: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
+        """Rows for one feature, newest first, optionally cut at ``as_of``.
+
+        ``as_of=None`` keeps the full history; a value returns only rows
+        published at or before that instant, so a caller can render the same
+        view it would have seen then.
+        """
+
+        cut = _normalize_as_of(as_of) if as_of is not None else None
         with self.store.locked():
             rows = self.store.connection.execute(
                 """
                 SELECT as_of, value, features_hash, source_hash, computed_at
                 FROM feature_value
                 WHERE entity_id = ? AND name = ? AND version = ?
-                ORDER BY as_of DESC
+                  AND (? IS NULL OR as_of <= ?)
+                ORDER BY as_of DESC, name ASC
                 LIMIT ?
                 """,
-                (entity_id, name, version, limit),
+                (entity_id, name, version, cut, cut, limit),
             ).fetchall()
         return [
             {
