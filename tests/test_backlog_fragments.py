@@ -109,9 +109,12 @@ def test_extra_column_is_refused(tmp_path: Path) -> None:
 
 def test_a_row_that_is_not_pipe_delimited_is_refused(tmp_path: Path) -> None:
     fragments = tmp_path / "backlog"
-    path = _fragment(fragments, "JAN-001.md", "JAN-001 | dx | P2 | planned | T")
+    _fragment(fragments, "JAN-001.md", "JAN-001 | dx | P2 | planned | T")
 
-    with pytest.raises(ValueError, match=path.name):
+    with pytest.raises(
+        ValueError,
+        match=r"expected a pipe-delimited table row starting and ending with '\|'",
+    ):
         render(fragments)
 
 
@@ -222,3 +225,164 @@ def test_cli_invalid_input_exits_nonzero_and_names_the_path(tmp_path: Path, caps
     assert main(["--check", "--fragments", str(missing), "--target", str(target)]) == 2
     err = capsys.readouterr().err
     assert str(missing) in err
+
+
+def test_lowercase_fragment_name_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fragments = tmp_path / "backlog"
+    path = _fragment(fragments, "jan-950.md", _row("JAN-950"))
+    target = _target(tmp_path / "BACKLOG.md", _table())
+
+    with pytest.raises(ValueError) as caught:
+        render(fragments)
+    assert path.name in str(caught.value)
+
+    assert main(["--check", "--fragments", str(fragments), "--target", str(target)]) == 2
+    assert path.name in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["JAN-950.MD", "JAN-950.markdown", "JAN-950.md.bak"])
+def test_fragment_name_with_wrong_extension_is_refused(tmp_path: Path, name: str) -> None:
+    fragments = tmp_path / "backlog"
+    path = _fragment(fragments, name, _row("JAN-950"))
+
+    with pytest.raises(ValueError, match=path.name):
+        render(fragments)
+
+
+def test_fragment_name_with_a_leading_zero_is_refused(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    path = _fragment(fragments, "JAN-0950.md", _row("JAN-950"))
+
+    with pytest.raises(ValueError, match=path.name):
+        render(fragments)
+
+
+def test_fragment_name_must_match_the_id_on_line_one(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    path = _fragment(fragments, "JAN-950.md", _row("JAN-951"))
+
+    with pytest.raises(ValueError) as caught:
+        render(fragments)
+    message = str(caught.value)
+    assert path.name in message
+    assert "JAN-951" in message
+
+
+def test_a_directory_named_like_a_fragment_is_refused(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    fragments.mkdir()
+    path = fragments / "JAN-950.md"
+    path.mkdir()
+
+    with pytest.raises(ValueError, match=path.name):
+        render(fragments)
+
+
+def test_entries_that_do_not_start_with_jan_stay_ignored(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    (fragments / "README.md").write_text("notes\n", encoding="utf-8")
+    (fragments / ".gitkeep").write_text("", encoding="utf-8")
+    (fragments / "seconds.md").write_text("not a fragment\n", encoding="utf-8")
+
+    assert render(fragments) == _table(_row("JAN-001"))
+
+
+def test_write_reports_a_noop_without_touching_the_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    target = _target(tmp_path / "BACKLOG.md", _table())
+
+    assert main(["--write", "--fragments", str(fragments), "--target", str(target)]) == 0
+    assert "updated" in capsys.readouterr().out
+    first = target.read_bytes()
+    first_mtime = target.stat().st_mtime_ns
+
+    assert main(["--write", "--fragments", str(fragments), "--target", str(target)]) == 0
+    out = capsys.readouterr().out
+    assert "already up to date" in out
+    assert "updated" not in out
+    assert target.read_bytes() == first
+    assert target.stat().st_mtime_ns == first_mtime
+
+
+def test_two_begin_markers_are_refused(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    target = tmp_path / "BACKLOG.md"
+    target.write_text(
+        f"{BEGIN_MARKER}\n{_table()}{BEGIN_MARKER}\n{END_MARKER}\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError) as caught:
+        check(fragments, target)
+    message = str(caught.value)
+    assert target.name in message
+    assert "exactly one" in message
+
+
+def test_two_end_markers_are_refused(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    target = tmp_path / "BACKLOG.md"
+    target.write_text(
+        f"{BEGIN_MARKER}\n{_table()}{END_MARKER}\n{END_MARKER}\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError) as caught:
+        check(fragments, target)
+    message = str(caught.value)
+    assert target.name in message
+    assert "exactly one" in message
+
+
+def test_end_before_begin_is_refused(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    target = tmp_path / "BACKLOG.md"
+    target.write_text(f"{END_MARKER}\n{_table()}{BEGIN_MARKER}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as caught:
+        check(fragments, target)
+    message = str(caught.value)
+    assert target.name in message
+    assert "before" in message
+
+
+def test_a_duplicate_style_name_is_refused_when_it_is_alone(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    path = _fragment(fragments, "JAN-950-dup.md", _row("JAN-950"))
+
+    with pytest.raises(ValueError) as caught:
+        render(fragments)
+    message = str(caught.value)
+    assert path.name in message
+    assert "JAN-950.md" in message
+
+
+@pytest.mark.parametrize(
+    "name", ["jan-950.md", "JAN-950.MD", "JAN-950.markdown", "JAN-0950.md"]
+)
+def test_cli_check_refuses_each_near_miss_with_exit_2(
+    tmp_path: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fragments = tmp_path / "backlog"
+    path = _fragment(fragments, name, _row("JAN-950"))
+    target = _target(tmp_path / "BACKLOG.md", _table())
+
+    assert main(["--check", "--fragments", str(fragments), "--target", str(target)]) == 2
+    assert path.name in capsys.readouterr().err
+
+
+def test_cli_check_refuses_a_directory_named_like_a_fragment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fragments = tmp_path / "backlog"
+    fragments.mkdir()
+    (fragments / "JAN-950.md").mkdir()
+    target = _target(tmp_path / "BACKLOG.md", _table())
+
+    assert main(["--check", "--fragments", str(fragments), "--target", str(target)]) == 2
+    assert "JAN-950.md" in capsys.readouterr().err

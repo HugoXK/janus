@@ -43,9 +43,9 @@ def render(fragments_dir: Path | str) -> str:
         raise ValueError(f"fragment directory does not exist: {directory}")
 
     rows: dict[int, tuple[Path, list[str]]] = {}
-    for path in sorted(directory.glob(FRAGMENT_GLOB)):
+    for path in _fragment_entries(directory):
         if not path.is_file():
-            continue
+            raise ValueError(f"{path}: fragment must be a regular file")
         cells = _read_row(path)
         number = int(cells[0].split("-", 1)[1])
         previous = rows.get(number)
@@ -54,6 +54,16 @@ def render(fragments_dir: Path | str) -> str:
                 f"duplicate backlog id {cells[0]}: {previous[0]} and {path}"
             )
         rows[number] = (path, cells)
+
+    # Duplicate ids are reported above first, so a duplicate fixture keeps
+    # naming both files; every other fragment must be named after its own id.
+    for path, cells in rows.values():
+        number_text = cells[0].split("-", 1)[1]
+        expected_name = f"JAN-{number_text}.md"
+        if path.name != expected_name:
+            raise ValueError(
+                f"{path}: fragment name must be {expected_name} to match the id on line 1"
+            )
 
     lines = ["| " + " | ".join(COLUMNS) + " |", "| " + " | ".join("---" for _ in COLUMNS) + " |"]
     for _, (_, cells) in sorted(rows.items()):
@@ -87,16 +97,46 @@ def check(fragments_dir: Path | str, target: Path | str) -> int:
     return 1
 
 
-def write(fragments_dir: Path | str, target: Path | str) -> None:
-    """Rewrite the marked segment of *target* from the fragments."""
+def write(fragments_dir: Path | str, target: Path | str) -> bool:
+    """Rewrite the marked segment of *target* from the fragments.
+
+    Returns ``True`` when the file was rewritten and ``False`` when the
+    segment already matched and the file was left untouched.
+    """
     target_path = Path(target)
     expected = render(fragments_dir)
     text = _read_text(target_path)
     lines, begin, end = _locate(target_path, text)
     if "".join(lines[begin + 1 : end]) == expected:
-        return
+        return False
     updated = "".join([*lines[: begin + 1], *expected.splitlines(keepends=True), *lines[end:]])
     target_path.write_text(updated, encoding="utf-8")
+    return True
+
+
+def _fragment_entries(directory: Path) -> list[Path]:
+    """Return the fragment paths that ``render`` must validate.
+
+    Every entry whose name starts with ``jan-`` case-insensitively is a
+    fragment candidate: a near-miss name (``jan-950.md``, ``JAN-950.MD``,
+    ``JAN-950.markdown``, ``JAN-0950.md``) or a directory named like a
+    fragment is refused instead of being silently skipped, because a skipped
+    fragment loses a row while ``--check`` still reports the table as green.
+    Entries that do not start with ``jan-`` (``README.md``, ``.gitkeep``) are
+    not fragments and stay ignored.
+    """
+    entries: list[Path] = []
+    for path in sorted(directory.iterdir()):
+        if not path.name.lower().startswith("jan-"):
+            continue
+        name = path.name
+        if not (name.startswith("JAN-") and name.endswith(".md")):
+            raise ValueError(f"{path}: fragment name must be JAN-<number>.md exactly")
+        head = name[len("JAN-") : -len(".md")].split("-", 1)[0]
+        if not head or not head.isascii() or not head.isdigit():
+            raise ValueError(f"{path}: fragment name must be JAN-<number>.md exactly")
+        entries.append(path)
+    return entries
 
 
 def _read_row(path: Path) -> list[str]:
@@ -174,8 +214,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{args.target}: backlog table is up to date")
             return status
         if args.write:
-            write(args.fragments, args.target)
-            print(f"{args.target}: backlog table updated")
+            rewritten = write(args.fragments, args.target)
+            print(
+                f"{args.target}: backlog table updated"
+                if rewritten
+                else f"{args.target}: backlog table already up to date"
+            )
             return 0
         sys.stdout.write(render(args.fragments))
         return 0
