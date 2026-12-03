@@ -14,6 +14,7 @@ rather than the ``InsufficientHistory`` raise the research path uses.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Optional
@@ -23,6 +24,8 @@ from .drift import (
     DEFAULT_MIN_SAMPLES,
     DEFAULT_THRESHOLDS,
     DEFAULT_WINDOW_DAYS,
+    METRICS,
+    DriftError,
     DriftSlice,
     SettledPoint,
     _aware,
@@ -110,6 +113,40 @@ def _window(
     }
 
 
+def _knobs(
+    *,
+    window_days: int,
+    baseline_days: int,
+    min_samples: int,
+    thresholds: Optional[Mapping[str, float]],
+) -> dict[str, float]:
+    """Validate the window knobs up front and return the thresholds in force.
+
+    ``build_drift_report`` validates these too, but the count-only pre-check can
+    return before it runs, so a misconfigured window would otherwise be reported
+    as a legitimate ``insufficient_sample`` state. The rules are the ones
+    ``drift.build_drift_report`` applies: positive integers, known metric names,
+    finite non-negative numbers.
+    """
+
+    for label, value in (("window_days", window_days), ("baseline_days", baseline_days)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise DriftError(f"{label} must be a positive integer")
+    if isinstance(min_samples, bool) or not isinstance(min_samples, int) or min_samples < 1:
+        raise DriftError("min_samples must be a positive integer")
+    configured = dict(DEFAULT_THRESHOLDS)
+    for key, threshold in (thresholds or {}).items():
+        if key not in METRICS:
+            raise DriftError(f"unknown threshold metric: {key}")
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            raise DriftError(f"threshold {key} must be a number")
+        number = float(threshold)
+        if not math.isfinite(number) or number < 0.0:
+            raise DriftError(f"threshold {key} must be finite and non-negative")
+        configured[key] = number
+    return configured
+
+
 def build_dashboard_drift(
     points: Iterable[SettledPoint],
     *,
@@ -118,10 +155,17 @@ def build_dashboard_drift(
     baseline_days: int = DEFAULT_BASELINE_DAYS,
     min_samples: int = DEFAULT_MIN_SAMPLES,
     thresholds: Optional[Mapping[str, float]] = None,
+    skipped_non_probabilistic: int = 0,
 ) -> dict[str, object]:
     """Reshape one drift report into the dashboard's per-horizon/regime block."""
 
     stamp = _aware(as_of, "as_of")
+    configured = _knobs(
+        window_days=window_days,
+        baseline_days=baseline_days,
+        min_samples=min_samples,
+        thresholds=thresholds,
+    )
     rows = list(points)
     counts = _counts(
         rows,
@@ -140,10 +184,11 @@ def build_dashboard_drift(
             "as_of": stamp.isoformat(),
             "window": window,
             "min_samples": min_samples,
-            "thresholds": dict(sorted(DEFAULT_THRESHOLDS.items())),
+            "thresholds": dict(sorted(configured.items())),
             "status": "insufficient_sample",
             "recent_samples": counts.recent,
             "baseline_samples": counts.baseline,
+            "skipped_non_probabilistic": skipped_non_probabilistic,
             "by_horizon": {},
             "by_regime": {},
             "digest": "",
@@ -160,7 +205,8 @@ def build_dashboard_drift(
         window_days=window_days,
         baseline_days=baseline_days,
         min_samples=min_samples,
-        thresholds=thresholds,
+        thresholds=configured,
+        skipped_non_probabilistic=skipped_non_probabilistic,
     )
     by_horizon: dict[str, dict[str, object]] = {}
     by_regime: dict[str, dict[str, object]] = {}
@@ -186,6 +232,7 @@ def build_dashboard_drift(
         "status": status,
         "recent_samples": counts.recent,
         "baseline_samples": counts.baseline,
+        "skipped_non_probabilistic": report.skipped_non_probabilistic,
         "by_horizon": by_horizon,
         "by_regime": by_regime,
         "digest": report.digest,
