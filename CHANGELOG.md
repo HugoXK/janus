@@ -14,6 +14,14 @@
   byte-stable, and running the CLI with every `DSH_*` variable removed never
   imports `dsh`. `docs/CLI.md` documents the groups, the `--as-of` rule and
   the exit codes (0 success, 1 missing row, 2 bad input, 3 refusal).
+- Research case files (#146): `core/janus/review/casefile.py` freezes one
+  `as_of` view of several entities straight from the store — their stored
+  reports, the debriefs behind their forecasts, the source-span citation of
+  every evidence row, and one snapshot reference each — into `casefile.json`,
+  `casefile.md` and `entities/<id>.md`. One clock (`as_of`), dropped rows counted
+  in `excluded_after_as_of`, an entity with no visible evidence marked
+  `INSUFFICIENT` instead of faked, and a `bundle_hash` over the canonical JSON.
+  `docs/CASEFILE.md` states the contract and the split from `janus bundle`.
 - Sentiment features (#33): `janus sentiment features` scores local `(source, published_at, score, credibility)` rows with an exponential half-life (default 24h) and a closed credibility tier set. Only rows at or before `--as-of` count, future rows are reported in `coverage`, a naive timestamp is rejected by name, no usable row is `null` rather than `0.0`, and identical inputs produce byte-identical output. No paid feed, no live source, no scraping; `short_interest` stays a documented open item.
 - BeliefBench dev/holdout splits: packs carry a required `version` and an
   optional `split`, a `split: "holdout"` pack loads only with `--allow-holdout`
