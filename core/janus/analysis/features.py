@@ -5,7 +5,7 @@ import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
 
@@ -65,12 +65,19 @@ def compute_features(
     benchmark: Optional[pd.Series] = None,
     breadth: Optional[pd.Series] = None,
     as_of: Optional[datetime] = None,
+    events: Optional[Sequence[Mapping[str, Any]]] = None,
+    event_windows: Optional[Mapping[str, int]] = None,
+    entity_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Compute a deterministic, point-in-time feature set.
 
     ``prices`` must have a DatetimeIndex and a ``close`` column; ``high``,
     ``low`` and ``volume`` are optional. The index is expected to be naive UTC
     dates or timestamps.
+
+    When ``events`` are supplied, ``as_of`` and the configured
+    ``event_windows`` are required, and the visible event-window flags are
+    merged into the same vector. Window lengths are never assumed here.
     """
 
     frame = prices.copy()
@@ -129,6 +136,19 @@ def compute_features(
     if breadth is not None:
         breadth_aligned = breadth.reindex(close.index).ffill()
         features["breadth"] = _last(breadth_aligned, 0.5)
+
+    if events is not None:
+        if as_of is None:
+            raise ValueError("as_of is required when events are supplied")
+        if event_windows is None:
+            raise ValueError("event_windows is required when events are supplied")
+        # Imported lazily so the price path does not require the event layer.
+        from .events import compute_event_features
+
+        event_report = compute_event_features(
+            events, as_of=as_of, windows=event_windows, entity_id=entity_id
+        )
+        features.update(event_report.features)
 
     return features
 
