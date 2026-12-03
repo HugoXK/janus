@@ -4,6 +4,7 @@
 
 ### Added
 
+- Sentiment features (#33): `janus sentiment features` scores local `(source, published_at, score, credibility)` rows with an exponential half-life (default 24h) and a closed credibility tier set. Only rows at or before `--as-of` count, future rows are reported in `coverage`, a naive timestamp is rejected by name, no usable row is `null` rather than `0.0`, and identical inputs produce byte-identical output. No paid feed, no live source, no scraping; `short_interest` stays a documented open item.
 - BeliefBench dev/holdout splits: packs carry a required `version` and an
   optional `split`, a `split: "holdout"` pack loads only with `--allow-holdout`
   after its bytes match `HOLDOUT.sha256`, and a question present in both packs is
