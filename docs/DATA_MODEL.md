@@ -117,9 +117,13 @@ alerts: `kind`, `entity_id`, `fired_at`, the citation ids that justified the
 alert, the explanation, and `recorded_at`. A unique
 `(kind, entity_id, fired_at)` key makes replay idempotent, and triggers reject
 UPDATE and DELETE. `evaluate_alerts` is a pure read at `as_of`: it derives
-candidates from observations, conflict groups and non-active theses, drops any
-candidate whose citations do not resolve at that boundary, and applies the
-rule's cooldown against the newest recorded alert. `record_alerts` is the only
+candidates from observations, conflict groups and thesis lifecycle transitions
+visible at that boundary, drops any candidate whose citations do not resolve at
+that boundary, and applies the rule's cooldown against the newest recorded
+alert. A `thesis_change` alert is the latest visible transition, stamped at the
+transition's own time and citing its evidence observations; a thesis with no
+recorded transition contributes no alert, and a later row-status write cannot
+rewrite an earlier answer. `record_alerts` is the only
 write and defaults `recorded_at` to the newest alert time, never to the wall
 clock, so the same batch records identically twice. Migration v18 adds both
 tables.
@@ -133,8 +137,10 @@ time and reference, and triggers reject UPDATE and DELETE. Resolving a thread
 sets `resolved_at`/`resolved_by`/`decision` once; a second resolution raises
 `ThreadAlreadyResolvedError`, and later comments do not move the resolution.
 Threads and comments are also written to the audit chain as `thread` and
-`comment` entries. `threads_as_of` hides comments newer than `as_of` and reports
-a thread resolved after `as_of` as still open. Migration v18 adds both tables.
+`comment` entries. A comment or resolution may not predate its thread's
+`created_at`. `threads_as_of` requires a non-empty `ref_id`, hides comments
+newer than `as_of`, and reports a thread resolved after `as_of` as still open.
+Migration v18 adds both tables.
 
 ### `share_request` / `share_audit`
 

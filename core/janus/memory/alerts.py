@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional, Sequence
 
+from ..thesis.lifecycle import ThesisLifecycle
 from .conflicts import scan_store
 from .models import Observation, ObservationKind, Thesis
 from .store import JanusStore
@@ -213,19 +214,30 @@ def _conflict_events(store: JanusStore, entity_id: str, as_of: datetime) -> list
 
 def _thesis_change_events(store: JanusStore, entity_id: str, as_of: datetime) -> list[_Event]:
     events: list[_Event] = []
+    lifecycle = ThesisLifecycle(store)
     for thesis in _theses_as_of(store, as_of):
-        if thesis.entity_id != entity_id or thesis.status.value == "active":
+        if thesis.entity_id != entity_id:
             continue
+        # The row's status is the mutable current one; only the lifecycle log can
+        # say what was visible at ``as_of``. No log means no recorded change, so
+        # the thesis contributes no event (and a later row write cannot add one).
+        history = lifecycle.report(thesis.id, as_of=as_of).history
+        if not history:
+            continue
+        change = history[-1]
+        if change.status.value == "active":
+            continue
+        citations = tuple(sorted(ref.observation_id for ref in change.evidence))
         events.append(
             _Event(
                 kind="thesis_change",
                 entity_id=entity_id,
-                fired_at=thesis.created_at,
-                citations=(thesis.id,),
+                fired_at=change.as_of,
+                citations=citations,
                 severity=1.0,
                 explain=(
-                    f"thesis {thesis.id} for {entity_id} is {thesis.status.value} "
-                    f"as of {thesis.as_of.isoformat()}"
+                    f"thesis {thesis.id} for {entity_id} is {change.status.value} "
+                    f"since {change.as_of.isoformat()}"
                 ),
             )
         )

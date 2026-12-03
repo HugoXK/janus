@@ -10,6 +10,7 @@ from janus.memory.models import Thesis, ThesisStatus
 from janus.memory.store import JanusStore
 from janus.memory.threads import (
     ThreadAlreadyResolvedError,
+    ThreadError,
     ThreadReferenceError,
     append_comment,
     open_thread,
@@ -187,6 +188,31 @@ def test_comments_are_returned_in_time_order_not_insert_order() -> None:
 
     view = threads_as_of(store, ref_id="t1", as_of=T0 + timedelta(hours=3))[0]
     assert [comment.body for comment in view.comments] == ["earlier", "later"]
+
+
+def test_comment_and_resolution_cannot_predate_the_thread() -> None:
+    store = JanusStore(":memory:")
+    thread = _thread(store)
+    before = T0 - timedelta(seconds=1)
+
+    with pytest.raises(ThreadError, match="predates thread"):
+        _comment(store, thread.thread_id, "before", before)
+    with pytest.raises(ThreadError, match="predates thread"):
+        resolve_thread(
+            store,
+            thread.thread_id,
+            actor="bob",
+            decision="accept",
+            resolved_at=before,
+        )
+
+    assert threads_as_of(store, ref_id="t1", as_of=T0)[0].comments == ()
+
+
+def test_threads_as_of_requires_a_reference() -> None:
+    store = JanusStore(":memory:")
+    with pytest.raises(ThreadReferenceError, match="ref_id"):
+        threads_as_of(store, as_of=T0)
 
 
 def test_unknown_ref_kind_and_missing_reference_are_named() -> None:

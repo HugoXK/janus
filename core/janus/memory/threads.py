@@ -335,6 +335,11 @@ def append_comment(
                     f"thread {identifier!r} belongs to {thread.ref_kind} "
                     f"{thread.ref_id!r}, not {ref_kind} {ref_id!r}"
                 )
+            if stamp < thread.created_at:
+                raise ThreadError(
+                    f"comment created_at {stamp.isoformat()} predates thread "
+                    f"{thread.thread_id} created_at {thread.created_at.isoformat()}"
+                )
 
         ordinal = store.connection.execute(
             "SELECT COUNT(*) FROM comments WHERE thread_id = ?", (identifier,)
@@ -420,6 +425,11 @@ def resolve_thread(
         latest = _latest_comment_at(store, thread_id)
         stamp = max(thread.created_at, latest) if latest is not None else thread.created_at
     stamp = _require_aware(stamp, "resolved_at")
+    if stamp < thread.created_at:
+        raise ThreadError(
+            f"resolved_at {stamp.isoformat()} predates thread "
+            f"{thread.thread_id} created_at {thread.created_at.isoformat()}"
+        )
 
     with _transaction(store):
         updated = store.connection.execute(
@@ -462,6 +472,8 @@ def threads_as_of(
 
     if as_of is None:
         raise ValueError("as_of must be timezone-aware")
+    if not str(ref_id).strip():
+        raise ThreadReferenceError("ref_id is required")
     clock = _require_aware(as_of)
     rows = store.connection.execute(
         "SELECT * FROM threads WHERE ref_id = ? AND created_at <= ? "

@@ -18,6 +18,7 @@ from janus.memory.alerts import (
 )
 from janus.memory.models import Observation, ObservationKind, Thesis, ThesisStatus
 from janus.memory.store import JanusStore
+from janus.thesis.lifecycle import ThesisLifecycle
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SCHEMA_VERSION = 18
@@ -175,7 +176,10 @@ def test_naive_as_of_is_rejected() -> None:
         evaluate_alerts(store, rules=[_rule()], as_of=naive)
 
 
-def test_conflict_and_thesis_change_events_are_derived_from_the_store() -> None:
+def test_conflict_and_thesis_change_events_are_derived_from_the_store(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
     store = JanusStore(":memory:")
     store.insert_observation(
         _obs(
@@ -191,7 +195,14 @@ def test_conflict_and_thesis_change_events_are_derived_from_the_store() -> None:
             value={"fact": "eps", "value": 2.0},
         )
     )
-    store.insert_thesis(_thesis("t1"))
+    store.insert_thesis(_thesis("t1", status=ThesisStatus.active))
+    ThesisLifecycle(store).transition(
+        "t1",
+        status="broken",
+        reason="eps conflict",
+        evidence=["rss", "sec"],
+        as_of=T0,
+    )
 
     batch = evaluate_alerts(
         store,
@@ -201,7 +212,49 @@ def test_conflict_and_thesis_change_events_are_derived_from_the_store() -> None:
     by_kind = {alert.rule_kind: alert for alert in batch.alerts}
     assert sorted(by_kind["conflict"].citations) == ["rss", "sec"]
     assert "resolved" in by_kind["conflict"].explain
-    assert by_kind["thesis_change"].citations == ["t1"]
+    assert sorted(by_kind["thesis_change"].citations) == ["rss", "sec"]
+    assert by_kind["thesis_change"].fired_at == T0
+
+
+def test_thesis_change_alert_uses_the_lifecycle_state_at_as_of(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    store = JanusStore(":memory:")
+    store.insert_observation(_obs("f1", published_at=T0))
+    store.insert_thesis(_thesis("t1", status=ThesisStatus.active))
+    transition_at = T0 + timedelta(days=10)
+    ThesisLifecycle(store).transition(
+        "t1",
+        status="broken",
+        reason="guidance cut",
+        evidence=["f1"],
+        as_of=transition_at,
+    )
+
+    before = evaluate_alerts(
+        store,
+        rules=[_rule("thesis_change")],
+        as_of=T0 + timedelta(days=1),
+    )
+    assert before.alerts == []
+
+    at = evaluate_alerts(
+        store,
+        rules=[_rule("thesis_change")],
+        as_of=transition_at,
+    )
+    assert [
+        (alert.rule_kind, alert.entity_id, alert.fired_at, alert.citations)
+        for alert in at.alerts
+    ] == [("thesis_change", "ACME", transition_at, ["f1"])]
+
+    after = evaluate_alerts(
+        store,
+        rules=[_rule("thesis_change")],
+        as_of=transition_at + timedelta(days=1),
+    )
+    assert after.alerts == at.alerts
 
 
 def test_min_severity_filters_events() -> None:
