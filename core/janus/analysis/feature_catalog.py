@@ -77,11 +77,11 @@ class CatalogDigestMismatch(CatalogError):
     """``expect_digest`` does not match the stored row."""
 
 
-def _canonical(payload: Mapping[str, Any]) -> str:
+def _canonical(payload: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def _digest(record: Mapping[str, Any]) -> str:
+def _digest(record: Any) -> str:
     return hashlib.sha256(_canonical(record).encode("utf-8")).hexdigest()
 
 
