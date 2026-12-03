@@ -235,6 +235,22 @@ def attribute(
             f"got {names[0] if names else 'none'}"
         )
 
+    # Canonical order before any arithmetic: floating-point sums are
+    # order-dependent in the last digits, so a corpus supplied in a different
+    # order would otherwise report a different split for the same evidence.
+    observations = sorted(
+        observations,
+        key=lambda observation: (
+            float(observation.outcome),
+            tuple(
+                sorted(
+                    (name, float(value))
+                    for name, value in observation.contributions.items()
+                )
+            ),
+        ),
+    )
+
     values = shapley(
         names,
         lambda coalition: _squared_correlation(
