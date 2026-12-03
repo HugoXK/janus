@@ -1,0 +1,118 @@
+# CLI
+
+`janus` is the local surface: it runs against the SQLite store on disk, needs no
+network, and never imports `dsh`. Every group below has a help page
+(`janus <group> --help`) and the exit codes are the same for all of them.
+
+Shell completion comes from Typer, so there is nothing to install beyond the
+package:
+
+```bash
+janus --install-completion    # bash, zsh or fish
+janus --show-completion
+```
+
+## The six command groups
+
+| Group | What it reads or writes | Docs |
+| --- | --- | --- |
+| `janus thesis` | Lifecycle transitions of a thesis, cited and reversible | `docs/THESIS_LIFECYCLE.md` |
+| `janus forecast` | Prediction rows, settlement, calibration-weighted combination | `docs/FORECASTING.md` |
+| `janus review` | Debriefs, calibration report, the per-decision audit bundle | `docs/DATA_MODEL.md` |
+| `janus persona` | Stored personas and calibration tournaments | `docs/CALIBRATION_DRIFT.md` |
+| `janus features` | Feature catalog, materialised vectors, drift SLO gates | `docs/DATA_MODEL.md` |
+| `janus beliefbench` | The BeliefBench baseline arms and their manifest | `docs/BELIEFBENCH.md` |
+
+`janus beliefbench` is the same command as `janus eval beliefbench`; the
+top-level name exists because the evaluation is a first-class loop step, not a
+sub-step of `eval`.
+
+## `--as-of`, and what "now" means
+
+Every command that reads data takes `--as-of`. The stamp is timezone-aware and
+selects the store's point-in-time view at that instant; two spellings of one
+instant (`2026-02-09T20:00:00-08:00` and `2026-02-10T04:00:00+00:00`) select the
+same rows.
+
+Omitting `--as-of` uses `now`, and the output says so:
+
+- JSON objects carry the clock they were read at (`"as_of"`), e.g.
+  `janus features --json`;
+- list commands (`janus thesis list`, `janus forecast list`) emit an array, so the
+  cut is a filter rather than a field — pass `--as-of` when you need a fixed
+  view, and the array elements keep their own `as_of`.
+
+## JSON output
+
+`--json` is available on every command listed here. JSON is the integration
+surface, so its shape is stable and pinned by tests rather than by memory:
+
+- `janus forecast list --json` — an array of prediction rows;
+- `janus thesis list --json` — an array of thesis rows, newest first;
+- `janus features --json` — `{"as_of": …, "features": [...], "hidden": n,
+  "catalog_hash": …}`;
+- `janus review audit --json` — one bundle with six components and digests
+  (`docs/DATA_MODEL.md`).
+
+The key sets of the two list commands live in `tests/golden/`
+(`thesis_list.json`, `forecast_list.json`) and are asserted by
+`tests/test_cli_commands.py`; adding or renaming a key is an API change and has
+to update the golden file in the same pull request.
+
+## A full loop
+
+The store is a file, so every command can share one with `--db` (or `JANUS_DB`).
+The ids below are illustrative — the loop starts from a store that already has
+a thesis, and `janus thesis list` names the ones yours holds:
+
+```bash
+export JANUS_DB=demo.db
+
+# 1. What is believed, and since when.
+janus thesis list --as-of 2026-02-01T00:00:00+00:00 --json
+janus thesis status th-demo --as-of 2026-02-01T00:00:00+00:00
+
+# 2. A forecast, recorded before its outcome exists.
+janus forecast create --thesis-id th-demo --probability 0.62 \
+  --model-version baseline-0.1 --features-hash fh-1 \
+  --as-of 2026-02-01T00:00:00+00:00
+janus forecast list --json
+
+# 3. The outcome, then what the model should have known.
+janus forecast settle pr-demo --start-price 100 --end-price 104 \
+  --realized-at 2026-03-01T00:00:00+00:00
+janus review debrief pr-demo --features '{"close": 104}' \
+  --calibration 0.7 --lessons "trend held"
+
+# 4. Calibration and the offline-auditable artifact.
+janus review calibration --json
+janus review audit --decision pr-demo --as-of 2026-03-02T00:00:00+00:00 --json
+
+# 5. The feature catalog and the evaluation arm.
+janus features --json
+janus features catalog --as-of 2026-03-02T00:00:00+00:00
+janus beliefbench --manifest /tmp/beliefbench.json --json
+```
+
+`janus demo` is the fully offline version of this loop that needs no store on
+disk.
+
+## Exit codes
+
+| Code | Meaning | Example |
+| --- | --- | --- |
+| 0 | success, including an empty result | `janus features --json` on an empty store |
+| 1 | a row the command needs is missing | `janus features history --entity-id X --name y --as-of …` |
+| 2 | bad input, rejected before anything is written | `--as-of yesterday`, unknown `--status`, `janus review audit --decision nope` |
+| 3 | a typed refusal from the data | stale catalog entry under `--require-fresh`, a breached drift policy |
+
+Errors are one line on stderr with no traceback; `--json` output is never mixed
+with an error line. Unknown subcommands and options exit 2 through Typer's own
+handling.
+
+## Related
+
+- `docs/DATA_MODEL.md` — point-in-time columns and the audit bundle format.
+- `docs/DATA_MODEL.md` — the feature catalog and materialised vectors.
+- `docs/BELIEFBENCH.md` — packs, splits and the reproducibility manifest.
+- `docs/CODE-TOUR.md` — where the command layer sits in the tree.

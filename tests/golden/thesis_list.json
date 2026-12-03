@@ -1,0 +1,18 @@
+{
+  "command": "janus thesis list --json",
+  "note": "Keys only; values are asserted elsewhere. Changing this list is an API change.",
+  "keys": [
+    "as_of",
+    "assumptions",
+    "catalysts",
+    "created_at",
+    "entity_id",
+    "falsifiers",
+    "horizon",
+    "id",
+    "persona_id",
+    "risks",
+    "statement",
+    "status"
+  ]
+}

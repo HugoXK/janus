@@ -4,6 +4,16 @@
 
 ### Added
 
+- CLI UX v2 (#53): the six command groups (`thesis`, `forecast`, `review`,
+  `persona`, `features`, `beliefbench`) each have a help page; `janus thesis
+  list` filters by `--status` and `--as-of`, bare `janus features --json`
+  returns `{"as_of": ..., "features": [...], "hidden": n, "catalog_hash":
+  ...}` (an empty store is `[]`, exit 0), and `janus beliefbench` is the same
+  command as `janus eval beliefbench`. The JSON key sets of `thesis list` and
+  `forecast list` are pinned in `tests/golden/`, `--json` output is
+  byte-stable, and running the CLI with every `DSH_*` variable removed never
+  imports `dsh`. `docs/CLI.md` documents the groups, the `--as-of` rule and
+  the exit codes (0 success, 1 missing row, 2 bad input, 3 refusal).
 - Sentiment features (#33): `janus sentiment features` scores local `(source, published_at, score, credibility)` rows with an exponential half-life (default 24h) and a closed credibility tier set. Only rows at or before `--as-of` count, future rows are reported in `coverage`, a naive timestamp is rejected by name, no usable row is `null` rather than `0.0`, and identical inputs produce byte-identical output. No paid feed, no live source, no scraping; `short_interest` stays a documented open item.
 - BeliefBench dev/holdout splits: packs carry a required `version` and an
   optional `split`, a `split: "holdout"` pack loads only with `--allow-holdout`
