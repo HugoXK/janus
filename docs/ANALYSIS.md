@@ -390,12 +390,64 @@ materialization in this slice. One snapshot is one underlying and one currency.
 Open interest must be present for every contract; a missing value fails closed
 rather than being read as zero.
 
+## Sentiment features (v1)
+
+Sentiment is an **optional** read over local fixture rows: one row is
+`(source, published_at, score, credibility)`. Nothing here fetches a feed,
+scrapes social media, or downloads a paid dataset; the committed fixture under
+`tests/fixtures/sentiment/items.json` is the format an ingestion path must
+satisfy.
+
+```sh
+janus sentiment features --as-of 2026-02-24T00:00:00+00:00 \
+  --input tests/fixtures/sentiment/items.json --json
+```
+
+### Point-in-time and decay
+
+Only rows with `published_at <= as_of` participate; a row published later is
+excluded and counted in `coverage.items_dropped_future` (a dropped future row
+is normal filtering, not an error). `published_at` and `as_of` must carry a
+timezone offset — a naive timestamp is rejected by field name rather than
+guessed into UTC.
+
+Each row gets `w = credibility * 0.5 ** (age_hours / half_life_hours)` with
+`age_hours = (as_of - published_at) / 3600`, and
+`sentiment_score = Σ(w·score) / Σw`. The default half-life is 24 hours and is
+configurable via `--half-life-hours`; the effective value is echoed as
+`sentiment_half_life_hours`. Credibility is a closed set: `primary = 1.0`,
+`secondary = 0.6`, `social = 0.3`. An unknown tier raises
+`UnknownCredibilityTier` naming the tier and the accepted set.
+
+Decay is exponential, not a linear window: an item one half-life older weighs
+exactly half as much. Rows are ordered by `(published_at, source)` internally,
+so the same fixture and `as_of` produce byte-identical JSON.
+
+### Coverage and limits
+
+- Output is `sentiment_score`, `sentiment_items`, `sentiment_half_life_hours`,
+  and `coverage` (`items_used`, `items_dropped_future`, `sources`).
+- "No data" is `sentiment_score = null` with `items_used = 0`; a measured zero
+  is `0.0` with `items_used = 1`. A missing source is never back-filled with a
+  default value.
+- `score` must be finite and lie in `[-1.0, 1.0]`; anything else is a typed
+  input error, not a clamped value.
+- **Coverage:** local fixtures only — no paid feeds, no live or real-time
+  endpoints, no social scraping. The producer is offline and deterministic.
+- **Optionality:** the feature is opt-in; nothing in the forecast engine reads
+  it in this slice.
+- **`short_interest` is not implemented:** no free source is wired, so it stays
+  an open item documented here rather than a nullable-but-fabricated column.
+- No return promises and no execution path; this module only scores rows that
+  are already on disk.
+
 ## Tests
 
 - `tests/test_breadth.py` — advances/declines, new highs/lows, McClellan, TRIN.
 - `tests/test_regime.py` — volatility, trend, regime labels.
 - `tests/test_sector.py` — relative returns, RRG quadrants, breadth.
 - `tests/test_features.py` — feature vector, hash, point-in-time store.
+- `tests/test_sentiment.py` — fixture coverage, exponential decay, point-in-time cut, typed input errors, CLI and byte-stable output.
 - `tests/test_liquidity.py` — ADV/spread/turnover/impact formulas, as-of cut,
   typed missing/stale failures, provenance, CLI and MCP service.
 - `tests/test_dashboards.py` — dashboard models and contract registration.
