@@ -179,6 +179,18 @@ signature. `share_audit` is append-only: database triggers reject UPDATE and
 DELETE, and every request, approval, and rejection records an actor and
 timestamp. Migration v12 adds both tables.
 
+### `calibration_version`
+
+One pinned calibrator version per manual recalibration run (`janus calibration
+recalibrate`, #42). A row stores `digest` (SHA-256 over the window, the settled
+evidence rows, and the fitted Platt map), `as_of`, `window_start`, `window_days`,
+`half_life_days`, `min_effective`, `samples`, `effective_samples`, the fitted
+`a`/`b`, and the evidence `prediction_ids` as JSON. The table is append-only and
+keyed by `digest`, so re-running the same window adds nothing (`status:
+unchanged`), changed samples add a new row, and database triggers reject UPDATE
+and DELETE. A failed run writes no row, so the previous calibrator stays current.
+Migration v19 adds the table.
+
 ### `ingestion_run` / `ingestion_dead_letter`
 
 `ingestion_run` records one scheduler run: source, start/finish, status, counts.

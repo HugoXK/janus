@@ -456,6 +456,34 @@ The block is shaped per horizon and per regime:
   not a confidence score, and a `stable`/`ok` reading is not a promise about
   future reliability.
 
+## Manual recalibration and calibrator versions
+
+`janus calibration recalibrate` pins one calibrator version from a stated
+window. It does not run on a schedule and it does not promote the version into
+`forecast/` models by itself; an operator decides when to pin and which version
+to use.
+
+```sh
+janus calibration recalibrate --as-of 2026-02-01T00:00:00+00:00   --window-days 180 --min-samples 20 --half-life-days 90 --min-effective 10 --json
+```
+
+- The window is `(as_of - window_days, as_of]` on `resolved_at`. The version row
+  stores `as_of`, `window_start`, `window_days`, the settled sample count, the
+  evidence prediction ids, the half-life and effective sample size, and the
+  fitted `a`/`b`.
+- `digest` is a SHA-256 over the window, the evidence rows (prediction id,
+  probability, outcome, settlement time), and the fitted map, so the same inputs
+  reproduce the same digest. The `calibration_version` table is append-only and
+  keyed by that digest: re-running the same inputs returns `status: unchanged`
+  and adds no row, while changed samples produce a new row and leave the old one
+  untouched.
+- A window below `--min-samples`, or a fit below `--min-effective`, prints
+  `insufficient_sample` with the counts, exits 1, and writes nothing, so the
+  previous calibrator stays current. A storage failure exits 2 with the previous
+  version still intact (the insert is the only write).
+- The command is reproducible: no RNG, no wall clock in the digest, and samples
+  are sorted by `(resolved_at, prediction_id)` before fitting.
+
 ## Settlement
 
 `SettlementService` resolves a prediction through a resolver and writes the

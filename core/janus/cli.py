@@ -183,6 +183,11 @@ hierarchical_app = typer.Typer(help="Partial-pooling hierarchical direction mode
 forecast_app.add_typer(hierarchical_app, name="hierarchical")
 review_app = typer.Typer(help="Debrief and calibration review.")
 thesis_app = typer.Typer(help="Cite, query, and verify thesis lifecycle transitions.")
+calibration_app = typer.Typer(
+    help="Decay-weighted recalibration, drift, and pinned calibrator versions."
+)
+
+
 app.add_typer(config_app, name="config")
 app.add_typer(schema_app, name="schema")
 app.add_typer(model_app, name="model")
@@ -190,6 +195,7 @@ app.add_typer(persona_app, name="persona")
 app.add_typer(forecast_app, name="forecast")
 app.add_typer(review_app, name="review")
 app.add_typer(thesis_app, name="thesis")
+app.add_typer(calibration_app, name="calibration")
 blob_app = typer.Typer(help="Inspect and garbage-collect content-addressed blobs.")
 security_app = typer.Typer(help="Resolve point-in-time securities.")
 universe_app = typer.Typer(help="Query point-in-time universe membership.")
@@ -2387,9 +2393,10 @@ def conformal(
         raise typer.Exit(code=1)
 
 
-@app.command()
+@calibration_app.callback(invoke_without_command=True)
 def calibration(
-    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    ctx: typer.Context,
+    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
     half_life_days: float = typer.Option(
         90.0, "--half-life-days", help="Weight halves every N days"
     ),
@@ -2405,8 +2412,16 @@ def calibration(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Decay-weighted recalibration and a recent-vs-reference drift alarm."""
+    """Decay-weighted recalibration and a recent-vs-reference drift alarm.
 
+    Also serves as the parent for `janus calibration recalibrate`; without a
+    subcommand it behaves exactly like the old flat command.
+    """
+
+    if ctx.invoked_subcommand is not None:
+        return
+    if as_of is None:
+        raise typer.BadParameter("--as-of is required")
     stamp = _as_of_option(as_of)
     if half_life_days <= 0.0:
         raise typer.BadParameter("--half-life-days must be positive")
@@ -2469,6 +2484,73 @@ def calibration(
         )
     if payload["status"] != "ok":
         raise typer.Exit(code=1)
+
+
+@calibration_app.command("recalibrate")
+def calibration_recalibrate(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    window_days: int = typer.Option(
+        180, "--window-days", help="Sample window in days ending at --as-of"
+    ),
+    min_samples: int = typer.Option(
+        20, "--min-samples", help="Minimum settled samples in the window"
+    ),
+    half_life_days: float = typer.Option(
+        90.0, "--half-life-days", help="Weight halves every N days"
+    ),
+    min_effective: float = typer.Option(
+        10.0, "--min-effective", help="Minimum effective sample size"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Pin one calibrator version from the settled window at --as-of.
+
+    The version rows are append-only and keyed by a digest over the window and
+    its evidence: re-running the same inputs adds nothing, and a changed window
+    adds a new version instead of mutating the old one.
+    """
+
+    from .forecast.recalibration import InsufficientRecalibration
+
+    stamp = _as_of_option(as_of)
+    if window_days < 1:
+        raise typer.BadParameter("--window-days must be positive")
+    if min_samples < 1:
+        raise typer.BadParameter("--min-samples must be positive")
+    if half_life_days <= 0.0:
+        raise typer.BadParameter("--half-life-days must be positive")
+    if min_effective <= 0.0:
+        raise typer.BadParameter("--min-effective must be positive")
+
+    try:
+        payload = _service(db).recalibrate(
+            stamp,
+            window_days=window_days,
+            min_samples=min_samples,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+        )
+    except InsufficientRecalibration as exc:
+        typer.echo(f"recalibration: {exc}")
+        raise typer.Exit(code=1) from exc
+    except sqlite3.Error as exc:
+        typer.echo(f"error [calibration]: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    if as_json:
+        _emit_json(payload)
+    else:
+        calibrator = payload["calibrator"]
+        typer.echo(
+            f"recalibration as_of={payload['as_of']} "
+            f"window_start={payload['window_start']} "
+            f"window_days={payload['window_days']} "
+            f"samples={payload['samples']} "
+            f"effective={payload['effective_samples']:.2f} "
+            f"a={calibrator['a']:.4f} b={calibrator['b']:.4f} "
+            f"digest={payload['digest']} status={payload['status']}"
+        )
 
 
 @app.command()

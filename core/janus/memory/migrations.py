@@ -622,7 +622,38 @@ MIGRATIONS: list[Migration] = [
         END;
         """,
     ),
-
+    Migration(
+        version=19,
+        name="calibration_versions",
+        sql="""
+        CREATE TABLE IF NOT EXISTS calibration_version (
+            digest            TEXT PRIMARY KEY,
+            as_of             TEXT NOT NULL,
+            window_start      TEXT NOT NULL,
+            window_days       INTEGER NOT NULL,
+            samples           INTEGER NOT NULL,
+            prediction_ids    TEXT NOT NULL,
+            half_life_days    REAL NOT NULL,
+            min_effective     REAL NOT NULL,
+            effective_samples REAL NOT NULL,
+            a                 REAL NOT NULL,
+            b                 REAL NOT NULL,
+            created_at        TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_calibration_version_as_of
+            ON calibration_version(as_of, digest);
+        CREATE TRIGGER IF NOT EXISTS calibration_version_no_update
+        BEFORE UPDATE ON calibration_version
+        BEGIN
+            SELECT RAISE(ABORT, 'calibration versions are append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS calibration_version_no_delete
+        BEFORE DELETE ON calibration_version
+        BEGIN
+            SELECT RAISE(ABORT, 'calibration versions are append-only');
+        END;
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)
