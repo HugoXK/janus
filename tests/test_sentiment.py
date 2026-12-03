@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -153,15 +154,27 @@ def test_unknown_credibility_tier_is_typed() -> None:
 
 
 def test_output_is_byte_stable_and_order_independent() -> None:
-    """AC6: same fixture and as_of produce identical bytes under shuffles."""
+    """AC6/N2: shuffled rows, including full-key ties, produce the same bytes."""
 
-    items = load_sentiment_items(FIXTURE)
-    first = json.dumps(sentiment_features(items, as_of=AS_OF), sort_keys=True).encode()
-    second = json.dumps(sentiment_features(items, as_of=AS_OF), sort_keys=True).encode()
-    shuffled = json.dumps(
-        sentiment_features(list(reversed(items)), as_of=AS_OF), sort_keys=True
-    ).encode()
-    assert first == second == shuffled
+    # Two rows that share (published_at, source) prove the sort is a total
+    # order: a stable-only key would leave their sum order to the input.
+    tie = datetime(2026, 2, 23, 23, tzinfo=timezone.utc)
+    items = load_sentiment_items(FIXTURE) + [
+        SentimentItem(source="wire-primary", published_at=tie, score=0.1,
+                      credibility="primary"),
+        SentimentItem(source="wire-primary", published_at=tie, score=-0.1,
+                      credibility="primary"),
+    ]
+    baseline = sentiment_features(items, as_of=AS_OF)
+    expected = json.dumps(baseline, sort_keys=True).encode()
+
+    rng = random.Random(20260224)
+    for _ in range(20):
+        shuffled = list(items)
+        rng.shuffle(shuffled)
+        payload = sentiment_features(shuffled, as_of=AS_OF)
+        assert json.dumps(payload, sort_keys=True).encode() == expected
+        assert payload["sentiment_score"] == baseline["sentiment_score"]
 
 
 def test_cli_emits_fixture_keys_and_usage_errors() -> None:
@@ -211,3 +224,199 @@ def test_docs_state_coverage_and_short_interest_open_item() -> None:
     assert "short_interest" in section
     assert "optional" in section.lower()
     assert "no paid" in section.lower() or "no live" in section.lower()
+
+
+def test_future_row_with_unknown_tier_is_dropped_not_raised() -> None:
+    """B1: a future row cannot fail a replay with a tier added after as_of."""
+
+    past = {
+        "source": "wire-primary",
+        "published_at": "2026-02-23T23:00:00+00:00",
+        "score": 0.5,
+        "credibility": "primary",
+    }
+    future_unknown = {
+        "source": "wire-primary",
+        "published_at": "2026-02-25T00:00:00+00:00",
+        "score": 0.5,
+        "credibility": "rumor",
+    }
+    result = sentiment_features([past, future_unknown], as_of=AS_OF)
+
+    assert result["coverage"]["items_dropped_future"] == 1
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+    assert result["coverage"]["sources"] == ["wire-primary"]
+
+
+def test_future_row_with_out_of_range_score_is_dropped_not_raised() -> None:
+    """B1: a future row cannot fail a replay with a score the past never used."""
+
+    past = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=0.5,
+        credibility="primary",
+    )
+    future_bad = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF + timedelta(hours=1),
+        score=9.0,
+        credibility="primary",
+    )
+    result = sentiment_features([past, future_bad], as_of=AS_OF)
+
+    assert result["coverage"]["items_dropped_future"] == 1
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+
+
+def test_participating_row_is_still_validated_loudly() -> None:
+    """B1: cutting before validation must not turn validation into a skip."""
+
+    bogus = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=9.0,
+        credibility="primary",
+    )
+    with pytest.raises(SentimentInputError):
+        sentiment_features([bogus], as_of=AS_OF)
+
+
+def test_naive_future_timestamp_is_still_rejected() -> None:
+    """B1: the naive-timestamp rejection holds on rows that would be dropped."""
+
+    future_naive = SentimentItem(
+        source="wire-primary",
+        published_at=datetime(2099, 1, 1, 0, 0, 0),
+        score=0.5,
+        credibility="primary",
+    )
+    with pytest.raises(SentimentInputError) as raised:
+        sentiment_features([future_naive], as_of=AS_OF)
+    assert "published_at" in str(raised.value)
+
+
+def test_underflowed_weight_is_aged_out_not_divided_by() -> None:
+    """B2: a weight that underflows to 0.0 is counted, never a ZeroDivisionError."""
+
+    ancient = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(days=1200),
+        score=0.8,
+        credibility="primary",
+    )
+    result = sentiment_features([ancient], as_of=AS_OF)
+
+    assert result["coverage"]["items_dropped_aged"] == 1
+    assert result["coverage"]["items_used"] == 0
+    assert result["sentiment_score"] is None
+
+    fresh = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=-0.25,
+        credibility="primary",
+    )
+    mixed = sentiment_features([ancient, fresh], as_of=AS_OF)
+    assert mixed["coverage"]["items_dropped_aged"] == 1
+    assert mixed["coverage"]["items_used"] == 1
+    assert mixed["sentiment_score"] == pytest.approx(-0.25, abs=1e-12)
+
+
+def test_denormal_weight_keeps_the_single_row_score() -> None:
+    """B2: a denormal weight reports its own score, not a normalised 1.0."""
+
+    denormal = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1070),
+        score=0.8,
+        credibility="primary",
+    )
+    result = sentiment_features([denormal], as_of=AS_OF, half_life_hours=1.0)
+
+    assert result["coverage"]["items_dropped_aged"] == 0
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == 0.8
+
+
+def test_unhashable_credibility_is_a_typed_error() -> None:
+    """JR1: a non-string tier must not escape as `TypeError: unhashable type`."""
+
+    item = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=0.5,
+        credibility=["primary"],  # type: ignore[arg-type]
+    )
+    with pytest.raises(UnknownCredibilityTier):
+        sentiment_features([item], as_of=AS_OF)
+
+
+def test_cli_malformed_fixture_exits_2(tmp_path: Path) -> None:
+    """N1: a malformed --input is a usage error, not an escaping traceback."""
+
+    base = ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input"]
+
+    broken = tmp_path / "broken.json"
+    broken.write_text('{"not": "a list"}')
+    not_a_list = runner.invoke(app, base + [str(broken), "--json"])
+    assert not_a_list.exit_code == 2, not_a_list.output
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{bad json")
+    unparseable = runner.invoke(app, base + [str(bad_json), "--json"])
+    assert unparseable.exit_code == 2, unparseable.output
+
+    bad_tier = tmp_path / "tier.json"
+    bad_tier.write_text(
+        '[{"source": "wire", "published_at": "2026-02-23T23:00:00+00:00",'
+        ' "score": 0.5, "credibility": "rumor"}]'
+    )
+    unknown_tier = runner.invoke(app, base + [str(bad_tier), "--json"])
+    assert unknown_tier.exit_code == 2, unknown_tier.output
+
+
+def test_boundary_294_years_under_default_half_life_keeps_the_score() -> None:
+    """B2 boundary: 2.94 years is a denormal weight, not an aged-out row."""
+
+    aged = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=2.94 * 365 * 24),
+        score=0.8,
+        credibility="primary",
+    )
+    result = sentiment_features([aged], as_of=AS_OF)
+
+    assert result["coverage"]["items_dropped_aged"] == 0
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == 0.8
+
+
+def test_boundary_45_days_at_one_hour_half_life_is_aged_out(tmp_path: Path) -> None:
+    """B2 boundary: the documented --half-life-hours 1 flag reaches the cut."""
+
+    fixture = tmp_path / "aged.json"
+    fixture.write_text(
+        json.dumps(
+            [
+                {
+                    "source": "wire-primary",
+                    "published_at": (AS_OF - timedelta(days=45)).isoformat(),
+                    "score": 0.8,
+                    "credibility": "primary",
+                }
+            ]
+        )
+    )
+    result = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(fixture),
+         "--half-life-hours", "1", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["sentiment_score"] is None
+    assert payload["coverage"]["items_used"] == 0
+    assert payload["coverage"]["items_dropped_aged"] == 1

@@ -3445,11 +3445,15 @@ def sentiment_features_cmd(
 
     stamp = _as_of_option(as_of)
     try:
+        # Loading is part of reading the input: a malformed fixture is a usage
+        # error (exit 2), not an escaping traceback.
         items = load_sentiment_items(input_path)
+        result = sentiment_features(items, as_of=stamp, half_life_hours=half_life_hours)
     except FileNotFoundError as exc:
         raise typer.BadParameter(f"--input: no such file: {input_path}") from exc
-    try:
-        result = sentiment_features(items, as_of=stamp, half_life_hours=half_life_hours)
+    except OSError as exc:
+        typer.echo(f"invalid sentiment input — cannot read {input_path}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     except SentimentInputError as exc:
         typer.echo(f"invalid sentiment input — {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -3465,6 +3469,7 @@ def sentiment_features_cmd(
     typer.echo(
         f"items {coverage['items_used']} used, "
         f"{coverage['items_dropped_future']} future dropped, "
+        f"{coverage['items_dropped_aged']} aged out, "
         f"half_life {result['sentiment_half_life_hours']:g}h, "
         f"sources {' '.join(coverage['sources']) or 'none'}"
     )

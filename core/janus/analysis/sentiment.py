@@ -10,6 +10,12 @@ The three decisions that keep this surface honest:
 - **Point-in-time is a filter, not a failure.** A row published after ``as_of``
   did not exist yet and is excluded; it is counted in
   ``coverage["items_dropped_future"]`` so a replay can prove the cut happened.
+- **Decay is filtered before it is arithmetic.** The cut happens before row
+  validation, so a credibility tier or score added after ``as_of`` cannot
+  retroactively fail a replay. A row whose decay weight underflows to zero is
+  counted in ``coverage["items_dropped_aged"]`` instead of being divided by,
+  and weights that fall into the denormal range are renormalised on the largest
+  one so their ratio survives.
 - **"No data" is not "measured zero".** No usable row yields
   ``sentiment_score = None`` with ``coverage["items_used"] == 0``; a single row
   whose score is ``0.0`` yields ``0.0``. A downstream model can tell them apart.
@@ -26,6 +32,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -44,7 +51,7 @@ class SentimentInputError(ValueError):
 class UnknownCredibilityTier(SentimentInputError):
     """An unrecognised credibility tier; the message names the tier and the set."""
 
-    def __init__(self, tier: str, known_tiers: Iterable[str] = CREDIBILITY_TIERS) -> None:
+    def __init__(self, tier: object, known_tiers: Iterable[str] = CREDIBILITY_TIERS) -> None:
         self.tier = tier
         self.known_tiers = tuple(sorted(known_tiers))
         super().__init__(
@@ -107,7 +114,9 @@ def _coerce_item(raw: SentimentItem | Mapping[str, Any]) -> SentimentItem:
     _require_aware(item.published_at, "published_at")
     if not isinstance(item.source, str) or not item.source:
         raise SentimentInputError("source must be a non-empty string")
-    if item.credibility not in CREDIBILITY_TIERS:
+    if not isinstance(item.credibility, str) or item.credibility not in CREDIBILITY_TIERS:
+        # Membership alone would raise TypeError for an unhashable value such as
+        # ["primary"]; the tier check stays typed for every wrong shape.
         raise UnknownCredibilityTier(item.credibility)
     try:
         score = float(item.score)
@@ -120,6 +129,36 @@ def _coerce_item(raw: SentimentItem | Mapping[str, Any]) -> SentimentItem:
             f"score must be within [{MIN_SCORE}, {MAX_SCORE}], got {score}"
         )
     return item
+
+
+def _published_at(raw: SentimentItem | Mapping[str, Any]) -> datetime:
+    """Read only the timestamp of a row, ahead of the point-in-time cut.
+
+    Every row has its timestamp parsed and validated, because the timestamp
+    itself decides participation; the remaining fields are validated by
+    :func:`_coerce_item` only for rows that take part in the score.
+    """
+
+    if isinstance(raw, SentimentItem):
+        value: Any = raw.published_at
+    elif isinstance(raw, Mapping):
+        if "published_at" not in raw:
+            raise SentimentInputError(
+                "sentiment item is missing required field(s): published_at"
+            )
+        value = raw["published_at"]
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError as exc:
+                raise SentimentInputError(
+                    f"published_at is not an ISO timestamp: {raw['published_at']!r}"
+                ) from exc
+    else:
+        raise SentimentInputError(
+            f"sentiment item must be SentimentItem or mapping, got {type(raw).__name__}"
+        )
+    return _require_aware(value, "published_at")
 
 
 def load_sentiment_items(path: str | Path) -> list[SentimentItem]:
@@ -156,22 +195,54 @@ def sentiment_features(
 
     used: list[tuple[SentimentItem, float]] = []
     dropped_future = 0
+    dropped_aged = 0
     for raw in items:
-        item = _coerce_item(raw)
-        if item.published_at > as_of:
+        # Participation is decided by published_at, so it is read on every row;
+        # a naive timestamp stays an error even on a row that would be dropped.
+        published_at = _published_at(raw)
+        if published_at > as_of:
+            # Cut before validation: a tier or score introduced after as_of must
+            # not retroactively break a replay of history that predates it.
             dropped_future += 1
             continue
+        item = _coerce_item(raw)
         age_hours = (as_of - item.published_at).total_seconds() / 3600.0
         weight = CREDIBILITY_TIERS[item.credibility] * 0.5 ** (age_hours / half_life)
+        if weight == 0.0:
+            # 0.5 ** ratio underflowed to zero. That row is aged out, not a row
+            # with weight zero: counting it keeps Σw > 0 and the mean defined.
+            dropped_aged += 1
+            continue
         used.append((item, weight))
 
-    # A stable order makes the JSON bytes independent of fixture row order.
-    used.sort(key=lambda pair: (pair[0].published_at, pair[0].source))
+    # A total order (not just a stable one) makes the JSON bytes independent of
+    # fixture row order: two rows that share a timestamp and a source still sort
+    # deterministically, so the weighted sum is added in the same sequence.
+    used.sort(
+        key=lambda pair: (
+            pair[0].published_at,
+            pair[0].source,
+            pair[0].score,
+            pair[0].credibility,
+        )
+    )
 
     score: float | None
     if used:
-        total_weight = sum(weight for _, weight in used)
-        score = sum(weight * item.score for item, weight in used) / total_weight
+        weights = [weight for _, weight in used]
+        if min(weights) < sys.float_info.min:
+            # At least one weight is denormal, where w·score / Σw loses the
+            # ratio between rows (a lone row would report score = 1.0). Shift
+            # into log space and normalise on the largest weight; the shifted
+            # weights stay ordered and the maximum is exactly 1.0, so Σw >= 1.
+            logs = [math.log(weight) for weight in weights]
+            top = max(logs)
+            weights = [math.exp(value - top) for value in logs]
+        total_weight = sum(weights)
+        score = (
+            sum(weight * item.score for (item, _), weight in zip(used, weights))
+            / total_weight
+        )
     else:
         score = None
 
@@ -182,6 +253,7 @@ def sentiment_features(
         "coverage": {
             "items_used": len(used),
             "items_dropped_future": dropped_future,
+            "items_dropped_aged": dropped_aged,
             "sources": sorted({item.source for item, _ in used}),
         },
     }

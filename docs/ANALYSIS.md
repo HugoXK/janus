@@ -407,9 +407,12 @@ janus sentiment features --as-of 2026-02-24T00:00:00+00:00 \
 
 Only rows with `published_at <= as_of` participate; a row published later is
 excluded and counted in `coverage.items_dropped_future` (a dropped future row
-is normal filtering, not an error). `published_at` and `as_of` must carry a
-timezone offset — a naive timestamp is rejected by field name rather than
-guessed into UTC.
+is normal filtering, not an error). The cut happens **before** the rest of the
+row is validated: `published_at` is read on every row, and a row that does not
+participate cannot fail the replay because of a score or credibility tier that
+did not exist at `as_of`. Rows that do participate are still validated loudly.
+`published_at` and `as_of` must carry a timezone offset — a naive timestamp is
+rejected by field name on any row rather than guessed into UTC.
 
 Each row gets `w = credibility * 0.5 ** (age_hours / half_life_hours)` with
 `age_hours = (as_of - published_at) / 3600`, and
@@ -420,13 +423,21 @@ configurable via `--half-life-hours`; the effective value is echoed as
 `UnknownCredibilityTier` naming the tier and the accepted set.
 
 Decay is exponential, not a linear window: an item one half-life older weighs
-exactly half as much. Rows are ordered by `(published_at, source)` internally,
-so the same fixture and `as_of` produce byte-identical JSON.
+exactly half as much. Decay is bounded below by the float format: a weight that
+underflows to `0.0` (age beyond ~1074 half-lives) marks the row as aged out,
+counted in `coverage.items_dropped_aged`, so `Σw` never becomes zero and the
+mean stays defined. When the surviving weights include denormal values they
+are renormalised on the largest one before the mean, which keeps the ratio
+between rows (a lone denormal row reports its own score, not `1.0`). Rows are
+ordered by `(published_at, source, score, credibility)` internally — a total
+order, not just a stable one — so the same rows and `as_of` produce
+byte-identical JSON even when tie-sharing rows are shuffled in the input.
 
 ### Coverage and limits
 
 - Output is `sentiment_score`, `sentiment_items`, `sentiment_half_life_hours`,
-  and `coverage` (`items_used`, `items_dropped_future`, `sources`).
+  and `coverage` (`items_used`, `items_dropped_future`, `items_dropped_aged`,
+  `sources`).
 - "No data" is `sentiment_score = null` with `items_used = 0`; a measured zero
   is `0.0` with `items_used = 1`. A missing source is never back-filled with a
   default value.
