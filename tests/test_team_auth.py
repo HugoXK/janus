@@ -12,6 +12,7 @@ import pytest
 from janus.mcp.team_auth import (
     AUDIT_MAX_BYTES,
     AUDIT_RING_SIZE,
+    MIN_TOKEN_LENGTH,
     AuthError,
     DenialAudit,
     TeamAuth,
@@ -141,6 +142,7 @@ def test_tokens_shorter_than_32_characters_are_refused_by_name() -> None:
     # Exactly 32 characters is accepted; the floor is inclusive.
     auth = TeamAuth.from_config({"tokens": {"ops": {"token": SECRET, "scopes": ["read"]}}})
     assert auth.authorize(_headers(SECRET)).token_id == "ops"
+    assert MIN_TOKEN_LENGTH == 32
 
 
 def test_missing_malformed_and_unknown_tokens_are_one_indistinct_401() -> None:
@@ -154,6 +156,7 @@ def test_missing_malformed_and_unknown_tokens_are_one_indistinct_401() -> None:
             auth.authorize(supplied or {}, route="/api/theses")
         assert excinfo.value.status == 401
         assert excinfo.value.reason == reason
+        assert excinfo.value.headers()["WWW-Authenticate"] == 'Bearer realm="janus"'
         assert "nope" not in str(excinfo.value)
     audit = auth.audit.entries()
     assert [line["reason"] for line in audit] == [
@@ -212,6 +215,8 @@ def test_scope_denial_names_the_required_scope_and_admin_implies_all() -> None:
     with pytest.raises(AuthError) as excinfo:
         auth.authorize(_headers(READ_TOKEN), required="admin")
     assert excinfo.value.status == 403
+    with pytest.raises(ValueError, match="required scope must be one of"):
+        auth.authorize(_headers(READ_TOKEN), required="root")
 
 
 def test_rate_limit_boundary_retry_after_and_recovery() -> None:
@@ -351,6 +356,15 @@ def test_two_token_ids_may_not_share_one_secret() -> None:
                 "second-" + "2" * 32: TokenRecord("ops", TokenScope(read=True)),
             }
         )
+
+
+def test_empty_token_id_is_a_startup_error() -> None:
+    with pytest.raises(ValueError, match="token_id must not be empty"):
+        TeamAuth({SECRET: TokenRecord("", TokenScope(read=True))})
+    with pytest.raises(ValueError, match="token ids must be non-empty strings"):
+        TeamAuth.from_config({"tokens": {"": {"token": SECRET, "scopes": ["read"]}}})
+    with pytest.raises(ValueError, match="must be an object"):
+        TeamAuth.from_config({"tokens": {"ops": "not-an-object"}})
 
 
 def test_independent_quotas_hold_under_concurrent_calls() -> None:
