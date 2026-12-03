@@ -44,6 +44,71 @@ def _member_key(model_version: str, horizon: str) -> str:
     return f"{model_version}:{horizon}"
 
 
+# The three forecast families the stack adapter can name. The ledger has no
+# family column, so the row shape decides: a row that carries quantiles is the
+# quantile family, a regime-conditioned model version is the regime family, and
+# everything else is a plain logistic direction forecast. A family with no row
+# is named in the report rather than silently skipped, so a thesis that only
+# ever carried one model cannot look like a three-family ensemble.
+FORECAST_FAMILIES = ("logistic", "quantile", "regime")
+
+
+def _forecast_family(prediction: Any) -> str:
+    """Classify one prediction row into :data:`FORECAST_FAMILIES`."""
+
+    if getattr(prediction, "quantiles", None):
+        return "quantile"
+    version = (getattr(prediction, "model_version", "") or "").lower()
+    if "regime" in version:
+        return "regime"
+    return "logistic"
+
+
+def _family_report(
+    payload: dict[str, Any],
+    family_rows: dict[str, list[str]],
+    family_unusable: dict[str, list[str]],
+    thesis_id: str,
+    stamp: datetime,
+) -> dict[str, list[dict[str, Any]]]:
+    """Name which families contributed to the stack and why the rest did not."""
+
+    member_family = {
+        member["member"]: member.get("family", "") for member in payload["members"]
+    }
+    excluded_by_family: dict[str, list[str]] = {name: [] for name in FORECAST_FAMILIES}
+    for entry in payload.get("excluded", []):
+        family = entry.get("family", "")
+        if family in excluded_by_family:
+            excluded_by_family[family].append(
+                f"{entry['member']} was excluded ({entry['reason']})"
+            )
+
+    contributed: list[dict[str, Any]] = []
+    missing: list[dict[str, Any]] = []
+    for family in FORECAST_FAMILIES:
+        names = sorted(
+            member for member, name in member_family.items() if name == family
+        )
+        if names:
+            contributed.append({"family": family, "members": names})
+            continue
+        if not family_rows[family]:
+            reason = (
+                f"no open {family} prediction for thesis {thesis_id} at or "
+                f"before {stamp.isoformat()}"
+            )
+        else:
+            details = family_unusable[family] + excluded_by_family[family]
+            reason = (
+                "; ".join(details)
+                if details
+                else "its open prediction did not enter the stack"
+            )
+        missing.append({"family": family, "reason": reason})
+    return {"contributed": contributed, "missing": missing}
+
+
 def _parse_time(value: datetime | str) -> datetime:
     if isinstance(value, datetime):
         stamp = value
@@ -386,6 +451,10 @@ class JanusService:
         members = []
         skipped = 0
         excluded = 0
+        family_rows: dict[str, list[str]] = {name: [] for name in FORECAST_FAMILIES}
+        family_unusable: dict[str, list[str]] = {
+            name: [] for name in FORECAST_FAMILIES
+        }
         for prediction in self.store.list_predictions(
             thesis_id=thesis_id, open_only=True
         ):
@@ -394,16 +463,24 @@ class JanusService:
                 continue
             if horizon is not None and prediction.horizon != horizon:
                 continue
+            member = _member_key(prediction.model_version, prediction.horizon)
+            family = _forecast_family(prediction)
+            family_rows[family].append(member)
             if prediction.probability is None:
                 skipped += 1
+                # A named family with no usable probability is a reason, not a
+                # silent skip: a quantile-only row cannot weigh in a stack of
+                # probabilities, and the report has to say so.
+                family_unusable[family].append(f"{member} carries no probability")
                 continue
             members.append(
                 MemberForecast(
-                    member=_member_key(prediction.model_version, prediction.horizon),
+                    member=member,
                     probability=float(prediction.probability),
                     as_of=prediction.as_of,
                     horizon=prediction.horizon,
                     prediction_id=prediction.id,
+                    family=family,
                 )
             )
 
@@ -435,7 +512,7 @@ class JanusService:
                 )
             )
 
-        payload = combine_forecasts(
+        report = combine_forecasts(
             members,
             history,
             as_of=stamp,
@@ -443,11 +520,15 @@ class JanusService:
             min_members=min_members,
             min_history=min_history,
             brier_floor=brier_floor,
-        ).to_dict()
+        )
+        payload = report.to_dict()
         payload["thesis_id"] = thesis_id
         payload["horizon"] = horizon
         payload["skipped"] = skipped
         payload["excluded_after_as_of"] = excluded
+        payload["families"] = _family_report(
+            payload, family_rows, family_unusable, thesis_id, stamp
+        )
         return payload
 
     def settle_forecast(

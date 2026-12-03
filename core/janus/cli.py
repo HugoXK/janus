@@ -1409,6 +1409,195 @@ def share_verify(
     raise typer.Exit(code=1)
 
 
+gate_app = typer.Typer(help="File-based approval gate for signed share bundles.")
+share_app.add_typer(gate_app, name="gate")
+
+GATE_EXIT_CODES = {
+    "valid": 0,
+    "malformed": 2,
+    "unknown_signer": 3,
+    "invalid_signature": 4,
+    "expired": 4,
+    "replayed": 4,
+    "snapshot_mismatch": 4,
+}
+DEFAULT_AUDIT_LOG = "~/.janus/share/audit.jsonl"
+
+
+def _share_gate(out: Optional[str], audit_log: Optional[str]) -> tuple[Path, Any]:
+    from .share.audit import AuditLog
+
+    return (
+        Path(out).expanduser() if out else Path.cwd(),
+        AuditLog(Path(audit_log).expanduser() if audit_log else Path(DEFAULT_AUDIT_LOG).expanduser()),
+    )
+
+
+def _trusted_keys(path: Path) -> dict[str, str]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise typer.BadParameter(f"--trusted: cannot read {path}: {exc}") from exc
+    if not isinstance(document, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in document.items()
+    ):
+        raise typer.BadParameter(f"--trusted: {path} must map fingerprint to public key")
+    return document
+
+
+def _gate_exit(verdict: object) -> None:
+    status = getattr(verdict, "status", "malformed")
+    reason = getattr(verdict, "reason", "")
+    typer.echo(f"{status}{': ' + reason if reason else ''}")
+    code = GATE_EXIT_CODES.get(status, 2)
+    if code:
+        raise typer.Exit(code=code)
+
+
+@gate_app.command("request")
+def gate_request(
+    kind: str = typer.Option(..., "--kind", help="thesis or forecast"),
+    subject: str = typer.Option(..., "--subject", help="Subject id the share is about"),
+    payload: str = typer.Option(..., "--payload", help="JSON object or @file"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    requested_by: str = typer.Option("local", "--requested-by", help="Requester"),
+    requested_at: Optional[str] = typer.Option(
+        None, "--requested-at", help="Request instant (default: now)"
+    ),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Stage a share request as pending; nothing is signed yet."""
+
+    from .share.bundle import BundleRequest
+    from .share.flow import request_share
+
+    stamp = _as_of_option(as_of)
+    raw = Path(payload[1:]).read_text(encoding="utf-8") if payload.startswith("@") else payload
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"--payload: not valid JSON: {exc}") from exc
+    if not isinstance(body, dict):
+        raise typer.BadParameter("--payload must be a JSON object")
+    directory, audit = _share_gate(out, audit_log)
+    try:
+        request = BundleRequest.new(
+            kind=kind,
+            subject_id=subject,
+            as_of=stamp,
+            payload=body,
+            requested_by=requested_by,
+            requested_at=(
+                _stamp_option(requested_at, "--requested-at")
+                if requested_at is not None
+                else None
+            ),
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    try:
+        path = request_share(request, directory, audit)
+    except (KeyError, ValueError, OSError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        typer.echo(json.dumps({"id": request.id, "path": str(path)}, sort_keys=True))
+        return
+    typer.echo(f"pending {request.id} at {path}")
+
+
+@gate_app.command("approve")
+def gate_approve(
+    request_id: str = typer.Argument(..., help="Pending share request id"),
+    by: str = typer.Option(..., "--by", help="Approver identity"),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+) -> None:
+    """Approve one pending request."""
+
+    from .share.flow import approve
+
+    directory, audit = _share_gate(out, audit_log)
+    try:
+        approve(request_id, by, directory, audit)
+    except (KeyError, ValueError, OSError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"approved {request_id}")
+
+
+@gate_app.command("reject")
+def gate_reject(
+    request_id: str = typer.Argument(..., help="Pending share request id"),
+    by: str = typer.Option(..., "--by", help="Approver identity"),
+    reason: str = typer.Option(..., "--reason", help="Why it was rejected"),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+) -> None:
+    """Reject one pending request; no bundle is written."""
+
+    from .share.flow import reject
+
+    directory, audit = _share_gate(out, audit_log)
+    try:
+        reject(request_id, by, reason, directory, audit)
+    except (KeyError, ValueError, OSError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"rejected {request_id}")
+
+
+@gate_app.command("sign")
+def gate_sign(
+    request_id: str = typer.Argument(..., help="Approved share request id"),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+    identity: Optional[Path] = typer.Option(None, "--identity", help="Ed25519 seed PEM"),
+    at: Optional[str] = typer.Option(None, "--at", help="Signing instant (default: now)"),
+) -> None:
+    """Sign an approved, unexpired request with the local Ed25519 identity."""
+
+    from .share.flow import sign_approved
+    from .share.keys import Identity
+
+    directory, audit = _share_gate(out, audit_log)
+    try:
+        key = Identity.load_or_create(identity)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error [identity]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    moment = _stamp_option(at, "--at") if at is not None else None
+    try:
+        signed = sign_approved(request_id, key, directory, audit, at=moment)
+    except (KeyError, ValueError, OSError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"signed {request_id} fingerprint={signed.signer['fingerprint']}")
+
+
+@gate_app.command("accept")
+def gate_accept(
+    bundle: Path = typer.Argument(..., help="Signed bundle JSON"),
+    trusted: Path = typer.Option(..., "--trusted", help="Fingerprint to public key map"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+    now: Optional[str] = typer.Option(None, "--now", help="Verification instant"),
+) -> None:
+    """Verify a bundle, record one accepted line, refuse a replay."""
+
+    from .share.flow import accept_file
+
+    directory, audit = _share_gate(None, audit_log)
+    moment = _stamp_option(now, "--now") if now is not None else None
+    try:
+        verdict = accept_file(bundle, _trusted_keys(trusted), audit, now=moment)
+    except (KeyError, ValueError, OSError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    _gate_exit(verdict)
+
+
 @entity_app.command("resolve")
 def entity_resolve(
     alias: str = typer.Argument(..., help="Ticker, CIK, or name alias"),
@@ -1881,7 +2070,9 @@ def forecast_combine(
             brier_floor=brier_floor,
         )
     except (KeyError, ValueError) as exc:
-        typer.echo(f"combine: {exc}", err=True)
+        code = getattr(exc, "code", "")
+        prefix = f"{code}: " if code else ""
+        typer.echo(f"combine: {prefix}{exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     if as_json:
@@ -1890,15 +2081,23 @@ def forecast_combine(
     typer.echo(
         f"combined p={payload['probability']:.6f} "
         f"effective={payload['effective_members']:.2f} "
+        f"disagreement={payload['disagreement']:.4f} "
+        f"ensemble_brier={payload['ensemble_brier']:.4f} "
         f"digest={payload['digest'][:16]}"
     )
     for member in payload["members"]:
         capped = " capped" if member["capped"] else ""
+        family = f" family={member['family']}" if member.get("family") else ""
         typer.echo(
             f"- {member['member']} weight={member['weight']:.4f} "
             f"p={member['probability']:.4f} brier={member['brier']:.4f} "
-            f"samples={member['samples']}{capped}"
+            f"samples={member['samples']}{family}{capped}"
         )
+    for entry in payload.get("excluded", []):
+        typer.echo(f"- {entry['member']} excluded: {entry['reason']}")
+    families = payload.get("families") or {}
+    for entry in families.get("missing", []):
+        typer.echo(f"- {entry['family']} family missing: {entry['reason']}")
 
 
 @forecast_app.command("settle")
@@ -3427,7 +3626,6 @@ def options_implied(
         )
 
 
-
 @sentiment_app.command("features")
 def sentiment_features_cmd(
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
@@ -3446,8 +3644,9 @@ def sentiment_features_cmd(
     stamp = _as_of_option(as_of)
     try:
         # Loading is part of reading the input: a malformed fixture is a usage
-        # error (exit 2), not an escaping traceback.
-        items = load_sentiment_items(input_path)
+        # error (exit 2), not an escaping traceback. The loader takes the
+        # --as-of cut, so a future row cannot fail on a field that postdates it.
+        items = load_sentiment_items(input_path, as_of=stamp)
         result = sentiment_features(items, as_of=stamp, half_life_hours=half_life_hours)
     except FileNotFoundError as exc:
         raise typer.BadParameter(f"--input: no such file: {input_path}") from exc
@@ -3469,6 +3668,7 @@ def sentiment_features_cmd(
     typer.echo(
         f"items {coverage['items_used']} used, "
         f"{coverage['items_dropped_future']} future dropped, "
+        f"{coverage['items_dropped_aged']} aged dropped, "
         f"half_life {result['sentiment_half_life_hours']:g}h, "
         f"sources {' '.join(coverage['sources']) or 'none'}"
     )
@@ -4222,6 +4422,171 @@ def features_slo(
 
     if report.breached:
         raise typer.Exit(code=3)
+
+
+def _features_payload(path: Path) -> dict[str, Any]:
+    """Read the declared feature vector that ``features materialize`` stores."""
+
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise typer.BadParameter(f"--features: cannot read {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"--features: not valid JSON: {exc}") from exc
+    if not isinstance(body, dict) or not body:
+        raise typer.BadParameter(
+            "--features must be a non-empty JSON object of name -> value"
+        )
+    return body
+
+
+@features_app.command("materialize")
+def features_materialize(
+    entity_id: str = typer.Option(..., "--entity-id", help="Entity the vector is about"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time stamp of the vector"),
+    features: Path = typer.Option(..., "--features", help="Declared feature JSON object"),
+    version: str = typer.Option("v1", "--version", help="Feature-set version"),
+    source_hash: str = typer.Option(
+        "", "--source-hash", help="Digest of the input snapshot the vector came from"
+    ),
+    allow_revision: bool = typer.Option(
+        False,
+        "--allow-revision",
+        help="Explicitly overwrite a different vector already stored at this as-of",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Store one feature vector at an as-of instant; a conflict is not silent."""
+
+    from .analysis.feature_store import FeatureConflict, FeatureStore
+
+    stamp = _as_of_option(as_of)
+    body = _features_payload(features)
+    feature_store = FeatureStore(_open_store(db))
+    try:
+        digest = feature_store.materialize(
+            entity_id,
+            stamp,
+            body,
+            version=version,
+            source_hash=source_hash,
+            allow_revision=allow_revision,
+        )
+    except FeatureConflict as exc:
+        typer.echo(f"error [conflict]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    normalised = stamp.astimezone(timezone.utc).isoformat()
+    with feature_store.store.locked():
+        row = feature_store.store.connection.execute(
+            "SELECT computed_at FROM feature_value "
+            "WHERE entity_id = ? AND as_of = ? AND version = ? LIMIT 1",
+            (entity_id, normalised, version),
+        ).fetchone()
+    payload = {
+        "as_of": normalised,
+        "version": version,
+        "features_hash": digest,
+        "source_hash": source_hash,
+        "computed_at": row["computed_at"] if row else "",
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"materialized {entity_id} as_of {payload['as_of']} version {version} "
+        f"features_hash {digest} source_hash {source_hash or '-'} "
+        f"names {len(body)}"
+    )
+
+
+@features_app.command("show")
+def features_show(
+    entity_id: str = typer.Option(..., "--entity-id", help="Entity to read"),
+    as_of: str = typer.Option(..., "--as-of", help="Read at this point in time"),
+    version: str = typer.Option("v1", "--version", help="Feature-set version"),
+    names: Optional[str] = typer.Option(
+        None, "--names", help="Comma-separated feature names to restrict the read"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print one materialized vector with its hashes and as-of stamp."""
+
+    from .analysis.feature_store import FeatureStore
+
+    stamp = _as_of_option(as_of)
+    wanted = [name.strip() for name in names.split(",") if name.strip()] if names else None
+    feature_store = FeatureStore(_open_store(db))
+    snapshot = feature_store.snapshot(entity_id, stamp, names=wanted, version=version)
+    if snapshot is None:
+        typer.echo(
+            f"not found: {entity_id} at {stamp.isoformat()} version {version}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if wanted:
+        missing = [name for name in wanted if name not in snapshot["features"]]
+        if missing:
+            typer.echo(
+                f"not found: {', '.join(missing)} for {entity_id} "
+                f"at {stamp.isoformat()} version {version}",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+    payload = {
+        "as_of": snapshot["as_of"],
+        "version": version,
+        "features": snapshot["features"],
+        "features_hash": snapshot["features_hash"],
+        "source_hash": snapshot["source_hash"],
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    for name in sorted(payload["features"]):
+        typer.echo(f"{name} {json.dumps(payload['features'][name], sort_keys=True)}")
+    typer.echo(f"features_hash {payload['features_hash']}")
+    typer.echo(f"source_hash {payload['source_hash'] or '-'}")
+    typer.echo(f"as_of {payload['as_of']}")
+
+
+@features_app.command("history")
+def features_history(
+    entity_id: str = typer.Option(..., "--entity-id", help="Entity to read"),
+    name: str = typer.Option(..., "--name", help="Feature name"),
+    as_of: str = typer.Option(..., "--as-of", help="Return rows at or before this instant"),
+    version: str = typer.Option("v1", "--version", help="Feature-set version"),
+    limit: int = typer.Option(100, "--limit", help="Maximum number of rows"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the materialization history of one feature, newest first."""
+
+    from .analysis.feature_store import FeatureStore
+
+    stamp = _as_of_option(as_of)
+    feature_store = FeatureStore(_open_store(db))
+    rows = feature_store.history(
+        entity_id, name, version=version, limit=limit, as_of=stamp
+    )
+    if not rows:
+        typer.echo(
+            f"not found: {entity_id} {name} at {stamp.isoformat()} version {version}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if as_json:
+        _emit_json(rows)
+        return
+    for row in rows:
+        typer.echo(
+            f"{row['as_of']} {json.dumps(row['value'], sort_keys=True)} "
+            f"features_hash={row['features_hash']} "
+            f"source_hash={row['source_hash'] or '-'}"
+        )
+
 
 @risk_app.command("write")
 def risk_write(

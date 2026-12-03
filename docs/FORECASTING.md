@@ -277,9 +277,15 @@ trusting a single model:
   cap, its excess is redistributed across the uncapped members in proportion to
   their raw weights. A stack whose member count makes the cap infeasible (`cap *
   members < 1`) is refused rather than silently diluted.
-- `min_members` (default 2) and `min_history` (default 10) fail closed: a member
-  with too few settled outcomes raises `InsufficientCombinationHistory` naming
-  the count, so a fresh model cannot borrow credibility from one lucky call.
+- `min_members` (default 2) and `min_history` (default 10) fail closed per
+  member. A member with too few settled outcomes is removed from the stack and
+  listed in `excluded` with its count and the floor it missed, so a fresh model
+  cannot borrow credibility from one lucky call and still cannot quietly veto
+  the calibrated ones. An excluded member carries no weight at all — it is not
+  a member with weight `0`, which would keep counting in `effective_members`.
+  If every member is excluded the command refuses with
+  `insufficient_members` (exit `1`) instead of reporting an uncalibrated
+  number.
 - Only outcomes resolved at or before `as_of` set a weight, and only forecasts
   stamped at or before `as_of` count — on both sides: a forecast dated after the
   query is excluded from the stack, and a prediction created after the query is
@@ -287,9 +293,34 @@ trusting a single model:
   backdated `realized_at`, so it cannot calibrate with information that did not
   exist yet.
 - Members are sorted by name and the payload hashed, so the same members and
-  history produce the same `digest`. The result is a weighted probability with
-  every member's id, weight, Brier, and sample count; it is not written to the
-  ledger and claims no out-of-sample skill.
+  history produce the same `digest`. The exclusions are part of the hash, so a
+  stack that dropped a member cannot reuse the digest of one that kept it. The
+  result is a weighted probability with every member's id, weight, Brier, and
+  sample count; it is not written to the ledger and claims no out-of-sample
+  skill.
+- `disagreement` is the spread of the member probabilities (`max - min`), and
+  `ensemble_brier` is the weight-weighted member Brier, i.e. the Brier the
+  stack would be expected to score if its members kept their current
+  calibration. `disagreement` is **not** a confidence score: it measures how
+  far apart the models are, not how likely the combined number is to be right.
+  Two models that disagree violently produce a wide spread, and a wide spread
+  is a reason to read the members, not a reason to trust the average; two
+  models that agree can be wrong together, and the same spread says nothing
+  about that. The stack's own Brier cannot be measured from member history, so
+  `ensemble_brier` describes the inputs, not the ensemble's realized skill.
+- The text report prints `disagreement` and `ensemble_brier` on the summary
+  line and every member's `brier` beside its weight, plus one line per excluded
+  member and one per missing family.
+- Members come from three record families: `logistic` (a stored probability),
+  `quantile` (a row that carries quantiles) and `regime` (a regime-conditioned
+  model version). The ledger has no family column, so the row shape decides.
+  The report names the families that contributed and, for each one that did
+  not, the reason — no such row on the thesis, a row without a probability, or
+  a member the history floor excluded. A family that never showed up is named
+  rather than silently skipped, so a single-model thesis cannot be read as an
+  ensemble of three. The family is a provenance label: it does not change the
+  weights. Nothing here selects or promotes a family; that is a separate
+  decision this command does not take.
 
 ```sh
 janus forecast combine <thesis-id> --as-of 2026-02-01T00:00:00+00:00 \

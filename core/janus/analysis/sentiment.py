@@ -10,6 +10,8 @@ The three decisions that keep this surface honest:
 - **Point-in-time is a filter, not a failure.** A row published after ``as_of``
   did not exist yet and is excluded; it is counted in
   ``coverage["items_dropped_future"]`` so a replay can prove the cut happened.
+  The fixture loader applies the same cut before it validates a row, so the CLI
+  and this function agree on which rows take part.
 - **Decay is filtered before it is arithmetic.** The cut happens before row
   validation, so a credibility tier or score added after ``as_of`` cannot
   retroactively fail a replay. As soon as one weight is subnormal or zero the
@@ -18,6 +20,10 @@ The three decisions that keep this surface honest:
   a row that still underflows after the shift is counted in
   ``coverage["items_dropped_aged"]``. Ordinary ranges never take the shift, so
   their output stays bit-identical, and a zero total stays a typed refusal.
+  The claim that a lone aged row reports its own score holds on the raw path
+  only up to the underflow threshold: at and past it that value survives because
+  the shift renormalises the single row to exactly its tier, not because the raw
+  weight was still nonzero.
 - **"No data" is not "measured zero".** No usable row yields
   ``sentiment_score = None`` with ``coverage["items_used"] == 0``; a single row
   whose score is ``0.0`` yields ``0.0``. A downstream model can tell them apart.
@@ -163,16 +169,42 @@ def _published_at(raw: SentimentItem | Mapping[str, Any]) -> datetime:
     return _require_aware(value, "published_at")
 
 
-def load_sentiment_items(path: str | Path) -> list[SentimentItem]:
-    """Read a JSON list of sentiment rows; a missing file stays a ``FileNotFoundError``."""
+def load_sentiment_items(
+    path: str | Path, *, as_of: datetime
+) -> list[SentimentItem | Mapping[str, Any]]:
+    """Read a JSON list of sentiment rows and apply the ``as_of`` cut.
 
+    A missing file stays a ``FileNotFoundError``; a file that is not decodable
+    UTF-8 text is a :class:`SentimentInputError`, the same typed refusal as a
+    malformed JSON body, so the CLI keeps its exit-2 contract.
+
+    Rows published at or before ``as_of`` are validated here. A future row is
+    carried through uncoerced, so :func:`sentiment_features` counts it in
+    ``items_dropped_future`` instead of failing on a field that did not exist at
+    ``as_of``; loader and library therefore agree on which rows take part. The
+    timestamp is still read on every row, so a naive one is rejected even where
+    the row itself would be dropped.
+    """
+
+    _require_aware(as_of, "as_of")
     try:
         payload = json.loads(Path(path).read_text())
     except json.JSONDecodeError as exc:
         raise SentimentInputError(f"sentiment fixture is not valid JSON: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise SentimentInputError(f"sentiment fixture is not UTF-8 text: {exc}") from exc
     if not isinstance(payload, list):
         raise SentimentInputError("sentiment fixture must be a JSON list of items")
-    return [_coerce_item(row) for row in payload]
+    rows: list[SentimentItem | Mapping[str, Any]] = []
+    for raw in payload:
+        if _published_at(raw) > as_of:
+            # Cut before validation, as in `sentiment_features`: a tier or a
+            # score introduced after as_of must not fail a replay of history
+            # that predates it. The row is carried raw so the scorer counts it.
+            rows.append(raw)
+            continue
+        rows.append(_coerce_item(raw))
+    return rows
 
 
 def sentiment_features(
