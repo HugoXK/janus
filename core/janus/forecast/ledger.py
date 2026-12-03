@@ -7,6 +7,7 @@ from uuid import uuid4
 from ..memory.audit import AuditChain, outcome_payload, prediction_payload
 from ..memory.models import Outcome, Prediction, utcnow
 from ..memory.store import JanusStore
+from ..telemetry import span
 
 
 class PredictionLedger:
@@ -23,6 +24,32 @@ class PredictionLedger:
         self.audit = AuditChain(store)
 
     def record(
+        self,
+        *,
+        thesis_id: str,
+        target: str,
+        horizon: str,
+        as_of: datetime,
+        model_version: str,
+        features_hash: str,
+        probability: Optional[float] = None,
+        quantiles: Optional[dict[str, float]] = None,
+    ) -> Prediction:
+        """Record one forecast as a ``forecast`` span, then write it."""
+
+        with span("forecast", as_of=as_of, target=target, horizon=horizon):
+            return self._record(
+                thesis_id=thesis_id,
+                target=target,
+                horizon=horizon,
+                as_of=as_of,
+                model_version=model_version,
+                features_hash=features_hash,
+                probability=probability,
+                quantiles=quantiles,
+            )
+
+    def _record(
         self,
         *,
         thesis_id: str,

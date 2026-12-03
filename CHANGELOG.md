@@ -4,6 +4,14 @@
 
 ### Added
 
+- Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
+  writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
+  `run_id`, `entity_id`, `as_of`, parent/child nesting and a duration;
+  `JANUS_TRACES=otel` hands the same spans to a host-configured OpenTelemetry
+  SDK (optional extra `[otel]`). Off by default: no file, no socket,
+  byte-identical demo output. The demo also emits a structured `demo.completed`
+  record carrying the run's correlation fields. `docs/OBSERVABILITY.md` states
+  the span shape and the failure path.
 - CLI UX v2 (#53): the six command groups (`thesis`, `forecast`, `review`,
   `persona`, `features`, `beliefbench`) each have a help page; `janus thesis
   list` filters by `--status` and `--as-of`, bare `janus features --json`

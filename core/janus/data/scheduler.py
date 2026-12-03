@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from ..memory.models import Observation, utcnow
 from ..memory.store import JanusStore
-from ..logging import log_event, redact
+from ..logging import correlation_scope, log_event, redact
+from ..telemetry import span
 from .base import DataSource
 
 
@@ -76,6 +77,19 @@ class IngestionScheduler:
         end: datetime,
     ) -> IngestionResult:
         run_id = uuid4().hex
+        with correlation_scope(run_id=run_id, as_of=end.isoformat()), span(
+            "ingest", source=source.name, entities=len(entities)
+        ):
+            return self._run(source, entities, start, end, run_id)
+
+    def _run(
+        self,
+        source: DataSource,
+        entities: list[str],
+        start: datetime,
+        end: datetime,
+        run_id: str,
+    ) -> IngestionResult:
         started_at = utcnow().isoformat()
         self.store.connection.execute(
             """
