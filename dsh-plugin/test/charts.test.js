@@ -163,6 +163,26 @@ test('ac2: two identical calls produce byte-identical svg', () => {
   assert.equal(first.svg, second.svg)
 })
 
+test('ac2: row order in the payload does not change the drawing', () => {
+  const forward = sectorFixture()
+  const reversed = sectorFixture()
+  reversed.sectors.reverse()
+  const rotated = sectorFixture()
+  rotated.sectors.push(rotated.sectors.shift())
+  const a = renderChart(sector, forward, { asOf: SAME_INSTANT })
+  const b = renderChart(sector, reversed, { asOf: SAME_INSTANT })
+  const c = renderChart(sector, rotated, { asOf: SAME_INSTANT })
+  assert.equal(a.state, 'ok')
+  assert.equal(b.state, 'ok')
+  assert.equal(c.state, 'ok')
+  assert.equal(a.svg, b.svg)
+  assert.equal(a.svg, c.svg)
+  assert.deepEqual(
+    a.series.flatMap((series) => series.points.map((point) => point.key)),
+    b.series.flatMap((series) => series.points.map((point) => point.key)),
+  )
+})
+
 test('ac2: the figure carries the as-of and the first 12 characters of the features hash', () => {
   const payload = marketFixture()
   const view = renderChart(market, payload, { asOf: SAME_INSTANT })
