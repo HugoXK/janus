@@ -104,6 +104,14 @@ from .eval.beliefbench import (
     write_manifest,
 )
 from .eval.baselines import run_baselines
+from .analysis.liquidity import CapacityBand
+from .eval.execution import (
+    EntityLiquidity,
+    ExecutionConfig,
+    ExecutionInputError,
+    ExecutionOrder,
+    simulate_execution,
+)
 from .eval.bundle import BundleError, create_bundle, verify_bundle
 from .eval.leakage import (
     LeakageError,
@@ -200,6 +208,9 @@ consensus_app = typer.Typer(help="Import and query consensus estimates and guida
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
+exec_app = typer.Typer(
+    help="Simulate fills, costs and capacity for a batch of orders over recorded liquidity."
+)
 factors_app = typer.Typer(help="Cross-sectional factor exposures.")
 app.add_typer(factors_app, name="factors")
 events_app = typer.Typer(help="Empirical event impact templates.")
@@ -242,6 +253,7 @@ app.add_typer(portfolio_app, name="portfolio")
 fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings quality.")
 app.add_typer(fundamentals_app, name="fundamentals")
 app.add_typer(options_app, name="options")
+app.add_typer(exec_app, name="exec")
 
 
 @app.callback()
@@ -2282,6 +2294,134 @@ def liquidity(
         f"({payload['first_published_at']}..{payload['last_published_at']}) "
         f"from {', '.join(payload['sources']) or '-'}"
     )
+
+
+def _load_execution_orders(path: Path) -> list[ExecutionOrder]:
+    """Read the orders file for ``janus exec simulate``, naming the file on error."""
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"--orders: file not found: {path}") from exc
+    except OSError as exc:
+        raise typer.BadParameter(f"--orders: cannot read {path}: {exc}") from exc
+
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(
+            f"--orders: {path} is not valid JSON: {exc.msg} at line {exc.lineno}"
+        ) from exc
+
+    if not isinstance(payload, list):
+        raise typer.BadParameter(f"--orders: {path} must contain a JSON array of orders")
+
+    parsed: list[ExecutionOrder] = []
+    for index, item in enumerate(payload):
+        if not isinstance(item, dict):
+            raise typer.BadParameter(f"--orders: {path} order {index} must be an object")
+        missing = [
+            key for key in ("entity_id", "side", "notional_usd") if key not in item
+        ]
+        if missing:
+            raise typer.BadParameter(
+                f"--orders: {path} order {index} is missing {', '.join(missing)}"
+            )
+        try:
+            parsed.append(
+                ExecutionOrder(
+                    entity_id=item["entity_id"],
+                    side=item["side"],
+                    notional_usd=item["notional_usd"],
+                )
+            )
+        except ExecutionInputError as exc:
+            raise typer.BadParameter(f"--orders: {path} order {index}: {exc}") from exc
+    return parsed
+
+
+@exec_app.command("simulate")
+def exec_simulate(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    orders: Path = typer.Option(
+        ..., "--orders", help="JSON file: [{entity_id, side, notional_usd}]"
+    ),
+    holding_days: int = typer.Option(
+        ..., "--holding-days", help="Holding period in days for the borrow assumption"
+    ),
+    participation: float = typer.Option(
+        0.10, "--participation", help="Participation cap as a fraction of ADV, in (0, 1]"
+    ),
+    borrow_bps_annual: Optional[float] = typer.Option(
+        None,
+        "--borrow-bps-annual",
+        help="Annual borrow bps; omitted records an explicit 0.0 assumption",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Simulate fills, unfilled notional and costs for a batch of orders."""
+
+    stamp = _stamp_option(as_of)
+    try:
+        config = ExecutionConfig(
+            participation_rate=participation,
+            borrow_bps_annual=borrow_bps_annual,
+            holding_days=holding_days,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    batch = _load_execution_orders(orders)
+
+    from .mcp.service import JanusService
+
+    service = JanusService(_open_store(db))
+    rates = tuple(sorted({0.01, 0.05, 0.10, config.participation_rate}))
+    profiles: dict[str, EntityLiquidity] = {}
+    try:
+        for entity_id in sorted({order.entity_id for order in batch}):
+            payload = service.liquidity_profile(
+                entity_id, stamp, participation_rates=list(rates)
+            )
+            profiles[entity_id] = EntityLiquidity(
+                as_of=stamp,
+                adv_usd=payload["adv_usd"],
+                spread_roll=payload["spread_roll"],
+                capacity_bands=tuple(
+                    CapacityBand(
+                        participation_rate=band["participation_rate"],
+                        max_notional_usd=band["max_notional_usd"],
+                        impact_bps=band["impact_bps"],
+                    )
+                    for band in payload["capacity_bands"]
+                ),
+            )
+        report = simulate_execution(batch, profiles, stamp, config)
+    except ValueError as exc:
+        typer.echo(f"exec: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        typer.echo(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str))
+        return
+    for row in report.rows:
+        typer.echo(
+            f"{row.entity_id} {row.side} filled=${row.filled_notional_usd:,.2f} "
+            f"unfilled=${row.unfilled_notional_usd:,.2f} "
+            f"participation={row.participation:.2%} "
+            f"cost=${row.total_cost_usd:,.2f}"
+            f"{' truncated' if row.truncated else ''}"
+            f"{' band-capped' if row.band_capped else ''}"
+        )
+    typer.echo(
+        f"no-cost filled=${report.no_cost.filled_notional_usd:,.2f}; "
+        f"costed filled=${report.costed.filled_notional_usd:,.2f} "
+        f"cost=${report.costed.total_cost_usd:,.2f} "
+        f"net=${report.net_filled_notional_usd:,.2f}"
+    )
+    for line in report.assumptions:
+        typer.echo(f"assumption: {line}")
 
 
 @app.command()
