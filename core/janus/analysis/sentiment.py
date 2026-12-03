@@ -12,10 +12,12 @@ The three decisions that keep this surface honest:
   ``coverage["items_dropped_future"]`` so a replay can prove the cut happened.
 - **Decay is filtered before it is arithmetic.** The cut happens before row
   validation, so a credibility tier or score added after ``as_of`` cannot
-  retroactively fail a replay. A row whose decay weight underflows to zero is
-  counted in ``coverage["items_dropped_aged"]`` instead of being divided by,
-  and weights that fall into the denormal range are renormalised on the largest
-  one so their ratio survives.
+  retroactively fail a replay. As soon as one weight is subnormal or zero the
+  producer rebuilds every weight from a shifted exponent (subtract the smallest
+  age), which leaves the ratio between rows unchanged but keeps the mean exact;
+  a row that still underflows after the shift is counted in
+  ``coverage["items_dropped_aged"]``. Ordinary ranges never take the shift, so
+  their output stays bit-identical, and a zero total stays a typed refusal.
 - **"No data" is not "measured zero".** No usable row yields
   ``sentiment_score = None`` with ``coverage["items_used"] == 0``; a single row
   whose score is ``0.0`` yields ``0.0``. A downstream model can tell them apart.
@@ -193,9 +195,8 @@ def sentiment_features(
             f"half_life_hours must be a positive finite number, got {half_life_hours!r}"
         )
 
-    used: list[tuple[SentimentItem, float]] = []
+    used: list[tuple[SentimentItem, float, float]] = []
     dropped_future = 0
-    dropped_aged = 0
     for raw in items:
         # Participation is decided by published_at, so it is read on every row;
         # a naive timestamp stays an error even on a row that would be dropped.
@@ -208,52 +209,75 @@ def sentiment_features(
         item = _coerce_item(raw)
         age_hours = (as_of - item.published_at).total_seconds() / 3600.0
         weight = CREDIBILITY_TIERS[item.credibility] * 0.5 ** (age_hours / half_life)
-        if weight == 0.0:
-            # 0.5 ** ratio underflowed to zero. That row is aged out, not a row
-            # with weight zero: counting it keeps Σw > 0 and the mean defined.
-            dropped_aged += 1
-            continue
-        used.append((item, weight))
+        used.append((item, weight, age_hours))
 
     # A total order (not just a stable one) makes the JSON bytes independent of
     # fixture row order: two rows that share a timestamp and a source still sort
     # deterministically, so the weighted sum is added in the same sequence.
     used.sort(
-        key=lambda pair: (
-            pair[0].published_at,
-            pair[0].source,
-            pair[0].score,
-            pair[0].credibility,
+        key=lambda row: (
+            row[0].published_at,
+            row[0].source,
+            row[0].score,
+            row[0].credibility,
         )
     )
 
+    scored: list[tuple[SentimentItem, float]] = []
+    dropped_aged = 0
     score: float | None
     if used:
-        weights = [weight for _, weight in used]
-        if min(weights) < sys.float_info.min:
-            # At least one weight is denormal, where w·score / Σw loses the
-            # ratio between rows (a lone row would report score = 1.0). Shift
-            # into log space and normalise on the largest weight; the shifted
-            # weights stay ordered and the maximum is exactly 1.0, so Σw >= 1.
-            logs = [math.log(weight) for weight in weights]
-            top = max(logs)
-            weights = [math.exp(value - top) for value in logs]
-        total_weight = sum(weights)
-        score = (
-            sum(weight * item.score for (item, _), weight in zip(used, weights))
-            / total_weight
-        )
+        raw_weights = [weight for _, weight, _ in used]
+        if min(raw_weights) < sys.float_info.min:
+            # At least one weight is subnormal or already underflowed to zero,
+            # where the ratio between rows is quantised (a lone row would read
+            # 1.0, an aged row would silently weigh nothing). Rebuild every
+            # weight from a shifted exponent: subtracting the smallest age
+            # divides all weights by one common factor, so the weighted mean is
+            # unchanged mathematically, while the reference row weighs exactly
+            # its tier and no ratio is built from subnormals. Computing the
+            # exponent from age differences (rather than exp(log w_i - max
+            # log w)) keeps an exact tier ratio such as social/primary = 0.3
+            # exact.
+            reference_age = min(age_hours for _, _, age_hours in used)
+            shifted = [
+                CREDIBILITY_TIERS[item.credibility]
+                * 0.5 ** ((age_hours - reference_age) / half_life)
+                for item, _, age_hours in used
+            ]
+            for (item, _, _), weight in zip(used, shifted):
+                if weight == 0.0:
+                    # Even after the shift this row is below float resolution:
+                    # that is what "aged out" means, and it is counted rather
+                    # than silently weighed as zero.
+                    dropped_aged += 1
+                    continue
+                scored.append((item, weight))
+        else:
+            # Ordinary range: the original weights, so output stays byte-for-byte
+            # identical to the unshifted formula.
+            scored = [(item, weight) for item, weight, _ in used]
+
+        total_weight = sum(weight for _, weight in scored)
+        if total_weight == 0.0:
+            # Unreachable: the reference row weighs at least the smallest tier.
+            # Kept as a typed refusal so a broken invariant can never surface as
+            # a ZeroDivisionError traceback.
+            raise SentimentInputError(
+                "sentiment weights all underflowed to zero; cannot form a weighted mean"
+            )
+        score = sum(weight * item.score for item, weight in scored) / total_weight
     else:
         score = None
 
     return {
         "sentiment_score": score,
-        "sentiment_items": len(used),
+        "sentiment_items": len(scored),
         "sentiment_half_life_hours": half_life,
         "coverage": {
-            "items_used": len(used),
+            "items_used": len(scored),
             "items_dropped_future": dropped_future,
             "items_dropped_aged": dropped_aged,
-            "sources": sorted({item.source for item, _ in used}),
+            "sources": sorted({item.source for item, _ in scored}),
         },
     }

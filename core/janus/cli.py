@@ -3469,7 +3469,6 @@ def sentiment_features_cmd(
     typer.echo(
         f"items {coverage['items_used']} used, "
         f"{coverage['items_dropped_future']} future dropped, "
-        f"{coverage['items_dropped_aged']} aged out, "
         f"half_life {result['sentiment_half_life_hours']:g}h, "
         f"sources {' '.join(coverage['sources']) or 'none'}"
     )

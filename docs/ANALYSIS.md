@@ -423,15 +423,21 @@ configurable via `--half-life-hours`; the effective value is echoed as
 `UnknownCredibilityTier` naming the tier and the accepted set.
 
 Decay is exponential, not a linear window: an item one half-life older weighs
-exactly half as much. Decay is bounded below by the float format: a weight that
-underflows to `0.0` (age beyond ~1074 half-lives) marks the row as aged out,
-counted in `coverage.items_dropped_aged`, so `Σw` never becomes zero and the
-mean stays defined. When the surviving weights include denormal values they
-are renormalised on the largest one before the mean, which keeps the ratio
-between rows (a lone denormal row reports its own score, not `1.0`). Rows are
-ordered by `(published_at, source, score, credibility)` internally — a total
-order, not just a stable one — so the same rows and `as_of` produce
-byte-identical JSON even when tie-sharing rows are shuffled in the input.
+exactly half as much. As soon as one row weight is subnormal (below
+`2**-1022`) or has underflowed to `0.0`, every weight is rebuilt by subtracting
+the smallest age before the exponent: one common factor, so the weighted mean is
+unchanged mathematically, while the ratio between rows is no longer built from
+subnormal floats and a lone aged row reports its own score instead of `1.0`.
+The exponent is computed from the age difference rather than `exp(log w_i -
+max log w)`, so an exact tier ratio such as `social/primary = 0.3` stays exact.
+A row that still underflows after the shift is counted in
+`coverage.items_dropped_aged` — that is what "aged out" means, not a silent
+zero. Ordinary ranges never take the shift, so their output is bit-identical;
+a zero total, which the shift makes unreachable, stays a typed
+`SentimentInputError` (CLI exit 2) rather than a traceback. Rows are ordered by
+`(published_at, source, score, credibility)` internally — a total order, not
+just a stable one — so the same rows and `as_of` produce byte-identical JSON
+even when tie-sharing rows are shuffled in the input.
 
 ### Coverage and limits
 

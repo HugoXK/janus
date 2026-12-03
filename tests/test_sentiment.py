@@ -298,31 +298,83 @@ def test_naive_future_timestamp_is_still_rejected() -> None:
     assert "published_at" in str(raised.value)
 
 
-def test_underflowed_weight_is_aged_out_not_divided_by() -> None:
-    """B2: a weight that underflows to 0.0 is counted, never a ZeroDivisionError."""
+@pytest.mark.parametrize(
+    "credibility, age_hours, half_life",
+    [
+        # 24528 h is exactly 2**-1022, the last normal weight.
+        ("primary", 24528, 24.0),
+        # One hour later the raw weight is subnormal; unshifted it read
+        # 0.7999999999999999.
+        ("primary", 24529, 24.0),
+        # A social weight leaves the normal range earlier.
+        ("social", 25761, 24.0),
+        ("social", 25762, 24.0),
+        # Raw weight 5e-324 / 0.0; unshifted these read 1.0 or divided by zero.
+        ("primary", 25799, 24.0),
+        ("primary", 25800, 24.0),
+        ("primary", 1075, 1.0),
+    ],
+)
+def test_subnormal_weights_are_normalised_exactly(
+    credibility: str, age_hours: float, half_life: float
+) -> None:
+    """B2: the largest-weight normalisation keeps a single row's own score."""
 
-    ancient = SentimentItem(
+    aged = SentimentItem(
         source="wire-primary",
-        published_at=AS_OF - timedelta(days=1200),
+        published_at=AS_OF - timedelta(hours=age_hours),
         score=0.8,
-        credibility="primary",
+        credibility=credibility,
     )
-    result = sentiment_features([ancient], as_of=AS_OF)
+    result = sentiment_features([aged], as_of=AS_OF, half_life_hours=half_life)
 
+    assert result["coverage"]["items_used"] == 1
+    assert result["coverage"]["items_dropped_aged"] == 0
+    assert result["sentiment_score"] == 0.8
+
+
+@pytest.mark.parametrize("age_hours", [25776, 24529])
+def test_mixed_tiers_keep_their_ratio(age_hours: int) -> None:
+    """B2: the shift preserves the tier ratio instead of dropping the lighter row."""
+
+    rows = [
+        SentimentItem(source="wire-primary",
+                      published_at=AS_OF - timedelta(hours=age_hours), score=0.8,
+                      credibility="primary"),
+        SentimentItem(source="social-feed",
+                      published_at=AS_OF - timedelta(hours=age_hours), score=0.9,
+                      credibility="social"),
+    ]
+    result = sentiment_features(rows, as_of=AS_OF)
+
+    assert result["coverage"]["items_used"] == 2
+    assert result["coverage"]["items_dropped_aged"] == 0
+    assert result["sentiment_score"] == 0.8230769230769232
+
+
+def test_rows_below_float_resolution_after_the_shift_are_aged_out() -> None:
+    """B2: a row that even the shift cannot represent is counted, not weighed as 0."""
+
+    rows = [
+        SentimentItem(source="wire-primary",
+                      published_at=AS_OF - timedelta(hours=1), score=0.37,
+                      credibility="primary"),
+        SentimentItem(source="social-feed",
+                      published_at=AS_OF - timedelta(hours=200000), score=-1.0,
+                      credibility="social"),
+    ]
+    result = sentiment_features(rows, as_of=AS_OF, half_life_hours=1.0)
+
+    assert result["coverage"]["items_used"] == 1
     assert result["coverage"]["items_dropped_aged"] == 1
-    assert result["coverage"]["items_used"] == 0
-    assert result["sentiment_score"] is None
+    assert result["sentiment_score"] == 0.37
 
-    fresh = SentimentItem(
-        source="wire-primary",
-        published_at=AS_OF - timedelta(hours=1),
-        score=-0.25,
-        credibility="primary",
-    )
-    mixed = sentiment_features([ancient, fresh], as_of=AS_OF)
-    assert mixed["coverage"]["items_dropped_aged"] == 1
-    assert mixed["coverage"]["items_used"] == 1
-    assert mixed["sentiment_score"] == pytest.approx(-0.25, abs=1e-12)
+
+def test_ordinary_range_output_is_unchanged_by_the_shift() -> None:
+    """B2: the shift is gated on max(w) < 2**-1022, so normal output is pinned."""
+
+    result = sentiment_features(load_sentiment_items(FIXTURE), as_of=AS_OF)
+    assert result["sentiment_score"] == 0.7557221973572728
 
 
 def test_denormal_weight_keeps_the_single_row_score() -> None:
@@ -336,7 +388,6 @@ def test_denormal_weight_keeps_the_single_row_score() -> None:
     )
     result = sentiment_features([denormal], as_of=AS_OF, half_life_hours=1.0)
 
-    assert result["coverage"]["items_dropped_aged"] == 0
     assert result["coverage"]["items_used"] == 1
     assert result["sentiment_score"] == 0.8
 
@@ -379,7 +430,7 @@ def test_cli_malformed_fixture_exits_2(tmp_path: Path) -> None:
 
 
 def test_boundary_294_years_under_default_half_life_keeps_the_score() -> None:
-    """B2 boundary: 2.94 years is a denormal weight, not an aged-out row."""
+    """B2 boundary: 2.94 years is a subnormal weight, scored exactly."""
 
     aged = SentimentItem(
         source="wire-primary",
@@ -389,13 +440,12 @@ def test_boundary_294_years_under_default_half_life_keeps_the_score() -> None:
     )
     result = sentiment_features([aged], as_of=AS_OF)
 
-    assert result["coverage"]["items_dropped_aged"] == 0
     assert result["coverage"]["items_used"] == 1
     assert result["sentiment_score"] == 0.8
 
 
-def test_boundary_45_days_at_one_hour_half_life_is_aged_out(tmp_path: Path) -> None:
-    """B2 boundary: the documented --half-life-hours 1 flag reaches the cut."""
+def test_subnormal_boundary_via_cli_half_life_flag(tmp_path: Path) -> None:
+    """B2 boundary: the documented --half-life-hours 1 flag no longer divides by 0."""
 
     fixture = tmp_path / "aged.json"
     fixture.write_text(
@@ -403,7 +453,7 @@ def test_boundary_45_days_at_one_hour_half_life_is_aged_out(tmp_path: Path) -> N
             [
                 {
                     "source": "wire-primary",
-                    "published_at": (AS_OF - timedelta(days=45)).isoformat(),
+                    "published_at": (AS_OF - timedelta(hours=1075)).isoformat(),
                     "score": 0.8,
                     "credibility": "primary",
                 }
@@ -417,6 +467,5 @@ def test_boundary_45_days_at_one_hour_half_life_is_aged_out(tmp_path: Path) -> N
     )
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert payload["sentiment_score"] is None
-    assert payload["coverage"]["items_used"] == 0
-    assert payload["coverage"]["items_dropped_aged"] == 1
+    assert payload["sentiment_score"] == 0.8
+    assert payload["coverage"]["items_used"] == 1
