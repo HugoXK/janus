@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import random
+import subprocess
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -84,9 +88,90 @@ def test_pure_noise_is_mostly_luck_with_an_interval_reaching_one() -> None:
     payload = attribute(as_of=AS_OF, observations=_noise_fixture(), draws=200, seed=3)
 
     luck = payload["luck"]
-    assert luck["point"] >= 0.8
+    assert luck["point"] >= 0.9
     assert luck["lo"] <= luck["point"] <= luck["hi"]
+    # The upper bound is pinned at 1.0 by the clip, not by the draws, so the
+    # point estimate is the part of this assertion that measures anything.
     assert luck["hi"] == 1.0
+
+    other = attribute(as_of=AS_OF, observations=_noise_fixture(), draws=200, seed=4)
+    assert other["luck"]["point"] >= 0.9
+    assert other["luck"]["lo"] <= other["luck"]["point"] <= other["luck"]["hi"]
+
+
+def test_a_perfectly_linear_corpus_is_attributed_not_refused() -> None:
+    """One factor explaining everything is the strongest evidence, not an error.
+
+    The ``r²`` of a straight line lands on ``1.0000000000000002`` in floating
+    point at this scale, so the ``[0, 1]`` guard in ``null_model`` used to
+    refuse the corpus that carries the most signal.
+    """
+
+    outcomes = [0.1, 0.2, 0.3, 0.4]
+    observations = [
+        Observation(
+            contributions={"technical": 0.8 * outcome, "fundamental": 0.0},
+            outcome=outcome,
+        )
+        for outcome in outcomes
+    ]
+
+    payload = attribute(as_of=AS_OF, observations=observations, draws=50, seed=0)
+    assert payload["luck"]["point"] == 0.0
+    assert payload["shares"]["technical"] == pytest.approx(1.0, abs=1e-9)
+    assert payload["shares"]["fundamental"] == pytest.approx(0.0, abs=1e-9)
+
+
+_HASH_SEED_SCRIPT = """
+import json
+from datetime import datetime, timezone
+
+from janus.review.attribution import Observation, attribute
+
+rows = []
+for index in range(12):
+    outcome = ((index * 37) % 11) / 10 - 0.5
+    rows.append(
+        Observation(
+            contributions={
+                "technical": 0.6 * outcome + ((index * 13) % 7) / 100,
+                "fundamental": ((index * 29) % 5) / 100,
+            },
+            outcome=outcome,
+        )
+    )
+payload = attribute(
+    as_of=datetime(2026, 2, 24, tzinfo=timezone.utc),
+    observations=rows,
+    draws=50,
+    seed=0,
+)
+print(json.dumps(payload, sort_keys=True))
+"""
+
+
+def test_the_report_does_not_depend_on_the_process_hash_seed() -> None:
+    """A coalition is a ``frozenset``: its string order follows ``PYTHONHASHSEED``.
+
+    Sorting the names inside the coalition sum is what keeps the last bits of
+    the report identical across processes, not only across insertion orders.
+    """
+
+    outputs = []
+    for seed in ("0", "1", "2"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        completed = subprocess.run(
+            [sys.executable, "-c", _HASH_SEED_SCRIPT],
+            capture_output=True,
+            check=True,
+            cwd=Path(__file__).resolve().parent.parent,
+            env=env,
+            text=True,
+        )
+        outputs.append(completed.stdout.strip())
+
+    assert outputs[0]
+    assert outputs[0] == outputs[1] == outputs[2]
 
 
 def test_injected_skill_is_mostly_not_luck() -> None:

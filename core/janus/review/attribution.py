@@ -32,8 +32,6 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 from ..analysis.feature_store import _normalize_as_of
 
-ATTRIBUTION_VERSION = "attribution-shapley-null-v1"
-
 
 class AttributionError(ValueError):
     """Attribution cannot be computed without inventing a number."""
@@ -51,11 +49,16 @@ def _coalition_signal(
     observations: Sequence[Observation],
     names: Iterable[str],
 ) -> list[float]:
-    """Per-observation evidence signal of one coalition."""
+    """Per-observation evidence signal of one coalition.
 
-    names = tuple(names)
+    The coalition arrives as a ``frozenset``, whose string iteration order
+    depends on ``PYTHONHASHSEED``; sorting makes the term order (and therefore
+    the last bits of the sum) the same in every process.
+    """
+
+    ordered = tuple(sorted(names))
     return [
-        sum(float(observation.contributions.get(name, 0.0)) for name in names)
+        math.fsum(float(observation.contributions.get(name, 0.0)) for name in ordered)
         for observation in observations
     ]
 
@@ -65,23 +68,26 @@ def _squared_correlation(signal: Sequence[float], outcome: Sequence[float]) -> f
 
     A permutation that destroys the pairing makes this collapse to the sampling
     floor, which is what the null model measures. Zero variance on either side
-    explains nothing.
+    explains nothing. The quotient is clamped: a perfectly linear corpus lands
+    on ``1.0000000000000002`` in floating point, and refusing the strongest
+    possible evidence as "outside [0, 1]" would be an artefact of rounding.
     """
 
     count = len(signal)
     if count < 2:
         raise AttributionError("at least two observations are needed to explain variance")
-    mean_signal = sum(signal) / count
-    mean_outcome = sum(outcome) / count
-    covariance = sum(
+    mean_signal = math.fsum(signal) / count
+    mean_outcome = math.fsum(outcome) / count
+    covariance = math.fsum(
         (left - mean_signal) * (right - mean_outcome)
         for left, right in zip(signal, outcome)
     )
-    variance_signal = sum((left - mean_signal) ** 2 for left in signal)
-    variance_outcome = sum((right - mean_outcome) ** 2 for right in outcome)
+    variance_signal = math.fsum((left - mean_signal) ** 2 for left in signal)
+    variance_outcome = math.fsum((right - mean_outcome) ** 2 for right in outcome)
     if variance_signal == 0.0 or variance_outcome == 0.0:
         return 0.0
-    return (covariance * covariance) / (variance_signal * variance_outcome)
+    explained = (covariance * covariance) / (variance_signal * variance_outcome)
+    return min(1.0, max(0.0, explained))
 
 
 def shapley(

@@ -465,11 +465,13 @@ even when tie-sharing rows are shuffled in the input.
   are already on disk.
 
 ## Persona-conditioned retrieval (v1)
+
 A persona changes **which evidence is retrieved**, not the prose that describes it.
 `core/janus/persona/retrieval.py` ranks a supplied corpus of news/filing evidence
 with the existing `PersonaPolicy.score`/`rank` (the scoring formula is unchanged);
 the persona contributes weights over evidence categories, and nothing more.
 A persona is never turned into a prompt role-play.
+
 - **Point in time:** `rank_evidence(items, persona, *, as_of, limit=None)` admits
   only evidence with `published_at <= as_of`. Evidence published later is counted
   in `excluded_published_after` and reported, never dropped silently. A naive
@@ -494,11 +496,13 @@ A persona is never turned into a prompt role-play.
   promises and no execution path.
 
 ## Attribution and the luck null (v1)
+
 `core/janus/review/attribution.py` replaces the heuristic split for the cases a
 review needs to argue about: which candidate deserves the credit when candidates
 move together, and how much of the result a coin could have produced. The
 heuristic `simple_attribution` stays public and keeps its behaviour — the new
 report is additive.
+
 - **Shapley:** `shapley(candidates, worth)` enumerates every coalition and
   returns the exact Shapley value of the game, so the arithmetic carries no
   sampling error and the result does not depend on candidate order.
@@ -512,8 +516,15 @@ report is additive.
   permutation null (default 200 draws) that destroys the evidence/outcome
   pairing, applied symmetrically and clipped to `[0, 1]`; a pure-noise corpus
   therefore reports `1.0` with its upper bound pinned there.
+- **Reproducing the band:** the payload is the three documented keys, so it does
+  not carry the seed. The default is `seed=0`; `lo`/`hi` for a given corpus are
+  reproducible only with that seed (the same inputs and seed are byte-identical,
+  a different seed moves the band). Recording the seed belongs to a future
+  payload version, not to this one.
 - **Point in time:** `as_of` is required, tz-aware, and part of the payload; the
-  same `as_of`, seed and inputs produce byte-identical JSON.
+  same `as_of`, seed and inputs produce byte-identical JSON — within a process
+  and across processes, because a coalition's `frozenset` order is sorted before
+  it is summed.
 - **Failure states:** no observations, fewer than two candidates, a candidate
   with no observations, a non-finite contribution, a naive `as_of`, or a game
   whose values are all zero raise `AttributionError` naming the candidate or
