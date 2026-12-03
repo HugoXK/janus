@@ -464,6 +464,37 @@ even when tie-sharing rows are shuffled in the input.
 - No return promises and no execution path; this module only scores rows that
   are already on disk.
 
+## Persona-conditioned retrieval (v1)
+
+A persona changes **which evidence is retrieved**, not the prose that describes it.
+`core/janus/persona/retrieval.py` ranks a supplied corpus of news/filing evidence
+with the existing `PersonaPolicy.score`/`rank` (the scoring formula is unchanged);
+the persona contributes weights over evidence categories, and nothing more.
+A persona is never turned into a prompt role-play.
+
+- **Point in time:** `rank_evidence(items, persona, *, as_of, limit=None)` admits
+  only evidence with `published_at <= as_of`. Evidence published later is counted
+  in `excluded_published_after` and reported, never dropped silently. A naive
+  `as_of` or `published_at` is `EvidenceInputError("as_of must be timezone-aware")`
+  / `("evidence <id>: published_at must be timezone-aware")` — the field name is
+  in the message; nothing is coerced to UTC.
+- **Determinism:** the ranking is score-descending with ties broken by evidence
+  id, so shuffling the input cannot reorder it, and the same corpus, persona and
+  `as_of` produce the same ranking byte for byte.
+- **Auditability:** `RankedEvidence.to_record()` is the review payload —
+  `retrieval` (`persona-weights-v1`), `persona_id`, `persona_name`, `as_of`,
+  the resolved `weights`, the ranked `evidence_ids`, per-item `scores`,
+  `excluded_published_after` and `reason`. A review can therefore show why this
+  persona retrieved this evidence.
+- **Failure states:** an empty corpus (or a corpus entirely after the clock) is
+  an explicit empty ranking with a `reason`, not an error; an empty weight
+  vector, an empty profile, or a profile whose weights are all zero or negative
+  is `PersonaWeightsError` naming the persona. A duplicate or empty evidence id,
+  an empty text, or `limit <= 0` is `EvidenceInputError`.
+- **Non-goals:** no embedding or vector search, no LLM re-ranker, no index, no
+  fetching of news or filings — the caller supplies the corpus. No return
+  promises and no execution path.
+
 ## Tests
 
 - `tests/test_breadth.py` — advances/declines, new highs/lows, McClellan, TRIN.
