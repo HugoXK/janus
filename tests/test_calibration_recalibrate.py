@@ -9,6 +9,7 @@ failed write leaves the previous calibrator intact.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,6 +27,20 @@ from janus.thesis.tracker import ThesisTracker
 AS_OF = datetime(2026, 1, 27, tzinfo=timezone.utc)
 BASE = datetime(2025, 1, 1, tzinfo=timezone.utc)
 runner = CliRunner()
+
+#: Rich renders CLI errors inside a bordered panel and wraps them at the terminal
+#: width, so an 80-column runner can break a flag name across two lines. Asking
+#: for a wide, unstyled terminal and reading the message with the layout removed
+#: keeps these assertions about the wording rather than about the renderer.
+_RUNNER_ENV = {"COLUMNS": "200", "TERM": "dumb", "NO_COLOR": "1"}
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _message(result: object) -> str:
+    """Return the CLI output with escapes, borders and wrapping removed."""
+
+    text = _ANSI_RE.sub("", result.stdout + result.stderr)  # type: ignore[attr-defined]
+    return "".join(text.split()).lower()
 
 
 def _seed(store: JanusStore, *, count: int = 40, start: int = 0) -> JanusStore:
@@ -320,11 +335,13 @@ def test_non_finite_and_out_of_range_knobs_are_exit_2_not_a_traceback(
                 flag,
                 value,
             ],
+            env=_RUNNER_ENV,
         )
-        output = (result.stdout + result.stderr).lower()
+        output = _message(result)
         assert result.exit_code == 2, (flag, value, output)
         assert needle in output, (flag, value, output)
         assert "traceback" not in output, (flag, value, output)
+        assert "invalidvalue" in output, (flag, value, output)
     assert _rows(db) == []
 
 
