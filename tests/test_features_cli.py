@@ -327,3 +327,40 @@ def test_snapshot_reports_source_hash_and_history_honours_the_cut(tmp_path: Path
 
     rows = features.history("ACME", "close", as_of=T0)
     assert [row["value"] for row in rows] == [100.0]
+
+
+def test_allow_revision_drops_a_name_the_new_payload_omitted(tmp_path: Path) -> None:
+    """A revision must not leave a stale row behind to disagree with the hash."""
+
+    db = _db(tmp_path)
+    first = _materialize(
+        db, tmp_path, values={"close": 100.0, "rsi_14": 50.0}, source_hash="src-1"
+    )
+    assert first.exit_code == 0, first.output
+
+    revised = _materialize(
+        db,
+        tmp_path,
+        values={"close": 101.0},
+        source_hash="src-2",
+        allow_revision=True,
+        payload_name="revised.json",
+    )
+    assert revised.exit_code == 0, revised.output
+    revised_payload = json.loads(revised.stdout)
+
+    shown = runner.invoke(
+        app,
+        [
+            "features", "show",
+            "--entity-id", "ACME",
+            "--as-of", T0_ISO,
+            "--db", db,
+            "--json",
+        ],
+    )
+    assert shown.exit_code == 0, shown.output
+    payload = json.loads(shown.stdout)
+    assert payload["features"] == {"close": 101.0}
+    assert payload["features_hash"] == revised_payload["features_hash"]
+    assert payload["source_hash"] == "src-2"

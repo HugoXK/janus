@@ -102,7 +102,9 @@ here; `--features` is a declared JSON object of `name -> value`):
   Different values for the same `(entity_id, as_of, version)` exit `1` with the
   `FeatureConflict` line naming the entity, as-of and version, and leave the
   stored vector untouched; `--allow-revision` is the only way to overwrite, and
-  it is an explicit rewrite, never a silent one.
+  it is an explicit rewrite, never a silent one: a name the new payload does
+  not carry is deleted, so the stored rows always match the `features_hash`
+  and `source_hash` the vector reports.
 - `janus features show --entity-id ID --as-of ISO [--version v1]
   [--names a,b] [--json]` prints the latest vector at or before the stamp with
   `features_hash`, `source_hash` and `as_of`. An unknown entity, or a name in
