@@ -106,3 +106,52 @@ def test_feature_store_is_point_in_time() -> None:
 
     history = feature_store.history("ACME", "close")
     assert [row["value"] for row in history] == [110.0, 100.0]
+
+
+def test_allow_revision_rewrites_the_whole_vector() -> None:
+    """A revision is an overwrite: a name the new payload dropped must go."""
+
+    store = JanusStore(":memory:")
+    feature_store = FeatureStore(store)
+    as_of = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    feature_store.materialize(
+        "ACME", as_of, {"close": 100.0, "rsi_14": 50.0}, source_hash="src-1"
+    )
+    digest = feature_store.materialize(
+        "ACME", as_of, {"close": 100.0}, source_hash="src-2", allow_revision=True
+    )
+
+    snapshot = feature_store.snapshot("ACME", as_of)
+    assert snapshot is not None
+    assert snapshot["features"] == {"close": 100.0}
+    assert snapshot["features_hash"] == digest
+    assert snapshot["features_hash"] == features_hash({"close": 100.0})
+    assert snapshot["source_hash"] == "src-2"
+    assert feature_store.get("ACME", as_of) == {"close": 100.0}
+
+
+def test_allow_revision_replaces_a_disjoint_vector() -> None:
+    store = JanusStore(":memory:")
+    feature_store = FeatureStore(store)
+    as_of = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    feature_store.materialize("ACME", as_of, {"a": 1.0}, source_hash="src-a")
+    digest = feature_store.materialize(
+        "ACME", as_of, {"b": 2.0}, source_hash="src-b", allow_revision=True
+    )
+
+    snapshot = feature_store.snapshot("ACME", as_of)
+    assert snapshot is not None
+    assert snapshot["features"] == {"b": 2.0}
+    assert snapshot["features_hash"] == digest
+    assert snapshot["features_hash"] == features_hash({"b": 2.0})
+    assert snapshot["source_hash"] == "src-b"
+    with store.locked():
+        names = {
+            row["name"]
+            for row in store.connection.execute(
+                "SELECT name FROM feature_value WHERE entity_id = ?", ("ACME",)
+            ).fetchall()
+        }
+    assert names == {"b"}

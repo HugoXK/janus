@@ -58,22 +58,34 @@ class FeatureStore:
             )
 
         computed_at = utcnow().isoformat()
+        # ``feature_version`` is a label on the payload, not a stored feature, so
+        # it is not part of the vector the revision replaces.
+        names = [name for name in features if name != "feature_version"]
         rows = [
             (
                 entity_id,
                 stamp,
                 name,
                 version,
-                json.dumps(value, sort_keys=True, default=str),
+                json.dumps(features[name], sort_keys=True, default=str),
                 digest,
                 source_hash,
                 computed_at,
             )
-            for name, value in features.items()
-            if name != "feature_version"
+            for name in names
         ]
         with self.store.locked():
             with self.store.connection:
+                if allow_revision:
+                    # A revision is an overwrite of the whole vector, not a
+                    # patch of the names that happen to be in the new payload.
+                    # Upserting alone leaves a dropped name behind with the old
+                    # ``features_hash``/``source_hash``, so ``snapshot()`` then
+                    # reports whichever row sorts first and the stored rows
+                    # disagree with the hash they claim to have. Delete the
+                    # names this payload no longer carries inside the same
+                    # transaction as the rewrite.
+                    self._delete_dropped(entity_id, stamp, version, names)
                 self.store.connection.executemany(
                     """
                     INSERT INTO feature_value
@@ -88,6 +100,33 @@ class FeatureStore:
                     rows,
                 )
         return digest
+
+    def _delete_dropped(
+        self,
+        entity_id: str,
+        stamp: str,
+        version: str,
+        names: list[str],
+    ) -> None:
+        """Remove the materialized names a revision payload no longer carries."""
+
+        if names:
+            placeholders = ",".join("?" for _ in names)
+            sql = (
+                "DELETE FROM feature_value "
+                "WHERE entity_id = ? AND as_of = ? AND version = ? "
+                f"AND name NOT IN ({placeholders})"
+            )
+            params: list[object] = [entity_id, stamp, version, *names]
+        else:
+            # An empty vector is a legal overwrite: every stored name was
+            # dropped, so the materialization holds no rows.
+            sql = (
+                "DELETE FROM feature_value "
+                "WHERE entity_id = ? AND as_of = ? AND version = ?"
+            )
+            params = [entity_id, stamp, version]
+        self.store.connection.execute(sql, params)
 
     def snapshot(
         self,
@@ -116,7 +155,7 @@ class FeatureStore:
             if latest is None:
                 return None
             sql = (
-                "SELECT name, value, features_hash FROM feature_value "
+                "SELECT name, value, features_hash, source_hash FROM feature_value "
                 "WHERE entity_id = ? AND version = ? AND as_of = ?"
             )
             params: list[object] = [entity_id, version, latest]
@@ -127,7 +166,13 @@ class FeatureStore:
             rows = self.store.connection.execute(sql, params).fetchall()
         features = {row["name"]: json.loads(row["value"]) for row in rows}
         digest = rows[0]["features_hash"] if rows else ""
-        return {"as_of": latest, "features": features, "features_hash": digest}
+        source = rows[0]["source_hash"] if rows else ""
+        return {
+            "as_of": latest,
+            "features": features,
+            "features_hash": digest,
+            "source_hash": source,
+        }
 
     def get(
         self,
@@ -147,17 +192,27 @@ class FeatureStore:
         *,
         version: str = "v1",
         limit: int = 100,
+        as_of: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
+        """Rows for one feature, newest first, optionally cut at ``as_of``.
+
+        ``as_of=None`` keeps the full history; a value returns only rows
+        published at or before that instant, so a caller can render the same
+        view it would have seen then.
+        """
+
+        cut = _normalize_as_of(as_of) if as_of is not None else None
         with self.store.locked():
             rows = self.store.connection.execute(
                 """
                 SELECT as_of, value, features_hash, source_hash, computed_at
                 FROM feature_value
                 WHERE entity_id = ? AND name = ? AND version = ?
-                ORDER BY as_of DESC
+                  AND (? IS NULL OR as_of <= ?)
+                ORDER BY as_of DESC, name ASC
                 LIMIT ?
                 """,
-                (entity_id, name, version, limit),
+                (entity_id, name, version, cut, cut, limit),
             ).fetchall()
         return [
             {

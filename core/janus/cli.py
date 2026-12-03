@@ -4355,6 +4355,171 @@ def features_slo(
     if report.breached:
         raise typer.Exit(code=3)
 
+
+def _features_payload(path: Path) -> dict[str, Any]:
+    """Read the declared feature vector that ``features materialize`` stores."""
+
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise typer.BadParameter(f"--features: cannot read {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"--features: not valid JSON: {exc}") from exc
+    if not isinstance(body, dict) or not body:
+        raise typer.BadParameter(
+            "--features must be a non-empty JSON object of name -> value"
+        )
+    return body
+
+
+@features_app.command("materialize")
+def features_materialize(
+    entity_id: str = typer.Option(..., "--entity-id", help="Entity the vector is about"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time stamp of the vector"),
+    features: Path = typer.Option(..., "--features", help="Declared feature JSON object"),
+    version: str = typer.Option("v1", "--version", help="Feature-set version"),
+    source_hash: str = typer.Option(
+        "", "--source-hash", help="Digest of the input snapshot the vector came from"
+    ),
+    allow_revision: bool = typer.Option(
+        False,
+        "--allow-revision",
+        help="Explicitly overwrite a different vector already stored at this as-of",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Store one feature vector at an as-of instant; a conflict is not silent."""
+
+    from .analysis.feature_store import FeatureConflict, FeatureStore
+
+    stamp = _as_of_option(as_of)
+    body = _features_payload(features)
+    feature_store = FeatureStore(_open_store(db))
+    try:
+        digest = feature_store.materialize(
+            entity_id,
+            stamp,
+            body,
+            version=version,
+            source_hash=source_hash,
+            allow_revision=allow_revision,
+        )
+    except FeatureConflict as exc:
+        typer.echo(f"error [conflict]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    normalised = stamp.astimezone(timezone.utc).isoformat()
+    with feature_store.store.locked():
+        row = feature_store.store.connection.execute(
+            "SELECT computed_at FROM feature_value "
+            "WHERE entity_id = ? AND as_of = ? AND version = ? LIMIT 1",
+            (entity_id, normalised, version),
+        ).fetchone()
+    payload = {
+        "as_of": normalised,
+        "version": version,
+        "features_hash": digest,
+        "source_hash": source_hash,
+        "computed_at": row["computed_at"] if row else "",
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"materialized {entity_id} as_of {payload['as_of']} version {version} "
+        f"features_hash {digest} source_hash {source_hash or '-'} "
+        f"names {len(body)}"
+    )
+
+
+@features_app.command("show")
+def features_show(
+    entity_id: str = typer.Option(..., "--entity-id", help="Entity to read"),
+    as_of: str = typer.Option(..., "--as-of", help="Read at this point in time"),
+    version: str = typer.Option("v1", "--version", help="Feature-set version"),
+    names: Optional[str] = typer.Option(
+        None, "--names", help="Comma-separated feature names to restrict the read"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print one materialized vector with its hashes and as-of stamp."""
+
+    from .analysis.feature_store import FeatureStore
+
+    stamp = _as_of_option(as_of)
+    wanted = [name.strip() for name in names.split(",") if name.strip()] if names else None
+    feature_store = FeatureStore(_open_store(db))
+    snapshot = feature_store.snapshot(entity_id, stamp, names=wanted, version=version)
+    if snapshot is None:
+        typer.echo(
+            f"not found: {entity_id} at {stamp.isoformat()} version {version}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if wanted:
+        missing = [name for name in wanted if name not in snapshot["features"]]
+        if missing:
+            typer.echo(
+                f"not found: {', '.join(missing)} for {entity_id} "
+                f"at {stamp.isoformat()} version {version}",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+    payload = {
+        "as_of": snapshot["as_of"],
+        "version": version,
+        "features": snapshot["features"],
+        "features_hash": snapshot["features_hash"],
+        "source_hash": snapshot["source_hash"],
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    for name in sorted(payload["features"]):
+        typer.echo(f"{name} {json.dumps(payload['features'][name], sort_keys=True)}")
+    typer.echo(f"features_hash {payload['features_hash']}")
+    typer.echo(f"source_hash {payload['source_hash'] or '-'}")
+    typer.echo(f"as_of {payload['as_of']}")
+
+
+@features_app.command("history")
+def features_history(
+    entity_id: str = typer.Option(..., "--entity-id", help="Entity to read"),
+    name: str = typer.Option(..., "--name", help="Feature name"),
+    as_of: str = typer.Option(..., "--as-of", help="Return rows at or before this instant"),
+    version: str = typer.Option("v1", "--version", help="Feature-set version"),
+    limit: int = typer.Option(100, "--limit", help="Maximum number of rows"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the materialization history of one feature, newest first."""
+
+    from .analysis.feature_store import FeatureStore
+
+    stamp = _as_of_option(as_of)
+    feature_store = FeatureStore(_open_store(db))
+    rows = feature_store.history(
+        entity_id, name, version=version, limit=limit, as_of=stamp
+    )
+    if not rows:
+        typer.echo(
+            f"not found: {entity_id} {name} at {stamp.isoformat()} version {version}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if as_json:
+        _emit_json(rows)
+        return
+    for row in rows:
+        typer.echo(
+            f"{row['as_of']} {json.dumps(row['value'], sort_keys=True)} "
+            f"features_hash={row['features_hash']} "
+            f"source_hash={row['source_hash'] or '-'}"
+        )
+
+
 @risk_app.command("write")
 def risk_write(
     file: Path = typer.Option(..., "--file", help="Risk card JSON path"),
