@@ -464,6 +464,39 @@ even when tie-sharing rows are shuffled in the input.
 - No return promises and no execution path; this module only scores rows that
   are already on disk.
 
+## Attribution and the luck null (v1)
+
+`core/janus/review/attribution.py` replaces the heuristic split for the cases a
+review needs to argue about: which candidate deserves the credit when candidates
+move together, and how much of the result a coin could have produced. The
+heuristic `simple_attribution` stays public and keeps its behaviour — the new
+report is additive.
+
+- **Shapley:** `shapley(candidates, worth)` enumerates every coalition and
+  returns the exact Shapley value of the game, so the arithmetic carries no
+  sampling error and the result does not depend on candidate order.
+- **Game used by `attribute`:** `worth(S)` is the share of outcome variance the
+  coalition `S` explains (`corr^2` between the coalition's summed contributions
+  and the outcome). Shares are these values normalised to sum to `1.0`; a
+  negative share means the candidate worked against the outcome.
+- **Luck:** `attribute` returns `{"as_of", "shares", "luck": {"point", "lo",
+  "hi"}}`. The luck point is `1 - explained`, i.e. the part of the outcome the
+  evidence does not account for. The `lo`/`hi` band is the spread of a seeded
+  permutation null (default 200 draws) that destroys the evidence/outcome
+  pairing, applied symmetrically and clipped to `[0, 1]`; a pure-noise corpus
+  therefore reports `1.0` with its upper bound pinned there.
+- **Point in time:** `as_of` is required, tz-aware, and part of the payload; the
+  same `as_of`, seed and inputs produce byte-identical JSON.
+- **Failure states:** no observations, fewer than two candidates, a candidate
+  with no observations, a non-finite contribution, a naive `as_of`, or a game
+  whose values are all zero raise `AttributionError` naming the candidate or
+  field. No path returns a zero-filled split.
+- **Approximation:** Shapley is exact *for the game it is given*. The game is
+  that candidates contribute additively to the outcome; correlated candidates
+  break that assumption, so the shares are an attribution of the linear signal,
+  not a causal claim. The luck band assumes exchangeable observations. No LLM
+  judgement, no new data source, no execution or advice.
+
 ## Tests
 
 - `tests/test_breadth.py` — advances/declines, new highs/lows, McClellan, TRIN.

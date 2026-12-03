@@ -30,6 +30,14 @@ def simple_attribution(
     return {key: value / total for key, value in raw.items()}
 
 
+def attribution_report(**kwargs: object) -> dict[str, object]:
+    """Delegate to the Shapley/null-model engine; ``simple_attribution`` stays public."""
+
+    from .attribution import attribute
+
+    return attribute(**kwargs)  # type: ignore[arg-type]
+
+
 def debrief(
     store: JanusStore,
     *,
