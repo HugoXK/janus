@@ -5458,3 +5458,83 @@ def release_verify(
             typer.echo(f"error: {error}", err=True)
     if not report["ok"]:
         raise typer.Exit(code=2 if report["input_errors"] else 1)
+
+
+casefile_app = typer.Typer(
+    help="Freeze a multi-entity research case file."
+)
+app.add_typer(casefile_app, name="casefile")
+
+
+@casefile_app.command("export")
+def casefile_export(
+    entity: list[str] = typer.Option(
+        ..., "--entity", help="Entity id; repeat the flag for more than one"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp; there is no default"
+    ),
+    out: Path = typer.Option(
+        ..., "--out", help="Directory to create; must be absent or empty"
+    ),
+    limit: int = typer.Option(
+        50, "--limit", help="Maximum evidence rows per entity"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Print the case-file manifest"),
+) -> None:
+    """Freeze a research case file straight from the store at --as-of.
+
+    ``janus casefile`` archives the store view itself (entities, reports,
+    debriefs, span citations, snapshot references) into a portable
+    directory. ``janus bundle`` signs products you already have; a case
+    file can be fed to it, but neither replaces the other.
+
+    Research tooling, not investment advice; there is no execution path.
+    """
+
+    from .review.casefile import (
+        CasefileExistsError,
+        InvalidCasefileInput,
+        UnknownCasefileEntity,
+        build_casefile,
+        write_casefile,
+    )
+
+    stamp = _as_of_option(as_of)
+
+    def _refuse(message: object) -> None:
+        typer.echo(f"error [casefile]: {message}", err=True)
+        raise typer.Exit(code=2)
+
+    store = _open_store(db)
+    try:
+        casefile = build_casefile(store, entity, as_of=stamp, limit=limit)
+    except UnknownCasefileEntity as exc:
+        _refuse(exc)
+    except InvalidCasefileInput as exc:
+        _refuse(exc)
+
+    entities = [entry["entity_id"] for entry in casefile.entities]
+    if casefile.counts["entities_insufficient"] == casefile.counts["entities"]:
+        typer.echo(
+            f"error [casefile]: no evidence at {stamp.isoformat()} for: "
+            + ", ".join(entities),
+            err=True,
+        )
+        raise typer.Exit(code=3)
+    try:
+        write_casefile(casefile, out)
+    except CasefileExistsError as exc:
+        _refuse(exc)
+    except InvalidCasefileInput as exc:
+        _refuse(exc)
+
+    if as_json:
+        _emit_json(casefile.to_dict())
+    else:
+        typer.echo(
+            f"casefile: entities={casefile.counts['entities']} "
+            f"debriefs={casefile.counts['debriefs']} "
+            f"hash={casefile.bundle_hash()} out={out}"
+        )

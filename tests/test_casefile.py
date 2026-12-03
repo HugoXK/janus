@@ -13,12 +13,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from janus.cli import app
 from janus.eval.bundle import _canonical
 from janus.forecast.ledger import PredictionLedger
 from janus.memory.models import Observation, ObservationKind, Review
 from janus.memory.spans import SourceSpan, SpanStore
-from janus.memory.store import JanusStore
+from janus.memory.store import JanusStore, open_store
 from janus.review.casefile import (
     InvalidCasefileInput,
     UnknownCasefileEntity,
@@ -30,6 +32,7 @@ from janus.thesis.tracker import ThesisTracker
 
 AS_OF = datetime(2026, 1, 10, tzinfo=timezone.utc)
 AUDIT_KEYS = {"bundle_hash", "excluded_after_as_of"}
+runner = CliRunner()
 
 
 def _observe(store: JanusStore, entity: str, *, age_days: int) -> None:
@@ -98,6 +101,26 @@ def _body(payload: dict) -> dict:
     """Everything the case file carries except the truncation audit and hash."""
 
     return {key: value for key, value in payload.items() if key not in AUDIT_KEYS}
+
+
+def _open_seeded(db: str) -> JanusStore:
+    store = open_store(db)
+    _seed(store)
+    store.connection.commit()
+    return store
+
+
+def _export(tmp_path: Path) -> Path:
+    db = str(tmp_path / "janus.db")
+    _open_seeded(db).connection.close()
+    out = tmp_path / "case"
+    result = runner.invoke(
+        app,
+        ["casefile", "export", "--entity", "ACME", "--entity", "BETA",
+         "--as-of", AS_OF.isoformat(), "--out", str(out), "--db", db],
+    )
+    assert result.exit_code == 0, result.output
+    return out
 
 
 def test_casefile_is_byte_stable_and_bundle_hash_recomputes() -> None:
@@ -216,6 +239,77 @@ def test_markdown_is_escaped_and_byte_stable() -> None:
     assert text.count("| --- | --- | --- | --- | --- |") == 1
     entity = casefile.entity_markdown(casefile.to_dict()["entities"][0])
     assert "ACME revenue | margin outlook" in entity and "\n## Evidence" in entity
+
+def test_cli_export_roundtrip_and_json(tmp_path: Path) -> None:
+    out = _export(tmp_path)
+    assert sorted(path.name for path in (out / "entities").iterdir()) == ["ACME.md", "BETA.md"]
+
+    db = str(tmp_path / "janus.db")
+    again = runner.invoke(
+        app,
+        ["casefile", "export", "--entity", "ACME", "--as-of", AS_OF.isoformat(),
+         "--out", str(tmp_path / "json"), "--db", db, "--json"],
+    )
+    assert again.exit_code == 0, again.output
+    manifest = json.loads((tmp_path / "json" / "casefile.json").read_text())
+    assert json.loads(again.stdout.strip()) == manifest
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--entity", "ACME", "--out", "x"],
+        ["--as-of", AS_OF.isoformat(), "--out", "x"],
+        ["--entity", "NOPE", "--as-of", AS_OF.isoformat(), "--out", "x"],
+        ["--entity", "ACME", "--as-of", "2026-01-10T00:00:00", "--out", "x"],
+        ["--entity", "ACME", "--as-of", AS_OF.isoformat(), "--out", "x", "--limit", "0"],
+    ],
+)
+def test_cli_export_parameter_errors_exit_2(tmp_path: Path, argv: list[str]) -> None:
+    db = str(tmp_path / "janus.db")
+    _open_seeded(db).connection.close()
+    result = runner.invoke(app, ["casefile", "export", *argv, "--db", db])
+    assert result.exit_code == 2, result.output
+
+
+def test_cli_export_refuses_a_non_empty_directory(tmp_path: Path) -> None:
+    db = str(tmp_path / "janus.db")
+    _open_seeded(db).connection.close()
+    out = tmp_path / "case"
+    out.mkdir()
+    (out / "keep.txt").write_text("occupied")
+    result = runner.invoke(
+        app,
+        ["casefile", "export", "--entity", "ACME", "--as-of", AS_OF.isoformat(),
+         "--out", str(out), "--db", db],
+    )
+    assert result.exit_code == 2 and "not empty" in result.output
+
+
+def test_cli_export_all_entities_without_evidence_exits_3(tmp_path: Path) -> None:
+    db = str(tmp_path / "janus.db")
+    store = _open_seeded(db)
+    store.insert_observation(
+        Observation(
+            id="ob-gamma",
+            entity_id="GAMMA",
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=AS_OF + timedelta(days=1),
+            value={"title": "later"},
+            raw_hash="hash-gamma",
+        )
+    )
+    store.connection.commit()
+    store.connection.close()
+    out = tmp_path / "case"
+    result = runner.invoke(
+        app,
+        ["casefile", "export", "--entity", "GAMMA", "--as-of", AS_OF.isoformat(),
+         "--out", str(out), "--db", db],
+    )
+    assert result.exit_code == 3, result.output
+    assert "GAMMA" in result.output and not out.exists()
 
 def test_the_casefile_carries_no_secrets_or_host_paths(tmp_path: Path) -> None:
     store = _store()
