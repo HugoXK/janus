@@ -119,6 +119,24 @@ def _parse_time(value: datetime | str) -> datetime:
     return stamp
 
 
+def _strict_time(value: datetime | str) -> datetime:
+    """Point-in-time argument that refuses a naive timestamp.
+
+    ``_parse_time`` coerces a naive value to UTC because historical readers are
+    lenient there. The calibration dashboard and the manual recalibration are
+    new surfaces, and a naive stamp there silently answers a different question,
+    so they fail closed instead.
+    """
+
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+        raise ValueError("as_of must be timezone-aware")
+    return stamp.astimezone(timezone.utc)
+
+
 def _dump(model: Any) -> dict[str, Any]:
     return model.model_dump(mode="json")
 
@@ -866,6 +884,73 @@ class JanusService:
         payload["skipped"] = skipped
         payload["excluded_after_as_of"] = excluded
         return payload
+
+    def calibration_drift(
+        self,
+        as_of: str | datetime,
+        *,
+        window_days: int = 30,
+        baseline_days: int = 90,
+        min_samples: int = 20,
+        thresholds: Optional[dict[str, float]] = None,
+        regime_resolver: Optional[Callable[[Any], Optional[str]]] = None,
+    ) -> dict[str, Any]:
+        """The dashboard's per-horizon and per-regime calibration-drift block.
+
+        Only settled outcomes at or before ``as_of`` enter. A cohort below the
+        floor is a reported ``insufficient_sample`` status with counts, not an
+        exception, so the dashboard can render the gap instead of disappearing.
+        """
+
+        self.require_read("janus_calibration_online")
+        from ..forecast.drift_dashboard import build_dashboard_drift
+
+        stamp = _strict_time(as_of)
+        points, skipped = self._drift_points(stamp, regime_resolver)
+        payload = build_dashboard_drift(
+            points,
+            as_of=stamp,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            thresholds=thresholds,
+        )
+        payload["skipped_non_probabilistic"] = skipped
+        return payload
+
+    def _drift_points(
+        self,
+        stamp: datetime,
+        regime_resolver: Optional[Callable[[Any], Optional[str]]],
+    ) -> tuple[list[Any], int]:
+        """Settled ledger rows as drift points, counting unusable scores."""
+
+        from ..forecast.drift import SettledPoint
+
+        points: list[Any] = []
+        skipped = 0
+        for prediction, outcome in self.store.settled_predictions():
+            probability = prediction.probability
+            score = outcome.score
+            if probability is None or score is None or float(score) not in (0.0, 1.0):
+                skipped += 1
+                continue
+            regime = None
+            if regime_resolver is not None:
+                regime = regime_resolver(prediction) or None
+            points.append(
+                SettledPoint(
+                    prediction_id=prediction.id,
+                    outcome_id=outcome.id,
+                    probability=float(probability),
+                    outcome=float(score),
+                    realized_at=outcome.realized_at.astimezone(timezone.utc),
+                    source=outcome.source,
+                    horizon=prediction.horizon,
+                    regime=regime,
+                )
+            )
+        return points, skipped
 
     def quality_report(
         self,

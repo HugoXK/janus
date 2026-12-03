@@ -95,6 +95,8 @@ def test_panel_fixtures_match_contracts(base_url) -> None:
     stock = _get(f"{base_url}/api/panels/stock?fixture=1")
     assert market["regime"] == "risk-on"
     assert market["features_hash"] == "fixture-market"
+    assert market["drift"]["status"] == "ok"
+    assert set(market["drift"]["by_horizon"]) == {"1M"}
     assert sector["benchmark"] == "SPX"
     assert sector["sectors"][0]["quadrant"] == "leading"
     assert stock["entity_id"] == "AAPL"
