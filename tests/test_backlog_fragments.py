@@ -360,3 +360,29 @@ def test_a_duplicate_style_name_is_refused_when_it_is_alone(tmp_path: Path) -> N
     message = str(caught.value)
     assert path.name in message
     assert "JAN-950.md" in message
+
+
+@pytest.mark.parametrize(
+    "name", ["jan-950.md", "JAN-950.MD", "JAN-950.markdown", "JAN-0950.md"]
+)
+def test_cli_check_refuses_each_near_miss_with_exit_2(
+    tmp_path: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fragments = tmp_path / "backlog"
+    path = _fragment(fragments, name, _row("JAN-950"))
+    target = _target(tmp_path / "BACKLOG.md", _table())
+
+    assert main(["--check", "--fragments", str(fragments), "--target", str(target)]) == 2
+    assert path.name in capsys.readouterr().err
+
+
+def test_cli_check_refuses_a_directory_named_like_a_fragment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fragments = tmp_path / "backlog"
+    fragments.mkdir()
+    (fragments / "JAN-950.md").mkdir()
+    target = _target(tmp_path / "BACKLOG.md", _table())
+
+    assert main(["--check", "--fragments", str(fragments), "--target", str(target)]) == 2
+    assert "JAN-950.md" in capsys.readouterr().err
