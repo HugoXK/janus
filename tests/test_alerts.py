@@ -17,11 +17,12 @@ from janus.memory.alerts import (
     save_watchlist,
 )
 from janus.memory.models import Observation, ObservationKind, Thesis, ThesisStatus
+from janus.memory.migrations import LATEST_VERSION
 from janus.memory.store import JanusStore
 from janus.thesis.lifecycle import ThesisLifecycle
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = LATEST_VERSION
 
 
 def _obs(

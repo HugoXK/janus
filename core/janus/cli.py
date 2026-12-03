@@ -4697,6 +4697,77 @@ def features_history(
         )
 
 
+@features_app.command("catalog")
+def features_catalog(
+    as_of: str = typer.Option(..., "--as-of", help="Read clock for the catalog view"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List the feature catalog as it stood at a point in time."""
+
+    from .analysis.feature_catalog import CatalogError, FeatureCatalog
+
+    stamp = _as_of_option(as_of)
+    catalog = FeatureCatalog(_open_store(db))
+    try:
+        payload = catalog.catalog(stamp)
+    except CatalogError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    for entry in payload["entries"]:
+        typer.echo(
+            f"{entry['name']} {entry['version']} owner={entry['owner']} "
+            f"slo={entry['freshness_slo_seconds']}s "
+            f"last_computed_at={entry['last_computed_at'] or '-'} "
+            f"stale={'yes' if entry['stale'] else 'no'}"
+        )
+    typer.echo(
+        f"entries {len(payload['entries'])} hidden {payload['hidden']} "
+        f"catalog_hash {payload['catalog_hash']}"
+    )
+
+
+@features_app.command("entry")
+def features_entry(
+    name: str = typer.Argument(..., help="Feature name"),
+    version: str = typer.Option("v1", "--version", help="Feature-set version"),
+    as_of: str = typer.Option(..., "--as-of", help="Read clock for this entry"),
+    require_fresh: bool = typer.Option(
+        False, "--require-fresh", help="Fail when the feature is older than its SLO"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print one catalog entry; unknown, deprecated and stale are typed refusals."""
+
+    from .analysis.feature_catalog import CatalogError, CatalogInputError, FeatureCatalog
+
+    stamp = _as_of_option(as_of)
+    catalog = FeatureCatalog(_open_store(db))
+    try:
+        entry = catalog.show(name, stamp, version=version, require_fresh=require_fresh)
+    except CatalogInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except CatalogError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    if as_json:
+        _emit_json(entry)
+        return
+    typer.echo(f"name {entry['name']} version {entry['version']}")
+    typer.echo(f"description {entry['description']}")
+    typer.echo(f"owner {entry['owner']}")
+    typer.echo(f"freshness_slo {entry['freshness_slo_seconds']}s")
+    typer.echo(f"last_computed_at {entry['last_computed_at'] or '-'}")
+    typer.echo(f"stale {'yes' if entry['stale'] else 'no'}")
+    for source in entry["lineage"]:
+        typer.echo(f"lineage {json.dumps(source, sort_keys=True)}")
+
+
 @risk_app.command("write")
 def risk_write(
     file: Path = typer.Option(..., "--file", help="Risk card JSON path"),
