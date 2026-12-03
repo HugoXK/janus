@@ -629,6 +629,10 @@ features condition every other signal.
 - The dashboard contract includes rotation data.
 - The taxonomy is documented.
 
+**Contract extension.** #35 (JAN-070) adds nullable per-sector `pe_ratio` and
+`revenue_growth_yoy` with a `coverage` note; see `docs/ANALYSIS.md` § Sector
+fundamentals contract.
+
 ### JAN-026 — Fundamentals and event features
 
 `area:analysis` `type:feature` `priority:P1` `size:L` · **M2** · Depends: JAN-009, JAN-016
