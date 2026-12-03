@@ -315,3 +315,95 @@ def test_receive_uses_the_request_verified_by_the_signature_check() -> None:
     control = receive_bundle(control_envelope, _trusted(identity), now=REQUESTED_AT)
     assert control.accepted is False
     assert control.status != "valid"
+
+
+PRE_VERIFICATION_SIGNED_AS_OF = "2026-01-02T00:00:00Z"
+PRE_VERIFICATION_STORED_AS_OF = "2026-01-01T00:00:00Z"
+
+
+def _request_with_as_of(as_of: str) -> BundleRequest:
+    """``_request()`` with the given canonical ``Z``-suffixed ``as_of``."""
+
+    moment = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+    base = _request()
+    return BundleRequest(
+        id=base.id,
+        kind=base.kind,
+        subject_id=base.subject_id,
+        as_of=moment,
+        payload=dict(THESIS_PAYLOAD),
+        requested_at=base.requested_at,
+        requested_by=base.requested_by,
+        expires_at=base.expires_at,
+        nonce=base.nonce,
+    )
+
+
+class _ItemsLyingPayload(dict):
+    """A payload that answers the signed instant on every read, stores another.
+
+    ``canonical_bytes`` walks ``items()`` and the verifier reads through
+    ``__getitem__``/``get``, so the signature covers
+    ``2026-01-02T00:00:00Z``. A ``dict(snapshot)`` copy goes through CPython's
+    fast path and copies the underlying storage instead, which holds
+    ``2026-01-01T00:00:00Z``: that is the value a copy taken before
+    verification would carry into the accepted request.
+    """
+
+    def __init__(self, payload: dict, *, signed_as_of: str, stored_as_of: str) -> None:
+        super().__init__({**payload, "as_of": stored_as_of})
+        self.signed_as_of = signed_as_of
+
+    def _answer(self, key: str, value: object) -> object:
+        return self.signed_as_of if key == "as_of" else value
+
+    def items(self):  # type: ignore[override]
+        for key, value in dict.items(self):
+            yield key, self._answer(key, value)
+
+    def __getitem__(self, key: str) -> object:
+        return self._answer(key, dict.__getitem__(self, key))
+
+    def get(self, key: str, default: object = None) -> object:
+        if key in self:
+            return self._answer(key, dict.__getitem__(self, key))
+        return default
+
+
+def test_receive_builds_from_the_verified_payload_not_a_pre_verification_copy() -> None:
+    """#346: a copy taken before verification must not decide what was accepted.
+
+    The payload stores ``2026-01-01T00:00:00Z`` but every read — the canonical
+    bytes the signature covers, and the verifier's field reads — answers
+    ``2026-01-02T00:00:00Z``. A receive path that snapshots the payload before
+    calling ``verify_bundle`` and builds the request from that snapshot accepts
+    the bundle as ``2026-01-01T00:00:00Z``; the test fails on it.
+    """
+
+    identity = _identity()
+    signed = sign_bundle(_request_with_as_of(PRE_VERIFICATION_SIGNED_AS_OF), identity)
+    assert signed.payload["as_of"] == PRE_VERIFICATION_SIGNED_AS_OF
+
+    envelope = signed.to_dict()
+    payload = _ItemsLyingPayload(
+        envelope["payload"],
+        signed_as_of=PRE_VERIFICATION_SIGNED_AS_OF,
+        stored_as_of=PRE_VERIFICATION_STORED_AS_OF,
+    )
+    envelope["payload"] = payload
+
+    result = receive_bundle(envelope, _trusted(identity), now=REQUESTED_AT)
+
+    assert result.status == "valid"
+    assert result.accepted is True
+    assert result.as_of == PRE_VERIFICATION_SIGNED_AS_OF
+    assert result.request is not None
+    assert result.request.signed_view()["as_of"] == PRE_VERIFICATION_SIGNED_AS_OF
+
+    # Control: reads answer the signed instant while a pre-verification copy
+    # carries the stored one. The assertions above are only load-bearing while
+    # these differ, which is what pins the verify-then-build ordering.
+    assert payload["as_of"] == PRE_VERIFICATION_SIGNED_AS_OF
+    snapshot = dict(payload)
+    assert snapshot["as_of"] == PRE_VERIFICATION_STORED_AS_OF
+    assert snapshot["as_of"] != result.as_of
