@@ -136,10 +136,14 @@ def test_metrics_are_off_until_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     metrics.observe_freshness(90.0, entity="ACME")
 
     snapshot = metrics.snapshot()
-    assert snapshot["janus_latency_ms{stage=forecast}"] == 12.5
+    assert snapshot["janus_latency_ms_total{stage=forecast}"] == 12.5
     assert snapshot["janus_errors_total{entity=ACME,kind=stale}"] == 1.0
     assert snapshot["janus_data_freshness_seconds{entity=ACME}"] == 90.0
-    assert set(metrics.KNOWN_NAMES) <= set(metrics.__dict__) or True
+    assert metrics.KNOWN_NAMES == (
+        metrics.LATENCY_MS,
+        metrics.ERRORS,
+        metrics.DATA_FRESHNESS_SECONDS,
+    )
 
 
 def test_metrics_never_reach_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -152,7 +156,7 @@ def test_metrics_never_reach_the_network(monkeypatch: pytest.MonkeyPatch) -> Non
     run_demo()
     snapshot = metrics.snapshot()
     for stage in ("demo", *STAGES):
-        assert f"janus_latency_ms{{stage={stage}}}" in snapshot
+        assert f"janus_latency_ms_total{{stage={stage}}}" in snapshot
     # The newest visible price is one day before the cut.
     assert snapshot["janus_data_freshness_seconds{entity=ACME}"] == 86400.0
 
@@ -168,7 +172,7 @@ def test_a_failing_span_counts_one_local_error(
 
     snapshot = metrics.snapshot()
     assert snapshot["janus_errors_total{kind=RuntimeError,stage=review}"] == 1.0
-    assert snapshot["janus_latency_ms{stage=review}"] >= 0.0
+    assert "janus_latency_ms_total{stage=review}" in snapshot
 
 
 def test_a_token_in_the_environment_reaches_neither_logs_nor_spans(

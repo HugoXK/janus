@@ -44,7 +44,8 @@ JANUS_METRICS=1 janus demo   # counters stay in the process
 ```
 
 Three counters are fixed because they are what an operator reads first:
-`janus_latency_ms` (one observation per span, labelled `stage`),
+`janus_latency_ms_total` (cumulative milliseconds per span `stage`, summed over
+that stage's spans — a total, not the latest duration),
 `janus_errors_total` (a failed stage, labelled `stage` and `kind`), and
 `janus_data_freshness_seconds` (the age of the newest visible row at the cut,
 labelled `entity`). `metrics.snapshot()` renders them as `name{label=value}` keys

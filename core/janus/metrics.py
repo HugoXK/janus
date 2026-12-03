@@ -16,7 +16,7 @@ from typing import Any, Mapping
 
 METRICS_ENV = "JANUS_METRICS"
 
-LATENCY_MS = "janus_latency_ms"
+LATENCY_MS = "janus_latency_ms_total"
 ERRORS = "janus_errors_total"
 DATA_FRESHNESS_SECONDS = "janus_data_freshness_seconds"
 
@@ -46,7 +46,11 @@ def increment(name: str, value: float = 1.0, **labels: Any) -> None:
 
 
 def observe_latency(milliseconds: float, **labels: Any) -> None:
-    """Count one latency observation under ``janus_latency_ms``."""
+    """Add one span's duration to ``janus_latency_ms_total``.
+
+    The value accumulates: two spans of the same ``stage`` sum, so the number
+    reads as the time that stage spent, not as its latest duration.
+    """
 
     increment(LATENCY_MS, milliseconds, **labels)
 
