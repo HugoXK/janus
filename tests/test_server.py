@@ -233,3 +233,45 @@ def test_static_assets_do_not_require_the_api_token() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def _options(url: str, origin: str) -> tuple[int, dict]:
+    request = urllib.request.Request(url, method="OPTIONS")
+    request.add_header("Origin", origin)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, dict(response.headers)
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers)
+
+
+def _get_with_origin(url: str, origin: str) -> dict:
+    request = urllib.request.Request(url)
+    request.add_header("Origin", origin)
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return dict(response.headers)
+
+
+def test_cors_answers_only_loopback_origins_and_never_a_wildcard(base_url) -> None:
+    status, headers = _options(f"{base_url}/api/theses", "http://127.0.0.1:3080")
+    assert status == 204
+    assert headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:3080"
+    assert headers["Access-Control-Allow-Methods"] == "GET, OPTIONS"
+    assert "Authorization" in headers["Access-Control-Allow-Headers"]
+    assert headers["Vary"] == "Origin"
+
+    status, headers = _options(f"{base_url}/api/theses", "http://localhost:3080")
+    assert status == 204
+    assert headers["Access-Control-Allow-Origin"] == "http://localhost:3080"
+
+    for origin in ("https://evil.example", "http://127.0.0.1.evil.example"):
+        status, headers = _options(f"{base_url}/api/theses", origin)
+        assert status == 204
+        assert "Access-Control-Allow-Origin" not in headers
+        assert "Access-Control-Allow-Headers" not in headers
+
+    headers = _get_with_origin(f"{base_url}/health", "https://evil.example")
+    assert "Access-Control-Allow-Origin" not in headers
+    headers = _get_with_origin(f"{base_url}/health", "http://127.0.0.1:3080")
+    assert headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:3080"
+    assert headers["Access-Control-Allow-Origin"] != "*"
