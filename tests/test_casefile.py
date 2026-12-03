@@ -1,0 +1,227 @@
+"""Research case file tests (#146).
+
+A case file is frozen from the store at one ``as_of``: several entities, their
+published reports, debriefs, span citations and snapshot references. It is
+deterministic and cut by exactly one clock.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from janus.eval.bundle import _canonical
+from janus.forecast.ledger import PredictionLedger
+from janus.memory.models import Observation, ObservationKind, Review
+from janus.memory.spans import SourceSpan, SpanStore
+from janus.memory.store import JanusStore
+from janus.review.casefile import (
+    InvalidCasefileInput,
+    UnknownCasefileEntity,
+    build_casefile,
+    write_casefile,
+)
+from janus.review.report import build_research_report
+from janus.thesis.tracker import ThesisTracker
+
+AS_OF = datetime(2026, 1, 10, tzinfo=timezone.utc)
+AUDIT_KEYS = {"bundle_hash", "excluded_after_as_of"}
+
+
+def _observe(store: JanusStore, entity: str, *, age_days: int) -> None:
+    store.insert_observation(
+        Observation(
+            id=f"ob-{entity}",
+            entity_id=entity,
+            kind=ObservationKind.news,
+            source="rss|wire",
+            published_at=AS_OF - timedelta(days=age_days),
+            value={"title": f"{entity} wins"},
+            raw_hash=f"hash-{entity}",
+            raw_uri=f"https://example.com/{entity}",
+        )
+    )
+
+
+def _seed(store: JanusStore) -> tuple[str, str]:
+    for entity, age in (("ACME", 2), ("BETA", 3)):
+        _observe(store, entity, age_days=age)
+    thesis = ThesisTracker(store).create(
+        entity_id="ACME",
+        statement="ACME revenue | margin\noutlook",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=2),
+        falsifiers=["close below 50-day average"],
+    )
+    prediction = PredictionLedger(store).record(
+        thesis_id=thesis.id,
+        target="direction",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=2),
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.7,
+    )
+    store.insert_review(
+        Review(
+            id="rv-1",
+            prediction_id=prediction.id,
+            attribution={"technical": 0.6, "luck": 0.4},
+            calibration=0.9,
+            lessons="keep|tight\nline",
+            created_at=AS_OF - timedelta(days=1),
+        )
+    )
+    SpanStore(store).add(
+        SourceSpan(
+            id="span-acme",
+            observation_id="ob-ACME",
+            blob_hash="hash-ACME",
+            locator="page=1",
+            excerpt="ACME wins.",
+        )
+    )
+    return thesis.id, prediction.id
+
+
+def _store() -> JanusStore:
+    store = JanusStore(":memory:")
+    _seed(store)
+    return store
+
+
+def _body(payload: dict) -> dict:
+    """Everything the case file carries except the truncation audit and hash."""
+
+    return {key: value for key, value in payload.items() if key not in AUDIT_KEYS}
+
+
+def test_casefile_is_byte_stable_and_bundle_hash_recomputes() -> None:
+    store = _store()
+    first = build_casefile(store, ["BETA", "ACME"], as_of=AS_OF)
+    assert first.to_json() == build_casefile(store, ["ACME", "BETA"], as_of=AS_OF).to_json()
+    content = {
+        key: value for key, value in json.loads(first.to_json()).items()
+        if key != "bundle_hash"
+    }
+    assert hashlib.sha256(_canonical(content)).hexdigest() == first.to_dict()["bundle_hash"]
+
+
+def test_as_of_is_the_only_clock() -> None:
+    store = _store()
+    before = json.loads(build_casefile(store, ["ACME", "BETA"], as_of=AS_OF).to_json())
+    stamp = AS_OF + timedelta(seconds=1)
+    store.insert_observation(
+        Observation(
+            id="ob-late",
+            entity_id="ACME",
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=stamp,
+            value={"title": "late"},
+            raw_hash="hash-late",
+        )
+    )
+    store.insert_review(
+        Review(
+            id="rv-late",
+            prediction_id=store.list_predictions()[0].id,
+            attribution={"luck": 1.0},
+            lessons="late",
+            created_at=stamp,
+        )
+    )
+    casefile = build_casefile(store, ["ACME", "BETA"], as_of=AS_OF)
+    after = json.loads(casefile.to_json())
+
+    assert _body(after) == _body(before)
+    assert after["excluded_after_as_of"]["observations"] == 1
+    assert after["excluded_after_as_of"]["debriefs"] == 1
+    assert "ob-late" not in casefile.to_json() and "rv-late" not in casefile.to_json()
+
+
+def test_naive_as_of_and_unknown_entities_are_explicit() -> None:
+    store = _store()
+    with pytest.raises(InvalidCasefileInput, match="timezone-aware"):
+        build_casefile(store, ["ACME"], as_of=datetime(2026, 1, 10))
+    with pytest.raises(UnknownCasefileEntity, match="NOPE"):
+        build_casefile(store, ["NOPE"], as_of=AS_OF)
+
+
+def test_an_entity_without_evidence_is_marked_not_faked() -> None:
+    store = _store()
+    store.insert_observation(
+        Observation(
+            id="ob-gamma",
+            entity_id="GAMMA",
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=AS_OF + timedelta(days=1),
+            value={"title": "later"},
+            raw_hash="hash-gamma",
+        )
+    )
+    casefile = build_casefile(store, ["GAMMA"], as_of=AS_OF)
+    gamma = casefile.to_dict()["entities"][0]
+    assert gamma["status"] == "insufficient"
+    assert gamma["report"]["evidence"] == []
+    assert "INSUFFICIENT" in casefile.entity_markdown(gamma)
+
+
+def test_entity_report_does_not_drift_from_the_report_builder() -> None:
+    store = _store()
+    casefile = build_casefile(store, ["ACME"], as_of=AS_OF)
+    expected = build_research_report(store, "ACME", AS_OF, limit=50).to_dict()
+    assert casefile.to_dict()["entities"][0]["report"] == expected
+
+
+def test_structure_order_and_citation_shape() -> None:
+    store = _store()
+    payload = build_casefile(store, ["BETA", "ACME"], as_of=AS_OF).to_dict()
+
+    assert set(payload) == {
+        "casefile_version", "as_of", "entities", "debriefs", "citations",
+        "snapshot_refs", "counts", "excluded_after_as_of", "disclaimer", "bundle_hash",
+    }
+    assert payload["casefile_version"] == 1
+    assert [item["entity_id"] for item in payload["entities"]] == ["ACME", "BETA"]
+    assert set(payload["debriefs"]) == {"items", "orphan_debriefs", "skipped"}
+    assert [item["id"] for item in payload["debriefs"]["items"]] == ["rv-1"]
+    assert [item["observation_id"] for item in payload["citations"]] == [
+        "ob-ACME",
+        "ob-BETA",
+    ]
+    first, second = payload["citations"]
+    assert first["span_id"] == "span-acme" and "page=1" in first["citation_text"]
+    assert second == {"observation_id": "ob-BETA", "span_id": None, "citation_text": None}
+    assert payload["counts"]["citations_without_span"] == 1
+    assert set(payload["snapshot_refs"][0]) == {
+        "entity_id",
+        "as_of",
+        "count",
+        "snapshot_hash",
+    }
+
+
+def test_markdown_is_escaped_and_byte_stable() -> None:
+    store = _store()
+    casefile = build_casefile(store, ["ACME", "BETA"], as_of=AS_OF)
+    text = casefile.to_markdown()
+    assert text == build_casefile(store, ["ACME", "BETA"], as_of=AS_OF).to_markdown()
+    assert "keep|tight line" in text
+    assert text.count("| --- | --- | --- | --- | --- |") == 1
+    entity = casefile.entity_markdown(casefile.to_dict()["entities"][0])
+    assert "ACME revenue | margin outlook" in entity and "\n## Evidence" in entity
+
+def test_the_casefile_carries_no_secrets_or_host_paths(tmp_path: Path) -> None:
+    store = _store()
+    out = tmp_path / "case"
+    write_casefile(build_casefile(store, ["ACME", "BETA"], as_of=AS_OF), out)
+    text = (out / "casefile.json").read_text() + (out / "casefile.md").read_text()
+    text += "".join(path.read_text() for path in (out / "entities").iterdir())
+    for pattern in ("api_key", "secret", "BEGIN PRIVATE KEY", "/home/", "C:\\"):
+        assert pattern not in text

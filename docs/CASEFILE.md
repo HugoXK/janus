@@ -1,0 +1,76 @@
+# Research case files
+
+A case file freezes one `as_of` view of several entities straight from the store:
+their published reports, the debriefs behind their forecasts, the source-span
+citation of every evidence row, and a snapshot reference per entity. It is a
+portable directory written by `build_casefile` and `write_casefile`.
+
+## Case file or bundle?
+
+- A case file reads the store and freezes a point-in-time research dossier:
+  several entities, debriefs, citations, snapshot references, Markdown index.
+- `janus bundle` signs products you already have on disk (one snapshot, a model
+  artifact, forecasts, a report) and hashes every byte for signature-grade
+  reproduction.
+
+They chain but never replace each other: hand a case file to a bundle as an
+input when a signed distribution is needed. `casefile` does not change the
+bundle format, `BUNDLE_VERSION`, or `docs/BUNDLE.md`.
+
+## Layout
+
+```
+runs/case-2026-01-10/
+  casefile.json          # the archive: canonical JSON + bundle_hash
+  casefile.md            # human index: as-of, hash, per-entity counts, debriefs
+  entities/<id>.md       # one page per entity, the stored report verbatim
+```
+
+`bundle_hash` is the SHA-256 of the canonical JSON of `casefile.json` without
+its own `bundle_hash` field, so tampering with any archived value changes it.
+
+## Fields
+
+| key | meaning |
+| --- | --- |
+| `casefile_version` | format version, currently `1` |
+| `as_of` | the only clock in the archive |
+| `entities[]` | `{entity_id, status, report}` sorted by `entity_id`; `report` is `build_research_report(...).to_dict()` verbatim, `status` is `insufficient` when no evidence is visible at `as_of` |
+| `debriefs` | `{items, orphan_debriefs, skipped}`; items sorted by `(prediction_id, id)`, each with its thesis, entity, attribution, calibration and lessons |
+| `citations[]` | `{observation_id, span_id, citation_text}` sorted by observation id; no source span keeps `null` rather than an invented citation |
+| `snapshot_refs[]` | `{entity_id, as_of, count, snapshot_hash}` from `JanusService.snapshot` |
+| `counts` | totals, including `citations_without_span` and `entities_insufficient` |
+| `excluded_after_as_of` | rows dropped by the cut, per type: `observations`, `theses`, `predictions`, `debriefs` |
+| `disclaimer` | research tooling, not investment advice |
+
+## Determinism and the clock
+
+- No wall clock, network, RNG or store write: the same store and arguments
+  produce byte-identical `casefile.json`, `casefile.md` and entity pages.
+- Observations are cut by `published_at`, theses and predictions by `as_of`, and
+  debriefs by `created_at` (`Review` has no `as_of` of its own).
+- Debriefs reach an entity through `Review.prediction_id → Prediction.thesis_id →
+  Thesis.entity_id`. A broken link is counted in `orphan_debriefs` with its skip
+  reason; a debrief whose entity is not selected is skipped, not mixed in.
+- Adding rows stamped after `as_of` changes nothing the archive carries except
+  the two audit counters in `excluded_after_as_of` — and therefore
+  `bundle_hash`. That is deliberate: the archive records what it dropped.
+
+## Exit codes
+
+| code | meaning |
+| --- | --- |
+| 0 | the archive was built |
+| 2 | bad input: unknown entity, naive timestamp, more than 10 entities (the library raises `UnknownCasefileEntity` / `InvalidCasefileInput`) |
+| 3 | every selected entity has no evidence at `as_of`; `counts["entities_insufficient"] == counts["entities"]` is the refusal signal |
+
+## Limitations
+
+- Calibration is store-wide (all entities, all times) and is carried into each
+  entity report unchanged; the case file does not re-scope it.
+- The archive holds snapshot references, not the snapshot itself; export the
+  archive separately if the bytes are needed.
+- Up to 10 entities and 50 evidence rows each by default (`--limit`); larger
+  sets are a usage error rather than a streaming export.
+- No PDF/HTML/zip, no encryption, no signing, no MCP tool, no schedule: those
+  are `share/`, `janus bundle` and the `brief` surface.
