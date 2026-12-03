@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -96,6 +97,16 @@ class BundleRequest(UtcModel):
     def _non_empty(cls, value: str, info: Any) -> str:
         if not value or not value.strip():
             raise ValueError(f"{info.field_name} must not be empty")
+        return value
+
+    @field_validator("id", "nonce")
+    @classmethod
+    def _hex_identifier(cls, value: str, info: Any) -> str:
+        # Both fields become parts of the share gate's file layout and audit
+        # lines, so the wire form is the uuid4 hex the model mints: no ``/``,
+        # no ``..``, no absolute path can arrive through a signed document.
+        if not re.fullmatch(r"[0-9a-f]{32}", value):
+            raise ValueError(f"{info.field_name} must be 32 lowercase hex characters")
         return value
 
     @field_validator("as_of", "requested_at", "expires_at", "issued_at")

@@ -35,7 +35,7 @@ REQUESTED_AT = datetime(2026, 1, 15, tzinfo=timezone.utc)
 
 def _request(**overrides: object) -> BundleRequest:
     fields: dict[str, object] = {
-        "id": "req-1",
+        "id": "0123456789abcdef0123456789abcdef",
         "kind": "thesis",
         "subject_id": "th-001",
         "as_of": datetime(2026, 1, 15, tzinfo=timezone.utc),
@@ -43,7 +43,7 @@ def _request(**overrides: object) -> BundleRequest:
         "requested_at": REQUESTED_AT,
         "requested_by": "alice",
         "expires_at": datetime(2026, 1, 16, tzinfo=timezone.utc),
-        "nonce": "nonce-1",
+        "nonce": "fedcba9876543210fedcba9876543210",
     }
     fields.update(overrides)
     return BundleRequest(**fields)  # type: ignore[arg-type]
@@ -55,6 +55,25 @@ def _identity() -> Identity:
 
 def _trusted(identity: Identity) -> dict[str, bytes]:
     return {identity.fingerprint(): identity.public_key_bytes()}
+
+
+@pytest.mark.parametrize("field", ["id", "nonce"])
+@pytest.mark.parametrize(
+    "value",
+    ["../../notes", "req-1", "0" * 31, "0" * 33, "A" * 32, "0" * 31 + "/"],
+)
+def test_identifiers_are_constrained_to_the_uuid4_hex_form(field: str, value: str) -> None:
+    """``id`` and ``nonce`` are path and log components, so the model pins them.
+
+    ``0``*31 and ``A``*32 pin the length and the case; ``0``*31+``/`` pins that a
+    separator cannot arrive even at the right length.
+    """
+
+    with pytest.raises(ValidationError):
+        _request(**{field: value})
+
+    accepted = _request(**{field: "0123456789abcdef0123456789abcdef"})
+    assert getattr(accepted, field) == "0123456789abcdef0123456789abcdef"
 
 
 def test_a_sub_second_expires_at_that_collapses_onto_requested_at_is_rejected() -> None:
