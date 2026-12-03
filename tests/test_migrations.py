@@ -69,7 +69,7 @@ def test_fresh_store_has_the_current_schema() -> None:
 def test_migrations_are_idempotent() -> None:
     connection = sqlite3.connect(":memory:")
     assert apply_migrations(connection) == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
     ]
     assert apply_migrations(connection) == []
     assert current_version(connection) == LATEST_VERSION
@@ -78,7 +78,7 @@ def test_migrations_are_idempotent() -> None:
 def test_dry_run_does_not_write() -> None:
     connection = sqlite3.connect(":memory:")
     assert apply_migrations(connection, dry_run=True) == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
     ]
     assert current_version(connection) == 0
     assert "observation" not in _tables(connection)
@@ -111,10 +111,11 @@ def test_applied_versions_are_recorded() -> None:
         (16, "audit_event_key"),
         (17, "portfolio"),
         (18, "watchlists_and_threads"),
+        (19, "calibration_versions"),
     ]
 
 
-def test_version_16_upgrades_to_18_without_touching_existing_rows() -> None:
+def test_version_16_upgrades_to_latest_without_touching_existing_rows() -> None:
     connection = sqlite3.connect(":memory:")
     ensure_migrations_table(connection)
     for migration in MIGRATIONS[:16]:
@@ -131,8 +132,8 @@ def test_version_16_upgrades_to_18_without_touching_existing_rows() -> None:
     connection.commit()
     assert current_version(connection) == 16
 
-    assert apply_migrations(connection) == [17, 18]
-    assert current_version(connection) == 18
+    assert apply_migrations(connection) == [17, 18, 19]
+    assert current_version(connection) == 19
     rows = connection.execute("SELECT id, target FROM prediction").fetchall()
     assert rows == [("p1", "T")]
 

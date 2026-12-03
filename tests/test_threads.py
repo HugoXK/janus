@@ -19,7 +19,7 @@ from janus.memory.threads import (
 )
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 def _thesis(store: JanusStore, thesis_id: str = "t1") -> Thesis:

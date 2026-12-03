@@ -5,7 +5,7 @@ import json
 from contextlib import contextmanager
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Union
 
@@ -538,6 +538,44 @@ class JanusStore:
             if outcome is not None:
                 pairs.append((prediction, outcome))
         return pairs
+
+    # ------------------------------------------------------------------
+    # Calibrator versions
+    # ------------------------------------------------------------------
+    def insert_calibration_version(self, version) -> bool:
+        """Append one calibrator version; False when its digest already exists.
+
+        The table is append-only and keyed by the deterministic digest, so the
+        same sample window inserts once and a changed window adds a row instead
+        of mutating one. A failure raises before the previous version is touched.
+        """
+
+        with self.locked():
+            cursor = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO calibration_version
+                (digest, as_of, window_start, window_days, samples,
+                 prediction_ids, half_life_days, min_effective,
+                 effective_samples, a, b, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    version.digest,
+                    version.as_of.isoformat(),
+                    version.window_start.isoformat(),
+                    int(version.window_days),
+                    int(version.samples),
+                    json.dumps(list(version.prediction_ids)),
+                    float(version.half_life_days),
+                    float(version.min_effective),
+                    float(version.effective_samples),
+                    float(version.a),
+                    float(version.b),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
 
     def _row_to_prediction(self, row: sqlite3.Row) -> Prediction:
         return Prediction(

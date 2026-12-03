@@ -21,7 +21,7 @@ from janus.memory.store import JanusStore
 from janus.thesis.lifecycle import ThesisLifecycle
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 def _obs(

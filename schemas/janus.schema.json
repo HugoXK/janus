@@ -14,6 +14,12 @@
           "title": "Breadth",
           "type": "object"
         },
+        "drift": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Drift",
+          "type": "object"
+        },
         "features_hash": {
           "title": "Features Hash",
           "type": "string"

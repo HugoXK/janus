@@ -951,6 +951,91 @@ class JanusService:
             )
         return points, skipped
 
+    def recalibrate(
+        self,
+        as_of: str | datetime,
+        *,
+        window_days: int = 180,
+        min_samples: int = 20,
+        half_life_days: float = 90.0,
+        min_effective: float = 10.0,
+    ) -> dict[str, Any]:
+        """Pin one calibrator version from the settled window at ``as_of``.
+
+        The build is pure; the store's append-only, digest-keyed insert is the
+        only write. Re-running the same inputs returns ``unchanged`` and adds no
+        row, and a failure raises before the previous version is touched.
+
+        Authorization runs first: the whole pin is the authorized action, so a
+        scoped caller is refused before any ledger row is read. No write tool
+        spec declares ``janus_calibration_recalibrate`` yet, so such a caller
+        fails closed and the local CLI (which passes no authorizer) is the
+        supported surface.
+        """
+
+        return self._write(
+            "janus_calibration_recalibrate",
+            {
+                "as_of": as_of,
+                "window_days": window_days,
+                "min_samples": min_samples,
+                "half_life_days": half_life_days,
+                "min_effective": min_effective,
+            },
+            lambda: self._pin_calibration_version(
+                as_of=as_of,
+                window_days=window_days,
+                min_samples=min_samples,
+                half_life_days=half_life_days,
+                min_effective=min_effective,
+            ),
+        )
+
+    def _pin_calibration_version(
+        self,
+        *,
+        as_of: str | datetime,
+        window_days: int,
+        min_samples: int,
+        half_life_days: float,
+        min_effective: float,
+    ) -> dict[str, Any]:
+        """Build and append the version; the caller has already been authorized."""
+
+        from ..forecast.online_calibration import OnlineSample
+        from ..forecast.recalibration import build_calibration_version
+
+        stamp = _strict_time(as_of)
+        samples = []
+        for prediction, outcome in self.store.settled_predictions():
+            probability = prediction.probability
+            score = outcome.score
+            if probability is None or score is None or float(score) not in (0.0, 1.0):
+                continue
+            realized = outcome.realized_at.astimezone(timezone.utc)
+            if realized > stamp:
+                continue
+            samples.append(
+                OnlineSample(
+                    probability=float(probability),
+                    outcome=int(float(score)),
+                    resolved_at=realized,
+                    prediction_id=prediction.id,
+                )
+            )
+        version = build_calibration_version(
+            samples,
+            as_of=stamp,
+            window_days=window_days,
+            min_samples=min_samples,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+        )
+        created = self.store.insert_calibration_version(version)
+        payload = version.to_dict()
+        payload["status"] = "written" if created else "unchanged"
+        return payload
+
     def quality_report(
         self,
         entity_id: str,
