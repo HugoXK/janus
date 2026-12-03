@@ -3,7 +3,8 @@
 One ``as_of`` freezes several entities straight from the store: their published
 reports, the debriefs behind their forecasts, the source-span citation of every
 evidence row, and a snapshot reference per entity. The result is a portable
-directory (``casefile.json``, ``casefile.md``, one Markdown page per entity).
+directory (``casefile.json``, ``casefile.md``, one Markdown page per entity)
+that verifies offline without opening a database.
 
 This is not the bundle. ``janus bundle`` signs products the caller already has;
 a case file is the store's own output and can be fed to a bundle as one input.
@@ -23,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from ..eval.bundle import _canonical, _relative_ok
+from ..eval.bundle import _canonical, _digest, _relative_ok
 from ..memory.spans import SpanStore
 from ..memory.store import JanusStore
 from .report import DISCLAIMER, ResearchReport, _cell, _inline, build_research_report
@@ -391,3 +392,77 @@ def write_casefile(casefile: Casefile, out: Path) -> Path:
         page = target / _entity_filename(entry["entity_id"])
         page.write_text(casefile.entity_markdown(entry), encoding="utf-8")
     return target
+
+
+@dataclass(frozen=True)
+class CasefileVerification:
+    ok: bool
+    errors: tuple[str, ...]
+    files: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"ok": self.ok, "errors": list(self.errors), "files": self.files}
+
+
+def _from_payload(payload: dict[str, Any]) -> Casefile:
+    return Casefile(
+        as_of=_instant(payload["as_of"], "as_of"),
+        entities=tuple(dict(entry) for entry in payload["entities"]),
+        debriefs=dict(payload["debriefs"]),
+        citations=tuple(dict(entry) for entry in payload["citations"]),
+        snapshot_refs=tuple(dict(entry) for entry in payload["snapshot_refs"]),
+        counts=dict(payload["counts"]),
+        excluded_after_as_of={
+            str(key): int(value) for key, value in payload["excluded_after_as_of"].items()
+        },
+        disclaimer=str(payload["disclaimer"]),
+    )
+
+
+def verify_casefile(path: Path) -> CasefileVerification:
+    """Recompute the bundle hash and every file digest, without a store."""
+
+    target = Path(path)
+    manifest = target / "casefile.json"
+    if not manifest.is_file():
+        return CasefileVerification(False, ("missing: casefile.json",))
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        return CasefileVerification(False, (f"invalid JSON: casefile.json: {exc}",))
+    if not isinstance(payload, dict):
+        return CasefileVerification(False, ("invalid JSON: casefile.json is not an object",))
+
+    errors: list[str] = []
+    content = {key: value for key, value in payload.items() if key != "bundle_hash"}
+    if hashlib.sha256(_canonical(content)).hexdigest() != payload.get("bundle_hash"):
+        errors.append("mismatch: casefile.json")
+    if payload.get("casefile_version") != CASEFILE_VERSION:
+        errors.append(f"unsupported casefile_version: {payload.get('casefile_version')!r}")
+    try:
+        casefile = _from_payload(payload)
+        expected = {
+            "casefile.json": casefile.to_json().encode("utf-8"),
+            "casefile.md": casefile.to_markdown().encode("utf-8"),
+        }
+        for entry in casefile.entities:
+            expected[_entity_filename(entry["entity_id"])] = casefile.entity_markdown(
+                entry
+            ).encode("utf-8")
+    except InvalidCasefileInput as exc:
+        errors.append(f"unsafe path: {exc}")
+        return CasefileVerification(False, tuple(errors))
+    except (KeyError, TypeError, ValueError) as exc:
+        errors.append(f"invalid JSON: casefile.json: {exc}")
+        return CasefileVerification(False, tuple(errors))
+
+    for name in sorted(expected):
+        candidate = target / name
+        if not candidate.is_file():
+            errors.append(f"missing: {name}")
+        elif _digest(candidate) != hashlib.sha256(expected[name]).hexdigest():
+            errors.append(f"mismatch: {name}")
+    for child in sorted(target.rglob("*")):
+        if child.is_file() and child.relative_to(target).as_posix() not in expected:
+            errors.append(f"undeclared file: {child.relative_to(target).as_posix()}")
+    return CasefileVerification(not errors, tuple(errors), files=len(expected))

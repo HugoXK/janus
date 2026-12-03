@@ -3,11 +3,14 @@
 A case file freezes one `as_of` view of several entities straight from the store:
 their published reports, the debriefs behind their forecasts, the source-span
 citation of every evidence row, and a snapshot reference per entity. It is a
-portable directory written by `build_casefile` and `write_casefile`.
+portable directory written by `build_casefile` and `write_casefile`
+(`casefile.json`, `casefile.md` and one Markdown page per entity) that verifies
+offline without opening a database.
 
 ```sh
 janus casefile export --entity ACME --entity BETA \
   --as-of 2026-01-10T00:00:00+00:00 --out runs/case-2026-01-10
+janus casefile verify runs/case-2026-01-10
 ```
 
 ## Case file or bundle?
@@ -62,11 +65,20 @@ its own `bundle_hash` field, so tampering with any archived value changes it.
   the two audit counters in `excluded_after_as_of` — and therefore
   `bundle_hash`. That is deliberate: the archive records what it dropped.
 
+## Offline verification
+
+`janus casefile verify DIR` recomputes the canonical hash and every file digest
+without opening a store: a changed byte, a missing file, an undeclared file or
+an entity id that escapes `entities/` fails with exit 1 and names the path. It
+checks byte identity of the exported directory, not that a refit would
+reproduce the same numbers.
+
 ## Exit codes
 
 | code | meaning |
 | --- | --- |
-| 0 | the case file was written |
+| 0 | the case file was written, or verification found no difference |
+| 1 | verification failed: a missing file, a changed byte, a bad hash, an unsafe path |
 | 2 | bad input: missing `--as-of`, no `--entity`, unknown entity, naive timestamp, `--limit` outside 1–500, `--out` not empty, more than 10 entities |
 | 3 | every requested entity has no evidence at `as_of`; nothing is written |
 
