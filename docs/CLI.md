@@ -29,7 +29,10 @@ sub-step of `eval`.
 
 ## `--as-of`, and what "now" means
 
-Every command that reads data takes `--as-of`. The stamp is timezone-aware and
+In these six groups, every command that selects a point-in-time view takes
+`--as-of`; the exceptions are `janus review calibration` (a store-wide
+aggregate, not one cut) and `janus persona list` (personas carry no as-of
+column). The stamp is timezone-aware and
 selects the store's point-in-time view at that instant; two spellings of one
 instant (`2026-02-09T20:00:00-08:00` and `2026-02-10T04:00:00+00:00`) select the
 same rows.
@@ -106,13 +109,14 @@ disk.
 | 2 | bad input, rejected before anything is written | `--as-of yesterday`, unknown `--status`, `janus review audit --decision nope` |
 | 3 | a typed refusal from the data | stale catalog entry under `--require-fresh`, a breached drift policy |
 
-Errors are one line on stderr with no traceback; `--json` output is never mixed
-with an error line. Unknown subcommands and options exit 2 through Typer's own
-handling.
+Data and state errors are one line on stderr with no traceback. Usage errors
+(`--as-of yesterday`, a missing required option) exit 2 through Typer's own
+handling and print its usage block and error box instead. `--json` output is
+never mixed with an error line.
 
 ## Related
 
-- `docs/DATA_MODEL.md` — point-in-time columns and the audit bundle format.
-- `docs/DATA_MODEL.md` — the feature catalog and materialised vectors.
+- `docs/DATA_MODEL.md` — point-in-time columns, the audit bundle format, the
+  feature catalog and materialised vectors.
 - `docs/BELIEFBENCH.md` — packs, splits and the reproducibility manifest.
 - `docs/CODE-TOUR.md` — where the command layer sits in the tree.

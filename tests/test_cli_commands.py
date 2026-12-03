@@ -23,7 +23,7 @@ import pytest
 from typer.testing import CliRunner
 
 from janus.cli import app
-from janus.memory.models import Prediction, Thesis
+from janus.memory.models import Observation, ObservationKind, Prediction, Thesis
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
@@ -62,6 +62,36 @@ def _seed(path: Path) -> None:
     store.close()
 
 
+def _seed_second(path: Path) -> None:
+    """A second thesis and forecast, so list assertions see more than one row."""
+
+    store = JanusStore(path)
+    store.insert_thesis(
+        Thesis(
+            id="th2",
+            entity_id="BETA",
+            horizon="3M",
+            statement="BETA lags the sector.",
+            as_of=T0,
+            created_at=T0,
+        )
+    )
+    store.insert_prediction(
+        Prediction(
+            id="pr2",
+            thesis_id="th2",
+            target="direction",
+            horizon="3M",
+            probability=0.3,
+            model_version="baseline-0.1",
+            features_hash="fh-2",
+            as_of=T0,
+            created_at=T0,
+        )
+    )
+    store.close()
+
+
 def _json_keys(name: str) -> list[str]:
     return json.loads((GOLDEN / name).read_text(encoding="utf-8"))["keys"]
 
@@ -86,6 +116,7 @@ def test_list_json_matches_the_golden_key_set(
 ) -> None:
     path = tmp_path / "janus.db"
     _seed(path)
+    _seed_second(path)
     monkeypatch.setenv("JANUS_DB", str(path))
 
     result = runner.invoke(app, command)
@@ -93,17 +124,24 @@ def test_list_json_matches_the_golden_key_set(
     assert result.exit_code == 0, result.output
     assert "Traceback" not in result.output
     rows = json.loads(result.output)
-    assert isinstance(rows, list) and len(rows) == 1
-    assert sorted(rows[0]) == _json_keys(golden)
+    assert isinstance(rows, list) and len(rows) == 2
+    for row in rows:
+        assert sorted(row) == _json_keys(golden)
 
 
-def test_list_json_is_byte_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "command", [["thesis", "list", "--json"], ["forecast", "list", "--json"]]
+)
+def test_list_json_is_byte_stable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
     path = tmp_path / "janus.db"
     _seed(path)
+    _seed_second(path)
     monkeypatch.setenv("JANUS_DB", str(path))
 
-    first = runner.invoke(app, ["forecast", "list", "--json"])
-    second = runner.invoke(app, ["forecast", "list", "--json"])
+    first = runner.invoke(app, command)
+    second = runner.invoke(app, command)
 
     assert first.exit_code == 0 and second.exit_code == 0
     assert first.output == second.output
@@ -141,11 +179,17 @@ def test_the_cli_does_not_import_dsh(tmp_path: Path) -> None:
         if not key.upper().startswith("DSH_")
     }
     env["JANUS_DB"] = str(tmp_path / "janus.db")
+    groups = ", ".join(repr(name) for name in SIX_COMMANDS)
     script = (
         "import sys\n"
         "from typer.testing import CliRunner\n"
         "from janus.cli import app\n"
-        "result = CliRunner().invoke(app, ['features', '--json'])\n"
+        f"groups = ({groups},)\n"
+        "runner = CliRunner()\n"
+        "for name in groups:\n"
+        "    result = runner.invoke(app, [name, '--help'])\n"
+        "    assert result.exit_code == 0, (name, result.output)\n"
+        "result = runner.invoke(app, ['features', '--json'])\n"
         "assert result.exit_code == 0, result.output\n"
         "assert 'dsh' not in sys.modules, sorted(\n"
         "    name for name in sys.modules if name.startswith('dsh')\n"
@@ -164,3 +208,66 @@ def test_the_cli_does_not_import_dsh(tmp_path: Path) -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "ok"
+
+
+CUT = datetime(2026, 1, 20, tzinfo=timezone.utc)
+CLOSED = datetime(2026, 2, 1, tzinfo=timezone.utc)
+
+
+def _close_after_the_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Close ``th1`` at ``CLOSED`` through the CLI's own lifecycle root."""
+
+    store = JanusStore(path)
+    store.insert_observation(
+        Observation(
+            id="ob1",
+            entity_id="ACME",
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=T0,
+            observed_at=T0,
+            value={"title": "target reached"},
+            raw_hash="hash-ob1",
+        )
+    )
+    store.close()
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    result = runner.invoke(
+        app,
+        ["thesis", "transition", "th1", "--status", "closed", "--reason", "target reached",
+         "--evidence", "ob1", "--as-of", CLOSED.isoformat()],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_the_list_answers_with_the_status_visible_at_the_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transition after the cut must not leak into `thesis list --as-of`."""
+
+    path = tmp_path / "janus.db"
+    _seed(path)
+    monkeypatch.setenv("JANUS_DB", str(path))
+    _close_after_the_cut(tmp_path, monkeypatch, path)
+
+    listed = runner.invoke(app, ["thesis", "list", "--json", "--as-of", CUT.isoformat()])
+    assert listed.exit_code == 0, listed.output
+    assert [row["status"] for row in json.loads(listed.output)] == ["active"]
+
+    filtered = runner.invoke(
+        app,
+        ["thesis", "list", "--json", "--status", "active", "--as-of", CUT.isoformat()],
+    )
+    assert filtered.exit_code == 0, filtered.output
+    assert [row["id"] for row in json.loads(filtered.output)] == ["th1"]
+
+    status = runner.invoke(
+        app, ["thesis", "status", "th1", "--json", "--as-of", CUT.isoformat()]
+    )
+    assert status.exit_code == 0, status.output
+    assert json.loads(status.output)["status"] == "active"
+
+    later = runner.invoke(app, ["thesis", "list", "--json", "--as-of", CLOSED.isoformat()])
+    assert [row["status"] for row in json.loads(later.output)] == ["closed"]
+    now = runner.invoke(app, ["thesis", "list", "--json"])
+    assert [row["status"] for row in json.loads(now.output)] == ["closed"]
