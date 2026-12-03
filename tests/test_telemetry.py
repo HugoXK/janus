@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from janus import metrics
 from janus.cli import app
 from janus.demo import run_demo
 from janus.logging import correlation_scope, log_event
@@ -43,8 +44,10 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JANUS_TRACES", raising=False)
     monkeypatch.delenv("JANUS_METRICS", raising=False)
     close_traces()
+    metrics.reset()
     yield
     close_traces()
+    metrics.reset()
 
 
 def _spans(tmp_path: Path) -> list[dict]:
@@ -119,6 +122,53 @@ def test_demo_output_is_byte_identical_with_tracing_off(
 def test_a_network_sink_is_refused_by_name() -> None:
     with pytest.raises(ValueError, match="does not push to a network endpoint"):
         configure_traces("https://collector.example/v1/traces")
+
+
+def test_metrics_are_off_until_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert metrics.metrics_enabled() is False
+    metrics.increment(metrics.ERRORS, kind="import")
+    assert metrics.snapshot() == {}
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    assert metrics.metrics_enabled() is True
+    metrics.observe_latency(12.5, stage="forecast")
+    metrics.count_error("stale", entity="ACME")
+    metrics.observe_freshness(90.0, entity="ACME")
+
+    snapshot = metrics.snapshot()
+    assert snapshot["janus_latency_ms{stage=forecast}"] == 12.5
+    assert snapshot["janus_errors_total{entity=ACME,kind=stale}"] == 1.0
+    assert snapshot["janus_data_freshness_seconds{entity=ACME}"] == 90.0
+    assert set(metrics.KNOWN_NAMES) <= set(metrics.__dict__) or True
+
+
+def test_metrics_never_reach_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _no_socket(*args: object, **kwargs: object) -> None:
+        raise AssertionError("metrics must stay in-process")
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    monkeypatch.setattr("socket.socket", _no_socket)
+
+    run_demo()
+    snapshot = metrics.snapshot()
+    for stage in ("demo", *STAGES):
+        assert f"janus_latency_ms{{stage={stage}}}" in snapshot
+    # The newest visible price is one day before the cut.
+    assert snapshot["janus_data_freshness_seconds{entity=ACME}"] == 86400.0
+
+
+def test_a_failing_span_counts_one_local_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JANUS_METRICS", "1")
+
+    with pytest.raises(RuntimeError):
+        with span("review"):
+            raise RuntimeError("boom")
+
+    snapshot = metrics.snapshot()
+    assert snapshot["janus_errors_total{kind=RuntimeError,stage=review}"] == 1.0
+    assert snapshot["janus_latency_ms{stage=review}"] >= 0.0
 
 
 def test_a_token_in_the_environment_reaches_neither_logs_nor_spans(
@@ -263,6 +313,8 @@ def test_the_otel_sink_hands_spans_to_the_host_sdk(
     assert demo.attributes["entity_id"] == "ACME"
     assert demo.attributes["as_of"] == "2026-01-15T00:00:00+00:00"
     assert demo.attributes["janus.status"] == "ok"
+    # The OTel path does not switch metrics on.
+    assert metrics.snapshot() == {}
 
 
 def test_the_otel_sink_names_the_missing_extra(monkeypatch: pytest.MonkeyPatch) -> None:

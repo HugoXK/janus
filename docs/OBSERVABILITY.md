@@ -1,8 +1,8 @@
 # Observability: logs, traces, metrics
 
-Debugging a long run needs more than print statements. Janus emits structured
-logs and spans, and both are local: nothing here opens a socket, and the base
-install has no OpenTelemetry dependency.
+Debugging a long run needs more than print statements. Janus emits three
+independent signals, and all three are local by default: nothing here opens a
+socket, and the base install has no OpenTelemetry dependency.
 
 ## Structured logs
 
@@ -34,6 +34,21 @@ does not push traces to a collector.
 
 Tracing off changes nothing: no file, no socket, and `janus demo` output is
 byte-identical to the golden file in `tests/golden/demo.txt`.
+
+## Metrics
+
+Metrics are opt-in and in-process:
+
+```sh
+JANUS_METRICS=1 janus demo   # counters stay in the process
+```
+
+Three counters are fixed because they are what an operator reads first:
+`janus_latency_ms` (one observation per span, labelled `stage`),
+`janus_errors_total` (a failed stage, labelled `stage` and `kind`), and
+`janus_data_freshness_seconds` (the age of the newest visible row at the cut,
+labelled `entity`). `metrics.snapshot()` renders them as `name{label=value}` keys
+and `reset()` clears them. Nothing is pushed anywhere.
 
 ## Failure path
 

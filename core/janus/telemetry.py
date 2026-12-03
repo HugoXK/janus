@@ -16,6 +16,11 @@ itself, so an install without the extra refuses that sink by name.
 Every attribute goes through ``logging.redact`` before it is written: a token in
 the environment can reach a log record, but it cannot reach a span.
 
+Closing a span also feeds the opt-in metrics: its duration is counted as
+``janus_latency_ms{stage=<name>}`` and a raised exception as
+``janus_errors_total{stage=<name>,kind=<exception>}``. One stage is therefore one
+span and one latency observation, and a failed stage is visible in either view.
+
 An exporter that fails is disabled after one warning. Telemetry never fails the
 run it observes.
 """
@@ -32,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
+from . import metrics
 from .logging import current_correlation, redact
 
 TRACES_ENV = "JANUS_TRACES"
@@ -265,20 +271,27 @@ def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
         "started_at": started.isoformat(),
         "status": "ok",
     }
+    error_kind: Optional[str] = None
     try:
         yield record
     except BaseException as exc:
-        record["status"] = f"error:{type(exc).__name__}"
+        error_kind = type(exc).__name__
+        record["status"] = f"error:{error_kind}"
         record["attributes"] = redact(
             {**record["attributes"], "error": str(exc)}
         )
         raise
     finally:
         finished = _now()
+        duration_ms = round((finished - started).total_seconds() * 1000, 3)
         record["ended_at"] = finished.isoformat()
-        record["duration_ms"] = round((finished - started).total_seconds() * 1000, 3)
+        record["duration_ms"] = duration_ms
         _SPAN_STACK.reset(token)
         _TRACE_ID.reset(trace_token)
+        # Metrics are independent of the sink: they work with tracing off.
+        metrics.observe_latency(duration_ms, stage=name)
+        if error_kind is not None:
+            metrics.count_error(error_kind, stage=name)
         if enabled:
             _emit(record)
 

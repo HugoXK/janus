@@ -12,6 +12,12 @@
   byte-identical demo output. The demo also emits a structured `demo.completed`
   record carrying the run's correlation fields. `docs/OBSERVABILITY.md` states
   the span shape and the failure path.
+- Observability: opt-in local metrics (#57). `JANUS_METRICS=1` keeps
+  `janus_latency_ms` (one observation per span, by `stage`), `janus_errors_total`
+  (a failed stage, by `stage` and `kind`) and `janus_data_freshness_seconds` (the
+  age of the newest visible row at the cut, by `entity`) in the process. Nothing
+  is pushed anywhere, and with the switch unset every helper returns
+  immediately. `docs/OBSERVABILITY.md` lists the counters.
 - CLI UX v2 (#53): the six command groups (`thesis`, `forecast`, `review`,
   `persona`, `features`, `beliefbench`) each have a help page; `janus thesis
   list` filters by `--status` and `--as-of`, bare `janus features --json`
