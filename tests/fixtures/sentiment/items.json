@@ -1,0 +1,20 @@
+[
+  {
+    "source": "wire-primary",
+    "published_at": "2026-02-23T23:00:00+00:00",
+    "score": 0.8,
+    "credibility": "primary"
+  },
+  {
+    "source": "social-feed",
+    "published_at": "2026-02-23T23:00:00+00:00",
+    "score": 0.4,
+    "credibility": "social"
+  },
+  {
+    "source": "desk-primary",
+    "published_at": "2026-02-22T18:00:00+00:00",
+    "score": 0.9,
+    "credibility": "primary"
+  }
+]

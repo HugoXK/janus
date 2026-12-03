@@ -1,0 +1,388 @@
+"""Contract tests for the sentiment feature producer (JAN-068 slice v2)."""
+
+from __future__ import annotations
+
+import json
+import random
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from janus.analysis.sentiment import (
+    CREDIBILITY_TIERS,
+    DEFAULT_HALF_LIFE_HOURS,
+    SentimentInputError,
+    SentimentItem,
+    UnknownCredibilityTier,
+    load_sentiment_items,
+    sentiment_features,
+)
+
+AS_OF = datetime(2026, 2, 24, tzinfo=timezone.utc)
+FIXTURE = Path(__file__).parent / "fixtures" / "sentiment" / "items.json"
+
+
+def _weight(item: SentimentItem, as_of: datetime, half_life_hours: float) -> float:
+    age_hours = (as_of - item.published_at).total_seconds() / 3600.0
+    return CREDIBILITY_TIERS[item.credibility] * 0.5 ** (age_hours / half_life_hours)
+
+
+def test_fixture_produces_weighted_score_with_three_items() -> None:
+    """AC1: the committed fixture yields Σw·score/Σw with three items used."""
+
+    items = load_sentiment_items(FIXTURE)
+    result = sentiment_features(items, as_of=AS_OF)
+
+    weights = [_weight(item, AS_OF, DEFAULT_HALF_LIFE_HOURS) for item in items]
+    expected = sum(w * item.score for w, item in zip(weights, items)) / sum(weights)
+
+    assert result["sentiment_items"] == 3
+    assert result["coverage"]["items_used"] == 3
+    assert result["sentiment_half_life_hours"] == DEFAULT_HALF_LIFE_HOURS
+    assert abs(result["sentiment_score"] - expected) <= 1e-12
+    assert result["coverage"]["sources"] == [
+        "desk-primary",
+        "social-feed",
+        "wire-primary",
+    ]
+
+
+def test_decay_is_monotone_in_age() -> None:
+    """AC2: ageing an item by one half-life halves its weight."""
+
+    fresh = SentimentItem(
+        source="primary-a", published_at=AS_OF - timedelta(hours=1), score=1.0,
+        credibility="primary",
+    )
+    fresh_bear = SentimentItem(
+        source="primary-b", published_at=AS_OF - timedelta(hours=1), score=-1.0,
+        credibility="primary",
+    )
+    baseline = sentiment_features([fresh, fresh_bear], as_of=AS_OF)
+    assert baseline["sentiment_score"] == pytest.approx(0.0, abs=1e-12)
+
+    aged_bear = SentimentItem(
+        source="primary-b", published_at=AS_OF - timedelta(hours=25), score=-1.0,
+        credibility="primary",
+    )
+    aged = sentiment_features([fresh, aged_bear], as_of=AS_OF)
+    assert aged["sentiment_score"] > baseline["sentiment_score"]
+    assert aged["sentiment_score"] == pytest.approx(1.0 / 3.0, abs=1e-12)
+
+
+def test_future_items_are_dropped_not_raised() -> None:
+    """AC3: rows published after as_of are excluded and counted."""
+
+    items = load_sentiment_items(FIXTURE) + [
+        SentimentItem(
+            source="wire-primary",
+            published_at=AS_OF + timedelta(hours=1),
+            score=-0.9,
+            credibility="primary",
+        )
+    ]
+    result = sentiment_features(items, as_of=AS_OF)
+
+    assert result["coverage"]["items_dropped_future"] == 1
+    assert result["coverage"]["items_used"] == 3
+    assert result["sentiment_score"] == pytest.approx(
+        sentiment_features(load_sentiment_items(FIXTURE), as_of=AS_OF)["sentiment_score"],
+        abs=1e-12,
+    )
+
+
+def test_missing_source_is_none_but_measured_zero_is_zero() -> None:
+    """AC4: no data is None with a coverage note; a measured 0.0 stays 0.0."""
+
+    empty = sentiment_features([], as_of=AS_OF)
+    assert empty["sentiment_score"] is None
+    assert empty["sentiment_items"] == 0
+    assert empty["coverage"]["items_used"] == 0
+    assert empty["coverage"]["sources"] == []
+
+    zero = sentiment_features(
+        [
+            SentimentItem(
+                source="wire-primary",
+                published_at=AS_OF - timedelta(hours=1),
+                score=0.0,
+                credibility="primary",
+            )
+        ],
+        as_of=AS_OF,
+    )
+    assert zero["sentiment_score"] == 0.0
+    assert zero["coverage"]["items_used"] == 1
+
+
+def test_naive_published_at_is_rejected_by_name() -> None:
+    """AC5: a naive timestamp fails with the field name, not a silent coercion."""
+
+    naive = datetime(2026, 2, 23, 23, 0, 0)
+    with pytest.raises(SentimentInputError) as raised:
+        sentiment_features(
+            [SentimentItem(source="wire-primary", published_at=naive, score=0.5,
+                           credibility="primary")],
+            as_of=AS_OF,
+        )
+    message = str(raised.value)
+    assert "published_at" in message
+    assert "timezone-aware" in message
+
+
+def test_unknown_credibility_tier_is_typed() -> None:
+    """AC5: an unrecognised tier raises the typed error naming tier and set."""
+
+    item = SentimentItem(
+        source="blog",
+        published_at=AS_OF - timedelta(hours=1),
+        score=0.5,
+        credibility="blog",
+    )
+    with pytest.raises(UnknownCredibilityTier) as raised:
+        sentiment_features([item], as_of=AS_OF)
+    message = str(raised.value)
+    assert raised.value.tier == "blog"
+    assert set(raised.value.known_tiers) == set(CREDIBILITY_TIERS)
+    assert "blog" in message
+    for tier in CREDIBILITY_TIERS:
+        assert tier in message
+
+
+def test_output_is_byte_stable_and_order_independent() -> None:
+    """AC6/N2: shuffled rows, including full-key ties, produce the same bytes."""
+
+    # Two rows that share (published_at, source) prove the sort is a total
+    # order: a stable-only key would leave their sum order to the input.
+    tie = datetime(2026, 2, 23, 23, tzinfo=timezone.utc)
+    items = load_sentiment_items(FIXTURE) + [
+        SentimentItem(source="wire-primary", published_at=tie, score=0.1,
+                      credibility="primary"),
+        SentimentItem(source="wire-primary", published_at=tie, score=-0.1,
+                      credibility="primary"),
+    ]
+    baseline = sentiment_features(items, as_of=AS_OF)
+    expected = json.dumps(baseline, sort_keys=True).encode()
+
+    rng = random.Random(20260224)
+    for _ in range(20):
+        shuffled = list(items)
+        rng.shuffle(shuffled)
+        payload = sentiment_features(shuffled, as_of=AS_OF)
+        assert json.dumps(payload, sort_keys=True).encode() == expected
+        assert payload["sentiment_score"] == baseline["sentiment_score"]
+
+
+def test_sentiment_does_not_touch_the_regime_model() -> None:
+    """AC8: the HMM surface is untouched; no import from this module."""
+
+    import janus.analysis.sentiment as module
+
+    source = Path(module.__file__).read_text()
+    assert "regime_model" not in source
+
+
+def test_docs_state_coverage_and_short_interest_open_item() -> None:
+    """AC9: ANALYSIS.md documents coverage, optionality, and the open item."""
+
+    docs = (Path(__file__).parent.parent / "docs" / "ANALYSIS.md").read_text()
+    assert "## Sentiment features (v1)" in docs
+    section = docs.split("## Sentiment features (v1)", 1)[1].split("\n## ", 1)[0]
+    assert "short_interest" in section
+    assert "optional" in section.lower()
+    assert "no paid" in section.lower() or "no live" in section.lower()
+
+
+def test_future_row_with_unknown_tier_is_dropped_not_raised() -> None:
+    """B1: a future row cannot fail a replay with a tier added after as_of."""
+
+    past = {
+        "source": "wire-primary",
+        "published_at": "2026-02-23T23:00:00+00:00",
+        "score": 0.5,
+        "credibility": "primary",
+    }
+    future_unknown = {
+        "source": "wire-primary",
+        "published_at": "2026-02-25T00:00:00+00:00",
+        "score": 0.5,
+        "credibility": "rumor",
+    }
+    result = sentiment_features([past, future_unknown], as_of=AS_OF)
+
+    assert result["coverage"]["items_dropped_future"] == 1
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+    assert result["coverage"]["sources"] == ["wire-primary"]
+
+
+def test_future_row_with_out_of_range_score_is_dropped_not_raised() -> None:
+    """B1: a future row cannot fail a replay with a score the past never used."""
+
+    past = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=0.5,
+        credibility="primary",
+    )
+    future_bad = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF + timedelta(hours=1),
+        score=9.0,
+        credibility="primary",
+    )
+    result = sentiment_features([past, future_bad], as_of=AS_OF)
+
+    assert result["coverage"]["items_dropped_future"] == 1
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+
+
+def test_participating_row_is_still_validated_loudly() -> None:
+    """B1: cutting before validation must not turn validation into a skip."""
+
+    bogus = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=9.0,
+        credibility="primary",
+    )
+    with pytest.raises(SentimentInputError):
+        sentiment_features([bogus], as_of=AS_OF)
+
+
+def test_naive_future_timestamp_is_still_rejected() -> None:
+    """B1: the naive-timestamp rejection holds on rows that would be dropped."""
+
+    future_naive = SentimentItem(
+        source="wire-primary",
+        published_at=datetime(2099, 1, 1, 0, 0, 0),
+        score=0.5,
+        credibility="primary",
+    )
+    with pytest.raises(SentimentInputError) as raised:
+        sentiment_features([future_naive], as_of=AS_OF)
+    assert "published_at" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "credibility, age_hours, half_life",
+    [
+        # 24528 h is exactly 2**-1022, the last normal weight.
+        ("primary", 24528, 24.0),
+        # One hour later the raw weight is subnormal; unshifted it read
+        # 0.7999999999999999.
+        ("primary", 24529, 24.0),
+        # A social weight leaves the normal range earlier.
+        ("social", 25761, 24.0),
+        ("social", 25762, 24.0),
+        # Raw weight 5e-324 / 0.0; unshifted these read 1.0 or divided by zero.
+        ("primary", 25799, 24.0),
+        ("primary", 25800, 24.0),
+        ("primary", 1075, 1.0),
+    ],
+)
+def test_subnormal_weights_are_normalised_exactly(
+    credibility: str, age_hours: float, half_life: float
+) -> None:
+    """B2: the largest-weight normalisation keeps a single row's own score."""
+
+    aged = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=age_hours),
+        score=0.8,
+        credibility=credibility,
+    )
+    result = sentiment_features([aged], as_of=AS_OF, half_life_hours=half_life)
+
+    assert result["coverage"]["items_used"] == 1
+    assert result["coverage"]["items_dropped_aged"] == 0
+    assert result["sentiment_score"] == 0.8
+
+
+@pytest.mark.parametrize("age_hours", [25776, 24529])
+def test_mixed_tiers_keep_their_ratio(age_hours: int) -> None:
+    """B2: the shift preserves the tier ratio instead of dropping the lighter row."""
+
+    rows = [
+        SentimentItem(source="wire-primary",
+                      published_at=AS_OF - timedelta(hours=age_hours), score=0.8,
+                      credibility="primary"),
+        SentimentItem(source="social-feed",
+                      published_at=AS_OF - timedelta(hours=age_hours), score=0.9,
+                      credibility="social"),
+    ]
+    result = sentiment_features(rows, as_of=AS_OF)
+
+    assert result["coverage"]["items_used"] == 2
+    assert result["coverage"]["items_dropped_aged"] == 0
+    assert result["sentiment_score"] == 0.8230769230769232
+
+
+def test_rows_below_float_resolution_after_the_shift_are_aged_out() -> None:
+    """B2: a row that even the shift cannot represent is counted, not weighed as 0."""
+
+    rows = [
+        SentimentItem(source="wire-primary",
+                      published_at=AS_OF - timedelta(hours=1), score=0.37,
+                      credibility="primary"),
+        SentimentItem(source="social-feed",
+                      published_at=AS_OF - timedelta(hours=200000), score=-1.0,
+                      credibility="social"),
+    ]
+    result = sentiment_features(rows, as_of=AS_OF, half_life_hours=1.0)
+
+    assert result["coverage"]["items_used"] == 1
+    assert result["coverage"]["items_dropped_aged"] == 1
+    assert result["sentiment_score"] == 0.37
+
+
+def test_ordinary_range_output_is_unchanged_by_the_shift() -> None:
+    """B2: the shift is gated on max(w) < 2**-1022, so normal output is pinned."""
+
+    result = sentiment_features(load_sentiment_items(FIXTURE), as_of=AS_OF)
+    assert result["sentiment_score"] == 0.7557221973572728
+
+
+def test_denormal_weight_keeps_the_single_row_score() -> None:
+    """B2: a denormal weight reports its own score, not a normalised 1.0."""
+
+    denormal = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1070),
+        score=0.8,
+        credibility="primary",
+    )
+    result = sentiment_features([denormal], as_of=AS_OF, half_life_hours=1.0)
+
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == 0.8
+
+
+def test_unhashable_credibility_is_a_typed_error() -> None:
+    """JR1: a non-string tier must not escape as `TypeError: unhashable type`."""
+
+    item = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=0.5,
+        credibility=["primary"],  # type: ignore[arg-type]
+    )
+    with pytest.raises(UnknownCredibilityTier):
+        sentiment_features([item], as_of=AS_OF)
+
+
+def test_boundary_294_years_under_default_half_life_keeps_the_score() -> None:
+    """B2 boundary: 2.94 years is a subnormal weight, scored exactly."""
+
+    aged = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=2.94 * 365 * 24),
+        score=0.8,
+        credibility="primary",
+    )
+    result = sentiment_features([aged], as_of=AS_OF)
+
+    assert result["coverage"]["items_used"] == 1
+    assert result["sentiment_score"] == 0.8
