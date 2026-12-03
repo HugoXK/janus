@@ -577,42 +577,6 @@ class JanusStore:
             self._conn.commit()
             return cursor.rowcount > 0
 
-    def get_calibration_version(self, digest: str) -> Optional[dict]:
-        row = self._conn.execute(
-            "SELECT * FROM calibration_version WHERE digest = ?", (digest,)
-        ).fetchone()
-        return self._calibration_version_row(row) if row else None
-
-    def latest_calibration_version(self) -> Optional[dict]:
-        row = self._conn.execute(
-            "SELECT * FROM calibration_version ORDER BY as_of DESC, created_at DESC "
-            "LIMIT 1"
-        ).fetchone()
-        return self._calibration_version_row(row) if row else None
-
-    def list_calibration_versions(self) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM calibration_version ORDER BY as_of, digest"
-        ).fetchall()
-        return [self._calibration_version_row(row) for row in rows]
-
-    @staticmethod
-    def _calibration_version_row(row: sqlite3.Row) -> dict:
-        return {
-            "digest": row["digest"],
-            "as_of": row["as_of"],
-            "window_start": row["window_start"],
-            "window_days": int(row["window_days"]),
-            "samples": int(row["samples"]),
-            "prediction_ids": json.loads(row["prediction_ids"]),
-            "half_life_days": float(row["half_life_days"]),
-            "min_effective": float(row["min_effective"]),
-            "effective_samples": float(row["effective_samples"]),
-            "a": float(row["a"]),
-            "b": float(row["b"]),
-            "created_at": row["created_at"],
-        }
-
     def _row_to_prediction(self, row: sqlite3.Row) -> Prediction:
         return Prediction(
             id=row["id"],
