@@ -341,7 +341,8 @@ def test_non_finite_and_out_of_range_knobs_are_exit_2_not_a_traceback(
         assert result.exit_code == 2, (flag, value, output)
         assert needle in output, (flag, value, output)
         assert "traceback" not in output, (flag, value, output)
-        assert "invalidvalue" in output, (flag, value, output)
+        # The refusal is typed by this CLI, not rendered by Typer/Click.
+        assert "error[calibration]" in output, (flag, value, output)
     assert _rows(db) == []
 
 
