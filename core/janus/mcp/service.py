@@ -965,7 +965,42 @@ class JanusService:
         The build is pure; the store's append-only, digest-keyed insert is the
         only write. Re-running the same inputs returns ``unchanged`` and adds no
         row, and a failure raises before the previous version is touched.
+
+        Authorization runs first: the whole pin is the authorized action, so a
+        scoped caller is refused before any ledger row is read. No write tool
+        spec declares ``janus_calibration_recalibrate`` yet, so such a caller
+        fails closed and the local CLI (which passes no authorizer) is the
+        supported surface.
         """
+
+        return self._write(
+            "janus_calibration_recalibrate",
+            {
+                "as_of": as_of,
+                "window_days": window_days,
+                "min_samples": min_samples,
+                "half_life_days": half_life_days,
+                "min_effective": min_effective,
+            },
+            lambda: self._pin_calibration_version(
+                as_of=as_of,
+                window_days=window_days,
+                min_samples=min_samples,
+                half_life_days=half_life_days,
+                min_effective=min_effective,
+            ),
+        )
+
+    def _pin_calibration_version(
+        self,
+        *,
+        as_of: str | datetime,
+        window_days: int,
+        min_samples: int,
+        half_life_days: float,
+        min_effective: float,
+    ) -> dict[str, Any]:
+        """Build and append the version; the caller has already been authorized."""
 
         from ..forecast.online_calibration import OnlineSample
         from ..forecast.recalibration import build_calibration_version
@@ -996,18 +1031,7 @@ class JanusService:
             half_life_days=half_life_days,
             min_effective=min_effective,
         )
-        created = self._write(
-            "janus_calibration_recalibrate",
-            {
-                "as_of": stamp.isoformat(),
-                "window_days": window_days,
-                "min_samples": min_samples,
-                "half_life_days": half_life_days,
-                "min_effective": min_effective,
-                "digest": version.digest,
-            },
-            lambda: self.store.insert_calibration_version(version),
-        )
+        created = self.store.insert_calibration_version(version)
         payload = version.to_dict()
         payload["status"] = "written" if created else "unchanged"
         return payload

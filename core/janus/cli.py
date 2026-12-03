@@ -84,6 +84,12 @@ from .analysis.options import (
     implied_features,
     select_snapshot,
 )
+from .analysis.sentiment import (
+    DEFAULT_HALF_LIFE_HOURS as SENTIMENT_HALF_LIFE_HOURS,
+    SentimentInputError,
+    load_sentiment_items,
+    sentiment_features,
+)
 from .eval.financebench import (
     DEFAULT_LIMIT,
     FinanceBenchError,
@@ -237,6 +243,9 @@ app.add_typer(macro_app, name="macro")
 options_app = typer.Typer(
     help="Read options-implied features from stored chain snapshots."
 )
+sentiment_app = typer.Typer(
+    help="Score local sentiment rows with source credibility and exponential decay."
+)
 app.add_typer(share_app, name="share")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
@@ -261,6 +270,7 @@ app.add_typer(portfolio_app, name="portfolio")
 fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings quality.")
 app.add_typer(fundamentals_app, name="fundamentals")
 app.add_typer(options_app, name="options")
+app.add_typer(sentiment_app, name="sentiment")
 app.add_typer(exec_app, name="exec")
 
 
@@ -2495,11 +2505,11 @@ def calibration_recalibrate(
     min_samples: int = typer.Option(
         20, "--min-samples", help="Minimum settled samples in the window"
     ),
-    half_life_days: float = typer.Option(
-        90.0, "--half-life-days", help="Weight halves every N days"
+    half_life_days: str = typer.Option(
+        "90.0", "--half-life-days", help="Weight halves every N days"
     ),
-    min_effective: float = typer.Option(
-        10.0, "--min-effective", help="Minimum effective sample size"
+    min_effective: str = typer.Option(
+        "10.0", "--min-effective", help="Minimum effective sample size"
     ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
@@ -2517,25 +2527,43 @@ def calibration_recalibrate(
         RecalibrationError,
     )
 
+    def _knob_error(message: str) -> None:
+        """Refuse a misconfigured knob with exit 2 and a stable typed message.
+
+        The message is written here rather than through ``BadParameter`` so the
+        option name is always echoed, independent of the Typer/Click version
+        that renders the error panel.
+        """
+
+        typer.echo(f"error [calibration]: {message}", err=True)
+        raise typer.Exit(code=2)
+
+    def _positive_float(flag: str, raw: str) -> float:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            _knob_error(f"{flag} must be a number")
+        if not math.isfinite(value) or value <= 0.0:
+            _knob_error(f"{flag} must be finite and positive")
+        return value
+
     stamp = _as_of_option(as_of)
     if window_days < 1:
-        raise typer.BadParameter("--window-days must be positive")
+        _knob_error("--window-days must be positive")
     if window_days > MAX_WINDOW_DAYS:
-        raise typer.BadParameter(f"--window-days must be at most {MAX_WINDOW_DAYS}")
+        _knob_error(f"--window-days must be at most {MAX_WINDOW_DAYS}")
     if min_samples < 1:
-        raise typer.BadParameter("--min-samples must be positive")
-    if not math.isfinite(half_life_days) or half_life_days <= 0.0:
-        raise typer.BadParameter("--half-life-days must be finite and positive")
-    if not math.isfinite(min_effective) or min_effective <= 0.0:
-        raise typer.BadParameter("--min-effective must be finite and positive")
+        _knob_error("--min-samples must be positive")
+    half_life = _positive_float("--half-life-days", half_life_days)
+    effective = _positive_float("--min-effective", min_effective)
 
     try:
         payload = _service(db).recalibrate(
             stamp,
             window_days=window_days,
             min_samples=min_samples,
-            half_life_days=half_life_days,
-            min_effective=min_effective,
+            half_life_days=half_life,
+            min_effective=effective,
         )
     except InsufficientRecalibration as exc:
         typer.echo(f"recalibration: {exc}", err=True)
@@ -3705,6 +3733,54 @@ def options_implied(
             f"front {summary['front']}  back {summary['back']}  "
             f"id={summary['observation_id']}  published={summary['published_at']}"
         )
+
+
+@sentiment_app.command("features")
+def sentiment_features_cmd(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    input_path: Path = typer.Option(
+        ..., "--input", help="Local JSON list of sentiment items"
+    ),
+    half_life_hours: float = typer.Option(
+        SENTIMENT_HALF_LIFE_HOURS,
+        "--half-life-hours",
+        help="Exponential half-life in hours (default 24)",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score local sentiment rows published at or before --as-of."""
+
+    stamp = _as_of_option(as_of)
+    try:
+        # Loading is part of reading the input: a malformed fixture is a usage
+        # error (exit 2), not an escaping traceback. The loader takes the
+        # --as-of cut, so a future row cannot fail on a field that postdates it.
+        items = load_sentiment_items(input_path, as_of=stamp)
+        result = sentiment_features(items, as_of=stamp, half_life_hours=half_life_hours)
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"--input: no such file: {input_path}") from exc
+    except OSError as exc:
+        typer.echo(f"invalid sentiment input — cannot read {input_path}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except SentimentInputError as exc:
+        typer.echo(f"invalid sentiment input — {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    if as_json:
+        _emit_json(result)
+        return
+    if result["sentiment_score"] is None:
+        typer.echo("sentiment_score none — no usable items at or before as_of")
+    else:
+        typer.echo(f"sentiment_score {result['sentiment_score']:.6g}")
+    coverage = result["coverage"]
+    typer.echo(
+        f"items {coverage['items_used']} used, "
+        f"{coverage['items_dropped_future']} future dropped, "
+        f"{coverage['items_dropped_aged']} aged dropped, "
+        f"half_life {result['sentiment_half_life_hours']:g}h, "
+        f"sources {' '.join(coverage['sources']) or 'none'}"
+    )
 
 
 @eval_app.command("financebench")

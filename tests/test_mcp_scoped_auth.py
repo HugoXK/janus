@@ -577,3 +577,40 @@ def test_every_read_tool_requires_read_scope_and_is_audited(tool: str) -> None:
         pytest.fail(f"{tool} denied a read caller: {exc.to_dict()}")
     except Exception:
         pass  # reached the domain layer; missing fixtures are fine
+
+
+def test_recalibrate_is_fail_closed_for_scoped_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pin is CLI-only until a write tool spec is registered.
+
+    ``JanusService.recalibrate`` writes through ``self._write(...)``, so an
+    authorizer-backed caller cannot reach the store: no tool spec declares
+    ``janus_calibration_recalibrate``, and both a read caller and a write caller
+    are denied before ``insert_calibration_version`` runs. The local CLI passes
+    no authorizer, so ``janus calibration recalibrate`` keeps working.
+    """
+
+    store = JanusStore(":memory:")
+    writes: list[Any] = []
+    original = JanusStore.insert_calibration_version
+
+    def spy(self: JanusStore, version: Any) -> bool:
+        writes.append(version)
+        return original(self, version)
+
+    monkeypatch.setattr(JanusStore, "insert_calibration_version", spy)
+    for token in ("reader-token", "writer-token"):
+        service = JanusService(store, authorizer=_authorizer(store, token))
+        error = _expect(
+            "scope_denied",
+            service.recalibrate,
+            "2026-01-27T00:00:00+00:00",
+        )
+        assert "janus_calibration_recalibrate" in error.message
+
+    assert writes == []
+    rows = AuditLedger(store).query()
+    assert [row["tool"] for row in rows] == ["janus_calibration_recalibrate"] * 2
+    assert {row["decision"] for row in rows} == {"denied"}
+    assert {row["code"] for row in rows} == {"scope_denied"}
