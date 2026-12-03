@@ -1267,6 +1267,183 @@ def share_verify(
     raise typer.Exit(code=1)
 
 
+gate_app = typer.Typer(help="File-based approval gate for signed share bundles.")
+share_app.add_typer(gate_app, name="gate")
+
+GATE_EXIT_CODES = {
+    "valid": 0,
+    "malformed": 2,
+    "unknown_signer": 3,
+    "invalid_signature": 4,
+    "expired": 4,
+    "replayed": 4,
+    "snapshot_mismatch": 4,
+}
+DEFAULT_AUDIT_LOG = "~/.janus/share/audit.jsonl"
+
+
+def _share_gate(out: Optional[str], audit_log: Optional[str]) -> tuple[Path, Any]:
+    from .share.audit import AuditLog
+
+    return (
+        Path(out).expanduser() if out else Path.cwd(),
+        AuditLog(Path(audit_log).expanduser() if audit_log else Path(DEFAULT_AUDIT_LOG).expanduser()),
+    )
+
+
+def _trusted_keys(path: Path) -> dict[str, str]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise typer.BadParameter(f"--trusted: cannot read {path}: {exc}") from exc
+    if not isinstance(document, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in document.items()
+    ):
+        raise typer.BadParameter(f"--trusted: {path} must map fingerprint to public key")
+    return document
+
+
+def _gate_exit(verdict: object) -> None:
+    status = getattr(verdict, "status", "malformed")
+    reason = getattr(verdict, "reason", "")
+    typer.echo(f"{status}{': ' + reason if reason else ''}")
+    code = GATE_EXIT_CODES.get(status, 2)
+    if code:
+        raise typer.Exit(code=code)
+
+
+@gate_app.command("request")
+def gate_request(
+    kind: str = typer.Option(..., "--kind", help="thesis or forecast"),
+    subject: str = typer.Option(..., "--subject", help="Subject id the share is about"),
+    payload: str = typer.Option(..., "--payload", help="JSON object or @file"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    requested_by: str = typer.Option("local", "--requested-by", help="Requester"),
+    requested_at: Optional[str] = typer.Option(
+        None, "--requested-at", help="Request instant (default: now)"
+    ),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Stage a share request as pending; nothing is signed yet."""
+
+    from .share.bundle import BundleRequest
+    from .share.flow import request_share
+
+    stamp = _as_of_option(as_of)
+    raw = Path(payload[1:]).read_text(encoding="utf-8") if payload.startswith("@") else payload
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"--payload: not valid JSON: {exc}") from exc
+    if not isinstance(body, dict):
+        raise typer.BadParameter("--payload must be a JSON object")
+    directory, audit = _share_gate(out, audit_log)
+    try:
+        request = BundleRequest.new(
+            kind=kind,
+            subject_id=subject,
+            as_of=stamp,
+            payload=body,
+            requested_by=requested_by,
+            requested_at=(
+                _stamp_option(requested_at, "--requested-at")
+                if requested_at is not None
+                else None
+            ),
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    path = request_share(request, directory, audit)
+    if as_json:
+        typer.echo(json.dumps({"id": request.id, "path": str(path)}, sort_keys=True))
+        return
+    typer.echo(f"pending {request.id} at {path}")
+
+
+@gate_app.command("approve")
+def gate_approve(
+    request_id: str = typer.Argument(..., help="Pending share request id"),
+    by: str = typer.Option(..., "--by", help="Approver identity"),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+) -> None:
+    """Approve one pending request."""
+
+    from .share.flow import approve
+
+    directory, audit = _share_gate(out, audit_log)
+    try:
+        approve(request_id, by, directory, audit)
+    except (KeyError, ValueError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"approved {request_id}")
+
+
+@gate_app.command("reject")
+def gate_reject(
+    request_id: str = typer.Argument(..., help="Pending share request id"),
+    by: str = typer.Option(..., "--by", help="Approver identity"),
+    reason: str = typer.Option(..., "--reason", help="Why it was rejected"),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+) -> None:
+    """Reject one pending request; no bundle is written."""
+
+    from .share.flow import reject
+
+    directory, audit = _share_gate(out, audit_log)
+    try:
+        reject(request_id, by, reason, directory, audit)
+    except (KeyError, ValueError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"rejected {request_id}")
+
+
+@gate_app.command("sign")
+def gate_sign(
+    request_id: str = typer.Argument(..., help="Approved share request id"),
+    out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+    identity: Optional[Path] = typer.Option(None, "--identity", help="Ed25519 seed PEM"),
+    at: Optional[str] = typer.Option(None, "--at", help="Signing instant (default: now)"),
+) -> None:
+    """Sign an approved, unexpired request with the local Ed25519 identity."""
+
+    from .share.flow import sign_approved
+    from .share.keys import Identity
+
+    directory, audit = _share_gate(out, audit_log)
+    key = Identity.load_or_create(identity)
+    moment = _stamp_option(at, "--at") if at is not None else None
+    try:
+        signed = sign_approved(request_id, key, directory, audit, at=moment)
+    except (KeyError, ValueError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"signed {request_id} fingerprint={signed.signer['fingerprint']}")
+
+
+@gate_app.command("accept")
+def gate_accept(
+    bundle: Path = typer.Argument(..., help="Signed bundle JSON"),
+    trusted: Path = typer.Option(..., "--trusted", help="Fingerprint to public key map"),
+    audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+    now: Optional[str] = typer.Option(None, "--now", help="Verification instant"),
+) -> None:
+    """Verify a bundle, record one accepted line, refuse a replay."""
+
+    from .share.flow import accept_file
+
+    directory, audit = _share_gate(None, audit_log)
+    moment = _stamp_option(now, "--now") if now is not None else None
+    verdict = accept_file(bundle, _trusted_keys(trusted), audit, now=moment)
+    _gate_exit(verdict)
+
+
 @entity_app.command("resolve")
 def entity_resolve(
     alias: str = typer.Argument(..., help="Ticker, CIK, or name alias"),

@@ -4,6 +4,18 @@ from .bundle import (
     BundleRequest,
     canonical_bytes,
 )
+from .audit import AuditLog
+from .flow import (
+    APPROVED_DIR,
+    PENDING_DIR,
+    accept,
+    accept_file,
+    approve,
+    load_request,
+    reject,
+    request_share,
+    sign_approved,
+)
 from .keys import Identity
 from .receive import ReceiveResult, receive_bundle
 from .service import ApprovalCard, ShareRequest, ShareService
@@ -22,7 +34,17 @@ from .signing import (
 )
 
 __all__ = [
+    "APPROVED_DIR",
+    "PENDING_DIR",
     "ApprovalCard",
+    "AuditLog",
+    "accept",
+    "accept_file",
+    "approve",
+    "load_request",
+    "reject",
+    "request_share",
+    "sign_approved",
     "BundleRequest",
     "ED25519_ALGORITHM",
     "Identity",

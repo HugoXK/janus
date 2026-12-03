@@ -1,0 +1,380 @@
+"""Approval gate and JSONL audit for signed share bundles (#22).
+
+The crypto is pinned in ``tests/test_share_bundle.py`` and
+``tests/test_share_keys.py``; this file pins the gate: a request only becomes a
+bundle through ``approved``, a rejection leaves no artifact, verification
+refuses an unapproved or expired request, and the audit log is the replay store.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from janus.share.audit import AuditLog
+from janus.share.bundle import BundleRequest
+from janus.share.flow import (
+    accept,
+    approve,
+    reject,
+    request_share,
+    sign_approved,
+)
+from janus.share.keys import Identity
+from janus.share.signing import sign_bundle, verify_bundle
+
+REQUESTED_AT = datetime(2026, 1, 15, tzinfo=timezone.utc)
+EXPIRES_AT = REQUESTED_AT + timedelta(hours=24)
+PAYLOAD = {
+    "thesis_id": "th-001",
+    "as_of": "2026-01-15T00:00:00Z",
+    "horizon_days": 30,
+    "direction": "long",
+    "rationale": "LNG contract backlog",
+    "confidence": 0.62,
+}
+SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+
+
+def _request(**overrides: object) -> BundleRequest:
+    values: dict[str, object] = {
+        "kind": "thesis",
+        "subject_id": "ACME",
+        "as_of": REQUESTED_AT,
+        "payload": dict(PAYLOAD),
+        "requested_by": "operator",
+        "requested_at": REQUESTED_AT,
+    }
+    values.update(overrides)
+    return BundleRequest.new(**values)  # type: ignore[arg-type]
+
+
+def _identity() -> Identity:
+    return Identity.from_seed(SEED)
+
+
+def _trusted(identity: Identity) -> dict[str, bytes]:
+    return {identity.fingerprint(): identity.public_key_bytes()}
+
+
+def _audit(tmp_path: Path) -> AuditLog:
+    return AuditLog(tmp_path / "audit.jsonl")
+
+
+def _events(tmp_path: Path) -> list[dict[str, object]]:
+    path = tmp_path / "audit.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_audit_lines_are_compact_sorted_json_and_fsync_to_one_file(
+    tmp_path: Path,
+) -> None:
+    log = _audit(tmp_path)
+    log.append("requested", request_id="r1", actor="operator")
+    log.append("approved", request_id="r1", actor="reviewer", at=REQUESTED_AT)
+
+    raw = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
+    assert raw.endswith("\n")
+    first = raw.splitlines()[0]
+    assert first == json.dumps(json.loads(first), sort_keys=True, separators=(",", ":"))
+    assert [event["event"] for event in log.events()] == ["requested", "approved"]
+    assert len(log.events()) == 2
+
+
+def test_request_share_writes_pending_and_logs_requested(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    request = _request()
+
+    path = request_share(request, tmp_path, log, at=REQUESTED_AT)
+
+    assert path == tmp_path / ".pending" / f"{request.id}.json"
+    assert BundleRequest.model_validate_json(path.read_text(encoding="utf-8")).id == request.id
+    assert [event["event"] for event in _events(tmp_path)] == ["requested"]
+    assert not list(tmp_path.glob("*.bundle.json"))
+
+
+def test_sign_approved_refuses_a_request_that_was_never_approved(
+    tmp_path: Path,
+) -> None:
+    log = _audit(tmp_path)
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+
+    with pytest.raises(ValueError, match="approved"):
+        sign_approved(request.id, _identity(), tmp_path, log, at=REQUESTED_AT)
+    assert not list(tmp_path.glob("*.bundle.json"))
+
+
+def test_approve_moves_the_request_and_a_second_decision_raises(
+    tmp_path: Path,
+) -> None:
+    log = _audit(tmp_path)
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+
+    approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+
+    assert not (tmp_path / ".pending" / f"{request.id}.json").exists()
+    assert (tmp_path / ".approved" / f"{request.id}.json").exists()
+    with pytest.raises(ValueError):
+        approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+    with pytest.raises(ValueError):
+        reject(request.id, "reviewer", "late", tmp_path, log, at=REQUESTED_AT)
+
+
+def test_reject_deletes_the_request_and_writes_no_bundle(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+
+    reject(request.id, "reviewer", "licensed data", tmp_path, log, at=REQUESTED_AT)
+
+    assert not (tmp_path / ".pending" / f"{request.id}.json").exists()
+    assert not list(tmp_path.glob("*.bundle.json"))
+    events = _events(tmp_path)
+    assert [event["event"] for event in events] == ["requested", "rejected"]
+    assert events[-1]["detail"] == "licensed data"
+    assert "signed" not in [event["event"] for event in events]
+
+    # A bundle for that request, written by hand, still leaves <out> free of
+    # bundles: nothing in the gate ever signs a rejected request.
+    verdict = accept(
+        sign_bundle(request, _identity()), _trusted(_identity()), log, now=REQUESTED_AT
+    )
+    assert verdict.status == "valid"
+    assert not list(tmp_path.glob("*.bundle.json"))
+
+
+def test_happy_path_request_approve_sign_verify_and_audit_order(
+    tmp_path: Path,
+) -> None:
+    log = _audit(tmp_path)
+    identity = _identity()
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+    approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+
+    signed = sign_approved(
+        request.id, identity, tmp_path, log, at=REQUESTED_AT + timedelta(minutes=5)
+    )
+    bundle_path = tmp_path / f"{request.id}.bundle.json"
+    verdict = verify_bundle(
+        signed,
+        _trusted(identity),
+        now=REQUESTED_AT + timedelta(minutes=5),
+    )
+
+    assert bundle_path.exists()
+    assert json.loads(bundle_path.read_text(encoding="utf-8"))["signature"]
+    assert verdict.status == "valid"
+    events = [event["event"] for event in _events(tmp_path)]
+    assert events == ["requested", "approved", "signed"]
+    times = [event["at"] for event in _events(tmp_path)]
+    assert times == sorted(times)
+
+
+def test_sign_approved_refuses_an_expired_approval(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+    approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+
+    with pytest.raises(ValueError, match="expired"):
+        sign_approved(request.id, _identity(), tmp_path, log, at=EXPIRES_AT)
+    assert not list(tmp_path.glob("*.bundle.json"))
+
+
+def test_accept_logs_once_and_a_second_accept_is_replayed(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    identity = _identity()
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+    bundle = sign_bundle(request, identity)
+    moment = REQUESTED_AT + timedelta(minutes=1)
+
+    first = accept(bundle, _trusted(identity), log, now=moment)
+    second = accept(bundle, _trusted(identity), log, now=moment)
+
+    assert first.status == "valid"
+    assert second.status == "replayed"
+    accepted = [event for event in _events(tmp_path) if event["event"] == "accepted"]
+    assert len(accepted) == 1
+    assert accepted[0]["detail"] == bundle.payload["nonce"]
+
+
+def test_accept_refuses_an_expired_bundle_without_logging_it(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    identity = _identity()
+    request = _request()
+    bundle = sign_bundle(request, identity)
+
+    verdict = accept(
+        bundle, _trusted(identity), log, now=EXPIRES_AT + timedelta(seconds=1)
+    )
+
+    assert verdict.status == "expired"
+    assert not [event for event in _events(tmp_path) if event["event"] == "accepted"]
+
+
+def test_accept_does_not_log_an_unknown_signer(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    identity = _identity()
+    bundle = sign_bundle(_request(), identity)
+
+    verdict = accept(bundle, {}, log, now=REQUESTED_AT)
+
+    assert verdict.status == "unknown_signer"
+    assert _events(tmp_path) == []
+
+
+def test_bundle_round_trips_and_needs_no_store(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    identity = _identity()
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+    approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+    sign_approved(request.id, identity, tmp_path, log, at=REQUESTED_AT)
+    bundle_path = tmp_path / f"{request.id}.bundle.json"
+
+    document = json.loads(bundle_path.read_text(encoding="utf-8"))
+    verdict = accept(document, _trusted(identity), log, now=REQUESTED_AT)
+
+    assert isinstance(document, dict) and "payload" in document
+    assert verdict.status == "valid"
+    assert not hasattr(os.environ, "JANUS_DB")
+
+
+# --- CLI: exit codes 0 valid, 2 refused gate, 3 unknown signer, 4 replay -----
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from typer.testing import CliRunner
+
+from janus.cli import app
+
+runner = CliRunner()
+
+
+def _cli_identity(tmp_path: Path) -> Path:
+    key = Ed25519PrivateKey.from_private_bytes(SEED)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    path = tmp_path / "identity.pem"
+    path.write_bytes(pem)
+    os.chmod(path, 0o600)
+    return path
+
+
+def _cli_args(tmp_path: Path, request_id: str) -> list[str]:
+    return [
+        "share", "gate",
+        "--out", str(tmp_path),
+        "--audit-log", str(tmp_path / "audit.jsonl"),
+    ] + (["sign", request_id] if request_id else [])
+
+
+def _stage(tmp_path: Path, payload: Path) -> str:
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "request",
+            "--kind", "thesis",
+            "--subject", "ACME",
+            "--payload", f"@{payload}",
+            "--as-of", REQUESTED_AT.isoformat(),
+            "--requested-by", "operator",
+            "--requested-at", REQUESTED_AT.isoformat(),
+            "--out", str(tmp_path),
+            "--audit-log", str(tmp_path / "audit.jsonl"),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)["id"]
+
+
+def test_cli_sign_refuses_unapproved_request_with_exit_2(tmp_path: Path) -> None:
+    payload_file = tmp_path / "payload.json"
+    payload_file.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    request_id = _stage(tmp_path, payload_file)
+    identity = _cli_identity(tmp_path)
+
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "sign", request_id,
+            "--out", str(tmp_path),
+            "--audit-log", str(tmp_path / "audit.jsonl"),
+            "--identity", str(identity),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "not approved" in result.output
+    assert not list(tmp_path.glob("*.bundle.json"))
+
+
+def test_cli_accept_replay_and_unknown_signer_exit_codes(tmp_path: Path) -> None:
+    payload_file = tmp_path / "payload.json"
+    payload_file.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    identity = _cli_identity(tmp_path)
+    request_id = _stage(tmp_path, payload_file)
+    base = ["share", "gate", "--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl")]
+    assert runner.invoke(
+        app, base[:2] + ["approve", request_id, "--by", "reviewer", "--out", str(tmp_path),
+                         "--audit-log", str(tmp_path / "audit.jsonl")]
+    ).exit_code == 0
+    assert runner.invoke(
+        app, base[:2] + ["sign", request_id, "--out", str(tmp_path),
+                         "--audit-log", str(tmp_path / "audit.jsonl"), "--identity", str(identity),
+                         "--at", REQUESTED_AT.isoformat()]
+    ).exit_code == 0
+
+    trusted = tmp_path / "trusted.json"
+    key = Identity.from_seed(SEED)
+    trusted.write_text(json.dumps({key.fingerprint(): key.public_key_b64()}), encoding="utf-8")
+    bundle = next(tmp_path.glob("*.bundle.json"))
+    accept = [
+        "share", "gate", "accept", str(bundle),
+        "--trusted", str(trusted),
+        "--audit-log", str(tmp_path / "audit.jsonl"),
+        "--now", REQUESTED_AT.isoformat(),
+    ]
+
+    first = runner.invoke(app, accept)
+    second = runner.invoke(app, accept)
+    unknown = tmp_path / "unknown.json"
+    unknown.write_text(json.dumps({"deadbeef": key.public_key_b64()}), encoding="utf-8")
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 4 and "replayed" in second.output
+    third = runner.invoke(
+        app,
+        [
+            "share", "gate", "accept", str(bundle),
+            "--trusted", str(unknown),
+            "--audit-log", str(tmp_path / "audit.jsonl"),
+            "--now", REQUESTED_AT.isoformat(),
+        ],
+    )
+    assert third.exit_code == 3 and "unknown_signer" in third.output
+
+    late = runner.invoke(
+        app,
+        [
+            "share", "gate", "accept", str(bundle),
+            "--trusted", str(trusted),
+            "--audit-log", str(tmp_path / "audit.jsonl"),
+            "--now", EXPIRES_AT + timedelta(seconds=1),
+        ],
+    )
+    assert late.exit_code == 4 and "expired" in late.output

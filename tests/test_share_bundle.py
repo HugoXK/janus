@@ -132,8 +132,14 @@ def test_sign_and_verify_round_trip() -> None:
     assert signed.signer["fingerprint"] == identity.fingerprint()
     assert verify_bundle(signed, _trusted(identity), now=REQUESTED_AT).valid
     assert verify_bundle(signed.to_dict(), _trusted(identity), now=REQUESTED_AT).valid
+    # The trust anchor is the fingerprint: carrying the right raw key under a
+    # label the receiver did not pin is *not* a trusted signer (#22).
     labelled = {"any-label": identity.public_key_b64()}
-    assert verify_bundle(signed, labelled, now=REQUESTED_AT).valid
+    assert verify_bundle(signed, labelled, now=REQUESTED_AT).status == "unknown_signer"
+    wrong_key = {identity.fingerprint(): Identity.from_seed(bytes(range(1, 33))).public_key_bytes()}
+    assert (
+        verify_bundle(signed, wrong_key, now=REQUESTED_AT).status == "invalid_signature"
+    )
 
 
 def test_flipped_payload_byte_is_invalid_signature() -> None:
