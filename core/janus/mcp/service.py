@@ -907,16 +907,15 @@ class JanusService:
 
         stamp = _strict_time(as_of)
         points, skipped = self._drift_points(stamp, regime_resolver)
-        payload = build_dashboard_drift(
+        return build_dashboard_drift(
             points,
             as_of=stamp,
             window_days=window_days,
             baseline_days=baseline_days,
             min_samples=min_samples,
             thresholds=thresholds,
+            skipped_non_probabilistic=skipped,
         )
-        payload["skipped_non_probabilistic"] = skipped
-        return payload
 
     def _drift_points(
         self,

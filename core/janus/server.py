@@ -4,7 +4,7 @@ import hmac
 import json
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional, cast
@@ -73,6 +73,36 @@ def _not_materialized(panel: str, **extra: Any) -> dict[str, Any]:
     }
 
 
+def _fixture_drift(as_of: datetime) -> dict[str, Any]:
+    """Build the market fixture's `drift` block from settled fixture points.
+
+    The block is produced by `build_dashboard_drift` rather than hand-written so
+    the fixture carries the documented shape (`window`, `thresholds`, `digest`)
+    and cannot drift from the contract. Twenty recent and twenty baseline
+    outcomes at probability 0.5 give both cohorts a Brier score of 0.25, so the
+    delta is zero and the fixture panel reads `ok` deterministically.
+    """
+
+    from .forecast.drift import SettledPoint
+    from .forecast.drift_dashboard import build_dashboard_drift
+
+    days = list(range(1, 21)) + list(range(31, 51))
+    points = [
+        SettledPoint(
+            prediction_id=f"fixture-{index:02d}",
+            outcome_id=f"fixture-outcome-{index:02d}",
+            probability=0.5,
+            outcome=0.0 if index % 2 == 0 else 1.0,
+            realized_at=as_of - timedelta(days=offset),
+            source="fixture",
+            horizon="1M",
+            regime="risk-on",
+        )
+        for index, offset in enumerate(days)
+    ]
+    return build_dashboard_drift(points, as_of=as_of)
+
+
 def _fixture(panel: str) -> dict[str, Any]:
     """Return contract-shaped sample payloads for UI development."""
 
@@ -92,38 +122,7 @@ def _fixture(panel: str) -> dict[str, Any]:
             volatility={"percentile": 0.41, "vix": 16.8},
             indices={"SPX": 6025.0, "NDX": 21480.0},
             features_hash="fixture-market",
-            drift={
-                "version": "calibration-drift-dashboard-v1",
-                "as_of": as_of.isoformat(),
-                "status": "ok",
-                "recent_samples": 42,
-                "baseline_samples": 60,
-                "min_samples": 20,
-                "by_horizon": {
-                    "1M": {
-                        "status": "ok",
-                        "recent_brier": 0.118,
-                        "reference_brier": 0.104,
-                        "delta": 0.014,
-                        "threshold": 0.05,
-                        "samples": 42,
-                        "n_recent": 18,
-                        "n_baseline": 24,
-                    }
-                },
-                "by_regime": {
-                    "risk-on": {
-                        "status": "ok",
-                        "recent_brier": 0.112,
-                        "reference_brier": 0.101,
-                        "delta": 0.011,
-                        "threshold": 0.05,
-                        "samples": 42,
-                        "n_recent": 18,
-                        "n_baseline": 24,
-                    }
-                },
-            },
+            drift=_fixture_drift(as_of),
         )
     elif panel == "sector":
         import pandas as pd

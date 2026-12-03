@@ -97,6 +97,15 @@ def test_panel_fixtures_match_contracts(base_url) -> None:
     assert market["features_hash"] == "fixture-market"
     assert market["drift"]["status"] == "ok"
     assert set(market["drift"]["by_horizon"]) == {"1M"}
+    # The fixture carries the documented shape, not a hand-written subset.
+    assert set(market["drift"]["window"]) == {
+        "recent_days",
+        "baseline_days",
+        "recent_from",
+        "baseline_from",
+    }
+    assert market["drift"]["thresholds"]["brier"] == 0.05
+    assert market["drift"]["digest"]
     assert sector["benchmark"] == "SPX"
     assert sector["sectors"][0]["quadrant"] == "leading"
     assert stock["entity_id"] == "AAPL"

@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from janus.analysis.dashboards import build_market_dashboard
+from janus.forecast.drift import DriftError, SettledPoint
+from janus.forecast.drift_dashboard import build_dashboard_drift
 from janus.forecast.ledger import PredictionLedger
 from janus.mcp.service import JanusService
 from janus.memory.store import JanusStore
@@ -144,3 +146,70 @@ def test_the_drift_read_rejects_a_naive_timestamp() -> None:
 
     with pytest.raises(ValueError, match="timezone"):
         service.calibration_drift("2026-01-27T00:00:00")
+
+
+def _points(count: int = 40) -> list[SettledPoint]:
+    """The same shape the settled store yields, without a database."""
+
+    return [
+        SettledPoint(
+            prediction_id=f"p{index:02d}",
+            outcome_id=f"o{index:02d}",
+            probability=0.5,
+            outcome=float(index % 2),
+            realized_at=BASE + timedelta(days=10 * index),
+            source="test",
+            horizon="1M",
+            regime="risk-on",
+        )
+        for index in range(count)
+    ]
+
+
+def test_a_bad_window_is_an_error_not_an_insufficient_panel() -> None:
+    # The count pre-check must not answer a misconfiguration with a status.
+    for kwargs in (
+        {"window_days": 0},
+        {"baseline_days": 0},
+        {"min_samples": 0},
+        {"thresholds": {"bogus": 1.0}},
+    ):
+        with pytest.raises(DriftError):
+            build_dashboard_drift(_points(2), as_of=AS_OF, **kwargs)
+
+    service = JanusService(_settled_store())
+    with pytest.raises(DriftError, match="window_days"):
+        service.calibration_drift(AS_OF.isoformat(), window_days=0)
+    with pytest.raises(DriftError, match="unknown threshold"):
+        service.calibration_drift(AS_OF.isoformat(), thresholds={"bogus": 1.0})
+
+
+def test_caller_thresholds_survive_below_the_floor() -> None:
+    # A thin cohort still reports the thresholds the caller asked for.
+    payload = build_dashboard_drift(
+        _points(2),
+        as_of=AS_OF,
+        thresholds={"brier": 0.99},
+    )
+    assert payload["status"] == "insufficient_sample"
+    assert payload["thresholds"]["brier"] == pytest.approx(0.99)
+    assert payload["thresholds"]["log_loss"] == pytest.approx(0.10)
+
+
+def test_skipped_points_change_the_digest() -> None:
+    clean = build_dashboard_drift(
+        _points(), as_of=AS_OF, window_days=120, baseline_days=200, min_samples=5
+    )
+    partial = build_dashboard_drift(
+        _points(),
+        as_of=AS_OF,
+        window_days=120,
+        baseline_days=200,
+        min_samples=5,
+        skipped_non_probabilistic=3,
+    )
+
+    assert clean["status"] == partial["status"] == "ok"
+    assert clean["skipped_non_probabilistic"] == 0
+    assert partial["skipped_non_probabilistic"] == 3
+    assert clean["digest"] != partial["digest"]
