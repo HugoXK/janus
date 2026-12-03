@@ -5,10 +5,16 @@ their published reports, the debriefs behind their forecasts, the source-span
 citation of every evidence row, and a snapshot reference per entity. It is a
 portable directory written by `build_casefile` and `write_casefile`.
 
+```sh
+janus casefile export --entity ACME --entity BETA \
+  --as-of 2026-01-10T00:00:00+00:00 --out runs/case-2026-01-10
+```
+
 ## Case file or bundle?
 
-- A case file reads the store and freezes a point-in-time research dossier:
-  several entities, debriefs, citations, snapshot references, Markdown index.
+- `janus casefile export` reads the store and freezes a point-in-time research
+  dossier: several entities, debriefs, citations, snapshot references, Markdown
+  index.
 - `janus bundle` signs products you already have on disk (one snapshot, a model
   artifact, forecasts, a report) and hashes every byte for signature-grade
   reproduction.
@@ -60,9 +66,9 @@ its own `bundle_hash` field, so tampering with any archived value changes it.
 
 | code | meaning |
 | --- | --- |
-| 0 | the archive was built |
-| 2 | bad input: unknown entity, naive timestamp, more than 10 entities (the library raises `UnknownCasefileEntity` / `InvalidCasefileInput`) |
-| 3 | every selected entity has no evidence at `as_of`; `counts["entities_insufficient"] == counts["entities"]` is the refusal signal |
+| 0 | the case file was written |
+| 2 | bad input: missing `--as-of`, no `--entity`, unknown entity, naive timestamp, `--limit` outside 1–500, `--out` not empty, more than 10 entities |
+| 3 | every requested entity has no evidence at `as_of`; nothing is written |
 
 ## Limitations
 
