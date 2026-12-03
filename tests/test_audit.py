@@ -210,6 +210,127 @@ def test_a_decision_whose_thesis_is_gone_is_missing_that_key() -> None:
         build_bundle(store, "pr1", as_of=LATER)
 
 
+def test_an_offset_spelling_and_utc_select_the_same_evidence() -> None:
+    store = JanusStore(":memory:")
+    store.insert_thesis(
+        Thesis(
+            id="th1",
+            entity_id="ACME",
+            horizon="1M",
+            statement="ACME holds its trend.",
+            as_of=T0,
+            created_at=T0,
+        )
+    )
+    store.insert_observation(
+        Observation(
+            id="late",
+            entity_id="ACME",
+            kind=ObservationKind.price,
+            source="test",
+            published_at=datetime(2026, 2, 10, 2, 0, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 2, 10, 2, 0, tzinfo=timezone.utc),
+            value={"close": 11.0},
+            raw_hash="hash-late",
+        )
+    )
+    store.insert_prediction(
+        Prediction(
+            id="pr1",
+            thesis_id="th1",
+            target="direction",
+            horizon="1M",
+            model_version="baseline-0.1",
+            features_hash="fh-1",
+            as_of=T0,
+            created_at=T0,
+        )
+    )
+
+    utc = build_bundle(
+        store, "pr1", as_of=datetime(2026, 2, 10, 4, 0, tzinfo=timezone.utc)
+    )
+    offset = build_bundle(
+        store,
+        "pr1",
+        as_of=datetime(2026, 2, 9, 20, 0, tzinfo=timezone(timedelta(hours=-8))),
+    )
+
+    assert [row["id"] for row in utc["evidence"]] == ["late"]
+    assert offset["evidence"] == utc["evidence"]
+    assert offset["as_of"] == utc["as_of"] == "2026-02-10T04:00:00+00:00"
+    assert offset["digest"] == utc["digest"]
+    assert verify_bundle(offset) == (True, "")
+
+
+def test_a_dropped_null_component_is_named() -> None:
+    store = _store()
+    # One day after the decision: outcome and review are legitimately null.
+    bundle = copy.deepcopy(
+        build_bundle(store, "pr1", as_of=T0 + timedelta(days=1))
+    )
+    assert bundle["outcome"] is None
+    del bundle["outcome"]
+
+    assert verify_bundle(bundle) == (False, "outcome")
+
+
+def test_a_rewritten_as_of_is_refused() -> None:
+    store = _store()
+    bundle = copy.deepcopy(build_bundle(store, "pr1", as_of=LATER))
+    bundle["as_of"] = "1999-01-01T00:00:00+00:00"
+
+    assert verify_bundle(bundle) == (False, "digest")
+
+
+def test_a_rewritten_decision_id_is_named() -> None:
+    store = _store()
+    bundle = copy.deepcopy(build_bundle(store, "pr1", as_of=LATER))
+    bundle["decision_id"] = "pr-OTHER"
+
+    assert verify_bundle(bundle) == (False, "decision_id")
+
+
+def test_thesis_after_the_decision_is_refused() -> None:
+    store = JanusStore(":memory:")
+    store.insert_thesis(
+        Thesis(
+            id="th1",
+            entity_id="ACME",
+            horizon="1M",
+            statement="ACME holds its trend.",
+            as_of=T0 + timedelta(days=5),
+            created_at=T0 + timedelta(days=5),
+        )
+    )
+    store.insert_prediction(
+        Prediction(
+            id="pr1",
+            thesis_id="th1",
+            target="direction",
+            horizon="1M",
+            model_version="baseline-0.1",
+            features_hash="fh-1",
+            as_of=T0,
+            created_at=T0,
+        )
+    )
+
+    # The decision exists, but its own thesis did not yet: it could not have
+    # been made, so the bundle must refuse rather than certify a null thesis.
+    with pytest.raises(AuditError, match="thesis not yet known at"):
+        build_bundle(store, "pr1", as_of=T0 + timedelta(days=1))
+
+
+def test_a_future_outcome_id_is_masked_in_the_forecast() -> None:
+    store = _store()
+    bundle = build_bundle(store, "pr1", as_of=T0 + timedelta(days=1))
+
+    assert bundle["outcome"] is None
+    assert bundle["forecast"]["outcome_id"] is None
+    assert verify_bundle(bundle) == (True, "")
+
+
 def test_components_the_world_did_not_know_yet_are_null() -> None:
     store = _store()
     # After the decision but before the outcome and the review existed.

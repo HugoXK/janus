@@ -2257,12 +2257,13 @@ def review_audit(
         return
     present = ",".join(
         name
-        for name in ("thesis", "evidence", "forecast", "outcome", "review")
+        for name in ("thesis", "forecast", "outcome", "review")
         if bundle.get(name) is not None
     )
     typer.echo(
         f"audit {decision} at {bundle['as_of']} "
-        f"digest={bundle['digest']['components'][:12]} present={present}"
+        f"digest={bundle['digest']['components'][:12]} "
+        f"present={present} evidence={len(bundle['evidence'])}"
     )
 
 
