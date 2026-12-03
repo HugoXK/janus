@@ -111,8 +111,11 @@ def test_record_is_idempotent_and_a_silent_edit_is_a_conflict(tmp_path: Path) ->
     rows = catalog.store.connection.execute("SELECT COUNT(*) FROM feature_catalog").fetchone()[0]
     assert rows == 1
 
-    with pytest.raises(CatalogConflict, match="description"):
+    with pytest.raises(CatalogConflict, match="description") as conflict:
         _record(catalog, description="12-1 momentum, revised")
+    assert conflict.value.changed_fields == ["description"]
+    assert conflict.value.existing_digest == first
+    assert conflict.value.incoming_digest != first
     # A stale fingerprint is refused rather than applied to a row it never saw.
     with pytest.raises(CatalogDigestMismatch, match="expect_digest"):
         _record(catalog, description="12-1 momentum, revised", expect_digest="0" * 64)
@@ -127,6 +130,110 @@ def test_record_is_idempotent_and_a_silent_edit_is_a_conflict(tmp_path: Path) ->
     entry = catalog.show("momentum", AS_OF)
     assert entry["description"] == "12-1 momentum, revised"
     assert entry["recorded_at"] == (AS_OF - timedelta(days=1)).isoformat()
+
+
+def test_recorded_at_cannot_move_backwards(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+    late = AS_OF - timedelta(days=10)
+    digest = _record(catalog, recorded_at=late)
+
+    # The row is invisible before it was registered ...
+    assert catalog.catalog(AS_OF - timedelta(days=20))["entries"] == []
+    assert catalog.catalog(AS_OF - timedelta(days=20))["hidden"] == 1
+
+    # ... and no revision may rewrite that registration into the past.
+    with pytest.raises(CatalogInputError, match="cannot move backwards"):
+        _record(
+            catalog,
+            description="revised",
+            recorded_at=AS_OF - timedelta(days=40),
+            expect_digest=digest,
+        )
+    assert catalog.catalog(AS_OF - timedelta(days=20))["entries"] == []
+
+
+def test_deprecation_stamp_is_final(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+    registered = _record(catalog, recorded_at=AS_OF - timedelta(days=30))
+    deprecated = _record(
+        catalog,
+        deprecated_at=AS_OF - timedelta(days=10),
+        expect_digest=registered,
+        recorded_at=AS_OF - timedelta(days=20),
+    )
+    probe = AS_OF - timedelta(days=7)
+
+    with pytest.raises(DeprecatedFeature):
+        catalog.show("momentum", probe)
+
+    # Moving the retirement later would resurrect the feature in between.
+    with pytest.raises(CatalogInputError, match="stamp is final"):
+        _record(
+            catalog,
+            deprecated_at=AS_OF - timedelta(days=5),
+            expect_digest=deprecated,
+            recorded_at=AS_OF - timedelta(days=6),
+        )
+    # The earlier view is still retired, so the refused move changed nothing.
+    with pytest.raises(DeprecatedFeature):
+        catalog.show("momentum", probe)
+
+
+def test_an_unchanged_row_is_a_no_op_whatever_the_stamp(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+    first = catalog.record(
+        "momentum",
+        "v1",
+        description="12-1 momentum",
+        owner="quant-research",
+        lineage=[dict(SOURCE)],
+        freshness_slo_seconds=86400,
+    )
+    # A retry with the default utcnow() must return the stored digest, not
+    # conflict on recorded_at, and must not add a row.
+    second = catalog.record(
+        "momentum",
+        "v1",
+        description="12-1 momentum",
+        owner="quant-research",
+        lineage=[dict(SOURCE)],
+        freshness_slo_seconds=86400,
+    )
+    assert first == second
+    rows = catalog.store.connection.execute(
+        "SELECT COUNT(*) FROM feature_catalog"
+    ).fetchone()[0]
+    assert rows == 1
+
+
+def test_a_padded_key_is_stored_trimmed(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+    digest = _record(catalog, name="  momentum  ")
+    assert catalog.show("momentum", AS_OF)["name"] == "momentum"
+    rows = catalog.store.connection.execute(
+        "SELECT name FROM feature_catalog"
+    ).fetchall()
+    assert [row[0] for row in rows] == ["momentum"]
+    assert _record(catalog, name="momentum") == digest
+
+
+def test_a_stamp_that_is_not_a_datetime_is_a_typed_error(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+    with pytest.raises(CatalogInputError, match="recorded_at must be a datetime"):
+        _record(catalog, recorded_at="2026-01-01")  # type: ignore[arg-type]
+
+
+def test_a_materialisation_after_the_clock_is_not_aged_in(tmp_path: Path) -> None:
+    catalog = _catalog(tmp_path)
+    _record(catalog, freshness_slo_seconds=3600)
+    _materialize(
+        catalog.store, name="momentum", computed_at=AS_OF + timedelta(seconds=600)
+    )
+
+    entry = catalog.show("momentum", AS_OF)
+    assert entry["last_computed_at"] is None
+    assert entry["age_seconds"] is None
+    assert entry["stale"] is True
 
 
 def test_a_row_is_invisible_before_it_was_recorded(tmp_path: Path) -> None:

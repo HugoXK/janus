@@ -25,8 +25,6 @@ from ..memory.models import utcnow
 from ..memory.store import JanusStore
 from .feature_store import _normalize_as_of
 
-CATALOG_VERSION = "feature-catalog-v1"
-
 _ENTRY_FIELDS = (
     "name",
     "version",
@@ -72,9 +70,27 @@ class StaleFeature(CatalogError):
 class CatalogConflict(CatalogError):
     """A field changed without the current digest, so the write is not silent."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        changed_fields: Iterable[str] = (),
+        existing_digest: str = "",
+        incoming_digest: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.changed_fields = list(changed_fields)
+        self.existing_digest = existing_digest
+        self.incoming_digest = incoming_digest
+
 
 class CatalogDigestMismatch(CatalogError):
     """``expect_digest`` does not match the stored row."""
+
+    def __init__(self, message: str, *, expected: str = "", actual: str = "") -> None:
+        super().__init__(message)
+        self.expected = expected
+        self.actual = actual
 
 
 def _canonical(payload: Any) -> str:
@@ -92,6 +108,8 @@ def _stamp(value: datetime, label: str) -> str:
         return _normalize_as_of(value)
     except ValueError as exc:  # a naive stamp is ambiguous, never coerced
         raise CatalogInputError(f"{label} must be timezone-aware") from exc
+    except (AttributeError, TypeError) as exc:  # not a datetime at all
+        raise CatalogInputError(f"{label} must be a datetime, got {type(value).__name__}") from exc
 
 
 class FeatureCatalog:
@@ -130,6 +148,8 @@ class FeatureCatalog:
             raise CatalogInputError("description must be a non-empty string")
         if not isinstance(owner, str) or not owner.strip():
             raise CatalogInputError("owner must be a non-empty string")
+        name = name.strip()
+        version = version.strip()
         entries = self._lineage(lineage)
         slo = self._slo(freshness_slo_seconds)
         stamp = _stamp(recorded_at or utcnow(), "recorded_at")
@@ -175,13 +195,37 @@ class FeatureCatalog:
                     return digest
 
                 stored = self._decode(existing)
-                if existing["deprecated_at"] is not None and deprecation is None:
+
+                # N2: an unchanged row is a no-op whatever the caller's stamp,
+                # so a retry with the default ``utcnow()`` does not conflict.
+                content_fields = [field for field in _ENTRY_FIELDS if field != "recorded_at"]
+                if all(stored.get(field) == record.get(field) for field in content_fields):
+                    return existing["record_digest"]
+
+                # B1: the read clock is ``recorded_at``, so an update must never
+                # move it backwards -- that would leak a later registration into
+                # an earlier view.
+                if stamp < existing["recorded_at"]:
                     raise CatalogInputError(
-                        f"deprecated_at: {name} {version} was deprecated at "
-                        f"{existing['deprecated_at']} and cannot be revived"
+                        f"recorded_at: {name} {version} was recorded at "
+                        f"{existing['recorded_at']} and cannot move backwards to {stamp}"
                     )
-                if existing["record_digest"] == digest:
-                    return digest
+
+                # B2: deprecation is one-way. A deprecated row cannot be
+                # revived, and its stamp is final -- moving it later would
+                # resurrect the feature between the two stamps.
+                if existing["deprecated_at"] is not None:
+                    if deprecation is None:
+                        raise CatalogInputError(
+                            f"deprecated_at: {name} {version} was deprecated at "
+                            f"{existing['deprecated_at']} and cannot be revived"
+                        )
+                    if deprecation != existing["deprecated_at"]:
+                        raise CatalogInputError(
+                            f"deprecated_at: {name} {version} is already deprecated at "
+                            f"{existing['deprecated_at']} and that stamp is final "
+                            f"(refusing {deprecation})"
+                        )
 
                 changed = [
                     field
@@ -190,14 +234,19 @@ class FeatureCatalog:
                 ]
                 if expect_digest is None:
                     raise CatalogConflict(
-                        f"{name} {version}: {', '.join(changed)} would change; "
+                        f"{name} {version}: {json.dumps(changed)} would change; "
                         f"existing_digest={existing['record_digest']} "
-                        f"incoming_digest={digest} changed_fields={changed}"
+                        f"incoming_digest={digest} changed_fields={json.dumps(changed)}",
+                        changed_fields=changed,
+                        existing_digest=existing["record_digest"],
+                        incoming_digest=digest,
                     )
                 if expect_digest != existing["record_digest"]:
                     raise CatalogDigestMismatch(
                         f"{name} {version}: expect_digest={expect_digest} "
-                        f"but the stored digest is {existing['record_digest']}"
+                        f"but the stored digest is {existing['record_digest']}",
+                        expected=expect_digest,
+                        actual=existing["record_digest"],
                     )
                 self.store.connection.execute(
                     """
@@ -329,10 +378,10 @@ class FeatureCatalog:
             """
             SELECT name, version, MAX(computed_at) AS computed_at
             FROM feature_value
-            WHERE as_of <= ?
+            WHERE as_of <= ? AND computed_at <= ?
             GROUP BY name, version
             """,
-            (clock,),
+            (clock, clock),
         ).fetchall()
         return {(row["name"], row["version"]): row["computed_at"] for row in rows}
 
@@ -351,8 +400,7 @@ class FeatureCatalog:
                     - datetime.fromisoformat(last_computed)
                 ).total_seconds()
             )
-            if age_seconds < 0:
-                age_seconds = 0
+            # ``computed_at`` is filtered by the clock, so age cannot be negative.
         entry = self._decode(row)
         entry["last_computed_at"] = last_computed
         entry["age_seconds"] = age_seconds

@@ -135,7 +135,18 @@ Metadata about a feature set, one row per `(name, version)`: `description`,
 does, `recorded_at` included. The row is not an append-only ledger: a field may
 be revised when the caller passes the current digest as `expect_digest`, and a
 change without it is a `CatalogConflict` naming the changed fields rather than a
-silent overwrite.
+silent overwrite. Two rules constrain the revision:
+
+- `recorded_at` is monotonic — an update whose stamp is earlier than the stored
+  one is a `CatalogInputError`, because visibility is read off that field and a
+  backwards move would leak a later registration into an earlier view.
+- `deprecated_at` is final at the value it was first set to; changing it to a
+  different stamp is a `CatalogInputError`, and so is clearing it.
+
+Re-recording the same content is a no-op whatever stamp the caller supplies: it
+returns the stored digest and writes nothing, so a retry with the default
+`recorded_at=utcnow()` does not conflict. `name` and `version` are trimmed
+before they are stored, so a padded key cannot create a second row.
 
 Two clocks, both the caller's `as_of`:
 
@@ -144,15 +155,17 @@ Two clocks, both the caller's `as_of`:
   the number of rows the clock hid as `hidden`, which is how "the catalog is
   empty" and "the clock filtered everything" stay distinguishable.
 - **Deprecation.** `deprecated_at` moves from `NULL` to a timestamp exactly
-  once; a later `record(deprecated_at=None)` is a `CatalogInputError`, because a
-  retired feature must not be revived by an edit. The timestamp takes effect at
+  once; a later `record(deprecated_at=None)` and a change to a different stamp
+  are both `CatalogInputError`, because a retired feature must not be revived by
+  an edit and moving its stamp later would resurrect it in between. The timestamp takes effect at
   itself: at `deprecated_at` the row is already gone from `catalog()` and
   `entry` refuses it.
 
 Freshness is a policy, not a warning. `last_computed_at` is the maximum
 `computed_at` across entities for that `(name, version)` at or before the read
-clock, taken in one grouped query rather than one per entry. `age_seconds` is
-the distance from it to the clock; `stale` is true when the feature was never
+clock, taken in one grouped query rather than one per entry; a materialisation
+stamped after the clock is not selected, so `age_seconds` cannot be negative.
+`age_seconds` is the distance from it to the clock; `stale` is true when the feature was never
 materialized or when the age exceeds `freshness_slo_s`. A plain listing carries
 the flag and never fails on it; only `--require-fresh` turns staleness into a
 refusal.
@@ -241,7 +254,7 @@ evidence rows, and the fitted Platt map), `as_of`, `window_start`, `window_days`
 keyed by `digest`, so re-running the same window adds nothing (`status:
 unchanged`), changed samples add a new row, and database triggers reject UPDATE
 and DELETE. A failed run writes no row, so the previous calibrator stays current.
-Migration v20 adds the table.
+Migration v19 adds the table.
 
 ### `ingestion_run` / `ingestion_dead_letter`
 
