@@ -169,6 +169,82 @@ computation is O(window); provenance storage is not duplicated.
 A learned HMM or change-point model can replace the classifier without changing
 the dashboard contract. The rule-based version is auditable and cheap.
 
+## Regime probability model (v1)
+
+`core/janus/analysis/regime_model.py` fits a **Gaussian hidden Markov model**
+(2 states by default: `calm`, `stressed`) over the existing `regime_features`
+columns — `volatility`, `trend`, `breadth` — standardized on the fitted window.
+It does not re-derive any feature. Emissions are diagonal Gaussians, the fit is
+Baum-Welch EM, and the exported state is the newest visible row's *filtered*
+posterior `P(state_t | rows <= t)`, so it consumes no future bar. The HMM was
+chosen over a change-point model because the dashboard contract asks for a
+probability per regime, not a break date: a change-point filter reports
+run-length or "changed" mass, while the HMM's posterior maps directly onto the
+regime names a dashboard can carry.
+
+```python
+from janus.analysis.regime_model import (
+    fit_regime_probabilities,
+    walk_forward_regime_probabilities,
+)
+
+report = fit_regime_probabilities(prices, as_of=as_of, window=252, seed=7)
+report.probabilities   # {"calm": 0.02, "stressed": 0.98}
+report.model_version   # "regime-hmm-v1"
+report.digest          # SHA-256 over the canonical report
+```
+
+**`as_of` and determinism.** Rows after `as_of` are dropped before the feature
+frame is built. The fit uses the trailing `window` (default **252**) usable
+rows, standardizes them on their own mean and standard deviation, and seeds the
+only stochastic step — k-means++ emission initialization — with `seed` (default
+**7**). States are re-ordered by fitted mean volatility, so `calm` and
+`stressed` do not switch between runs. The report records `model_version`,
+`seed`, `window`, `observations`, `window_start`, `window_end`, and a SHA-256
+`digest`; the same rows, seed, and `as_of` reproduce the same probabilities and
+digest. A different `as_of` produces a different window and therefore a
+different digest.
+
+**Failure paths.** Fewer usable rows than `min_observations` (default **60**)
+raises `InsufficientRegimeHistory` carrying `required` and `observed`; in a
+walk-forward run it also names `fold_index`. A non-finite feature row at or
+before `as_of` raises `NonFiniteRegimeFeature` naming the feature and row
+instead of being dropped. Only the leading indicator warmup (the 200-bar trend
+window, before the first fully-finite row) is trimmed; nothing inside the
+usable range is silently filled. A naive `as_of`, `window < min_observations`,
+`n_states < 2`, or a negative seed raises `RegimeModelError`.
+
+**Walk-forward.** `walk_forward_regime_probabilities(prices, fold_as_ofs=[...])`
+refits at each fold and returns one `WalkForwardFold` per fold with its
+probabilities and a per-fold `stability` in `[0, 1]`: `1 - total variation`
+against the previous fold, where `1.0` means the posterior did not move and
+`0.0` means it flipped completely. The first fold has no predecessor and reports
+`stability=None`; the aggregate is the mean over the remaining folds. The
+`RegimeProbabilityReport` and walk-forward payloads are plain dictionaries, so
+the dashboard contract can carry them: `MarketDashboard` gained the optional
+`regime_probabilities`, `regime_stability`, and `regime_model` fields. They are
+empty by default, and the existing `regime` label is unchanged.
+
+**Assumptions.** Features are the baseline's point-in-time regime features;
+Gaussian emissions are an approximation, and the two states are volatility
+states, not the baseline's `risk-on` / `risk-off` / `range` taxonomy. Regimes
+are assumed to persist (the transition matrix is fitted, not imposed), the
+window is assumed representative, and EM is assumed to reach a useful local
+optimum from the seeded start. There is no online or streaming update.
+
+**Limits.** The fit is in-sample and uncalibrated: `0.98` is not a claim that
+98% of such days were `stressed`. Well-separated regimes push posteriors to
+0 or 1, and a window containing only one active regime splits it arbitrarily,
+so state meaning is relative to the fitted window and a walk-forward fold can
+be unstable without the market changing. There is no macro, options, or
+cross-asset feature, no BIC/state-count selection, and no GPU or new
+dependency — the path is pure NumPy and remains offline-testable.
+
+**Why `classify_regime` stays the default.** It is auditable, deterministic,
+cheap, and already wired into the dashboard contract; the HMM is research
+context until calibration and out-of-sample evidence justify promotion.
+Promoting it would relabel dashboards, which is a separate, explicit change.
+
 ## Sector rotation
 
 `rrg_coordinates` is a **simplified** Relative Rotation Graph: RS ratio and RS
