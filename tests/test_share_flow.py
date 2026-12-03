@@ -378,3 +378,34 @@ def test_cli_accept_replay_and_unknown_signer_exit_codes(tmp_path: Path) -> None
         ],
     )
     assert late.exit_code == 4 and "expired" in late.output
+
+
+def test_audit_refuses_a_naive_timestamp_and_writes_nothing(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+
+    with pytest.raises(ValueError, match="timezone"):
+        log.append(
+            "requested",
+            request_id="r1",
+            actor="operator",
+            at=datetime(2026, 1, 15),  # noqa: DTZ001 - the point of the test
+        )
+
+    assert log.events() == []
+
+
+def test_unknown_request_ids_are_typed_refusals(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+
+    with pytest.raises(KeyError):
+        approve("missing", "reviewer", tmp_path, log)
+    with pytest.raises(KeyError):
+        reject("missing", "reviewer", "why", tmp_path, log)
+    with pytest.raises(ValueError, match="not approved"):
+        sign_approved("missing", _identity(), tmp_path, log)
+
+
+def test_accept_of_an_unreadable_bundle_is_malformed(tmp_path: Path) -> None:
+    verdict = accept(tmp_path / "missing.bundle.json", {}, _audit(tmp_path))
+
+    assert verdict.status == "malformed"
