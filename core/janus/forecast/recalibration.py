@@ -32,9 +32,10 @@ from .online_calibration import (
 RECALIBRATION_VERSION = "calibration-recalibrate-v1"
 DEFAULT_WINDOW_DAYS = 180
 DEFAULT_MIN_SAMPLES = 20
-#: A window wider than a century cannot be meaningfully settled, and without a
-#: bound ``stamp - timedelta(days=window_days)`` raises ``OverflowError`` instead
-#: of a typed error.
+#: A window wider than a century cannot be meaningfully settled. The width is
+#: bounded here and the lower end is bounded at use: a window that would start
+#: before ``datetime.min`` is refused as a typed ``RecalibrationError`` instead
+#: of raising ``OverflowError``.
 MAX_WINDOW_DAYS = 36500
 
 
@@ -116,7 +117,13 @@ def build_calibration_version(
         if not math.isfinite(number) or number <= 0.0:
             raise RecalibrationError(f"{label} must be finite and positive")
 
-    window_start = stamp - timedelta(days=window_days)
+    try:
+        window_start = stamp - timedelta(days=window_days)
+    except OverflowError as exc:
+        raise RecalibrationError(
+            "as_of is too early for the window: "
+            f"{stamp.isoformat()} minus {window_days} days underflows datetime.min"
+        ) from exc
     selected: list[OnlineSample] = []
     seen: set[str] = set()
     for sample in samples:

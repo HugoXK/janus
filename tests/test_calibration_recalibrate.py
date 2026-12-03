@@ -369,3 +369,40 @@ def test_a_typed_recalibration_error_exits_2_with_a_message(
     assert result.exit_code == 2
     assert "duplicate prediction id" in (result.stdout + result.stderr)
     assert _rows(db) == []
+
+
+def test_as_of_that_underflows_the_window_is_exit_2_not_a_traceback(
+    tmp_path: Path,
+) -> None:
+    """A too-early ``as_of`` is a typed refusal, not ``OverflowError``.
+
+    ``window_start = as_of - window_days`` underflows ``datetime.min`` for an
+    ``as_of`` in year 1; the CLI must exit 2 with a message and no traceback.
+    """
+
+    db = tmp_path / "janus.db"
+    _seed(JanusStore(str(db))).close()
+
+    result = runner.invoke(
+        app,
+        [
+            "calibration",
+            "recalibrate",
+            "--as-of",
+            "0001-01-01T00:00:00+00:00",
+            "--db",
+            str(db),
+        ],
+    )
+    output = (result.stdout + result.stderr).lower()
+    assert result.exit_code == 2, output
+    assert "traceback" not in output, output
+    assert "too early for the window" in output, output
+    assert _rows(db) == []
+
+
+def test_the_library_rejects_an_underflowing_window_with_a_typed_error() -> None:
+    from janus.forecast.recalibration import RecalibrationError, build_calibration_version
+
+    with pytest.raises(RecalibrationError, match="too early for the window"):
+        build_calibration_version([], as_of=datetime(1, 1, 1, tzinfo=timezone.utc))
