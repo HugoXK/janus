@@ -859,14 +859,30 @@ def test_a_torn_tail_is_repaired_so_the_next_accept_still_replay_checks(
 
     assert second.status == "valid"
     assert third.status == "replayed"
+    events = log.events()
+    assert [event["event"] for event in events] == ["accepted", "accepted"]
     accepted = {
-        event["detail"] for event in log.events() if event["event"] == "accepted"
+        event["detail"] for event in events if event["event"] == "accepted"
     }
     assert accepted == {
         first_bundle.payload["nonce"],
         second_bundle.payload["nonce"],
     }
     assert log.accepted_nonces() == accepted
+
+
+def test_a_torn_line_in_the_middle_is_still_corruption(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    log.append("requested", request_id=ABSENT_ID, actor="operator", at=REQUESTED_AT)
+    with log.path.open("a", encoding="utf-8") as handle:
+        handle.write('{"at": "2026-01-15T00:00"\n')
+        handle.write(
+            '{"at":"2026-01-15T00:01:00+00:00","event":"approved",'
+            '"request_id":"' + "0" * 32 + '","actor":"operator","detail":null}\n'
+        )
+
+    with pytest.raises(json.JSONDecodeError):
+        log.events()
 
 
 def test_cli_request_types_an_unwritable_out_as_exit_2(tmp_path: Path) -> None:

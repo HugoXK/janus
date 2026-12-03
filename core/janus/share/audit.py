@@ -25,6 +25,7 @@ import os
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
 from typing import Any, Iterator
 
 from ..memory.models import utcnow
@@ -47,6 +48,8 @@ class AuditLog:
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
+        self._guard = RLock()
+        self._depth = 0
 
     def _parent(self) -> Path:
         parent = self.path.parent
@@ -62,23 +65,52 @@ class AuditLog:
         time is only sound if it names the same file, which a sidecar does.
         """
 
-        self._parent()
-        lock_path = self.path.with_name(self.path.name + ".lock")
-        descriptor = os.open(
-            lock_path,
-            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-            0o600,
-        )
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        with self._guard:
+            nested = self._depth > 0
+            descriptor: int | None = None
+            if not nested:
+                self._parent()
+                lock_path = self.path.with_name(self.path.name + ".lock")
+                descriptor = os.open(
+                    lock_path,
+                    os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    0o600,
+                )
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+            self._depth += 1
             try:
                 yield
             finally:
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-        finally:
-            os.close(descriptor)
+                self._depth -= 1
+                if not nested and descriptor is not None:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                    finally:
+                        os.close(descriptor)
 
     def append(
+        self,
+        event: str,
+        *,
+        request_id: str,
+        actor: str,
+        detail: Any = None,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        with self.exclusive():
+            return self._append(
+                event,
+                request_id=request_id,
+                actor=actor,
+                detail=detail,
+                at=at,
+            )
+
+    def _append(
         self,
         event: str,
         *,
