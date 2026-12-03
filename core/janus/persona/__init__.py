@@ -1,3 +1,16 @@
+from .lineage import (
+    METRICS,
+    Generation,
+    GenerationComparison,
+    GenerationRow,
+    GenerationSkip,
+    LineageCycleError,
+    LineageError,
+    LineageGapError,
+    compare_generations,
+    fitness_from_returns,
+    lineage,
+)
 from .profile import (
     DIMENSIONS,
     MASTERS,
@@ -23,10 +36,21 @@ from .weighting import (
 
 __all__ = [
     "DIMENSIONS",
+    "Generation",
+    "GenerationComparison",
+    "GenerationRow",
+    "GenerationSkip",
+    "LineageCycleError",
+    "LineageError",
+    "LineageGapError",
+    "METRICS",
     "PersonaResult",
     "PersonaTournament",
     "TournamentReport",
     "TournamentScenario",
+    "compare_generations",
+    "fitness_from_returns",
+    "lineage",
     "max_drawdown",
     "persona_probability",
     "FEATURE_DIMENSIONS",
