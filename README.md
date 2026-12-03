@@ -356,6 +356,10 @@ janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
 `consensus` reads take `--mode published|observed` (`published` is the default).
 See [docs/CONSENSUS.md](docs/CONSENSUS.md).
 
+The six command groups (`thesis`, `forecast`, `review`, `persona`, `features`,
+`beliefbench`), their `--json` shapes and their exit codes are in
+[docs/CLI.md](docs/CLI.md).
+
 ## Data sources
 
 Free by default; paid providers are optional enhancements. Respect every

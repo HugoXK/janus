@@ -1,0 +1,17 @@
+{
+  "command": "janus forecast list --json",
+  "note": "Keys only; values are asserted elsewhere. Changing this list is an API change.",
+  "keys": [
+    "as_of",
+    "created_at",
+    "features_hash",
+    "horizon",
+    "id",
+    "model_version",
+    "outcome_id",
+    "probability",
+    "quantiles",
+    "target",
+    "thesis_id"
+  ]
+}

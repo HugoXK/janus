@@ -2267,6 +2267,60 @@ def review_audit(
     )
 
 
+@thesis_app.command("list")
+def thesis_list(
+    status: Optional[str] = typer.Option(
+        None, "--status", help="Only theses in this lifecycle status"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Only theses whose visibility instant and status are as of this instant "
+        "(default: now)",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List recorded theses, newest first."""
+
+    from .memory.models import ThesisStatus
+
+    allowed = {member.value for member in ThesisStatus}
+    if status is not None and status not in allowed:
+        raise typer.BadParameter(
+            f"--status must be one of {sorted(allowed)}", param_hint="--status"
+        )
+    stamp = _as_of_option(as_of) if as_of is not None else datetime.now(timezone.utc)
+    service = _service(db)
+    visible = [
+        row for row in service.list_theses() if _as_of_option(row["as_of"]) <= stamp
+    ]
+    # The row's `status` column is the lifecycle head at *now*; answering with it
+    # here would leak a later transition into a query about the past. Ask the
+    # lifecycle log for the status visible at the cut, the same value
+    # `janus thesis status --as-of` reports.
+    try:
+        for row in visible:
+            row["status"] = service.thesis_status(row["id"], stamp)["status"]
+    except LifecycleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if status is not None:
+        visible = [row for row in visible if row["status"] == status]
+    visible.sort(key=lambda row: (_as_of_option(row["as_of"]), row["id"]), reverse=True)
+    if as_json:
+        _emit_json(visible)
+        return
+    if not visible:
+        typer.echo("no theses")
+        return
+    for row in visible:
+        typer.echo(
+            f"{row['as_of']} {row['id']} {row['status']} {row['entity_id']} "
+            f"{row['horizon']} {row['statement']}"
+        )
+
+
 @thesis_app.command("transition")
 def thesis_transition(
     thesis_id: str = typer.Argument(..., help="Thesis id"),
@@ -3712,6 +3766,12 @@ def eval_beliefbench(
         )
 
 
+# `janus beliefbench` is the same command as `janus eval beliefbench`: the CLI
+# UX card lists it among the six top-level groups, and a second implementation
+# would be a second set of baselines.
+app.command("beliefbench")(eval_beliefbench)
+
+
 @options_app.command("implied")
 def options_implied(
     entity: str = typer.Option(..., "--entity", help="Underlying entity id"),
@@ -4517,6 +4577,46 @@ def fundamentals_quality(
             err=True,
         )
         raise typer.Exit(code=3)
+
+
+@features_app.callback(invoke_without_command=True)
+def features_root(
+    ctx: typer.Context,
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Read clock for the catalog view (default: now)"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List the feature catalog; the subcommands read one feature or its SLOs."""
+
+    if ctx.invoked_subcommand is not None:
+        return
+
+    from .analysis.feature_catalog import CatalogError, FeatureCatalog
+
+    stamp = _as_of_option(as_of) if as_of is not None else datetime.now(timezone.utc)
+    try:
+        catalog = FeatureCatalog(_open_store(db)).catalog(stamp)
+    except CatalogError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(
+            {
+                "as_of": catalog["as_of"],
+                "features": catalog["entries"],
+                "hidden": catalog["hidden"],
+                "catalog_hash": catalog["catalog_hash"],
+            }
+        )
+        return
+    for entry in catalog["entries"]:
+        typer.echo(f"{entry['name']} {entry['version']} owner={entry['owner']}")
+    typer.echo(
+        f"features {len(catalog['entries'])} hidden {catalog['hidden']} "
+        f"catalog_hash {catalog['catalog_hash']}"
+    )
 
 
 @features_app.command("slo")
