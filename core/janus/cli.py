@@ -2060,7 +2060,9 @@ def forecast_combine(
             brier_floor=brier_floor,
         )
     except (KeyError, ValueError) as exc:
-        typer.echo(f"combine: {exc}", err=True)
+        code = getattr(exc, "code", "")
+        prefix = f"{code}: " if code else ""
+        typer.echo(f"combine: {prefix}{exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     if as_json:
@@ -2069,15 +2071,23 @@ def forecast_combine(
     typer.echo(
         f"combined p={payload['probability']:.6f} "
         f"effective={payload['effective_members']:.2f} "
+        f"disagreement={payload['disagreement']:.4f} "
+        f"ensemble_brier={payload['ensemble_brier']:.4f} "
         f"digest={payload['digest'][:16]}"
     )
     for member in payload["members"]:
         capped = " capped" if member["capped"] else ""
+        family = f" family={member['family']}" if member.get("family") else ""
         typer.echo(
             f"- {member['member']} weight={member['weight']:.4f} "
             f"p={member['probability']:.4f} brier={member['brier']:.4f} "
-            f"samples={member['samples']}{capped}"
+            f"samples={member['samples']}{family}{capped}"
         )
+    for entry in payload.get("excluded", []):
+        typer.echo(f"- {entry['member']} excluded: {entry['reason']}")
+    families = payload.get("families") or {}
+    for entry in families.get("missing", []):
+        typer.echo(f"- {entry['family']} family missing: {entry['reason']}")
 
 
 @forecast_app.command("settle")
