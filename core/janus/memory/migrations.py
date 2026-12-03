@@ -553,6 +553,75 @@ MIGRATIONS: list[Migration] = [
         END;
         """,
     ),
+    Migration(
+        version=18,
+        name="watchlists_and_threads",
+        sql="""
+        CREATE TABLE IF NOT EXISTS watchlists (
+            name        TEXT PRIMARY KEY,
+            entity_ids  TEXT NOT NULL,
+            created_at  TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS alert_state (
+            seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind         TEXT NOT NULL,
+            entity_id    TEXT NOT NULL,
+            fired_at     TEXT NOT NULL,
+            citations    TEXT NOT NULL,
+            explain      TEXT NOT NULL,
+            recorded_at  TEXT NOT NULL,
+            UNIQUE(kind, entity_id, fired_at)
+        );
+        CREATE INDEX IF NOT EXISTS idx_alert_state_cooldown
+            ON alert_state(kind, entity_id, fired_at);
+        CREATE TRIGGER IF NOT EXISTS alert_state_no_update
+        BEFORE UPDATE ON alert_state
+        BEGIN
+            SELECT RAISE(ABORT, 'alert_state is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS alert_state_no_delete
+        BEFORE DELETE ON alert_state
+        BEGIN
+            SELECT RAISE(ABORT, 'alert_state is append-only');
+        END;
+
+        CREATE TABLE IF NOT EXISTS threads (
+            thread_id    TEXT PRIMARY KEY,
+            ref_kind     TEXT NOT NULL,
+            ref_id       TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            resolved_at  TEXT,
+            resolved_by  TEXT,
+            decision     TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_threads_ref
+            ON threads(ref_kind, ref_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS comments (
+            id          TEXT PRIMARY KEY,
+            thread_id   TEXT NOT NULL,
+            author      TEXT NOT NULL,
+            body        TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            ref_kind    TEXT NOT NULL,
+            ref_id      TEXT NOT NULL,
+            FOREIGN KEY(thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_comments_thread
+            ON comments(thread_id, created_at, id);
+        CREATE TRIGGER IF NOT EXISTS comments_no_update
+        BEFORE UPDATE ON comments
+        BEGIN
+            SELECT RAISE(ABORT, 'comments are append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS comments_no_delete
+        BEFORE DELETE ON comments
+        BEGIN
+            SELECT RAISE(ABORT, 'comments are append-only');
+        END;
+        """,
+    ),
 
 ]
 

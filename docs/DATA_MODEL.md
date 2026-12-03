@@ -95,7 +95,8 @@ snapshot.
 ### `audit_entry` / `audit_meta`
 
 `audit_entry` is the append-only hash chain over recorded events. `seq` is the
-monotonic position, `kind` is one of `prediction`/`outcome`/`share`/`override`,
+monotonic position, `kind` is one of `prediction`/`outcome`/`share`/`override`/
+`portfolio_event`/`comment`/`thread`,
 `ref_id` points at the source row, `recorded_at` is the event time, `payload` is
 the canonical JSON that was audited, and `prev_hash`/`entry_hash` are the
 SHA-256 links. UPDATE and DELETE are rejected by the `audit_entry_no_update` and
@@ -107,6 +108,33 @@ hash framing (length-prefixed parts) used by the rows. The framing is part of
 the on-disk format: changing it requires a new version marker and a migration,
 and `AuditChain` raises `UnsupportedChainVersionError` rather than reporting a
 hash mismatch. Migration v15 adds the table and seeds version `1`.
+
+### `watchlists` / `alert_state`
+
+`watchlists` stores a named list of entity ids as a JSON array; saving the same
+name replaces that list. `alert_state` is the append-only record of emitted
+alerts: `kind`, `entity_id`, `fired_at`, the citation ids that justified the
+alert, the explanation, and `recorded_at`. A unique
+`(kind, entity_id, fired_at)` key makes replay idempotent, and triggers reject
+UPDATE and DELETE. `evaluate_alerts` is a pure read at `as_of`: it derives
+candidates from observations, conflict groups and non-active theses, drops any
+candidate whose citations do not resolve at that boundary, and applies the
+rule's cooldown against the newest recorded alert. `record_alerts` is the only
+write and defaults `recorded_at` to the newest alert time, never to the wall
+clock, so the same batch records identically twice. Migration v18 adds both
+tables.
+
+### `threads` / `comments`
+
+A review thread attaches to a `thesis`, a `forecast` (prediction) or a `claim`;
+because there is no standalone claim table, a `claim` reference resolves against
+either a thesis or a prediction. `comments` stores the immutable body, author,
+time and reference, and triggers reject UPDATE and DELETE. Resolving a thread
+sets `resolved_at`/`resolved_by`/`decision` once; a second resolution raises
+`ThreadAlreadyResolvedError`, and later comments do not move the resolution.
+Threads and comments are also written to the audit chain as `thread` and
+`comment` entries. `threads_as_of` hides comments newer than `as_of` and reports
+a thread resolved after `as_of` as still open. Migration v18 adds both tables.
 
 ### `share_request` / `share_audit`
 
@@ -485,7 +513,8 @@ hierarchy, migration and recovery: `docs/adr/0005-encryption-at-rest.md`.
 - `observation` uses `INSERT OR REPLACE` for safe re-ingestion.
 - `thesis` status may change; the original statement and falsifiers stay.
 - `prediction` has one mutation path: `attach_outcome`.
-- `outcome` and `review` are append-only.
+- `outcome`, `review`, `alert_state` and `comments` are append-only.
+- `threads` has one mutation path: the first resolution; later comments are new rows.
 
 ## Why three timestamps
 
