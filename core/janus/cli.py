@@ -1355,7 +1355,11 @@ def gate_request(
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    path = request_share(request, directory, audit)
+    try:
+        path = request_share(request, directory, audit)
+    except (KeyError, ValueError, OSError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     if as_json:
         typer.echo(json.dumps({"id": request.id, "path": str(path)}, sort_keys=True))
         return
@@ -1376,7 +1380,7 @@ def gate_approve(
     directory, audit = _share_gate(out, audit_log)
     try:
         approve(request_id, by, directory, audit)
-    except (KeyError, ValueError) as exc:
+    except (KeyError, ValueError, OSError) as exc:
         typer.echo(f"refused: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     typer.echo(f"approved {request_id}")
@@ -1397,7 +1401,7 @@ def gate_reject(
     directory, audit = _share_gate(out, audit_log)
     try:
         reject(request_id, by, reason, directory, audit)
-    except (KeyError, ValueError) as exc:
+    except (KeyError, ValueError, OSError) as exc:
         typer.echo(f"refused: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     typer.echo(f"rejected {request_id}")
@@ -1425,7 +1429,7 @@ def gate_sign(
     moment = _stamp_option(at, "--at") if at is not None else None
     try:
         signed = sign_approved(request_id, key, directory, audit, at=moment)
-    except (KeyError, ValueError) as exc:
+    except (KeyError, ValueError, OSError) as exc:
         typer.echo(f"refused: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     typer.echo(f"signed {request_id} fingerprint={signed.signer['fingerprint']}")
@@ -1444,7 +1448,11 @@ def gate_accept(
 
     directory, audit = _share_gate(None, audit_log)
     moment = _stamp_option(now, "--now") if now is not None else None
-    verdict = accept_file(bundle, _trusted_keys(trusted), audit, now=moment)
+    try:
+        verdict = accept_file(bundle, _trusted_keys(trusted), audit, now=moment)
+    except (KeyError, ValueError, OSError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     _gate_exit(verdict)
 
 

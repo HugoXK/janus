@@ -102,10 +102,16 @@ class AuditLog:
         created = not self.path.exists()
         descriptor = os.open(
             self.path,
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC,
+            os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC,
             0o600,
         )
         try:
+            # A crash can leave a torn or half-valid final line. Appending to it
+            # would merge two records into one unparseable line, and a replay
+            # check would then never see that nonce again: repair the tail back
+            # to the last complete record before this write, under the caller's
+            # lock when there is one.
+            self._repair_tail(descriptor)
             os.write(descriptor, (line + "\n").encode("utf-8"))
             os.fsync(descriptor)
         finally:
@@ -113,6 +119,40 @@ class AuditLog:
         if created:
             _fsync_dir(self.path.parent)
         return record
+
+    @staticmethod
+    def _repair_tail(descriptor: int) -> None:
+        """Truncate a trailing partial or unparseable line, keeping the rest.
+
+        Only a *trailing* run of bad lines is dropped: a torn last line from a
+        crash, or one that ends with a newline but is not valid JSON. A bad line
+        anywhere before a valid one is real corruption and is left for
+        :meth:`events` to raise on.
+        """
+
+        size = os.fstat(descriptor).st_size
+        if size == 0:
+            return
+        lines = os.pread(descriptor, size, 0).split(b"\n")
+        if lines and lines[-1] == b"":
+            lines.pop()
+        keep = len(lines)
+        while keep > 0:
+            candidate = lines[keep - 1]
+            if candidate.strip() == b"":
+                keep -= 1
+                continue
+            try:
+                json.loads(candidate)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                keep -= 1
+                continue
+            break
+        offset = len(b"\n".join(lines[:keep]))
+        if keep:
+            offset += 1  # the newline that terminated the last kept record
+        if offset != size:
+            os.ftruncate(descriptor, offset)
 
     def events(self) -> list[dict[str, Any]]:
         if not self.path.exists():

@@ -820,3 +820,124 @@ def test_accept_of_an_unreadable_bundle_is_malformed(tmp_path: Path) -> None:
     verdict = accept(tmp_path / "missing.bundle.json", {}, _audit(tmp_path))
 
     assert verdict.status == "malformed"
+
+
+# --- rework hand: torn tail (B1) and OS failures on the gate itself (B2) -----
+
+
+@pytest.mark.parametrize(
+    "tear",
+    [
+        '{"at": "2026-01-15T00:00',  # crash mid-write, no trailing newline
+        '{"at": "2026-01-15T00:00"\n',  # a newline-terminated line that is not JSON
+    ],
+)
+def test_a_torn_tail_is_repaired_so_the_next_accept_still_replay_checks(
+    tmp_path: Path, tear: str
+) -> None:
+    """A crash must not switch replay detection off for every later accept.
+
+    The repair drops only the bad tail, so the *next* accept is recorded and a
+    second one is refused. Accepting the same bundle again would only re-read a
+    log that was never appended to after the tear, and would pass even with the
+    hole in place.
+    """
+
+    log = _audit(tmp_path)
+    identity = _identity()
+    trusted = _trusted(identity)
+    moment = REQUESTED_AT + timedelta(minutes=1)
+    first_bundle = sign_bundle(_request(), identity)
+    assert accept(first_bundle, trusted, log, now=moment).status == "valid"
+
+    with log.path.open("a", encoding="utf-8") as handle:
+        handle.write(tear)
+
+    second_bundle = sign_bundle(_request(), identity)
+    second = accept(second_bundle, trusted, log, now=moment)
+    third = accept(second_bundle, trusted, log, now=moment)
+
+    assert second.status == "valid"
+    assert third.status == "replayed"
+    accepted = {
+        event["detail"] for event in log.events() if event["event"] == "accepted"
+    }
+    assert accepted == {
+        first_bundle.payload["nonce"],
+        second_bundle.payload["nonce"],
+    }
+    assert log.accepted_nonces() == accepted
+
+
+def test_cli_request_types_an_unwritable_out_as_exit_2(tmp_path: Path) -> None:
+    payload_file = tmp_path / "payload.json"
+    payload_file.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    locked = tmp_path / "locked-out"
+    locked.mkdir()
+    os.chmod(locked, 0o555)
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "share", "gate", "request", "--kind", "thesis", "--subject", "ACME",
+                "--payload", f"@{payload_file}",
+                "--as-of", REQUESTED_AT.isoformat(),
+                "--out", str(locked), "--audit-log", str(tmp_path / "audit.jsonl"),
+            ],
+        )
+    finally:
+        os.chmod(locked, 0o755)
+
+    assert result.exit_code == 2, result.output
+    assert "refused" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_request_types_an_unwritable_audit_directory_as_exit_2(
+    tmp_path: Path,
+) -> None:
+    payload_file = tmp_path / "payload.json"
+    payload_file.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    locked = tmp_path / "locked-audit"
+    locked.mkdir()
+    os.chmod(locked, 0o555)
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "share", "gate", "request", "--kind", "thesis", "--subject", "ACME",
+                "--payload", f"@{payload_file}",
+                "--as-of", REQUESTED_AT.isoformat(),
+                "--out", str(tmp_path),
+                "--audit-log", str(locked / "audit.jsonl"),
+            ],
+        )
+    finally:
+        os.chmod(locked, 0o755)
+
+    assert result.exit_code == 2, result.output
+    assert "refused" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_accept_types_an_unwritable_audit_log_as_exit_2(tmp_path: Path) -> None:
+    _request_id, bundle, trusted = _signed_bundle(tmp_path)
+    locked = tmp_path / "locked-accept-audit"
+    locked.mkdir()
+    os.chmod(locked, 0o555)
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "share", "gate", "accept", str(bundle),
+                "--trusted", str(trusted),
+                "--audit-log", str(locked / "audit.jsonl"),
+                "--now", REQUESTED_AT.isoformat(),
+            ],
+        )
+    finally:
+        os.chmod(locked, 0o755)
+
+    assert result.exit_code == 2, result.output
+    assert "refused" in result.output
+    assert "Traceback" not in result.output
