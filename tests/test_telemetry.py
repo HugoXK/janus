@@ -1,0 +1,277 @@
+"""Telemetry tests (#57, JAN-092).
+
+Four contracts: the demo emits one span per stage under one trace, tracing off
+changes nothing, metrics are local and opt-in, and neither logs nor spans carry
+a secret that was in the environment.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from janus.cli import app
+from janus.demo import run_demo
+from janus.logging import correlation_scope, log_event
+from janus.telemetry import (
+    close_traces,
+    configure_traces,
+    current_span_id,
+    read_spans,
+    span,
+    traces_enabled,
+)
+
+runner = CliRunner()
+STAGES = ("ingest", "forecast", "review")
+
+# Built at runtime so the secret scanner does not treat these as committed
+# credentials (the same convention as tests/test_logging.py).
+_FAKE_TOKEN = "tok_" + "z" * 24
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JANUS_TRACES", raising=False)
+    monkeypatch.delenv("JANUS_METRICS", raising=False)
+    close_traces()
+    yield
+    close_traces()
+
+
+def _spans(tmp_path: Path) -> list[dict]:
+    return read_spans(tmp_path / "spans.jsonl")
+
+
+def test_the_demo_emits_one_span_per_stage_under_one_trace(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+
+    run_demo()
+    capsys.readouterr()
+
+    rows = _spans(tmp_path)
+    by_name = {row["name"]: row for row in rows}
+    assert set(by_name) == {"demo", *STAGES}
+
+    root = by_name["demo"]
+    assert root["parent_span_id"] is None
+    assert len({row["trace_id"] for row in rows}) == 1
+    for stage in STAGES:
+        row = by_name[stage]
+        assert row["parent_span_id"] == root["span_id"], stage
+        assert row["trace_id"] == root["trace_id"]
+        assert row["run_id"] and row["entity_id"] == "ACME"
+        assert row["as_of"] == "2026-01-15T00:00:00+00:00"
+        assert row["status"] == "ok"
+        assert row["duration_ms"] >= 0.0
+        assert set(row) >= {"started_at", "ended_at", "attributes"}
+
+
+def test_span_file_is_one_json_object_per_line(tmp_path: Path) -> None:
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    with span("outer", as_of="2026-01-15T00:00:00+00:00"):
+        with span("inner"):
+            pass
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    by_name = {json.loads(line)["name"]: json.loads(line) for line in lines}
+    # A span is emitted when it closes, so the child lands before its parent.
+    assert by_name["outer"]["parent_span_id"] is None
+    assert by_name["inner"]["parent_span_id"] == by_name["outer"]["span_id"]
+    assert current_span_id() is None
+
+
+def test_tracing_off_writes_nothing_and_opens_no_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _no_socket(*args: object, **kwargs: object) -> None:
+        raise AssertionError("tracing off must not open a socket")
+
+    monkeypatch.setattr("socket.socket", _no_socket)
+    assert traces_enabled() is False
+
+    run_demo()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_demo_output_is_byte_identical_with_tracing_off(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_demo()
+    plain = capsys.readouterr().out
+    golden = (Path(__file__).parent / "golden" / "demo.txt").read_text()
+    assert plain.strip() == golden.strip()
+
+
+def test_a_network_sink_is_refused_by_name() -> None:
+    with pytest.raises(ValueError, match="does not push to a network endpoint"):
+        configure_traces("https://collector.example/v1/traces")
+
+
+def test_a_token_in_the_environment_reaches_neither_logs_nor_spans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("JANUS_TOKEN_FOR_THE_TEST", _FAKE_TOKEN)
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+
+    with caplog.at_level(logging.INFO, logger="janus"):
+        log_event("test.token", token=os.environ["JANUS_TOKEN_FOR_THE_TEST"])
+        with correlation_scope(run_id="run-1", entity_id="ACME"), span(
+            "leaky", authorization=f"Bearer {_FAKE_TOKEN}"
+        ):
+            log_event("test.inside", api_key=os.environ["JANUS_TOKEN_FOR_THE_TEST"])
+
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    written = "\n".join(
+        json.dumps(json.loads(line), sort_keys=True)
+        for line in path.read_text(encoding="utf-8").splitlines()
+    )
+    assert _FAKE_TOKEN not in logged
+    assert _FAKE_TOKEN not in written
+    # The token is not merely absent: the shape is masked where it was passed.
+    assert "***" in logged or "***" in written
+
+
+def test_the_cli_demo_writes_spans(tmp_path: Path) -> None:
+    path = tmp_path / "spans.jsonl"
+    env = {"JANUS_TRACES": f"file://{path}"}
+    result = runner.invoke(app, ["demo"], env=env)
+    assert result.exit_code == 0, result.output
+
+    rows = read_spans(path)
+    assert {row["name"] for row in rows} == {"demo", *STAGES}
+
+
+def test_an_unwritable_sink_warns_once_and_does_not_fail_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("not a directory")
+    configure_traces(f"file://{blocker / 'spans.jsonl'}")
+
+    with caplog.at_level(logging.WARNING, logger="janus.telemetry"):
+        run_demo()
+        run_demo()
+        with span("after"):
+            pass
+
+    capsys.readouterr()
+    warnings = [
+        record for record in caplog.records if "trace exporter disabled" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert traces_enabled() is False
+
+
+def test_spans_are_readable_from_a_subprocess(tmp_path: Path) -> None:
+    path = tmp_path / "spans.jsonl"
+    env = {
+        **os.environ,
+        "JANUS_TRACES": f"file://{path}",
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "core"),
+    }
+    completed = subprocess.run(
+        [sys.executable, "-c", "from janus.demo import run_demo; run_demo()"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert {row["name"] for row in read_spans(path)} == {"demo", *STAGES}
+
+
+def test_the_demo_emits_a_structured_log_with_correlation(
+    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    caplog.set_level(logging.INFO, logger="janus")
+
+    run_demo()
+    capsys.readouterr()
+
+    events = [record.janus for record in caplog.records if hasattr(record, "janus")]
+    done = next(event for event in events if event["event"] == "demo.completed")
+    assert done["run_id"]
+    assert done["entity_id"] == "ACME"
+    assert done["as_of"] == "2026-01-15T00:00:00+00:00"
+
+
+class _FakeOtelSpan:
+    def __init__(self, name: str, parent: object, attributes: dict) -> None:
+        self.name = name
+        self.parent = parent
+        self.attributes = dict(attributes)
+        self.ended = False
+
+    def set_attribute(self, key: str, value: object) -> None:
+        self.attributes[key] = value
+
+    def end(self) -> None:
+        self.ended = True
+
+
+class _FakeTracer:
+    def __init__(self) -> None:
+        self.spans: list[_FakeOtelSpan] = []
+
+    def start_span(self, name, context=None, attributes=None):
+        parent = context["parent"] if context else None
+        span = _FakeOtelSpan(name, parent, attributes or {})
+        self.spans.append(span)
+        return span
+
+
+def _install_fake_otel(monkeypatch: pytest.MonkeyPatch, tracer: _FakeTracer) -> None:
+    package = types.ModuleType("opentelemetry")
+    trace_module = types.ModuleType("opentelemetry.trace")
+    trace_module.get_tracer = lambda name: tracer
+    trace_module.set_span_in_context = lambda span: {"parent": span}
+    package.trace = trace_module
+    monkeypatch.setitem(sys.modules, "opentelemetry", package)
+    monkeypatch.setitem(sys.modules, "opentelemetry.trace", trace_module)
+
+
+def test_the_otel_sink_hands_spans_to_the_host_sdk(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tracer = _FakeTracer()
+    _install_fake_otel(monkeypatch, tracer)
+    assert configure_traces("otel") is True
+
+    run_demo()
+    capsys.readouterr()
+
+    assert [span.name for span in tracer.spans] == ["demo", *STAGES]
+    demo, ingest = tracer.spans[0], tracer.spans[1]
+    assert ingest.parent is demo
+    assert all(span.ended for span in tracer.spans)
+    assert demo.attributes["entity_id"] == "ACME"
+    assert demo.attributes["as_of"] == "2026-01-15T00:00:00+00:00"
+    assert demo.attributes["janus.status"] == "ok"
+
+
+def test_the_otel_sink_names_the_missing_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "opentelemetry", None)
+
+    with pytest.raises(ValueError, match=r"janus-market\[otel\]"):
+        configure_traces("otel")
+
+
+def test_an_otel_collector_url_is_refused() -> None:
+    with pytest.raises(ValueError, match="stays in-process"):
+        configure_traces("otel://collector.example:4317")

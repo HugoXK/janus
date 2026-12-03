@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from ..memory.models import Review
 from ..memory.store import JanusStore
+from ..telemetry import span
 
 
 def simple_attribution(
@@ -61,6 +62,16 @@ class AttributionEngine:
     """A deterministic, auditable attribution baseline."""
 
     def attribute(
+        self,
+        features: dict[str, float],
+        regime: Optional[str] = None,
+    ) -> dict[str, float]:
+        """Attribute one debrief inside a ``review`` span."""
+
+        with span("review", regime=regime):
+            return self._attribute(features, regime)
+
+    def _attribute(
         self,
         features: dict[str, float],
         regime: Optional[str] = None,

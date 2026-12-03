@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -9,16 +10,32 @@ from .forecast.calibration import brier_score, expected_calibration_error
 from .forecast.ledger import PredictionLedger
 from .memory.models import Observation, ObservationKind
 from .memory.store import JanusStore
+from .logging import correlation_scope, log_event
 from .persona.profile import QUESTIONS, match_master, profile_from_answers
+from .telemetry import span
 from .thesis.tracker import ThesisTracker
+
+DEMO_AS_OF = datetime(2026, 1, 15, tzinfo=timezone.utc)
 
 
 def run_demo() -> None:
+    """Run the demo inside one trace, so every stage is a child of it."""
+
+    with correlation_scope(
+        run_id=uuid.uuid4().hex, entity_id="ACME", as_of=DEMO_AS_OF.isoformat()
+    ), span("demo"):
+        _demo_body()
+        # The record carries run_id/entity_id/as_of from the scope; stdout stays
+        # untouched because the log goes to the logger, not to print().
+        log_event("demo.completed", stages=["ingest", "forecast", "review"])
+
+
+def _demo_body() -> None:
     """A small, fully offline demonstration of the Janus loop."""
 
     store = JanusStore(":memory:")
     now = datetime(2026, 1, 31, tzinfo=timezone.utc)
-    as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    as_of = DEMO_AS_OF
 
     prices = [100.0 + index * 0.8 + (1.0 if index % 3 == 0 else 0.0) for index in range(20)]
     for index, close in enumerate(prices):
@@ -50,9 +67,10 @@ def run_demo() -> None:
         )
     )
 
-    visible = store.query_observations_as_of("ACME", as_of, kind=ObservationKind.price)
-    closes = pd.Series([row.value["close"] for row in visible], dtype=float)
-    current_rsi = float(rsi(closes).iloc[-1])
+    with span("ingest"):
+        visible = store.query_observations_as_of("ACME", as_of, kind=ObservationKind.price)
+        closes = pd.Series([row.value["close"] for row in visible], dtype=float)
+        current_rsi = float(rsi(closes).iloc[-1])
 
     tracker = ThesisTracker(store)
     thesis = tracker.create(
@@ -84,8 +102,11 @@ def run_demo() -> None:
         score=1.0,
     )
 
-    probabilities = [0.65, 0.55, 0.80, 0.40, 0.70, 0.30]
-    outcomes = [1.0, 1.0, 1.0, 0.0, 1.0, 0.0]
+    with span("review"):
+        probabilities = [0.65, 0.55, 0.80, 0.40, 0.70, 0.30]
+        outcomes = [1.0, 1.0, 1.0, 0.0, 1.0, 0.0]
+        brier = brier_score(probabilities, outcomes)
+        calibration_error = expected_calibration_error(probabilities, outcomes)
 
     answers = {question["id"]: len(question["options"]) // 2 for question in QUESTIONS}
     profile = profile_from_answers(answers)
@@ -101,8 +122,8 @@ def run_demo() -> None:
     settled = store.get_prediction(prediction.id)
     is_settled = settled is not None and settled.outcome_id is not None
     print(f"prediction settled:    {is_settled}")
-    print(f"brier score:           {brier_score(probabilities, outcomes):.4f}")
-    print(f"expected calib. error: {expected_calibration_error(probabilities, outcomes):.4f}")
+    print(f"brier score:           {brier:.4f}")
+    print(f"expected calib. error: {calibration_error:.4f}")
     print(f"taste match:           {master} ({similarity:.2f})")
     print("=" * 60)
     print("This demo is research tooling, not investment advice.")
