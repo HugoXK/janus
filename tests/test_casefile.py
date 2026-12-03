@@ -2,13 +2,14 @@
 
 A case file is frozen from the store at one ``as_of``: several entities, their
 published reports, debriefs, span citations and snapshot references. It is
-deterministic and cut by exactly one clock.
+deterministic, cut by exactly one clock, and verifies offline.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from janus.review.casefile import (
     InvalidCasefileInput,
     UnknownCasefileEntity,
     build_casefile,
+    verify_casefile,
     write_casefile,
 )
 from janus.review.report import build_research_report
@@ -319,3 +321,40 @@ def test_the_casefile_carries_no_secrets_or_host_paths(tmp_path: Path) -> None:
     text += "".join(path.read_text() for path in (out / "entities").iterdir())
     for pattern in ("api_key", "secret", "BEGIN PRIVATE KEY", "/home/", "C:\\"):
         assert pattern not in text
+
+
+def test_verify_detects_tampering_missing_files_and_escapes(tmp_path: Path) -> None:
+    out = _export(tmp_path)
+    assert verify_casefile(out).ok
+
+    payload = json.loads((out / "casefile.json").read_text())
+    payload["bundle_hash"] = "0" * 64
+    (out / "casefile.json").write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n")
+    result = runner.invoke(app, ["casefile", "verify", str(out)])
+    assert result.exit_code == 1 and "casefile.json" in result.output
+
+    (out / "casefile.md").unlink()
+    result = runner.invoke(app, ["casefile", "verify", str(out)])
+    assert result.exit_code == 1 and "casefile.md" in result.output
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    clean, escaped = _export(clean_dir), tmp_path / "escaped"
+    escaped.mkdir()
+    (escaped / "casefile.md").write_bytes((clean / "casefile.md").read_bytes())
+    shutil.copytree(clean / "entities", escaped / "entities")
+    payload = json.loads((clean / "casefile.json").read_text())
+    payload["entities"][0]["entity_id"] = "../evil"
+    payload = {key: value for key, value in payload.items() if key != "bundle_hash"}
+    payload["bundle_hash"] = hashlib.sha256(_canonical(payload)).hexdigest()
+    (escaped / "casefile.json").write_text(
+        json.dumps(payload, sort_keys=True, indent=2) + "\n"
+    )
+    result = runner.invoke(app, ["casefile", "verify", str(escaped)])
+    assert result.exit_code == 1 and "unsafe path" in result.output
+
+def test_verify_rejects_an_empty_directory(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    result = verify_casefile(empty)
+    assert not result.ok and "casefile.json" in result.errors[0]

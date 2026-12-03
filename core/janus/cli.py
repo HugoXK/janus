@@ -5461,7 +5461,7 @@ def release_verify(
 
 
 casefile_app = typer.Typer(
-    help="Freeze a multi-entity research case file."
+    help="Freeze a multi-entity research case file and verify it offline."
 )
 app.add_typer(casefile_app, name="casefile")
 
@@ -5486,8 +5486,8 @@ def casefile_export(
     """Freeze a research case file straight from the store at --as-of.
 
     ``janus casefile`` archives the store view itself (entities, reports,
-    debriefs, span citations, snapshot references) into a portable
-    directory. ``janus bundle`` signs products you already have; a case
+    debriefs, span citations, snapshot references) into a directory that
+    verifies offline. ``janus bundle`` signs products you already have; a case
     file can be fed to it, but neither replaces the other.
 
     Research tooling, not investment advice; there is no execution path.
@@ -5538,3 +5538,24 @@ def casefile_export(
             f"debriefs={casefile.counts['debriefs']} "
             f"hash={casefile.bundle_hash()} out={out}"
         )
+
+
+@casefile_app.command("verify")
+def casefile_verify(
+    directory: Path = typer.Argument(..., help="Exported case-file directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Recompute every file digest and the bundle hash; no database needed."""
+
+    from .review.casefile import verify_casefile
+
+    result = verify_casefile(directory)
+    if as_json:
+        _emit_json(result.to_dict())
+    elif result.ok:
+        typer.echo(f"ok casefile files={result.files}")
+    else:
+        for error in result.errors:
+            typer.echo(f"error [casefile]: {error}", err=True)
+    if not result.ok:
+        raise typer.Exit(code=1)
