@@ -150,9 +150,78 @@ the dashboard contract. The rule-based version is auditable and cheap.
 ## Sector rotation
 
 `rrg_coordinates` is a **simplified** Relative Rotation Graph: RS ratio and RS
-momentum are normalized around 100, and the four quadrants are preserved
-(leading, weakening, lagging, improving). The exact JdK smoothing is not
-implemented; the API and tests make that explicit.
+momentum are normalized around 100, and the four quadrants are preserved. The
+exact JdK smoothing is not implemented; the API and tests make that explicit.
+
+| Quadrant | RS ratio | RS momentum | Reading |
+| --- | --- | --- | --- |
+| `leading` | ≥ 100 | ≥ 100 | relative strength is strong and still improving |
+| `weakening` | < 100 | ≥ 100 | relative strength is weak but improving |
+| `lagging` | < 100 | < 100 | relative strength is weak and deteriorating |
+| `improving` | ≥ 100 | < 100 | relative strength is strong but deteriorating |
+
+A non-finite ratio or momentum is classified `neutral` and is not placed in a
+quadrant. Contract-version 2 does not change the thresholds.
+
+## Sector fundamentals contract (contract-version: 2)
+
+`sector_snapshot` returns one row per sector with the price rotation columns
+above plus two nullable fundamental fields and a coverage note:
+
+| Column | Source | Missing policy |
+| --- | --- | --- |
+| `pe_ratio` | caller-supplied row, or `price / eps` when only those are given and `eps > 0` | `None` |
+| `revenue_growth_yoy` | caller-supplied row | `None` |
+| `coverage` | computed per sector | `ok`, `partial`, `not-yet-published` or `missing` |
+
+The sector contract is **2**. The bump records the added fields and is
+documentation-only: no runtime `VERSION` constant is introduced and the
+returned frame carries no version key, so there is one description of the
+contract instead of a constant that can drift from it.
+
+The fundamentals input is a long frame (one row per sector vintage) with a
+`sector` column or a sector index. When a `published_at` column is present:
+
+- only rows with `published_at <= as_of` participate;
+- the latest visible vintage per sector wins, and a tie keeps the later input
+  row;
+- `as_of` is required and must be timezone-aware; a naive value raises
+  `ValueError`.
+
+The dashboard consumes the frame directly; no separate join is needed:
+
+```python
+snapshot = sector_snapshot(
+    sector_prices,
+    benchmark,
+    fundamentals=sector_rows,  # sector, pe_ratio, revenue_growth_yoy, published_at
+    as_of=datetime(2026, 2, 1, tzinfo=timezone.utc),
+)
+# columns: rs_ratio, rs_momentum, quadrant, breadth, relative_return_63d,
+#          pe_ratio, revenue_growth_yoy, coverage
+```
+
+Rows whose sector is missing or not present in the price frame are skipped and
+counted in `frame.attrs["skipped_fundamentals"]`; a row whose `published_at` is
+unparseable is counted there too. A negative `price` or a non-positive
+`shares_outstanding` raises `SectorFundamentalsError` naming the sector and the
+field. Validation runs only on the selected, visible row, so a corrupt newer
+vintage cannot change an earlier as-of view.
+
+A sector with no fundamentals keeps `None` in both fields; `fillna(0.0)` is
+forbidden for this contract. `coverage` distinguishes a sector with no linked
+rows (`missing`) from one whose only rows are later than `as_of`
+(`not-yet-published`) and from a selected row that carries just one of the two
+fields (`partial`). The price columns keep their documented fill values
+(`100.0` for the RRG axes, `0.0` for relative return and breadth).
+
+**Limits.** Both fundamentals are caller-supplied sector aggregates, not a
+vendor feed: Janus has no live consensus or revision estimate on this path.
+`revenue_growth_yoy` is trailing-year revenue growth, not an earnings-revision
+series, and `pe_ratio` inherits the accounting regime behind `eps` and the
+price's timestamp, so it is not comparable across sectors without checking
+those inputs. Coverage is per sector, not per field. The frame is deterministic
+for the same inputs and `as_of`: no wall-clock and no network are read.
 
 ## Options-implied (v1)
 
