@@ -225,6 +225,24 @@ def test_accept_refuses_an_expired_bundle_without_logging_it(tmp_path: Path) -> 
     assert not [event for event in _events(tmp_path) if event["event"] == "accepted"]
 
 
+def test_expiry_instant_is_refused_by_both_the_signer_and_the_receiver(
+    tmp_path: Path,
+) -> None:
+    log = _audit(tmp_path)
+    identity = _identity()
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+    approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+    bundle = sign_bundle(request, identity)
+
+    with pytest.raises(ValueError, match="expired"):
+        sign_approved(request.id, identity, tmp_path, log, at=EXPIRES_AT)
+    verdict = accept(bundle, _trusted(identity), log, now=EXPIRES_AT)
+
+    assert verdict.status == "expired"
+    assert not list(tmp_path.glob("*.bundle.json"))
+
+
 def test_accept_does_not_log_an_unknown_signer(tmp_path: Path) -> None:
     log = _audit(tmp_path)
     identity = _identity()
@@ -303,6 +321,41 @@ def _stage(tmp_path: Path, payload: Path) -> str:
     )
     assert result.exit_code == 0, result.output
     return json.loads(result.stdout)["id"]
+
+
+@pytest.mark.parametrize("case", ["loose-directory", "symlink", "bad-pem"])
+def test_cli_sign_identity_load_failures_exit_2(tmp_path: Path, case: str) -> None:
+    payload_file = tmp_path / "payload.json"
+    payload_file.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    request_id = _stage(tmp_path, payload_file)
+    good = _cli_identity(tmp_path)
+    identity = tmp_path / "identity-under-test.pem"
+    if case == "loose-directory":
+        loose = tmp_path / "loose"
+        loose.mkdir()
+        loose.chmod(0o755)
+        identity = loose / "ed25519.pem"
+    elif case == "symlink":
+        os.symlink(good.name, identity)
+    else:
+        identity.write_text("not a PEM key", encoding="utf-8")
+        os.chmod(identity, 0o600)
+
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "sign", request_id,
+            "--out", str(tmp_path),
+            "--audit-log", str(tmp_path / "audit.jsonl"),
+            "--identity", str(identity),
+            "--at", REQUESTED_AT.isoformat(),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "error [identity]" in result.output
+    assert "Traceback" not in result.output
+    assert not list(tmp_path.glob("*.bundle.json"))
 
 
 def test_cli_sign_refuses_unapproved_request_with_exit_2(tmp_path: Path) -> None:
@@ -431,6 +484,26 @@ def test_cli_a_second_approve_or_a_reject_after_approval_exit_2(tmp_path: Path) 
     assert bundle.exists()
 
 
+def test_cli_reject_pending_request_exits_0_and_leaves_no_bundle(tmp_path: Path) -> None:
+    payload_file = tmp_path / "payload.json"
+    payload_file.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    request_id = _stage(tmp_path, payload_file)
+    common = ["--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl")]
+
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "reject", request_id, "--by", "reviewer",
+            "--reason", "not licensed", *common,
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert f"rejected {request_id}" in result.output
+    assert not (tmp_path / f"{request_id}.bundle.json").exists()
+    assert [event["event"] for event in _events(tmp_path)] == ["requested", "rejected"]
+
+
 def test_cli_request_refuses_an_unknown_kind_with_exit_2(tmp_path: Path) -> None:
     payload_file = tmp_path / "payload.json"
     payload_file.write_text(json.dumps(PAYLOAD), encoding="utf-8")
@@ -450,6 +523,25 @@ def test_cli_request_refuses_an_unknown_kind_with_exit_2(tmp_path: Path) -> None
     assert not (tmp_path / ".pending").exists()
 
 
+def test_cli_request_refuses_bad_payload_json_with_exit_2(tmp_path: Path) -> None:
+    payload_file = tmp_path / "payload.json"
+    payload_file.write_text("{not json", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "request", "--kind", "thesis", "--subject", "ACME",
+            "--payload", f"@{payload_file}",
+            "--as-of", REQUESTED_AT.isoformat(),
+            "--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl"),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "not valid JSON" in result.output
+    assert not (tmp_path / ".pending").exists()
+
+
 def test_cli_accept_refuses_an_unreadable_bundle_with_exit_2(tmp_path: Path) -> None:
     trusted = tmp_path / "trusted.json"
     trusted.write_text("{}", encoding="utf-8")
@@ -458,6 +550,25 @@ def test_cli_accept_refuses_an_unreadable_bundle_with_exit_2(tmp_path: Path) -> 
         app,
         [
             "share", "gate", "accept", str(tmp_path / "missing.bundle.json"),
+            "--trusted", str(trusted),
+            "--audit-log", str(tmp_path / "audit.jsonl"),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "malformed" in result.output
+
+
+def test_cli_accept_refuses_malformed_json_with_exit_2(tmp_path: Path) -> None:
+    trusted = tmp_path / "trusted.json"
+    trusted.write_text("{}", encoding="utf-8")
+    broken = tmp_path / "broken.bundle.json"
+    broken.write_text("{not json", encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "accept", str(broken),
             "--trusted", str(trusted),
             "--audit-log", str(tmp_path / "audit.jsonl"),
         ],
@@ -602,7 +713,7 @@ def _race_four_accepts(
 
 
 def test_concurrent_accepts_of_one_bundle_write_exactly_one_accepted_line() -> None:
-    """Ten rounds of four racing accepts: one ``valid`` and one line per round.
+    """Fifty rounds of four racing accepts: one ``valid`` and one line per round.
 
     A fresh log per round keeps the rounds independent; without
     ``AuditLog.exclusive`` most rounds record two, three or four ``accepted``
@@ -614,7 +725,7 @@ def test_concurrent_accepts_of_one_bundle_write_exactly_one_accepted_line() -> N
     bundle = sign_bundle(_request(), identity)
     moment = REQUESTED_AT + timedelta(minutes=1)
 
-    for _round in range(10):
+    for _round in range(50):
         verdicts, accepted = _race_four_accepts(trusted, bundle, moment)
         assert accepted == 1
         assert verdicts.count("valid") == 1

@@ -393,7 +393,10 @@ def verify_bundle(
     moment = now if now is not None else datetime.now(timezone.utc)
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    if moment.astimezone(timezone.utc) > expires_at:
+    # The expiry instant itself is already too late, matching ``sign_approved``
+    # (``moment >= expires_at``): sender and receiver must not disagree about
+    # whether the same instant is still inside the approval window.
+    if moment.astimezone(timezone.utc) >= expires_at:
         return Verdict("expired", f"bundle expired at {expires_at.isoformat()}")
     return Verdict("valid", request=request)
 

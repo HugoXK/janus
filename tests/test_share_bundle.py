@@ -208,14 +208,14 @@ def test_empty_or_foreign_trusted_set_is_unknown_signer() -> None:
     assert verdict.status == "unknown_signer"
 
 
-def test_expiry_boundary_is_inclusive_and_one_second_late_expires() -> None:
+def test_expiry_instant_expires_and_one_second_earlier_is_valid() -> None:
     identity = _identity()
     signed = sign_bundle(_request(), identity)
     expires_at = _request().expires_at
     assert expires_at is not None
-    assert verify_bundle(signed, _trusted(identity), now=expires_at).valid
-    late = verify_bundle(signed, _trusted(identity), now=expires_at + timedelta(seconds=1))
-    assert late.status == "expired"
+    assert verify_bundle(signed, _trusted(identity), now=expires_at - timedelta(seconds=1)).valid
+    at_expiry = verify_bundle(signed, _trusted(identity), now=expires_at)
+    assert at_expiry.status == "expired"
 
 
 @pytest.mark.parametrize(

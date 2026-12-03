@@ -1417,7 +1417,11 @@ def gate_sign(
     from .share.keys import Identity
 
     directory, audit = _share_gate(out, audit_log)
-    key = Identity.load_or_create(identity)
+    try:
+        key = Identity.load_or_create(identity)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error [identity]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     moment = _stamp_option(at, "--at") if at is not None else None
     try:
         signed = sign_approved(request_id, key, directory, audit, at=moment)
