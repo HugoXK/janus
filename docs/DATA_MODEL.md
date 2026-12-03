@@ -120,6 +120,83 @@ Exit codes: `0` success; `1` conflict, not found, or unknown version; `2` an
 argument error — a naive `--as-of` without an offset, a missing or non-JSON
 `--features` file, and the like.
 
+### `feature_catalog`
+
+Metadata about a feature set, one row per `(name, version)`: `description`,
+`owner`, `lineage`, `freshness_slo_s`, `deprecated_at`, `recorded_at` and
+`record_digest`. Values are not duplicated here — the numbers stay in
+`feature_value` — so a catalog row never restates a payload. Migration `20`
+(`feature_catalog`) adds the table and an index on `recorded_at`.
+
+`lineage` is canonical JSON, a non-empty array of source objects such as
+`[{"source": "tiingo:prices", "as_of": "…", "source_hash": "…"}]`.
+`record_digest` is the sha256 of the other fields as canonical JSON
+(`sort_keys=True`, `separators=(",", ":")`), so it changes whenever any field
+does, `recorded_at` included. The row is not an append-only ledger: a field may
+be revised when the caller passes the current digest as `expect_digest`, and a
+change without it is a `CatalogConflict` naming the changed fields rather than a
+silent overwrite. Three rules constrain the revision:
+
+- `recorded_at` is monotonic — an update whose stamp is earlier than the stored
+  one is a `CatalogInputError`, because visibility is read off that field and a
+  backwards move would leak a later registration into an earlier view. An
+  unchanged row is the one exception: it is a no-op and returns before this
+  check, so a replay with any stamp writes nothing.
+- `deprecated_at` is final at the value it was first set to; changing it to a
+  different stamp is a `CatalogInputError`, and so is clearing it.
+- The two clocks must not cross. A row is visible only where
+  `recorded_at <= as_of < deprecated_at`, so a stamp at or after the row's own
+  deprecation stamp would hide an already published row at every clock — and the
+  two rules above would then refuse both ways back. An explicit `recorded_at`
+  at or after `deprecated_at` is a `CatalogInputError`; an edit that repeats the
+  final `deprecated_at` with the default `recorded_at=utcnow()` keeps the stored
+  read clock instead of moving it forward, which is what makes the documented
+  edit path ("pass the current digest and the same stamp") safe. A new row whose
+  deprecation stamp is not after its `recorded_at` is refused for the same
+  reason.
+
+Re-recording the same content is a no-op whatever stamp the caller supplies: it
+returns the stored digest and writes nothing, so a retry with the default
+`recorded_at=utcnow()` does not conflict. `name` and `version` are trimmed
+before they are stored, so a padded key cannot create a second row.
+
+Two clocks, both the caller's `as_of`:
+
+- **Visibility.** A row is visible only once `recorded_at <= as_of`, so a
+  registration never leaks backwards into an earlier view. `catalog()` reports
+  the number of rows the clock hid as `hidden`, which is how "the catalog is
+  empty" and "the clock filtered everything" stay distinguishable.
+- **Deprecation.** `deprecated_at` moves from `NULL` to a timestamp exactly
+  once; a later `record(deprecated_at=None)` and a change to a different stamp
+  are both `CatalogInputError`, because a retired feature must not be revived by
+  an edit and moving its stamp later would resurrect it in between. The timestamp takes effect at
+  itself: at `deprecated_at` the row is already gone from `catalog()` and
+  `entry` refuses it.
+
+Freshness is a policy, not a warning. `last_computed_at` is the maximum
+`computed_at` across entities for that `(name, version)` at or before the read
+clock, taken in one grouped query rather than one per entry; a materialisation
+stamped after the clock is not selected, so `age_seconds` cannot be negative.
+`age_seconds` is the distance from it to the clock; `stale` is true when the feature was never
+materialized or when the age exceeds `freshness_slo_s`. A plain listing carries
+the flag and never fails on it; only `--require-fresh` turns staleness into a
+refusal.
+
+From the terminal:
+
+- `janus features catalog --as-of ISO [--json]` lists the entries visible at the
+  stamp, ordered by `(name, version)`, with `hidden` and a `catalog_hash` over
+  the entries. Two runs on the same store and clock print identical bytes.
+- `janus features entry NAME [--version v1] --as-of ISO [--require-fresh]
+  [--json]` prints one entry with its lineage and freshness.
+
+Exit codes: `0` success; `2` an input error — a naive `--as-of` without an
+offset, an empty `description`/`owner`/`lineage`, a non-positive SLO; `3` a
+domain state — unknown name, unknown version, deprecated, or stale under
+`--require-fresh`. The MCP tool (`janus_feature_catalog`) and the `janus://features`
+resource are a follow-up; this slice is the read surface and the Python
+`record()` write path.
+
 ### `audit_entry` / `audit_meta`
 
 `audit_entry` is the append-only hash chain over recorded events. `seq` is the

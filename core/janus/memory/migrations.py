@@ -654,6 +654,28 @@ MIGRATIONS: list[Migration] = [
         END;
         """,
     ),
+    Migration(
+        version=20,
+        name="feature_catalog",
+        sql="""
+        CREATE TABLE IF NOT EXISTS feature_catalog (
+            name            TEXT NOT NULL,
+            version         TEXT NOT NULL,
+            description     TEXT NOT NULL,
+            owner           TEXT NOT NULL,
+            lineage         TEXT NOT NULL,
+            freshness_slo_s INTEGER NOT NULL CHECK (freshness_slo_s > 0),
+            deprecated_at   TEXT,
+            recorded_at     TEXT NOT NULL,
+            record_digest   TEXT NOT NULL,
+            PRIMARY KEY (name, version)
+        );
+        CREATE INDEX IF NOT EXISTS idx_feature_catalog_recorded
+            ON feature_catalog(recorded_at);
+        CREATE INDEX IF NOT EXISTS idx_feature_value_lookup
+            ON feature_value(name, version, computed_at);
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)

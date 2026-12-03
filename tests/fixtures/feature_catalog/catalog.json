@@ -1,0 +1,73 @@
+{
+  "as_of": "2026-02-24T00:00:00+00:00",
+  "entries": [
+    {
+      "name": "momentum",
+      "version": "v1",
+      "description": "12-1 cross-sectional momentum, legacy definition",
+      "owner": "quant-research",
+      "lineage": [
+        {
+          "source": "tiingo:prices",
+          "as_of": "2026-01-02T00:00:00+00:00",
+          "source_hash": "sha256:legacy-prices-v1"
+        }
+      ],
+      "freshness_slo_seconds": 86400,
+      "deprecated_at": "2026-02-10T00:00:00+00:00",
+      "recorded_at": "2026-01-05T00:00:00+00:00",
+      "last_computed_at": "2026-02-09T00:00:00+00:00"
+    },
+    {
+      "name": "momentum",
+      "version": "v2",
+      "description": "12-1 cross-sectional momentum, skip-month fixed",
+      "owner": "quant-research",
+      "lineage": [
+        {
+          "source": "tiingo:prices",
+          "as_of": "2026-02-20T00:00:00+00:00",
+          "source_hash": "sha256:prices-v2"
+        }
+      ],
+      "freshness_slo_seconds": 86400,
+      "deprecated_at": null,
+      "recorded_at": "2026-02-10T00:00:00+00:00",
+      "last_computed_at": "2026-02-23T00:00:00+00:00"
+    },
+    {
+      "name": "value_ratio",
+      "version": "v1",
+      "description": "Book-to-price with negative-equity carry",
+      "owner": "fundamentals",
+      "lineage": [
+        {
+          "source": "sec:companyfacts",
+          "as_of": "2026-02-15T00:00:00+00:00",
+          "source_hash": "sha256:companyfacts-2026q1"
+        }
+      ],
+      "freshness_slo_seconds": 604800,
+      "deprecated_at": null,
+      "recorded_at": "2026-01-10T00:00:00+00:00",
+      "last_computed_at": "2026-02-22T00:00:00+00:00"
+    },
+    {
+      "name": "growth_carry",
+      "version": "v1",
+      "description": "Revenue growth carry, hourly refresh expected",
+      "owner": "fundamentals",
+      "lineage": [
+        {
+          "source": "sec:submissions",
+          "as_of": "2026-02-01T00:00:00+00:00",
+          "source_hash": "sha256:submissions-2026q1"
+        }
+      ],
+      "freshness_slo_seconds": 3600,
+      "deprecated_at": null,
+      "recorded_at": "2026-01-15T00:00:00+00:00",
+      "last_computed_at": "2026-02-20T00:00:00+00:00"
+    }
+  ]
+}

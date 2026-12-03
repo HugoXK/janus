@@ -336,3 +336,8 @@ not invent data.
   (default: the working directory).
 - The DSH plugin is a thin shell over this surface; it does not reimplement
   memory or calibration.
+- The feature catalog (`feature_catalog`, migration 20) is CLI-only in this
+  slice. Its MCP surface is a follow-up in one piece: a `janus_feature_catalog`
+  tool in `core/janus/mcp/server.py` with the method on `JanusService`, and a
+  `janus://features` resource declared in `core/janus/mcp/auth.py`. Until that
+  lands, `janus features catalog` / `janus features entry` are the read paths.

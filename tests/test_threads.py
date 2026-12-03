@@ -7,6 +7,7 @@ import pytest
 
 from janus.memory.audit import AuditChain, AuditError
 from janus.memory.models import Thesis, ThesisStatus
+from janus.memory.migrations import LATEST_VERSION
 from janus.memory.store import JanusStore
 from janus.memory.threads import (
     ThreadAlreadyResolvedError,
@@ -19,7 +20,7 @@ from janus.memory.threads import (
 )
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = LATEST_VERSION
 
 
 def _thesis(store: JanusStore, thesis_id: str = "t1") -> Thesis:
