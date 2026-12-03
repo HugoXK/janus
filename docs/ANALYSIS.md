@@ -411,6 +411,8 @@ is normal filtering, not an error). The cut happens **before** the rest of the
 row is validated: `published_at` is read on every row, and a row that does not
 participate cannot fail the replay because of a score or credibility tier that
 did not exist at `as_of`. Rows that do participate are still validated loudly.
+The `--input` loader applies that cut before it validates a row too, so a
+fixture and the same rows passed to the library produce the same score.
 `published_at` and `as_of` must carry a timezone offset — a naive timestamp is
 rejected by field name on any row rather than guessed into UTC.
 
@@ -448,7 +450,8 @@ even when tie-sharing rows are shuffled in the input.
   is `0.0` with `items_used = 1`. A missing source is never back-filled with a
   default value.
 - `score` must be finite and lie in `[-1.0, 1.0]`; anything else is a typed
-  input error, not a clamped value.
+  input error, not a clamped value. A fixture that is not a JSON list, or not
+  decodable UTF-8 text, is the same typed input error (CLI exit 2).
 - **Coverage:** local fixtures only — no paid feeds, no live or real-time
   endpoints, no social scraping. The producer is offline and deterministic.
 - **Optionality:** the feature is opt-in; nothing in the forecast engine reads

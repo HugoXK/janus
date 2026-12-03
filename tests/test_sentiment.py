@@ -31,7 +31,7 @@ def _weight(item: SentimentItem, as_of: datetime, half_life_hours: float) -> flo
 def test_fixture_produces_weighted_score_with_three_items() -> None:
     """AC1: the committed fixture yields Σw·score/Σw with three items used."""
 
-    items = load_sentiment_items(FIXTURE)
+    items = load_sentiment_items(FIXTURE, as_of=AS_OF)
     result = sentiment_features(items, as_of=AS_OF)
 
     weights = [_weight(item, AS_OF, DEFAULT_HALF_LIFE_HOURS) for item in items]
@@ -74,7 +74,7 @@ def test_decay_is_monotone_in_age() -> None:
 def test_future_items_are_dropped_not_raised() -> None:
     """AC3: rows published after as_of are excluded and counted."""
 
-    items = load_sentiment_items(FIXTURE) + [
+    items = load_sentiment_items(FIXTURE, as_of=AS_OF) + [
         SentimentItem(
             source="wire-primary",
             published_at=AS_OF + timedelta(hours=1),
@@ -87,7 +87,9 @@ def test_future_items_are_dropped_not_raised() -> None:
     assert result["coverage"]["items_dropped_future"] == 1
     assert result["coverage"]["items_used"] == 3
     assert result["sentiment_score"] == pytest.approx(
-        sentiment_features(load_sentiment_items(FIXTURE), as_of=AS_OF)["sentiment_score"],
+        sentiment_features(load_sentiment_items(FIXTURE, as_of=AS_OF), as_of=AS_OF)[
+            "sentiment_score"
+        ],
         abs=1e-12,
     )
 
@@ -156,7 +158,7 @@ def test_output_is_byte_stable_and_order_independent() -> None:
     # Two rows that share (published_at, source) prove the sort is a total
     # order: a stable-only key would leave their sum order to the input.
     tie = datetime(2026, 2, 23, 23, tzinfo=timezone.utc)
-    items = load_sentiment_items(FIXTURE) + [
+    items = load_sentiment_items(FIXTURE, as_of=AS_OF) + [
         SentimentItem(source="wire-primary", published_at=tie, score=0.1,
                       credibility="primary"),
         SentimentItem(source="wire-primary", published_at=tie, score=-0.1,
@@ -339,9 +341,9 @@ def test_rows_below_float_resolution_after_the_shift_are_aged_out() -> None:
 
 
 def test_ordinary_range_output_is_unchanged_by_the_shift() -> None:
-    """B2: the shift is gated on max(w) < 2**-1022, so normal output is pinned."""
+    """B2: the shift is gated on min(raw_weights) < sys.float_info.min, so normal output is pinned."""
 
-    result = sentiment_features(load_sentiment_items(FIXTURE), as_of=AS_OF)
+    result = sentiment_features(load_sentiment_items(FIXTURE, as_of=AS_OF), as_of=AS_OF)
     assert result["sentiment_score"] == 0.7557221973572728
 
 
@@ -386,3 +388,48 @@ def test_boundary_294_years_under_default_half_life_keeps_the_score() -> None:
 
     assert result["coverage"]["items_used"] == 1
     assert result["sentiment_score"] == 0.8
+
+
+def test_undecodable_fixture_is_a_typed_error(tmp_path: Path) -> None:
+    """JR1: bytes that are not UTF-8 are a typed refusal, not a ValueError leak."""
+
+    latin1 = tmp_path / "latin1.json"
+    latin1.write_bytes(
+        '[{"source": "café", "published_at": "2026-02-23T23:00:00+00:00",'
+        ' "score": 0.5, "credibility": "primary"}]'.encode("latin-1")
+    )
+
+    with pytest.raises(SentimentInputError) as raised:
+        load_sentiment_items(latin1, as_of=AS_OF)
+    assert "UTF-8" in str(raised.value)
+
+
+def test_fixture_future_unknown_tier_is_dropped_not_rejected(tmp_path: Path) -> None:
+    """B1 on the file path: the loader cuts before it validates, like the scorer."""
+
+    fixture = tmp_path / "future-tier.json"
+    fixture.write_text(
+        json.dumps(
+            [
+                {
+                    "source": "wire-primary",
+                    "published_at": "2026-02-23T23:00:00+00:00",
+                    "score": 0.5,
+                    "credibility": "primary",
+                },
+                {
+                    "source": "wire-primary",
+                    "published_at": "2026-02-25T00:00:00+00:00",
+                    "score": 0.5,
+                    "credibility": "rumor",
+                },
+            ]
+        )
+    )
+
+    rows = load_sentiment_items(fixture, as_of=AS_OF)
+    result = sentiment_features(rows, as_of=AS_OF)
+
+    assert result["sentiment_score"] == 0.5
+    assert result["coverage"]["items_used"] == 1
+    assert result["coverage"]["items_dropped_future"] == 1
