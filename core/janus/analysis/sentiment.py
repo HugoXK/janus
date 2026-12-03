@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -136,7 +136,10 @@ def _coerce_item(raw: SentimentItem | Mapping[str, Any]) -> SentimentItem:
         raise SentimentInputError(
             f"score must be within [{MIN_SCORE}, {MAX_SCORE}], got {score}"
         )
-    return item
+    # The coercion sticks: a numeric string that passes the range check must
+    # reach the weighted sum as a float. Returning the raw item let `"0.5"`
+    # pass validation and then raise `TypeError` in `score * weight` (B2).
+    return replace(item, score=score)
 
 
 def _published_at(raw: SentimentItem | Mapping[str, Any]) -> datetime:

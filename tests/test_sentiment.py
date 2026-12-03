@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from janus.analysis.sentiment import (
     CREDIBILITY_TIERS,
@@ -18,7 +19,9 @@ from janus.analysis.sentiment import (
     load_sentiment_items,
     sentiment_features,
 )
+from janus.cli import app
 
+runner = CliRunner()
 AS_OF = datetime(2026, 2, 24, tzinfo=timezone.utc)
 FIXTURE = Path(__file__).parent / "fixtures" / "sentiment" / "items.json"
 
@@ -176,6 +179,46 @@ def test_output_is_byte_stable_and_order_independent() -> None:
         assert payload["sentiment_score"] == baseline["sentiment_score"]
 
 
+def test_cli_emits_fixture_keys_and_usage_errors() -> None:
+    """AC7: the CLI path works and both usage failures exit 2 with a reason."""
+
+    ok = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(FIXTURE),
+         "--json"],
+    )
+    assert ok.exit_code == 0, ok.output
+    payload = json.loads(ok.output)
+    for key in ("sentiment_score", "sentiment_items", "sentiment_half_life_hours", "coverage"):
+        assert key in payload
+    assert payload["sentiment_items"] == 3
+
+    human = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(FIXTURE)],
+    )
+    assert human.exit_code == 0, human.output
+    assert "sentiment_score" in human.output
+    assert "items 3 used" in human.output
+    assert "future dropped" in human.output
+    assert "aged dropped" in human.output
+    assert "half_life 24h" in human.output
+
+    missing = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(),
+         "--input", "/nonexistent/items.json", "--json"],
+    )
+    assert missing.exit_code == 2, missing.output
+
+    naive = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", "2026-02-24T00:00:00", "--input", str(FIXTURE)],
+    )
+    assert naive.exit_code == 2, naive.output
+    assert "must include a timezone offset" in naive.output
+
+
 def test_sentiment_does_not_touch_the_regime_model() -> None:
     """AC8: the HMM surface is untouched; no import from this module."""
 
@@ -252,6 +295,21 @@ def test_participating_row_is_still_validated_loudly() -> None:
     )
     with pytest.raises(SentimentInputError):
         sentiment_features([bogus], as_of=AS_OF)
+
+
+def test_numeric_string_score_is_coerced_not_rejected() -> None:
+    """B2: a numeric string is coerced once and the coercion is kept."""
+
+    row = {
+        "source": "wire-primary",
+        "published_at": "2026-02-23T23:00:00+00:00",
+        "score": "0.5",
+        "credibility": "primary",
+    }
+    result = sentiment_features([row], as_of=AS_OF)
+
+    assert result["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+    assert result["coverage"]["items_used"] == 1
 
 
 def test_naive_future_timestamp_is_still_rejected() -> None:
@@ -375,6 +433,76 @@ def test_unhashable_credibility_is_a_typed_error() -> None:
         sentiment_features([item], as_of=AS_OF)
 
 
+def test_cli_malformed_fixture_exits_2(tmp_path: Path) -> None:
+    """N1: a malformed --input is a usage error, not an escaping traceback."""
+
+    base = ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input"]
+
+    broken = tmp_path / "broken.json"
+    broken.write_text('{"not": "a list"}')
+    not_a_list = runner.invoke(app, base + [str(broken), "--json"])
+    assert not_a_list.exit_code == 2, not_a_list.output
+    # Bare exit 2 also passes when the command does not exist at base, so the
+    # typed message is what pins this to the real refusal (N1).
+    assert "invalid sentiment input" in not_a_list.output
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{bad json")
+    unparseable = runner.invoke(app, base + [str(bad_json), "--json"])
+    assert unparseable.exit_code == 2, unparseable.output
+
+    bad_tier = tmp_path / "tier.json"
+    bad_tier.write_text(
+        '[{"source": "wire", "published_at": "2026-02-23T23:00:00+00:00",'
+        ' "score": 0.5, "credibility": "rumor"}]'
+    )
+    unknown_tier = runner.invoke(app, base + [str(bad_tier), "--json"])
+    assert unknown_tier.exit_code == 2, unknown_tier.output
+
+
+def test_cli_string_score_is_scored_not_a_traceback(tmp_path: Path) -> None:
+    """B2: a numeric string reaches the weighted sum as a number, exit 0."""
+
+    fixture = tmp_path / "string-score.json"
+    fixture.write_text(
+        json.dumps(
+            [
+                {
+                    "source": "wire-primary",
+                    "published_at": "2026-02-23T23:00:00+00:00",
+                    "score": "0.5",
+                    "credibility": "primary",
+                }
+            ]
+        )
+    )
+    result = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(fixture),
+         "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["sentiment_score"] == pytest.approx(0.5, abs=1e-12)
+    assert "Traceback" not in result.output
+
+
+def test_cli_undecodable_fixture_exits_2(tmp_path: Path) -> None:
+    """N1: a fixture the reader cannot decode is exit 2, not a traceback."""
+
+    latin1 = tmp_path / "latin1.json"
+    latin1.write_bytes(
+        '[{"source": "café", "published_at": "2026-02-23T23:00:00+00:00",'
+        ' "score": 0.5, "credibility": "primary"}]'.encode("latin-1")
+    )
+    result = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(latin1)],
+    )
+    assert result.exit_code == 2, result.output
+    assert "invalid sentiment input" in result.output
+    assert "Traceback" not in result.output
+
+
 def test_boundary_294_years_under_default_half_life_keeps_the_score() -> None:
     """B2 boundary: 2.94 years is a subnormal weight, scored exactly."""
 
@@ -433,3 +561,30 @@ def test_fixture_future_unknown_tier_is_dropped_not_rejected(tmp_path: Path) -> 
     assert result["sentiment_score"] == 0.5
     assert result["coverage"]["items_used"] == 1
     assert result["coverage"]["items_dropped_future"] == 1
+
+
+def test_subnormal_boundary_via_cli_half_life_flag(tmp_path: Path) -> None:
+    """B2 boundary: the documented --half-life-hours 1 flag no longer divides by 0."""
+
+    fixture = tmp_path / "aged.json"
+    fixture.write_text(
+        json.dumps(
+            [
+                {
+                    "source": "wire-primary",
+                    "published_at": (AS_OF - timedelta(hours=1075)).isoformat(),
+                    "score": 0.8,
+                    "credibility": "primary",
+                }
+            ]
+        )
+    )
+    result = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(fixture),
+         "--half-life-hours", "1", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["sentiment_score"] == 0.8
+    assert payload["coverage"]["items_used"] == 1
