@@ -237,8 +237,9 @@ def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
         "entity_id": attributes.pop("entity_id", None) or correlation.get("entity_id"),
         "as_of": attributes.pop("as_of", None) or correlation.get("as_of"),
     }
-    if isinstance(shared.get("as_of"), datetime):
-        shared["as_of"] = shared["as_of"].isoformat()
+    as_of = shared["as_of"]
+    if isinstance(as_of, datetime):
+        shared["as_of"] = as_of.isoformat()
     payload = redact({**shared, **{key: value for key, value in attributes.items()}})
 
     if enabled and isinstance(_EXPORTER[0] if _EXPORTER else None, _OtelExporter):
