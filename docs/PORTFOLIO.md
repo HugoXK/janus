@@ -135,11 +135,19 @@ drawdown budget as one scarce resource across the whole book:
 ```
 w_i   = min(max_weight, budget_weight, 1/2 * kelly_i, participation * adv_i / equity)
 Σ     = sample covariance of daily returns over the trailing window (252 sessions, min 60)
-σ_p   = sqrt(w' Σ w)
+g     = max(1, Σ_i w_i)                            the gross clamp, applied first
+h     = w / g                                      the book that is actually held
+σ_p   = sqrt(h' Σ h)                               measured on h, never on w
 dd    = z(confidence) * σ_p * sqrt(horizon)        z(0.95) = 1.6449
-scale = min(1, drawdown_budget / dd)               every weight is multiplied by it
+scale = min(1/g, drawdown_budget / dd)             every weight is multiplied by it
 risk_contribution_i = w_i (Σ w)_i / (w' Σ w)       sums to 1
 ```
+
+`σ_p` and `dd` describe the held book `h`, not the pre-clamp `w`: `σ_p` is not
+scale-invariant, so measuring it on `w` would publish the volatility of a
+portfolio the report does not return, and `dd` would inherit the gross factor
+that was removed. Risk contributions stay on the unscaled `w`, where they are
+scale-invariant.
 
 `cash = 1 - sum(w)`, and the report writes `scale`, `sigma_p`, `dd` and
 `budget_hash` so the whole thing can be recomputed from its own inputs. An
@@ -152,7 +160,7 @@ behind a benign one):
 | status | meaning |
 |---|---|
 | `zero_edge` | every name is flat (probability at or below 0.5, or under `min_notional`); `cli` exits 3 |
-| `gross_scaled` | the capped weights summed past 100%; the book was scaled to full investment, so `scale = 1/gross` bound instead of the drawdown ratio |
+| `gross_scaled` | the capped weights summed past 100%; the book was scaled to full investment first, and `1/g` bound at or below the drawdown ratio, so `scale = 1/g` |
 | `drawdown_scaled` | `dd` exceeded the budget; every weight was multiplied by `scale < 1` |
 | `concentration` | one name carries more than half of the risk; warns, never cuts — cutting is a strategy decision |
 | `capacity_capped` | at least one name sits exactly at `participation * adv / equity` |
