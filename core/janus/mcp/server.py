@@ -5,27 +5,15 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import unquote
 
 from ..config import load_settings
 from ..memory.store import JanusStore, open_store
 from .auth import AuthorizationError, Authorizer, authorizer_from_env
+from .compat import SDK_DECODES_PERCENT, SDK_QUERY_TEMPLATES, decode_once
 from .errors import public_error
 from .limits import check_limit, check_offset
 from .registry import load_registry
-from .service import JanusService, materialize_hint
-
-
-def _resource_parameter(value: str) -> str:
-    """A templated URI parameter as text, with percent-escapes decoded.
-
-    ``janus://sector/Health%20Care`` is how a standards-conforming client writes
-    a space, and it has to address the same sector as the bare name. ``unquote``
-    leaves an invalid escape untouched, so a literal ``%`` needs no special case
-    (#437 B2).
-    """
-
-    return unquote(value)
+from .service import JanusService, _strict_time, materialize_hint
 
 
 def _server_class() -> Any:
@@ -649,27 +637,52 @@ def build_server(
         service.require_resource("janus://calibration")
         return json.dumps(service.calibrate(), default=str)
 
-    @server.resource("janus://market")
-    @_guarded_json
-    def market_resource() -> str:
+    def _panel_stamp(as_of: Optional[str]) -> datetime:
+        """The caller's instant on a panel read, or now when the URI had none.
+
+        A resource URI is caller-built, so a naive stamp is a mistake, not a
+        timezone to guess: ``_strict_time`` refuses it, while the tool surface
+        keeps its lenient ``_parse_time`` (#451 decision 1).
+        """
+
+        return datetime.now(timezone.utc) if as_of is None else _strict_time(as_of)
+
+    def _panel_json(as_of: Optional[str], payload: dict[str, Any]) -> str:
+        """Dump a panel; a default read does not echo the clock as a request.
+
+        Without ``as_of`` the payload must be byte-identical to today's, so the
+        implicit "now" is not echoed as ``requested_as_of`` (#451 AC2/AC4).
+        """
+
+        if as_of is None:
+            payload.pop("requested_as_of", None)
+        return service.dump_json(payload)
+
+    def _market_panel(as_of: Optional[str]) -> str:
         service.require_resource("janus://market")
-        return service.dump_json(service.market_panel(datetime.now(timezone.utc)))
+        return _panel_json(as_of, service.market_panel(_panel_stamp(as_of)))
+
+    def _sector_panel(name: str, as_of: Optional[str]) -> str:
+        service.require_resource("janus://sector/{name}")
+        # The SDK decodes a template parameter once on 2.x and not at all on
+        # 1.x; ``decode_once`` makes the total exactly one on both (#451 F1).
+        decoded = decode_once(name, sdk_decodes=SDK_DECODES_PERCENT)
+        return _panel_json(
+            as_of, service.sector_panel(_panel_stamp(as_of), name=decoded)
+        )
+
+    def _stock_panel(entity: str, as_of: Optional[str]) -> str:
+        service.require_resource("janus://stock/{entity}")
+        decoded = decode_once(entity, sdk_decodes=SDK_DECODES_PERCENT)
+        return _panel_json(
+            as_of, service.stock_panel(decoded, _panel_stamp(as_of))
+        )
 
     @server.resource("janus://sector")
     @_guarded_json
     def sector_resource() -> str:
         service.require_resource("janus://sector")
         return service.dump_json(service.sector_panel(datetime.now(timezone.utc)))
-
-    @server.resource("janus://sector/{name}")
-    @_guarded_json
-    def sector_named_resource(name: str) -> str:
-        service.require_resource("janus://sector/{name}")
-        return service.dump_json(
-            service.sector_panel(
-                datetime.now(timezone.utc), name=_resource_parameter(name)
-            )
-        )
 
     @server.resource("janus://stock")
     @_guarded_json
@@ -688,13 +701,41 @@ def build_server(
             }
         )
 
-    @server.resource("janus://stock/{entity}")
-    @_guarded_json
-    def stock_named_resource(entity: str) -> str:
-        service.require_resource("janus://stock/{entity}")
-        return service.dump_json(
-            service.stock_panel(entity, datetime.now(timezone.utc))
-        )
+    if SDK_QUERY_TEMPLATES:
+        # ``mcp`` 2.x: the instant rides in the query, and the template matcher
+        # still matches the bare URI, so the classic three reads are unchanged.
+        @server.resource("janus://market{?as_of}")
+        @_guarded_json
+        def market_resource(as_of: Optional[str] = None) -> str:
+            return _market_panel(as_of)
+
+        @server.resource("janus://sector/{name}{?as_of}")
+        @_guarded_json
+        def sector_named_resource(name: str, as_of: Optional[str] = None) -> str:
+            return _sector_panel(name, as_of)
+
+        @server.resource("janus://stock/{entity}{?as_of}")
+        @_guarded_json
+        def stock_named_resource(entity: str, as_of: Optional[str] = None) -> str:
+            return _stock_panel(entity, as_of)
+    else:
+        # 1.x cannot compile ``{?as_of}``: these stay queryless, and a client
+        # that appends one gets an unknown-resource error rather than a page
+        # that silently ignores the instant (docs/MCP.md says so).
+        @server.resource("janus://market")
+        @_guarded_json
+        def market_resource_v1() -> str:
+            return _market_panel(None)
+
+        @server.resource("janus://sector/{name}")
+        @_guarded_json
+        def sector_named_resource_v1(name: str) -> str:
+            return _sector_panel(name, None)
+
+        @server.resource("janus://stock/{entity}")
+        @_guarded_json
+        def stock_named_resource_v1(entity: str) -> str:
+            return _stock_panel(entity, None)
 
     return server
 

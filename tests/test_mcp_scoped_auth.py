@@ -198,7 +198,11 @@ def _registrations() -> tuple[set[str], set[str]]:
             elif target.attr == "resource":
                 uri = decorator.args[0]
                 if isinstance(uri, ast.Constant):
-                    resources.add(str(uri.value))
+                    # A query template carries the same resource scope as its
+                    # base URI, and both generations' registrations are in the
+                    # source (only one runs), so normalise before comparing
+                    # (#451).
+                    resources.add(str(uri.value).split("{?")[0])
     return tools, resources
 
 
