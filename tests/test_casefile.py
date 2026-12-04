@@ -445,3 +445,164 @@ def test_the_audit_counters_are_advisory_not_authenticated(tmp_path: Path) -> No
 
     result = verify_casefile(out)
     assert result.ok is True, result.errors
+
+
+def test_calibration_sees_a_settlement_the_prediction_row_has_not_absorbed() -> None:
+    """#394: the cut reads settlement rows, not the mutable `outcome_id`."""
+
+    store = _store()
+    forecast = build_casefile(store, ["ACME"], as_of=AS_OF).entities[0]["report"][
+        "forecasts"
+    ][0]
+    store.insert_outcome(
+        Outcome(
+            id="oc-cut",
+            prediction_id=forecast["id"],
+            realized_value={"direction": "up"},
+            realized_at=AS_OF - timedelta(days=1),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    # The settlement row is at the cut, but the prediction has not absorbed its
+    # id yet: the archive must already see it.
+    dangling = json.loads(build_casefile(store, ["ACME"], as_of=AS_OF).to_json())
+    store.attach_outcome(forecast["id"], "oc-cut")
+    attached = json.loads(build_casefile(store, ["ACME"], as_of=AS_OF).to_json())
+
+    assert dangling["entities"][0]["report"]["calibration"]["n"] == 1
+    assert attached["entities"][0]["report"]["calibration"]["n"] == 1
+    assert _body(dangling) == _body(attached)
+    assert dangling["bundle_hash"] == attached["bundle_hash"]
+
+
+def test_a_late_debrief_on_an_unselected_entity_is_absorbed_by_the_cut() -> None:
+    """The `created_at` cut runs before entity selection, so the row is counted."""
+
+    store = _store()
+    thesis = ThesisTracker(store).create(
+        entity_id="BETA",
+        statement="BETA margin",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=2),
+        falsifiers=["margin below 10%"],
+    )
+    prediction = PredictionLedger(store).record(
+        thesis_id=thesis.id,
+        target="direction",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=2),
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.4,
+    )
+    store.insert_review(
+        Review(
+            id="rv-beta-early",
+            prediction_id=prediction.id,
+            attribution={"technical": 0.5, "luck": 0.5},
+            calibration=0.5,
+            lessons="early",
+            created_at=AS_OF - timedelta(days=1),
+        )
+    )
+    before = build_casefile(store, ["ACME"], as_of=AS_OF)
+    store.insert_review(
+        Review(
+            id="rv-beta-late",
+            prediction_id=prediction.id,
+            attribution={"technical": 0.5, "luck": 0.5},
+            calibration=0.5,
+            lessons="late",
+            created_at=AS_OF + timedelta(days=1),
+        )
+    )
+    after = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert (
+        after.excluded_after_as_of["debriefs"]
+        == before.excluded_after_as_of["debriefs"] + 1
+    )
+    assert after.bundle_hash() == before.bundle_hash()
+    assert after.to_markdown() == before.to_markdown()
+
+
+def test_the_rendered_limitation_is_cut_scoped(tmp_path: Path) -> None:
+    out = _export(tmp_path)
+    markdown = (out / "casefile.md").read_text()
+    assert "store-wide" not in markdown
+    assert "every entity and every time" not in markdown
+
+
+def test_a_tampered_manifest_is_named_once(tmp_path: Path) -> None:
+    out = _export(tmp_path)
+    manifest = out / "casefile.json"
+    payload = json.loads(manifest.read_text())
+    payload["as_of"] = "2027-01-01T00:00:00+00:00"
+    manifest.write_text(json.dumps(payload, sort_keys=True, indent=2, default=str) + "\n")
+
+    result = verify_casefile(out)
+    assert result.ok is False
+    assert result.errors.count("mismatch: casefile.json") == 1
+
+
+def test_a_settlement_of_a_post_cut_prediction_is_counted_once() -> None:
+    """One dropped row, one bucket: the prediction already names it."""
+
+    store = _store()
+    thesis_id = build_casefile(store, ["ACME"], as_of=AS_OF).entities[0]["report"][
+        "theses"
+    ][0]["id"]
+    late = PredictionLedger(store).record(
+        thesis_id=thesis_id,
+        target="direction",
+        horizon="1M",
+        as_of=AS_OF + timedelta(days=3),
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.6,
+    )
+    store.insert_outcome(
+        Outcome(
+            id="oc-after-cut",
+            prediction_id=late.id,
+            realized_value={"direction": "up"},
+            realized_at=AS_OF + timedelta(days=5),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(late.id, "oc-after-cut")
+
+    case = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert case.excluded_after_as_of["predictions"] == 1
+    assert case.excluded_after_as_of["settlements"] == 0
+
+
+def test_a_late_settlement_with_no_thesis_link_is_counted_not_lost() -> None:
+    """A settlement whose thesis cannot be resolved still leaves a trace."""
+
+    store = _store()
+    orphan = PredictionLedger(store).record(
+        thesis_id="thesis-missing",
+        target="direction",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=1),
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.5,
+    )
+    store.insert_outcome(
+        Outcome(
+            id="oc-orphan",
+            prediction_id=orphan.id,
+            realized_value={"direction": "up"},
+            realized_at=AS_OF + timedelta(days=2),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(orphan.id, "oc-orphan")
+
+    case = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert case.excluded_after_as_of["settlements"] == 0
+    assert case.counts["orphan_settlements"] == 1

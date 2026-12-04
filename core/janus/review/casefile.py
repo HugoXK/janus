@@ -40,8 +40,9 @@ SKIP_UNKNOWN_THESIS = "unknown_thesis"
 SKIP_ENTITY_NOT_SELECTED = "entity_not_selected"
 
 LIMITATIONS = (
-    "calibration is store-wide: it covers every entity and every time, not "
-    "just the entities in this case file.",
+    "calibration is cut-scoped in time: it counts every entity's predictions "
+    "written at or before `as_of` whose settlement was realized at or before "
+    "it, not just the entities in this case file.",
     "debriefs carry no as_of of their own; they are cut by created_at against "
     "the case-file clock.",
     "citations are span references: an evidence row without a source span "
@@ -126,6 +127,13 @@ def _debriefs(
     skipped: list[dict[str, str]] = []
     orphans = excluded = 0
     for review in store.list_reviews():
+        # The cut is the first question (#394): a review stamped after `as_of`
+        # is counted here and never inspected, so adding one cannot move a
+        # byte the archive carries. Resolving the link first would let a late
+        # review of an unselected entity land in `skipped` (inside the hash).
+        if review.created_at > as_of:
+            excluded += 1
+            continue
         prediction = store.get_prediction(review.prediction_id)
         thesis = store.get_thesis(prediction.thesis_id) if prediction else None
         if prediction is None or thesis is None:
@@ -141,8 +149,6 @@ def _debriefs(
             continue
         if thesis.entity_id not in selected:
             skipped.append({"id": review.id, "reason": SKIP_ENTITY_NOT_SELECTED})
-        elif review.created_at > as_of:
-            excluded += 1
         else:
             items.append(
                 {
@@ -318,12 +324,19 @@ def build_casefile(
     }
     thesis_entity = {thesis.id: thesis.entity_id for thesis in store.list_theses()}
     late_settlements: dict[str, int] = {}
+    orphan_settlements = 0
     for prediction, outcome in store.settled_predictions():
         if outcome.realized_at <= stamp:
             continue
+        if prediction.as_of > stamp:
+            # The prediction is already counted in `predictions`; counting its
+            # settlement too would report one dropped row in two buckets.
+            continue
         owner = thesis_entity.get(prediction.thesis_id)
-        if owner is not None:
-            late_settlements[owner] = late_settlements.get(owner, 0) + 1
+        if owner is None:
+            orphan_settlements += 1
+            continue
+        late_settlements[owner] = late_settlements.get(owner, 0) + 1
     for entity_id in selected:
         report = build_research_report(store, entity_id, stamp, limit=limit)
         entities.append(
@@ -386,6 +399,7 @@ def build_casefile(
         "forecasts": sum(len(e["report"]["forecasts"]) for e in entities),
         "debriefs": len(items),
         "orphan_debriefs": orphans,
+        "orphan_settlements": orphan_settlements,
         "citations": len(citations),
         "citations_without_span": sum(1 for item in citations if item["span_id"] is None),
     }
@@ -500,4 +514,7 @@ def verify_casefile(path: Path) -> CasefileVerification:
     for child in sorted(target.rglob("*")):
         if child.is_file() and child.relative_to(target).as_posix() not in expected:
             errors.append(f"undeclared file: {child.relative_to(target).as_posix()}")
-    return CasefileVerification(not errors, tuple(errors), files=len(expected))
+    # A tampered manifest can fail the hash and its own file digest; that is one
+    # path, so it is named once rather than twice.
+    unique = list(dict.fromkeys(errors))
+    return CasefileVerification(not unique, tuple(unique), files=len(expected))

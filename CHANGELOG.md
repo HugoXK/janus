@@ -85,7 +85,10 @@
   (`realized_at <= as_of`), the drops are counted in
   `excluded_after_as_of.settlements`, and `excluded_after_as_of` sits outside
   `bundle_hash`, so a later settlement leaves the hash a citation points at
-  unchanged.
+  unchanged. Calibration reads the settlement rows at the cut instead of the
+  mutable `prediction.outcome_id`, a late debrief on an unselected entity is
+  counted rather than carried, and a settlement of a post-cut prediction is
+  counted once, in `predictions`.
 
 ### Security
 
