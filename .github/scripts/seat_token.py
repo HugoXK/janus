@@ -22,10 +22,28 @@ than accepted. Fenced and quoted copies are stripped before parsing, so a
 verdict that quotes an example still matches its own bare line and a quoted
 example never counts as the line.
 
+Only a claim written by the dispatcher counts. The seat dispatcher is the
+review-side account this repo already uses to post claims (``DISPATCHER_LOGINS``);
+a comment from any other account is never evidence and never a veto, because a
+public repository lets any account post ``claim: <anything> at <head>`` and a
+gate that reads it would be refusable from outside the team. Two kinds of
+dispatcher comment are deliberately ignored rather than refused:
+
+* a pre-protocol claim (a ``claim:`` line with no ``Seat-token-sha256:`` line at
+  all) — it is an old comment that cannot be deleted and cannot authorize
+  anything either, since a token has no digest to match; and
+* any comment that is not claim-shaped.
+
+A dispatcher comment that does intend the protocol and is malformed (a
+``Seat-token-sha256:`` line whose value is not 64 hex, a hash with no leading
+claim line, two hash lines, an invalid seat label) is refused by name: that is a
+dispatch-side mistake the operator can fix, and silently ignoring it would make
+the seat wait for a claim the gate never read.
+
 This module is the one parser for both callers: ``review_gate.evaluate()`` (and
 therefore ``merge_gate.py`` and the merge-gate workflow) imports it, and the
 operator's ``check-verdict.sh`` can call ``python3 .github/scripts/seat_token.py``
-with the claim and verdict bodies read from the PR.
+with the claim comments and the verdict body read from the PR.
 """
 
 from __future__ import annotations
@@ -56,6 +74,12 @@ HASH_HEX_LEN = 64
 # The review-side and developer logins this repo has used. `Written-by:` naming
 # one of them is the #393 failure mode: an account is not a seat.
 ACCOUNT_LOGINS = frozenset({"hugoxk", "hugoxk-bot"})
+
+# Who may publish a seat claim. Claims and verdicts are both posted by the
+# review-side account (`#410`'s claim `7403703902`, this repo's seat dispatches),
+# so the dispatcher set is the review-side account set; a claim-shaped comment
+# from any other login is ignored, not refused.
+DISPATCHER_LOGINS = ACCOUNT_LOGINS
 
 TOKEN_MISSING = (
     "seat: verdict has no bare `Seat-token:` line — a PASS needs "
@@ -94,32 +118,75 @@ def strip_noise(body: str) -> str:
     return "\n".join(kept)
 
 
-def parse_claim(body: str) -> tuple[Optional[Claim], Optional[str]]:
-    """Parse one claim comment; ``(None, None)`` when it is not a claim at all.
+HASH_PREFIX = "seat-token-sha256:"
 
-    A comment is a claim when its first non-empty line is the `claim:` line or
-    when it carries a `Seat-token-sha256:` line. A claim line without the hash
-    is refused rather than ignored: ignoring it would fail open for a dispatcher
-    that forgot to issue a token.
+
+def _claim_line(body: str) -> Optional[re.Match[str]]:
+    """The `claim:` line when it is a comment's first non-empty line, else None."""
+
+    for line in strip_noise(body).splitlines():
+        if line.strip():
+            return CLAIM_RE.match(line.strip())
+    return None
+
+
+def is_legacy_claim(body: str) -> bool:
+    """A claim-shaped comment from before the protocol: no hash line at all.
+
+    It cannot authorize anything (a token needs a digest to match) and the
+    author cannot delete it, so it is ignored rather than refused. Returning
+    True only feeds the refusal message when no claim matches.
     """
 
+    if _claim_line(body) is None:
+        return False
+    return not any(
+        line.strip().casefold().startswith(HASH_PREFIX)
+        for line in strip_noise(body).splitlines()
+    )
+
+
+def parse_claim(
+    body: str, *, author: Optional[str] = None
+) -> tuple[Optional[Claim], Optional[str]]:
+    """Parse one claim comment; ``(None, None)`` when it is not a claim at all.
+
+    ``author`` is the comment's login. When it is given and is not a dispatcher
+    login, the comment is not a claim: it is someone else's text on a public PR
+    and it must neither authorize a PASS nor refuse one. When it is ``None`` the
+    caller supplied the body without an author (the operator CLI), and the body
+    is treated as dispatcher-authored.
+
+    A dispatcher comment that is claim-shaped but carries no hash line is a
+    pre-protocol claim and is ignored (see :func:`is_legacy_claim`). A
+    dispatcher comment that carries a `Seat-token-sha256:` line is protocol
+    intent, and any defect in it is refused by name.
+    """
+
+    if author is not None and author.strip().casefold() not in DISPATCHER_LOGINS:
+        return None, None
     lines = [line.strip() for line in strip_noise(body).splitlines() if line.strip()]
     if not lines:
         return None, None
     claim_match = CLAIM_RE.match(lines[0])
-    hashes = [TOKEN_HASH_RE.match(line) for line in lines]
-    hash_lines = [match for match in hashes if match is not None]
-    if claim_match is None and not hash_lines:
+    hash_prefixed = [
+        line for line in lines if line.casefold().startswith(HASH_PREFIX)
+    ]
+    hash_lines = [match for match in map(TOKEN_HASH_RE.match, lines) if match]
+    if claim_match is None and not hash_prefixed:
         return None, None
     if claim_match is None:
         return None, (
             "seat: claim comment carries `Seat-token-sha256:` but no leading "
             "`claim: <seat> at <40-hex head>` line"
         )
+    if not hash_prefixed:
+        return None, None  # pre-protocol claim: ignored, never authorizes
     if not hash_lines:
         return None, (
             f"seat: claim for {claim_match.group('seat')} at "
-            f"{claim_match.group('head')} has no `Seat-token-sha256:` line"
+            f"{claim_match.group('head')} has a `Seat-token-sha256:` line that "
+            f"is not {HASH_HEX_LEN} hex characters"
         )
     if len(hash_lines) > 1:
         return None, (
@@ -168,10 +235,40 @@ def parse_verdict(body: str) -> tuple[Optional[str], Optional[str]]:
     return token.lower(), None
 
 
+def _as_comments(
+    entries: "list[object]",
+) -> "list[tuple[Optional[str], str]]":
+    """Normalize ``(login, body)`` pairs, ``{"login","body"}`` dicts and bodies.
+
+    ``review_gate`` passes ``(login, body)`` pairs straight from the issue-comments
+    API, so a stranger's comment keeps its author. A bare body has no author: it
+    comes from the operator CLI, which reads bodies it selected itself.
+    """
+
+    comments: list[tuple[Optional[str], str]] = []
+    for entry in entries:
+        if isinstance(entry, str):
+            comments.append((None, entry))
+        elif isinstance(entry, dict):
+            comments.append(
+                (str(entry.get("login") or "") or None, str(entry.get("body") or ""))
+            )
+        else:
+            login, body = entry  # a (login, body) pair
+            comments.append((str(login) or None, str(body or "")))
+    return comments
+
+
 def verify(
-    claim_bodies: list[str], verdict_body: str, head: str
+    claim_comments: "list[object]", verdict_body: str, head: str
 ) -> tuple[Optional[str], str]:
-    """Return ``(seat, message)``; a ``None`` seat means the verdict is refused."""
+    """Return ``(seat, message)``; a ``None`` seat means the verdict is refused.
+
+    ``claim_comments`` are the PR's issue comments as ``(login, body)`` pairs (or
+    ``{"login", "body"}`` dicts, or bare bodies from the operator CLI). Only a
+    claim written by a dispatcher login is read: anyone can post a claim-shaped
+    comment on a public PR, and one of those must not be able to refuse a merge.
+    """
 
     token, error = parse_verdict(verdict_body)
     if error is not None:
@@ -179,12 +276,17 @@ def verify(
     assert token is not None  # parse_verdict returns a token or an error
 
     claims: list[Claim] = []
-    for body in claim_bodies:
-        claim, claim_error = parse_claim(body)
+    legacy = 0
+    for author, body in _as_comments(claim_comments):
+        claim, claim_error = parse_claim(body, author=author)
         if claim_error is not None:
             return None, claim_error
         if claim is not None:
             claims.append(claim)
+        elif (author is None or author.strip().casefold() in DISPATCHER_LOGINS) and (
+            is_legacy_claim(body)
+        ):
+            legacy += 1
 
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
     matching = [claim for claim in claims if claim.token_sha256 == digest]
@@ -194,9 +296,15 @@ def verify(
                 f"seat: Seat-token does not match the claim's "
                 f"Seat-token-sha256 at {head} (sha256 {digest})"
             )
+        note = (
+            f"; {legacy} claim-shaped comment(s) carried no "
+            "`Seat-token-sha256:` line and were ignored"
+            if legacy
+            else ""
+        )
         return None, (
             f"seat: no claim comment for head {head} — a PASS needs "
-            "`claim: <seat> at <40 hex>` with its `Seat-token-sha256:`"
+            f"`claim: <seat> at <40 hex>` with its `Seat-token-sha256:`{note}"
         )
 
     at_head = [claim for claim in matching if claim.head == head]
@@ -237,16 +345,34 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="verify a seat-token verdict")
     parser.add_argument("--head", required=True, help="the PR's current head sha")
     parser.add_argument("--verdict", required=True, help="file with the verdict body")
-    parser.add_argument("--claims", required=True, help="JSON array of claim bodies")
+    parser.add_argument(
+        "--claims",
+        required=True,
+        help='JSON array of {"login","body"} comment objects (a bare body is '
+        "accepted only from the operator)",
+    )
     args = parser.parse_args(argv)
 
     verdict_path = Path(args.verdict)
     claims_path = Path(args.claims)
     verdict = verdict_path.read_text(encoding="utf-8")
     claims = json.loads(claims_path.read_text(encoding="utf-8"))
-    if not isinstance(claims, list) or not all(isinstance(row, str) for row in claims):
-        print("seat: --claims must be a JSON array of comment bodies", file=sys.stderr)
+    if not isinstance(claims, list):
+        print(
+            'seat: --claims must be a JSON array of {"login","body"} objects',
+            file=sys.stderr,
+        )
         return 2
+    for row in claims:
+        ok = isinstance(row, str) or (
+            isinstance(row, dict) and isinstance(row.get("body"), str)
+        )
+        if not ok:
+            print(
+                'seat: --claims entries must be {"login","body"} objects',
+                file=sys.stderr,
+            )
+            return 2
     seat, message = verify(claims, verdict, args.head)
     print(message)
     return 0 if seat is not None else 1

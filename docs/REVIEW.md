@@ -29,6 +29,27 @@ Seat-token-sha256: <64 hex>
 Claims are read from the PR over the API, never from a local file, so
 `auto-merge.sh`, a fresh clone and CI reach the same verdict for the same PR.
 
+### Which comments count
+
+Only a claim comment written by the **seat dispatcher** counts: the review-side
+accounts this repo posts claims from (`HugoXK`, `HugoXK-bot`). Every other
+comment on the PR is invisible to the gate, whatever it says:
+
+- A claim-shaped comment from any other login (`claim: some passer-by at <head>`)
+  is **ignored**. On a public repository any account can write one, and a gate
+  that read it could be refused from outside the team — one line would block
+  every merge on the PR.
+- A **pre-protocol claim** — a `claim:` line with no `Seat-token-sha256:` line at
+  all — is ignored too. Comments from before this protocol (for example `#410`'s
+  `7403703902`) cannot be deleted by the seat, and they cannot authorize anything
+  either: a token with no digest to match is not a claim. If no claim matches a
+  verdict, the refusal says how many legacy claims were skipped.
+- A dispatcher comment that **intends** the protocol and is malformed — a
+  `Seat-token-sha256:` line that is not 64 hex, a hash with no leading `claim:`
+  line, two hash lines, a seat label that is a login — is refused **by name**.
+  That is a dispatch-side typo the operator can fix; ignoring it would leave the
+  seat waiting for a claim the gate never read.
+
 ## The raw token
 
 The dispatcher delivers the raw 32-hex token to the seat out of band (its own
@@ -39,6 +60,11 @@ reader cannot mint the verdict line from public text.
 verdict at a new head needs a new claim and a new token. A second token for the
 same seat and head — or the same token claimed by two seats — is refused, not
 accepted.
+
+**One token may sign more than one verdict at the same head.** Re-posting a
+verdict with the same token resolves to the same seat, so seat counting stays
+honest; what is refused is a *second digest* for the same seat and head. Reuse
+is a convenience for a re-posted verdict, not a second seat.
 
 ## The verdict
 
@@ -71,6 +97,7 @@ Named refusals, all of them red:
 | hash mismatch | `seat: Seat-token does not match the claim's Seat-token-sha256` |
 | moved head | `seat: the token was issued for …; a token is void when the head moves` |
 | duplicate token | `seat: … second token for the same seat and head is refused` |
+| malformed hash | `seat: claim … has a \`Seat-token-sha256:\` line that is not 64 hex characters` |
 | missing claim | `seat: no claim comment for head …` |
 
 ## Operator step for the shell path

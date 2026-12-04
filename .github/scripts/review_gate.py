@@ -272,7 +272,13 @@ def evaluate() -> tuple[bool, str]:
         return False, f"reviewer {reviewer} is the PR author; identities must be separate"
 
     comments = _issue_comments(pr_number)
-    claim_bodies = [row.get("body") or "" for row in comments]
+    # Keep the author with the body: only a dispatcher's comment can be a claim,
+    # and a claim-shaped comment from anyone else must be ignored rather than
+    # allowed to refuse the PR. `seat_token` decides which logins may claim.
+    claim_comments = [
+        ((row.get("user") or {}).get("login") or "", row.get("body") or "")
+        for row in comments
+    ]
 
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
     for review in _newest([row for row in reviews if row["user"]["login"] == reviewer]):
@@ -282,7 +288,7 @@ def evaluate() -> tuple[bool, str]:
             if bad:
                 return False, _ref_failure(head, bad, notes)
             seat, seat_detail = seat_token.verify(
-                claim_bodies, review.get("body") or "", head
+                claim_comments, review.get("body") or "", head
             )
             if seat is None:
                 return False, seat_detail
@@ -299,7 +305,7 @@ def evaluate() -> tuple[bool, str]:
             if bad:
                 return False, _ref_failure(head, bad, notes)
             seat, seat_detail = seat_token.verify(
-                claim_bodies, comment.get("body") or "", head
+                claim_comments, comment.get("body") or "", head
             )
             if seat is None:
                 return False, seat_detail

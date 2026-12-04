@@ -239,15 +239,78 @@ def test_a_token_only_inside_a_fence_is_not_evidence(monkeypatch) -> None:
 # --- the claim side -------------------------------------------------------
 
 
-def test_a_claim_without_a_hash_is_refused_not_ignored(monkeypatch) -> None:
-    claim = {"user": {"login": "HugoXK-bot"}, "body": f"claim: Reviewer 1 at {HEAD}\n"}
+def _legacy_claim(*, login: str = "HugoXK-bot", seat: str = "Reviewer 1") -> dict:
+    """A pre-protocol claim: `claim:` line, no `Seat-token-sha256:` line."""
+
+    return {
+        "user": {"login": login},
+        "body": f"claim: {seat} at {HEAD}\n",
+        "created_at": "2026-12-04T00:00:00Z",
+    }
+
+
+def test_a_legacy_claim_does_not_refuse_a_valid_verdict(monkeypatch) -> None:
+    # Case B: the pre-protocol claim comments already sitting on PRs (#410's
+    # 7403703902) cannot be deleted, so they must not poison a PR forever.
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(), _legacy_claim()],
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Reviewer 1" in detail
+
+
+def test_a_legacy_claim_alone_still_refuses_and_says_so(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_legacy_claim()]
+    )
+
+    assert ok is False
+    assert "no claim comment for head" in detail
+    assert "carried no `Seat-token-sha256:` line and were ignored" in detail
+
+
+def test_a_stranger_claim_shaped_comment_cannot_refuse_the_pr(monkeypatch) -> None:
+    # Case D: on a public PR any account can post this line. It is not evidence
+    # and it is not a veto, so the real seat's verdict still passes.
+    stranger = _legacy_claim(login="some-passer-by", seat="some passer-by")
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[stranger, _claim()]
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Reviewer 1" in detail
+
+
+def test_a_stranger_cannot_claim_a_seat_even_with_a_hash(monkeypatch) -> None:
+    stranger = {
+        "user": {"login": "some-passer-by"},
+        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+    }
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[stranger]
+    )
+
+    assert ok is False, detail
+    assert "no claim comment for head" in detail
+
+
+def test_a_dispatcher_claim_with_a_malformed_hash_is_refused(monkeypatch) -> None:
+    claim = {
+        "user": {"login": "HugoXK-bot"},
+        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH[:-1]}\n",
+    }
 
     ok, detail = _evaluate(
         monkeypatch, reviews=[_review(_pass())], comments=[claim]
     )
 
     assert ok is False
-    assert "has no `Seat-token-sha256:` line" in detail
+    assert "is not 64 hex characters" in detail
 
 
 def test_a_hash_without_a_leading_claim_line_is_refused(monkeypatch) -> None:
