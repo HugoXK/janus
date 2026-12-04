@@ -5,6 +5,7 @@ import json
 from datetime import date, datetime, time as dt_time, timezone
 from typing import Any, Callable, Optional
 
+from ..memory.entities import check_entity_id
 from ..memory.models import Observation, ObservationKind
 from .base import DataSource, DataUnavailable
 
@@ -25,6 +26,7 @@ class YFinanceSource(DataSource):
         self._history_fetcher = history_fetcher
 
     def fetch(self, entity_id: str, start: datetime, end: datetime) -> list[Observation]:
+        entity_id = check_entity_id(entity_id)
         frame = self._history(entity_id, start, end)
         if frame is None or bool(getattr(frame, "empty", False)):
             return []

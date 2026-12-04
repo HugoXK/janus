@@ -75,7 +75,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus://sector` | Sector dashboard with every sector row |
 | `janus://sector/{name}` | Sector dashboard with the named sector row |
 | `janus://stock` | Says which template answers a stock read |
-| `janus://stock/{entity}` | Stock dashboard for one entity |
+| `janus://stock/{entity}` | Stock dashboard for one entity; `{entity}` must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` |
 
 The three dashboard resources are **reads over materialized features**, not
 live computations: the vector is written by
@@ -95,21 +95,40 @@ payload has no vector to echo and carries the instant of the read instead, so tw
 reads of a missing vector are not byte-identical and are not meant to be. A
 missing vector, an unknown sector and an entity with no materialization answer
 `{"status": "not_materialized", "panel": ..., "entity_id": ..., "hint":
-"janus features materialize ..."}` — never a blank payload. A bad argument (an
-empty sector or entity name) and a malformed vector (a missing feature, a
-non-numeric grid value, a duplicate sector row) raise a named `ValueError`
-instead of rendering a zeroed dashboard; the message names the feature, row and
-field. The bare `janus://stock` form cannot answer without an entity, so it
-names the `janus://stock/{entity}` template rather than inventing a default.
+"janus features materialize ..."}` — never a blank payload. An entity id outside
+the charset below is refused with a `ValueError` whose message carries the
+pattern; on the write side the same refusal is the `EntityIdError` subclass. A
+bad sector name and a malformed vector (a missing feature, a non-numeric grid
+value, a duplicate sector row) raise a named `ValueError` instead of rendering a
+zeroed dashboard; the message names the feature, row and field. The bare
+`janus://stock` form cannot answer without an entity, so it names the
+`janus://stock/{entity}` template rather than inventing a default.
 
 **Panel identity charsets.** An entity id (`janus://stock/{entity}`) and the
-entity ids a hint names must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,63}` — a closed
-set, because a URI is caller-chosen and the hint is a command line. A sector name
-(`janus://sector/{name}`) is a label compared against the rows the vector
-publishes, so it may also contain space, `&`, `_`, `.`, `:` and `-`:
-`[A-Za-z0-9][A-Za-z0-9 ._:&-]{0,63}`, with no leading, trailing or repeated
-space. A client that percent-encodes the space (`janus://sector/Health%20Care`)
-addresses the same row as the bare name.
+entity ids a hint names must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` — a
+closed set, because a URI is caller-chosen and the hint is a command line. The
+write side checks the same pattern (`EntityIdError`,
+`core/janus/memory/entities.py`), so an id that materializes is an id this
+resource can read. A sector name (`janus://sector/{name}`) is a label compared
+against the rows the vector publishes, so it may also contain space, `&`, `_`,
+`.`, `:` and `-`: `[A-Za-z0-9][A-Za-z0-9 ._:&-]{0,63}`, with no leading,
+trailing or repeated space. A client that percent-encodes the space
+(`janus://sector/Health%20Care`) addresses the same row as the bare name.
+
+Three consequences of that closed id set:
+
+1. Nothing is percent-decoded: `janus://stock/%5EGSPC` is refused, not read as
+   `^GSPC`.
+2. `/` cannot appear in a path segment, so a share class uses the data-source
+   form as the entity id — `BRK-B`, not `BRK/B`. The `symbol` column may keep
+   the exchange spelling; the two columns are stored separately.
+3. An index is not a stock entity: `^GSPC` is refused and points at the market
+   panel's `indices` (`janus://market`), not at `janus://stock/{entity}`.
+
+Rows written before this rule are not migrated: an id outside the pattern that is
+already stored still reads through `janus features show --entity-id`, but it
+cannot be materialized again and does not resolve at `janus://stock/{entity}`.
+Auditing such rows is a separate card.
 
 ## Scoped auth and write approvals
 

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from .entities import check_entity_id
 from .store import JanusStore
 
 
@@ -82,6 +83,7 @@ class SecurityMaster:
         self.store = store
 
     def add_security(self, security: Security) -> None:
+        check_entity_id(security.entity_id)
         self.store.connection.execute(
             """
             INSERT INTO security
