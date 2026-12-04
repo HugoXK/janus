@@ -29,6 +29,7 @@ from ..memory.store import JanusStore
 from ..review.debrief import debrief_prediction
 from ..thesis.tracker import ThesisTracker
 from .auth import AuthorizationError, Authorizer
+from .limits import check_file_size, check_limit, check_offset
 
 
 def _member_key(model_version: str, horizon: str) -> str:
@@ -244,14 +245,20 @@ class JanusService:
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         self.require_read("janus_as_of_query")
+        # Bounded here, not only in the wrapper: a caller that reaches the
+        # service directly still gets a page and a typed refusal (#422). The
+        # limits are read per call so an operator can change them without a
+        # restart of the process that holds the record.
+        page = check_limit(limit)
+        start = check_offset(offset)
         observation_kind = ObservationKind(kind) if kind else None
         rows = self.store.query_observations_as_of(
             entity_id,
             _parse_time(as_of),
             kind=observation_kind,
             mode=mode,
-            limit=limit,
-            offset=offset,
+            limit=page,
+            offset=start,
         )
         return [_dump(row) for row in rows]
 
@@ -636,10 +643,18 @@ class JanusService:
         return asdict(CalibrationService.from_store(self.store))
 
     def bundle_verify(self, path: str) -> dict[str, Any]:
-        """Verify a research bundle's manifest, files, and embedded snapshot."""
+        """Verify a research bundle's manifest, files, and embedded snapshot.
+
+        The size bound is checked before anything is opened (#422); a path that
+        does not exist is left to the verifier, whose answer is the verdict
+        "no manifest" rather than an error.
+        """
 
         self.require_read("janus_bundle_verify")
-        return verify_bundle(Path(path)).to_dict()
+        target = Path(path)
+        if target.exists():
+            check_file_size(target, purpose="bundle")
+        return verify_bundle(target).to_dict()
     def leakage_fuzz(
         self,
         rows: list[dict[str, Any]],
@@ -1046,16 +1061,26 @@ class JanusService:
     ) -> dict[str, Any]:
         self.require_read("janus_quality")
         from ..data.quality import check_observations
-        from ..memory.models import Observation
 
         stamp = _parse_time(as_of)
         if limit is not None and not 1 <= limit <= 5000:
             raise ValueError("limit must be between 1 and 5000")
-        rows = self.as_of_query(entity_id, stamp)
-        observations = [Observation.model_validate(row) for row in rows]
-        truncated = limit is not None and len(observations) > limit
-        if truncated and limit is not None:
-            observations = observations[-limit:]
+        # This report has its own declared ceiling (``limit`` may be up to 5000),
+        # so it asks the store for the newest rows it can use, one past the
+        # window it needs -- at most 5001 rows -- and reports truncation instead
+        # of loading a whole store. Reading it through ``as_of_query`` would
+        # apply that tool's page and silently under-report a large window as
+        # "not truncated".
+        probe = 5001 if limit is None else min(limit + 1, 5001)
+        newest = self.store.query_observations_as_of(
+            entity_id, stamp, limit=probe, newest_first=True
+        )
+        truncated = (
+            len(newest) >= probe if limit is None else len(newest) > limit
+        )
+        observations = list(reversed(newest))
+        if truncated:
+            observations = observations[-(limit or 5000) :]
         report = check_observations(
             observations, as_of=stamp, max_age_days=max_age_days
         )
@@ -1299,11 +1324,12 @@ class JanusService:
             "aliases": [alias.to_dict() for alias in graph.aliases(entity_id)],
         }
 
-    def list_entities(self, limit: int = 200) -> list[dict[str, Any]]:
+    def list_entities(self, limit: Optional[int] = None) -> list[dict[str, Any]]:
         self.require_read("janus_entity_list")
         from ..memory.entities import EntityGraph
 
-        return [entity.to_dict() for entity in EntityGraph(self.store).list(limit)]
+        page = check_limit(limit)  # one page, and a typed refusal past the max
+        return [entity.to_dict() for entity in EntityGraph(self.store).list(page)]
 
     def list_personas(self) -> list[dict[str, Any]]:
         self.require_read("janus_persona_list")
@@ -1326,6 +1352,7 @@ class JanusService:
         root = self.scenarios_root.resolve()
         if path != root and root not in path.parents:
             raise ValueError("scenario path is outside the configured root")
+        check_file_size(path, purpose="scenario")
         if not 1 <= bootstrap <= 10000:
             raise ValueError("bootstrap must be between 1 and 10000")
         tournament = PersonaTournament.load(path)
@@ -1463,6 +1490,7 @@ class JanusService:
             root = self.scenarios_root.resolve()
             if path != root and root not in path.parents:
                 raise ValueError("scenario path is outside the configured root")
+        check_file_size(path, purpose="scenario")
         bench = BeliefBench.load(path)
         runner: Callable[[Scenario], ScenarioResult]
         if baseline == "always_up":

@@ -16,6 +16,7 @@ from janus.mcp.auth import (
     AuthorizationError,
     Authorizer,
     TokenRegistry,
+    authorizer_from_env,
     canonical_argument_hash,
 )
 from janus.mcp.registry import diff_tool_sets
@@ -614,3 +615,69 @@ def test_recalibrate_is_fail_closed_for_scoped_callers(
     assert [row["tool"] for row in rows] == ["janus_calibration_recalibrate"] * 2
     assert {row["decision"] for row in rows} == {"denied"}
     assert {row["code"] for row in rows} == {"scope_denied"}
+
+
+def test_successful_read_is_audited() -> None:
+    """#424: an allowed read leaves a row; the evidence gap was reads, not denies."""
+
+    store = JanusStore(":memory:")
+    service = JanusService(store, authorizer=_authorizer(store, "reader-token"))
+
+    service.require_read("janus_version")  # the version guard lives in the handler
+    rows = AuditLedger(store).query()
+    assert [(row["caller_id"], row["tool"], row["decision"]) for row in rows] == [
+        ("reader", "janus_version", "allowed")
+    ]
+
+    service.require_resource("janus://theses")
+    rows = AuditLedger(store).query()
+    assert [(row["tool"], row["decision"]) for row in rows] == [
+        ("janus_version", "allowed"),
+        ("janus://theses", "allowed"),
+    ]
+
+
+def test_read_audit_off_suppresses_only_allowed() -> None:
+    import sqlite3
+
+    store = JanusStore(":memory:")
+    loud = _authorizer(store, "reader-token")
+    loud.require_read("janus_version")
+
+    registry = {
+        "callers": [{"id": "reader", "token": "reader-token", "scopes": ["read"]}]
+    }
+    quiet = authorizer_from_env(
+        store,
+        env={
+            "JANUS_MCP_TOKEN": "reader-token",
+            "JANUS_MCP_TOKENS": json.dumps(registry),
+            "JANUS_MCP_AUDIT_READS": "off",
+        },
+        clock=Clock(),
+    )
+    quiet.require_read("janus_version")
+    assert AuditLedger(store).query()[-1]["tool"] == "janus_version"
+    assert len(AuditLedger(store).query()) == 1
+
+    _expect("scope_denied", quiet.require_read, "janus_thesis_create")
+    rows = AuditLedger(store).query()
+    assert [(row["decision"], row["tool"]) for row in rows] == [
+        ("allowed", "janus_version"),
+        ("denied", "janus_thesis_create"),
+    ]
+
+    # The row written while the flag was on is still append-only.
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+        store.connection.execute("UPDATE mcp_audit SET decision = 'denied'")
+
+
+def test_no_double_row_per_call() -> None:
+    store = JanusStore(":memory:")
+    blind = _blind_service(store)
+    _expect("scope_denied", blind.list_theses)
+
+    rows = AuditLedger(store).query()
+    assert len(rows) == 1
+    assert rows[0]["decision"] == "denied"
+    assert rows[0]["tool"] == "janus_thesis_list"

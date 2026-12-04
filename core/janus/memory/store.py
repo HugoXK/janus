@@ -255,8 +255,14 @@ class JanusStore:
         snapshot_id: Optional[str] = None,
         limit: Optional[int] = None,
         offset: int = 0,
+        newest_first: bool = False,
     ) -> list[Observation]:
         """Return observations published at or before ``as_of``.
+
+        ``newest_first`` flips the sort so ``limit`` selects the newest rows in
+        the window rather than the oldest: a caller that needs "the last N
+        observations" then reads N rows instead of paging the whole history.
+        The caller owns re-ordering when it needs ascending output.
 
         ``mode="published"`` keeps rows with ``published_at <= as_of``: what the
         world could have known. ``mode="observed"`` keeps rows with
@@ -287,7 +293,8 @@ class JanusStore:
         if snapshot_id is not None:
             sql += " AND snapshot_id = ?"
             params.append(snapshot_id)
-        sql += f" ORDER BY {time_column} ASC, id ASC"
+        order = "DESC" if newest_first else "ASC"
+        sql += f" ORDER BY {time_column} {order}, id {order}"
         sql += " LIMIT ? OFFSET ?"
         params.extend([limit if limit is not None else -1, offset])
         rows = self._conn.execute(sql, params).fetchall()

@@ -141,3 +141,20 @@ def test_randomized_as_of_invariant() -> None:
 
     assert {row.id for row in rows} == expected
     assert all(row.published_at <= as_of for row in rows)
+
+
+def test_store_can_page_the_newest_rows_first() -> None:
+    store = JanusStore(":memory:")
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for index in range(10):
+        store.insert_observation(_obs(str(index), start + timedelta(days=index)))
+    as_of = start + timedelta(days=20)
+
+    newest = store.query_observations_as_of("ACME", as_of, limit=3, newest_first=True)
+
+    assert [row.id for row in newest] == ["9", "8", "7"]
+    assert [row.id for row in store.query_observations_as_of("ACME", as_of, limit=3)] == [
+        "0",
+        "1",
+        "2",
+    ]

@@ -8,6 +8,8 @@ from typing import Any, Callable, Optional
 from ..config import load_settings
 from ..memory.store import JanusStore, open_store
 from .auth import AuthorizationError, Authorizer, authorizer_from_env
+from .errors import public_error
+from .limits import check_limit, check_offset
 from .registry import load_registry
 from .service import JanusService
 
@@ -40,8 +42,26 @@ RESOURCES = [
 ]
 
 
+#: Roots whose paths are stripped from an error payload: the configured home,
+#: the store directory and the scenarios root, set by :func:`build_server`.
+_ERROR_ROOTS: tuple[Path, ...] = (Path.home(),)
+
+
+def set_error_roots(roots: Any) -> tuple[Path, ...]:
+    """Record the configured roots so the sanitizer can name them as ``<path>``."""
+
+    global _ERROR_ROOTS
+    _ERROR_ROOTS = tuple(Path(root) for root in roots if root is not None)
+    return _ERROR_ROOTS
+
+
 def _guarded(function: Callable[..., Any]) -> Callable[..., Any]:
-    """Turn a typed authorization failure into a stable error payload."""
+    """Turn any failure into a stable, path-free error payload.
+
+    An authorization failure is returned verbatim (``to_dict`` already carries
+    no path); everything else goes through :func:`public_error`, which keeps the
+    real text in the DEBUG log and the caller on a stable code.
+    """
 
     @functools.wraps(function)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -49,6 +69,8 @@ def _guarded(function: Callable[..., Any]) -> Callable[..., Any]:
             return function(*args, **kwargs)
         except AuthorizationError as exc:
             return {"error": exc.to_dict()}
+        except Exception as exc:
+            return public_error(exc, roots=_ERROR_ROOTS)
 
     return wrapper
 
@@ -60,8 +82,26 @@ def _guarded_json(function: Callable[..., str]) -> Callable[..., str]:
             return function(*args, **kwargs)
         except AuthorizationError as exc:
             return json.dumps({"error": exc.to_dict()}, sort_keys=True)
+        except Exception as exc:
+            return json.dumps(public_error(exc, roots=_ERROR_ROOTS), sort_keys=True)
 
     return wrapper
+
+
+def page_payload(rows: list[dict[str, Any]], limit: int, offset: int) -> dict[str, Any]:
+    """Wrap one bounded page with the bounds that were applied (#422).
+
+    A caller cannot otherwise tell "all 200 rows" from "the first 200 of 5,000":
+    ``has_more`` is true exactly when the page came back full.
+    """
+
+    return {
+        "rows": rows,
+        "limit": limit,
+        "offset": offset,
+        "returned": len(rows),
+        "has_more": len(rows) == limit,
+    }
 
 
 def build_server(
@@ -77,11 +117,19 @@ def build_server(
 
     server_class = _server_class()
 
-    janus_store = store or open_store(load_settings().database)
+    settings = load_settings()
+    janus_store = store or open_store(settings.database)
     service = JanusService(
         janus_store,
         scenarios_root=scenarios_root or Path.cwd(),
         authorizer=authorizer or authorizer_from_env(janus_store),
+    )
+    set_error_roots(
+        (
+            settings.home,
+            Path(settings.database).parent,
+            scenarios_root or Path.cwd(),
+        )
     )
     server = server_class("janus")
 
@@ -103,19 +151,26 @@ def build_server(
         kind: Optional[str] = None,
         limit: Optional[int] = None,
         offset: int = 0,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         """Return observations published at or before ``as_of``.
 
-        ``mode="observed"`` answers the same question on the ingest clock.
+        ``mode="observed"`` answers the same question on the ingest clock. The
+        result is one bounded page: ``limit`` defaults to ``DEFAULT_LIMIT``,
+        asking for more than ``MAX_LIMIT`` is refused rather than clamped, and
+        the payload reports the ``limit``/``offset`` it applied, how many rows
+        ``returned``, and whether ``has_more`` pages exist (#422).
         """
-        return service.as_of_query(
+        page = check_limit(limit)
+        start = check_offset(offset)
+        rows = service.as_of_query(
             entity_id,
             as_of,
             mode=mode,
             kind=kind,
-            limit=limit,
-            offset=offset,
+            limit=page,
+            offset=start,
         )
+        return page_payload(rows, page, start)
 
     @server.tool()
     @_guarded
