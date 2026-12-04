@@ -84,6 +84,14 @@ jobs:
             npm install --no-save --legacy-peer-deps /dist/*.tgz > /dev/null 2>&1
             test -f /app/node_modules/@hugoxk/janus-dsh/index.js
           '
+      # `pypa/gh-action-pypi-publish` runs `twine check` and `twine upload` over
+      # every entry in packages-dir, and dist/ also holds the npm tarball, the
+      # SBOM and the manifest, which twine refuses. Hand PyPI a directory that
+      # holds the wheel and the sdist and nothing else; the full dist/ (with the
+      # nested python/ directory) still travels as the artifact for the GitHub
+      # release.
+      - name: give PyPI a distributions-only directory
+        run: python3 scripts/release.py --stage-pypi dist/python
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: dist
@@ -109,7 +117,7 @@ jobs:
       # repository holds no PyPI password and no long-lived upload token.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
-          packages-dir: dist/
+          packages-dir: dist/python/
 
   publish-image:
     name: publish the container image
@@ -177,7 +185,8 @@ jobs:
             echo
             echo "| artifact | sha256 |"
             echo "| --- | --- |"
-            for artifact in dist/*; do
+            for artifact in dist/* dist/python/*; do
+              [ -f "$artifact" ] || continue
               printf '| %s | %s |\n' "$(basename "$artifact")" \
                 "$(sha256sum "$artifact" | cut -d' ' -f1)"
             done
@@ -185,5 +194,11 @@ jobs:
           cat release-notes.md
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
         with:
-          files: dist/*
+          files: |
+            dist/python/*.whl
+            dist/python/*.tar.gz
+            dist/*.tgz
+            dist/SBOM.json
+            dist/MANIFEST.json
+            dist/MANIFEST.sig
           body_path: release-notes.md

@@ -101,7 +101,9 @@ The checks are per file:
 (top-level names only — a nested `nested/MANIFEST.json` added later is reported as
 `undeclared`), symlinks are skipped rather than followed, and hidden files are
 ignored. The hidden-file rule matches the workflow: `uv build` leaves a one-byte
-`dist/.gitignore`, while the upload step's `files: dist/*` never ships dotfiles, so
+`dist/.gitignore`, while the release step lists its assets explicitly
+(`dist/python/*.whl`, `dist/python/*.tar.gz`, `dist/*.tgz`, `dist/SBOM.json`,
+`dist/MANIFEST.json`, `dist/MANIFEST.sig`) so a dotfile is never shipped, and
 declaring one would make a release built by this page fail its own install-side
 check. Every other file under `dist/` is an artifact.
 
@@ -118,17 +120,23 @@ order is the failure containment:
 2. **`release`** — build, sign, verify, and install the artifacts in clean
    containers (`python:3.12-slim` for the wheel, `node:22-slim` for the plugin
    tarball). The container checks are the install-side promise: the bytes that
-   verify are the bytes that install.
-3. **`publish-pypi`** — publishes `dist/` to PyPI through **OIDC trusted
-   publishing** (`pypa/gh-action-pypi-publish`, `id-token: write`,
-   `environment: pypi`). There is no PyPI password and no long-lived upload
-   token in the repository secrets.
+   verify are the bytes that install. The step then stages the wheel and sdist
+   into `dist/python/` (`scripts/release.py --stage-pypi`), so PyPI is handed a
+   directory that contains distributions and nothing else.
+3. **`publish-pypi`** — publishes the wheel and sdist from `dist/python/` to
+   PyPI through **OIDC trusted publishing** (`pypa/gh-action-pypi-publish`,
+   `id-token: write`, `environment: pypi`). There is no PyPI password and no
+   long-lived upload token in the repository secrets. The action runs
+   `twine check` and `twine upload` over every entry in `packages-dir`, which is
+   why `dist/` itself — also holding the npm tarball, the SBOM and the
+   signed manifest — would fail the upload on the first tag.
 4. **`publish-image`** — buildx pushes `ghcr.io/hugoxk/janus:<tag>` for
    `linux/amd64` and `linux/arm64`, then the workflow asserts the registry
    manifest with `docker buildx imagetools inspect` and runs
    `docker run --rm … demo`, checking the first line is `Janus demo`.
-5. **`publish-github`** — uploads `dist/*` and writes the release notes, which
-   record the sha256 of every artifact including the wheel.
+5. **`publish-github`** — uploads the wheel, sdist, npm tarball, SBOM and signed
+   manifest as release assets and writes the release notes, which record the
+   sha256 of every artifact including the wheel.
 
 PyPI runs before GHCR on purpose: a failed PyPI upload stops the run before an
 image tag can claim the version. The npm tarball is **not** published

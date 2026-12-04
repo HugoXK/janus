@@ -11,9 +11,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from janus.cli import app
+from scripts.release import stage_pypi
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
@@ -103,7 +105,79 @@ def test_the_release_notes_record_the_wheel_digest() -> None:
     assert "sha256sum" in github
     assert "release-notes.md" in github
     assert "body_path: release-notes.md" in github
-    assert "files: dist/*" in github
+    # The wheel and sdist live under dist/python/ once PyPI has its own
+    # directory, so the notes and the release assets must name them explicitly
+    # instead of relying on one flat `dist/*` glob.
+    assert "dist/python/*.whl" in github
+    assert "dist/python/*.tar.gz" in github
+    for artifact in ("dist/*.tgz", "dist/SBOM.json", "dist/MANIFEST.json", "dist/MANIFEST.sig"):
+        assert artifact in github
+
+
+def test_pypi_receives_a_distributions_only_directory() -> None:
+    """`twine check`/`twine upload` glob over every entry in packages-dir."""
+
+    pypi = job("publish-pypi")
+    release = job("release")
+
+    packages_dir = re.search(r"packages-dir:\s*(\S+)", pypi)
+    assert packages_dir is not None
+    assert packages_dir.group(1) == "dist/python/"
+    # publish-pypi has no checkout, so the staging must happen in `release`,
+    # before the artifact that carries it is uploaded.
+    assert "--stage-pypi dist/python" in release
+    assert release.index("--stage-pypi dist/python") < release.index(
+        "actions/upload-artifact@"
+    )
+
+
+def test_staging_for_pypi_keeps_only_distributions(tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for name in (
+        "janus-0.1.0-py3-none-any.whl",
+        "janus-0.1.0.tar.gz",
+        "janus-dsh-0.1.0.tgz",
+        "SBOM.json",
+        "MANIFEST.json",
+        "MANIFEST.sig",
+    ):
+        (dist / name).write_text("x", encoding="utf-8")
+
+    staged = stage_pypi(dist, dist / "python")
+
+    assert [path.name for path in staged] == [
+        "janus-0.1.0-py3-none-any.whl",
+        "janus-0.1.0.tar.gz",
+    ]
+    # The invariant the action requires: nothing but distributions in there.
+    assert all(
+        path.name.endswith((".whl", ".tar.gz"))
+        for path in (dist / "python").iterdir()
+    )
+    # The rest stays in dist/ for the GitHub release.
+    for name in ("janus-dsh-0.1.0.tgz", "SBOM.json", "MANIFEST.json", "MANIFEST.sig"):
+        assert (dist / name).exists()
+
+
+def test_staging_for_pypi_refuses_a_non_distribution(tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    out = dist / "python"
+    out.mkdir(parents=True)
+    (dist / "janus-0.1.0.tar.gz").write_text("x", encoding="utf-8")
+    (out / "MANIFEST.json").write_text("x", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not distributions"):
+        stage_pypi(dist, out)
+
+
+def test_staging_for_pypi_requires_a_distribution(tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "SBOM.json").write_text("x", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="no wheel or sdist"):
+        stage_pypi(dist, dist / "python")
 
 
 def test_every_action_is_pinned_to_a_commit() -> None:

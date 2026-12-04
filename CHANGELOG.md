@@ -155,9 +155,9 @@ Release v0.2.0
 - Release automation (#58): a `v*` tag publishes `ghcr.io/hugoxk/janus:<tag>`
   for `linux/amd64` and `linux/arm64` (asserted with `docker buildx imagetools
   inspect`), runs the image's `demo` and checks the golden `Janus demo` header,
-  publishes the wheel and sdist to PyPI with OIDC trusted publishing (no
-  long-lived token), installs the wheel and the DSH plugin tarball in clean
-  containers, and records each artifact's sha256 in the release notes. A gate
+  publishes the wheel and sdist to PyPI from a distributions-only directory with
+  OIDC trusted publishing (no long-lived token), installs the wheel and the DSH
+  plugin tarball in clean containers, and records each artifact's sha256 in the release notes. A gate
   job refuses a mismatched tag before anything is pushed, and PyPI runs before
   GHCR so a failed upload leaves no image tag claiming the version
   (`docs/RELEASE.md`).
