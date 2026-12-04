@@ -5086,6 +5086,7 @@ def features_materialize(
     """Store one feature vector at an as-of instant; a conflict is not silent."""
 
     from .analysis.feature_store import FeatureConflict, FeatureStore
+    from .memory.entities import EntityIdError
 
     stamp = _as_of_option(as_of)
     body = _features_payload(features)
@@ -5101,6 +5102,11 @@ def features_materialize(
         )
     except FeatureConflict as exc:
         typer.echo(f"error [conflict]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except EntityIdError as exc:
+        # Same single-line, exit-1 shape as the conflict branch: the message
+        # already names the pattern, so a traceback would add nothing.
+        typer.echo(f"error [entity id]: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     normalised = stamp.astimezone(timezone.utc).isoformat()

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from .entities import check_entity_id
 from .store import JanusStore
 
 
@@ -82,6 +83,9 @@ class SecurityMaster:
         self.store = store
 
     def add_security(self, security: Security) -> None:
+        # The id is constrained; the display ``symbol`` is not — ``BRK/B`` stays
+        # a valid *symbol* while ``BRK-B`` is the addressable entity id.
+        check_entity_id(security.entity_id)
         self.store.connection.execute(
             """
             INSERT INTO security

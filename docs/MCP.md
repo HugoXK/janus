@@ -99,12 +99,29 @@ missing vector, an unknown sector and an entity with no materialization answer
 empty sector or entity name) and a malformed vector (a missing feature, a
 non-numeric grid value, a duplicate sector row) raise a named `ValueError`
 instead of rendering a zeroed dashboard; the message names the feature, row and
-field. The bare `janus://stock` form cannot answer without an entity, so it
+field. An entity id outside the charset `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` raises
+`EntityIdError` — a `ValueError` whose message carries that pattern — on the
+**write** side too, so an id that cannot be read back cannot be stored in the
+first place. The bare `janus://stock` form cannot answer without an entity, so it
 names the `janus://stock/{entity}` template rather than inventing a default.
 
 **Panel identity charsets.** An entity id (`janus://stock/{entity}`) and the
-entity ids a hint names must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,63}` — a closed
-set, because a URI is caller-chosen and the hint is a command line. A sector name
+entity ids a hint names must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`
+(`janus.memory.entities.ENTITY_ID_PATTERN`) — a closed set, because a URI is
+caller-chosen and the hint is a command line. The same constant guards the write
+side (`FeatureStore.materialize`, `SecurityMaster.add_security`,
+`EntityGraph.upsert`, `EntityGraph.add_alias`, `YFinanceSource.fetch`), so
+"storable" and "addressable" are one set. Three consequences worth stating:
+
+1. No percent-decoding. `%5EGSPC` is refused rather than decoded to `^GSPC`; a
+   decoder on a path segment is the injection surface the charset exists to keep
+   shut.
+2. `/` is a path separator and never appears in an id. A share class is addressed
+   in the data-source form `BRK-B`; the display column `symbol` may still carry
+   `BRK/B`.
+3. An index such as `^GSPC` is not a stock entity: read it through
+   `janus://market` (`indices`), and the write side points the caller there
+   instead of storing an id nobody can resolve. A sector name
 (`janus://sector/{name}`) is a label compared against the rows the vector
 publishes, so it may also contain space, `&`, `_`, `.`, `:` and `-`:
 `[A-Za-z0-9][A-Za-z0-9 ._:&-]{0,63}`, with no leading, trailing or repeated
