@@ -273,6 +273,39 @@ def test_a_name_below_min_notional_stays_refused() -> None:
     assert report.cash_weight == 1.0
 
 
+def test_a_name_dropped_after_scaling_carries_no_risk() -> None:
+    """The shares are over the book the report hands back.
+
+    Scaling can push a name below `min_notional` after the weights were
+    chosen. Contributions are scale-invariant only while every name stays in
+    the book; when one leaves, its share has to be renormalised over the names
+    that remain, or the report says "all cash" and "this name is 100% of the
+    risk" at the same time.
+    """
+
+    report = risk_budget(
+        {"AAA": 0.90, "BBB": 0.55},
+        _panel({"AAA": A_PATTERN, "BBB": B_PATTERN}),
+        as_of=AS_OF,
+        equity=1_000_000.0,
+        drawdown_budget=0.0034,
+        max_weight=0.5,
+        min_notional=30_000.0,
+    )
+
+    held = [name for name in report.names if name.weight > 0.0]
+    dropped = [name for name in report.names if name.weight == 0.0]
+    assert held and dropped, "the fixture must keep one name and drop one"
+    assert sum(name.risk_contribution for name in held) == pytest.approx(
+        1.0, abs=1e-12
+    )
+    for name in dropped:
+        assert name.risk_contribution == pytest.approx(0.0, abs=1e-12)
+    assert sum(name.risk_contribution for name in report.names) == pytest.approx(
+        1.0, abs=1e-12
+    )
+
+
 def test_a_fractional_horizon_is_refused() -> None:
     with pytest.raises(BudgetInputError, match="whole number of sessions"):
         _book(horizon_days=1.5)

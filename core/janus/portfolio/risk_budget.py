@@ -18,7 +18,7 @@ import hashlib
 import json
 import math
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
@@ -187,6 +187,12 @@ def risk_budget(
     at the stated confidence if returns stay in the estimated regime. When the
     proxy exceeds ``drawdown_budget`` every weight is scaled by
     ``drawdown_budget / dd`` and the scale is reported; it is never above 1.
+
+    ``sigma_p`` and ``dd`` are measured on the gross-scaled book (the weights
+    divided by the gross when it exceeds 1) and before ``scale``. ``scale``
+    maps that book to the weights the report returns, so the reported
+    volatility is the budget arithmetic that chose the scale, not the
+    volatility of the final scaled book.
     """
 
     stamp = _aware(as_of)
@@ -336,16 +342,6 @@ def risk_budget(
         scaled = scaled * (1.0 / total)
         total = float(scaled.sum())
 
-    base_variance = float(weights @ block @ weights)
-    if base_variance > 0.0:
-        # Risk contributions are scale-invariant, so they are measured on the
-        # unscaled book: the same shares, and no division by a scale that a
-        # future path could zero.
-        contributions = (weights * (block @ weights)) / base_variance
-        contributions = contributions.fillna(0.0)
-    else:  # pragma: no cover - a flat book has no risk to share
-        contributions = pd.Series(0.0, index=symbols)
-
     names: list[NameBudget] = []
     kept: list[float] = []
     for symbol in symbols:
@@ -376,12 +372,29 @@ def risk_budget(
                 weight=weight,
                 notional=notional,
                 shares=shares,
-                risk_contribution=float(contributions[symbol]),
+                risk_contribution=0.0,  # replaced below, from the kept book
                 adv_usd=adv,
                 capacity_weight=capacity_weight,
                 status=name_status[symbol],
             )
         )
+
+    # A post-scale `min_notional` drop changes the composition of the book.
+    # Contributions are only scale-invariant while the names stay put: a name
+    # the report no longer holds must not keep a share of the risk, so the
+    # shares are recomputed from the final kept weights and renormalised over
+    # the names that remain (all zero when nothing is held).
+    final = pd.Series(kept, index=symbols, dtype="float64")
+    final_variance = float(final @ block @ final)
+    if final_variance > 0.0:
+        contributions = (final * (block @ final)) / final_variance
+        contributions = contributions.fillna(0.0)
+    else:  # pragma: no cover - a flat book has no risk to share
+        contributions = pd.Series(0.0, index=symbols)
+    names = [
+        replace(name, risk_contribution=float(contributions[name.symbol]))
+        for name in names
+    ]
 
     total_weight = math.fsum(kept)
     max_contribution = max((name.risk_contribution for name in names), default=0.0)
