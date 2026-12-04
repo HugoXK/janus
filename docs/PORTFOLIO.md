@@ -183,7 +183,9 @@ input probability is **not a return forecast**: it is a caller-supplied belief,
 and the report is a research output, not advice and not an order.
 
 `status` on the report (one field, one order, so a real failure cannot hide
-behind a benign one):
+behind a benign one). The first matching row wins, top to bottom — a book that
+is both sector-concentrated and capacity-capped reports `concentration`, and the
+cap is read from the per-name `status` instead of the headline:
 
 | status | meaning |
 |---|---|

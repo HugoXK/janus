@@ -13,6 +13,7 @@ import pytest
 from janus.portfolio.risk_budget import (
     BudgetInputError,
     InsufficientHistory,
+    _shrink_covariance,
     risk_budget,
 )
 
@@ -383,6 +384,38 @@ def test_full_shrinkage_replaces_every_correlation_with_the_average() -> None:
     assert report.shrinkage_applied == 1.0
     assert report.sigma_p == pytest.approx(expected_sigma, abs=1e-12)
     assert report.scale == 1.0
+
+
+def test_full_shrinkage_moves_every_off_diagonal_and_leaves_the_diagonal_alone() -> None:
+    # ``sigma_p`` is one number: a wrong diagonal can cancel a wrong
+    # off-diagonal inside it. So the matrix is asserted entry by entry against
+    # ``F_ij = sigma_i sigma_j rho_bar``, with ``rho_bar`` recomputed by hand.
+    symbols = ["AAA", "BBB", "CCC"]
+    prices = _panel(
+        {
+            "AAA": A_PATTERN,
+            "BBB": B_PATTERN,
+            "CCC": [0.005, -0.002, 0.004, -0.001],
+        }
+    )
+    returns = prices.pct_change().dropna()
+    covariance = returns.cov().loc[symbols, symbols]
+    sigma = pd.Series({s: math.sqrt(float(covariance.at[s, s])) for s in symbols})
+    correlation = covariance.div(sigma, axis=0).div(sigma, axis=1)
+    n = len(symbols)
+    # The diagonal is exactly 1.0 by construction, so the off-diagonal sum is
+    # the total minus n.
+    rho_bar = (math.fsum(float(correlation.at[i, j]) for i in symbols for j in symbols) - n) / (
+        n * (n - 1)
+    )
+
+    shrunk = _shrink_covariance(covariance, shrinkage=1.0)
+
+    for i in symbols:
+        assert shrunk.at[i, i] == pytest.approx(sigma[i] ** 2, abs=1e-15)
+        for j in symbols:
+            if i != j:
+                assert shrunk.at[i, j] == pytest.approx(rho_bar * sigma[i] * sigma[j], abs=1e-15)
 
 
 def test_half_shrinkage_matches_the_hand_formula() -> None:
