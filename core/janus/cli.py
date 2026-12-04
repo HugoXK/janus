@@ -5264,6 +5264,14 @@ def _portfolio_forecasts(items: list[str]) -> dict[str, float]:
             raise typer.BadParameter(
                 f"--forecast: {item!r} has a non-numeric probability"
             ) from exc
+        # `float()` accepts "nan" and "inf", and neither compares, so the range
+        # is checked here rather than left to `size_position`: a probability
+        # outside (0, 1) is a caller mistake and exits 2 with the name, not a
+        # traceback out of the sizing layer.
+        if not 0.0 < probability < 1.0:
+            raise typer.BadParameter(
+                f"--forecast: {symbol}={value} must be in (0, 1)"
+            )
         if symbol in parsed:
             raise typer.BadParameter(f"--forecast: {symbol} given twice")
         parsed[symbol] = probability
@@ -5312,6 +5320,7 @@ def portfolio_budget(
         InsufficientHistory,
         risk_budget,
     )
+    from .portfolio.sizing import SizingError
 
     stamp = _as_of_option(as_of)
     forecasts = _portfolio_forecasts(forecast)
@@ -5337,6 +5346,8 @@ def portfolio_budget(
         raise typer.Exit(code=3) from exc
     except BudgetInputError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    except SizingError as exc:  # a second line of defence behind the range check
+        raise typer.BadParameter(f"--forecast: {exc}") from exc
 
     if as_json:
         _emit_json(report.to_dict())

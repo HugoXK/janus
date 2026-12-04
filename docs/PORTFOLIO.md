@@ -152,6 +152,7 @@ behind a benign one):
 | status | meaning |
 |---|---|
 | `zero_edge` | every name is flat (probability at or below 0.5, or under `min_notional`); `cli` exits 3 |
+| `gross_scaled` | the capped weights summed past 100%; the book was scaled to full investment, so `scale = 1/gross` bound instead of the drawdown ratio |
 | `drawdown_scaled` | `dd` exceeded the budget; every weight was multiplied by `scale < 1` |
 | `concentration` | one name carries more than half of the risk; warns, never cuts — cutting is a strategy decision |
 | `capacity_capped` | at least one name sits exactly at `participation * adv / equity` |
@@ -172,7 +173,8 @@ Four limitations, stated because they change what the number means:
 3. **No optimiser.** Weights come from Kelly plus caps, then one common scale;
    this is not mean-variance, risk parity or a cvxpy solve.
 4. **No sector or roll-up view.** Concentration is per name only; sector
-   aggregation and `--json`/MCP surfaces belong to slice 2.
+   aggregation belongs to slice 2. The command has `--json`; there is no MCP
+   tool for it.
 
 ## Three limits of the model
 

@@ -123,3 +123,22 @@ def test_cli_help_states_the_sentence(tmp_path) -> None:
     result = _invoke("portfolio", "budget", "--help")
     assert result.exit_code == 0
     assert "not a return forecast" in result.output
+
+
+def test_cli_refuses_a_probability_outside_the_open_unit_interval(tmp_path) -> None:
+    for value in ("1.5", "nan", "inf", "-0.2", "0", "1"):
+        result = _invoke(
+            "portfolio",
+            "budget",
+            "--prices",
+            str(_csv(tmp_path)),
+            "--as-of",
+            AS_OF_TEXT,
+            "--equity",
+            "1000000",
+            "--forecast",
+            f"AAA={value}",
+        )
+        assert result.exit_code == 2, (value, result.output)
+        assert "--forecast" in result.output
+        assert "AAA" in result.output
