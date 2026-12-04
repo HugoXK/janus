@@ -140,14 +140,17 @@ h     = w / g                                      the book that is actually hel
 σ_p   = sqrt(h' Σ h)                               measured on h, never on w
 dd    = z(confidence) * σ_p * sqrt(horizon)        z(0.95) = 1.6449
 scale = min(1/g, drawdown_budget / dd)             every weight is multiplied by it
-risk_contribution_i = w_i (Σ w)_i / (w' Σ w)       sums to 1
+risk_contribution_i = w_i (Σ w)_i / (w' Σ w)       sums to 1 over the names held
 ```
 
-`σ_p` and `dd` describe the held book `h`, not the pre-clamp `w`: `σ_p` is not
-scale-invariant, so measuring it on `w` would publish the volatility of a
-portfolio the report does not return, and `dd` would inherit the gross factor
-that was removed. Risk contributions stay on the unscaled `w`, where they are
-scale-invariant.
+`σ_p` and `dd` describe the gross-scaled book `h`, not the pre-clamp `w`: `σ_p`
+is not scale-invariant, so measuring it on `w` would publish the volatility of
+a portfolio the report does not return, and `dd` would inherit the gross factor
+that was removed. They stay on `h` so `dd` remains the budget arithmetic that
+chose `scale`; `scale` maps `h` to the book the report returns. Risk
+contributions are recomputed on the final kept book after the post-scale
+`min_notional` drop, because scale-invariance does not survive a name leaving
+the book.
 
 `cash = 1 - sum(w)`, and the report writes `scale`, `sigma_p`, `dd` and
 `budget_hash` so the whole thing can be recomputed from its own inputs. An
@@ -181,8 +184,7 @@ Four limitations, stated because they change what the number means:
 3. **No optimiser.** Weights come from Kelly plus caps, then one common scale;
    this is not mean-variance, risk parity or a cvxpy solve.
 4. **No sector or roll-up view.** Concentration is per name only; sector
-   aggregation belongs to slice 2. The command has `--json`; there is no MCP
-   tool for it.
+   aggregation belongs to slice 2. There is no MCP tool for it.
 
 ## Three limits of the model
 

@@ -5305,7 +5305,6 @@ def portfolio_budget(
     participation: float = typer.Option(
         0.10, "--participation", help="Share of ADV a name may absorb"
     ),
-    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Spend one drawdown budget across the book: Kelly weights, covariance, scale.
 
@@ -5349,9 +5348,6 @@ def portfolio_budget(
     except SizingError as exc:  # a second line of defence behind the range check
         raise typer.BadParameter(f"--forecast: {exc}") from exc
 
-    if as_json:
-        _emit_json(report.to_dict())
-        return
     for name in report.names:
         typer.echo(
             f"{name.symbol} {name.weight:.6f} {name.risk_contribution:.6f} {name.status}"

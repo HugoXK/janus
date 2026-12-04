@@ -75,6 +75,27 @@ def test_cli_reports_one_line_per_name(tmp_path) -> None:
     assert "budget_hash" in result.output
 
 
+def test_cli_refuses_the_removed_json_flag(tmp_path) -> None:
+    """`--json` is a slice-2 non-goal (#134); the flag must not exist yet."""
+
+    result = _invoke(
+        "portfolio",
+        "budget",
+        "--prices",
+        str(_csv(tmp_path)),
+        "--as-of",
+        AS_OF_TEXT,
+        "--equity",
+        "1000000",
+        "--forecast",
+        "AAA=0.7",
+        "--json",
+    )
+
+    assert result.exit_code == 2
+    assert "no such option" in result.output.lower()
+
+
 def test_cli_requires_as_of(tmp_path) -> None:
     result = _invoke(
         "portfolio",
