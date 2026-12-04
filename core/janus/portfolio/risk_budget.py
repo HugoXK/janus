@@ -200,6 +200,11 @@ def risk_budget(
         raise BudgetInputError("confidence must be in (0, 1)")
     if horizon_days < 1:
         raise BudgetInputError("horizon_days must be at least 1")
+    if float(horizon_days) != int(horizon_days):
+        raise BudgetInputError(
+            "horizon_days must be a whole number of sessions, "
+            f"got {horizon_days!r}"
+        )
     if not 0 < max_weight <= 1:
         raise BudgetInputError("max_weight must be in (0, 1]")
     if not 0 <= min_notional:
@@ -284,15 +289,20 @@ def risk_budget(
         if adv is not None:
             capacity = participation_rate * adv / equity
             target = min(target, capacity)
-        raw_weights[symbol] = target
         if sized.below_min_notional:
+            # `size_position` already refused this position. Keep its refusal
+            # instead of re-deriving a weight from the Kelly target, which
+            # would resurrect a name the sizing layer just removed.
+            raw_weights[symbol] = 0.0
             name_status[symbol] = "below_min_notional"
-        elif capacity is not None and sized.target_weight > capacity:
-            name_status[symbol] = "capacity_capped"
-        elif sized.target_weight == 0.0:
-            name_status[symbol] = "zero_edge"
         else:
-            name_status[symbol] = "ok"
+            raw_weights[symbol] = target
+            if capacity is not None and sized.target_weight > capacity:
+                name_status[symbol] = "capacity_capped"
+            elif target == 0.0:
+                name_status[symbol] = "zero_edge"
+            else:
+                name_status[symbol] = "ok"
 
     weights = pd.Series(raw_weights, dtype="float64").reindex(symbols)
     block = covariance.loc[symbols, symbols]
@@ -301,26 +311,50 @@ def risk_budget(
 
     z_score = statistics.NormalDist().inv_cdf(confidence)
     drawdown = z_score * sigma_p * math.sqrt(horizon_days)
-    if drawdown > drawdown_budget and drawdown > 0.0:
-        scale = drawdown_budget / drawdown
-    else:
-        scale = 1.0
+    drawdown_scale = (
+        drawdown_budget / drawdown if 0.0 < drawdown_budget < drawdown else 1.0
+    )
+    # The drawdown ratio is not the only thing that can shrink a book: a
+    # per-name cap applied across many names still sums past 100%, and a
+    # levered book would make `sigma_p` describe a portfolio nobody can hold.
+    # A full book is a cap of its own, so the binding scale is the smaller of
+    # the two and the report says which one bound.
+    gross = float(weights.sum())
+    gross_scale = 1.0 / gross if gross > 1.0 else 1.0
+    scale = min(drawdown_scale, gross_scale)
     scaled = weights * scale
+    total = float(scaled.sum())
+    if total > 1.0:  # only reachable through rounding in the product
+        scaled = scaled * (1.0 / total)
+        total = float(scaled.sum())
 
     if variance > 0.0:
-        contributions = (scaled * (block @ scaled)) / (variance * scale * scale)
+        # Risk contributions are scale-invariant, so they are measured on the
+        # unscaled book: the same shares, and no division by a scale that a
+        # future path could zero.
+        contributions = (weights * (block @ weights)) / variance
         contributions = contributions.fillna(0.0)
     else:  # pragma: no cover - a flat book has no risk to share
         contributions = pd.Series(0.0, index=symbols)
 
-    total_weight = float(scaled.sum())
     names: list[NameBudget] = []
+    kept: list[float] = []
     for symbol in symbols:
         adv = advs[symbol]
         weight = float(scaled[symbol])
         price = prices_at[symbol]
         notional = weight * equity
-        shares = int(notional // price) if price > 0 else 0
+        if weight > 0.0 and notional < min_notional:
+            # Scaling can push a name the caps allowed below the threshold
+            # `size_position` uses, so it is refused here for the same reason
+            # rather than reported as a position nobody would trade.
+            weight = 0.0
+            notional = 0.0
+            shares = 0
+            name_status[symbol] = "below_min_notional"
+        else:
+            shares = int(notional // price) if price > 0 else 0
+        kept.append(weight)
         capacity_weight = None if adv is None else participation_rate * adv / equity
         if name_status[symbol] == "ok" and weight > 0:
             if capacity_weight is not None and weight >= capacity_weight - 1e-12:
@@ -340,10 +374,13 @@ def risk_budget(
             )
         )
 
+    total_weight = math.fsum(kept)
     max_contribution = max((name.risk_contribution for name in names), default=0.0)
     statuses = {name.status for name in names}
     if total_weight == 0.0:
         status = "zero_edge"
+    elif gross_scale < 1.0 and gross_scale <= drawdown_scale:
+        status = "gross_scaled"
     elif scale < 1.0:
         status = "drawdown_scaled"
     elif max_contribution > 0.5:
@@ -365,7 +402,7 @@ def risk_budget(
         sigma_p=sigma_p,
         drawdown_proxy=drawdown,
         scale=scale,
-        cash_weight=max(0.0, 1.0 - total_weight),
+        cash_weight=1.0 - total_weight,
         max_contribution=max_contribution,
         status=status,
         names=tuple(names),

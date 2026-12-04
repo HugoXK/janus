@@ -205,3 +205,41 @@ def test_a_symbol_missing_from_the_panel_is_named() -> None:
     with pytest.raises(BudgetInputError, match="CCC"):
         _book(forecasts={"AAA": 0.7, "CCC": 0.7})
 
+
+
+def test_a_book_that_sums_past_one_is_scaled_to_full_investment() -> None:
+    # Fifteen names at the default 10% cap with p=0.90 want 150% of equity.
+    names = {f"S{index:02d}": [0.0001, -0.0001, 0.0001, -0.0001] for index in range(15)}
+    prices = _panel(names)
+    report = risk_budget(
+        {symbol: 0.90 for symbol in names},
+        prices,
+        as_of=AS_OF,
+        equity=1_000_000.0,
+        drawdown_budget=1.0,
+    )
+
+    assert report.status == "gross_scaled"
+    assert sum(name.weight for name in report.names) <= 1.0
+    assert report.cash_weight >= 0.0
+    assert report.scale < 1.0
+    assert sum(name.notional for name in report.names) <= 1_000_000.0
+
+
+def test_a_name_below_min_notional_stays_refused() -> None:
+    report = _book(
+        forecasts={"AAA": 0.51, "BBB": 0.51},
+        min_notional=50_000.0,
+    )
+
+    for name in report.names:
+        assert name.weight == 0.0
+        assert name.notional == 0.0
+        assert name.shares == 0
+        assert name.status == "below_min_notional"
+    assert report.cash_weight == 1.0
+
+
+def test_a_fractional_horizon_is_refused() -> None:
+    with pytest.raises(BudgetInputError, match="whole number of sessions"):
+        _book(horizon_days=1.5)
