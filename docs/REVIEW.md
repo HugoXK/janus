@@ -1,0 +1,93 @@
+# Review contract: a verdict belongs to a seat
+
+This page is the machine-checkable half of the review process. `Written-by:` is a
+human label, not an authorization: it names who says they wrote a verdict, and
+nobody verifies it. A verdict is accepted because it proves the seat that claimed
+the head wrote it — not because it is signed.
+
+The gap is `#393`: one approved review and one PASS comment at the same head,
+signed `HugoXK-bot`, came from a writer that was not a reviewer seat. The gate
+saw no difference. `#399` closes it with a claim token.
+
+## The claim comment
+
+The seat dispatcher writes **one comment per claimed seat** on the PR, before any
+verdict:
+
+```
+claim: <seat> at <40-hex head>
+Seat-token-sha256: <64 hex>
+```
+
+- `<seat>` is the reviewer seat label (`Reviewer 1`, `Reviewer 2`, …), not a
+  GitHub login. A login is refused (`Written-by:` and claim seats name seats).
+- `<40-hex head>` is the full head sha the token was issued for.
+- `<64 hex>` is `sha256(<raw token>)`. Only the hash is public.
+- The claim comment must be the *first non-empty line* of the comment; quoting
+  it in prose or in a fenced block does not create a claim.
+
+Claims are read from the PR over the API, never from a local file, so
+`auto-merge.sh`, a fresh clone and CI reach the same verdict for the same PR.
+
+## The raw token
+
+The dispatcher delivers the raw 32-hex token to the seat out of band (its own
+chat), never in a public comment. The PR therefore contains only its hash; a
+reader cannot mint the verdict line from public text.
+
+**One token per (seat, head sha).** The token is void when the head moves: a
+verdict at a new head needs a new claim and a new token. A second token for the
+same seat and head — or the same token claimed by two seats — is refused, not
+accepted.
+
+## The verdict
+
+The verdict body carries exactly one bare line:
+
+```
+Seat-token: <32 hex>
+```
+
+`sha256(token)` must equal the claim's `Seat-token-sha256`, and the claim's head
+must equal the `Verdict: … at <sha>` head. The token line is parsed after fenced
+code blocks and `>`-quoted lines are stripped: a quoted example never counts as
+the verdict's own line, and it never shadows the real one either.
+
+## What the gate does with it
+
+`review_gate.evaluate()` — used by the `review-gate` workflow and by
+`merge_gate.py` (and therefore by the `merge-gate` workflow) — refuses a PASS
+unless the token binds to a claim at the live head. `merge_gate.py` imports the
+same `evaluate()`; `.github/scripts/seat_token.py` is the one parser for both,
+and the operator's `check-verdict.sh` calls the same parser rather than keeping
+a second implementation.
+
+Named refusals, all of them red:
+
+| Reason | Message starts with |
+| --- | --- |
+| no token line | `seat: verdict has no bare \`Seat-token:\` line` |
+| account signature | `seat: \`Written-by:\` names the GitHub account …` |
+| hash mismatch | `seat: Seat-token does not match the claim's Seat-token-sha256` |
+| moved head | `seat: the token was issued for …; a token is void when the head moves` |
+| duplicate token | `seat: … second token for the same seat and head is refused` |
+| missing claim | `seat: no claim comment for head …` |
+
+## Operator step for the shell path
+
+`check-verdict.sh` and `auto-merge.sh` live outside this repository and are
+shared tooling; this change does not edit them silently. To enforce the same
+rule on the manual merge path, the shell check replaces its
+`grep -q '^Written-by:'` presence test with a call to the shared parser:
+
+```sh
+gh api "repos/HugoXK/$repo/issues/$pr/comments?per_page=100" \
+  --jq '[.[].body]' > /tmp/claims.json
+python3 .github/scripts/seat_token.py \
+  --head "$head" --verdict /tmp/verdict.body --claims /tmp/claims.json
+```
+
+`auto-merge.sh` keeps draining only on `check-verdict.sh` rc 0 and keeps every
+existing skip (`state:hold`, `security-block`, `needs-owner`, the `risk:T2`
+handoff); the seat check is added to that checker, not swapped for any of them.
+`Written-by:` stays as the human attribution in the verdict and the merge record.

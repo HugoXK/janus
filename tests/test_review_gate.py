@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from pathlib import Path
 
@@ -15,6 +16,16 @@ SPEC.loader.exec_module(review_gate)
 
 HEAD = "abcdef1234567890abcdef1234567890abcdef12"
 OLD = "1111111111111111111111111111111111111111"
+SEAT_TOKEN = bytes(range(16)).hex()
+SEAT_HASH = hashlib.sha256(SEAT_TOKEN.encode()).hexdigest()
+
+
+def _claim(head: str = HEAD) -> dict:
+    return {
+        "user": {"login": "HugoXK-bot"},
+        "body": f"claim: Reviewer 1 at {head}\nSeat-token-sha256: {SEAT_HASH}\n",
+        "created_at": "2026-11-28T23:00:00Z",
+    }
 
 
 def _install(monkeypatch, *, author: str = "HugoXK", reviews=None, comments=None) -> None:
@@ -28,7 +39,7 @@ def _install(monkeypatch, *, author: str = "HugoXK", reviews=None, comments=None
         if path.startswith("/pulls/15/reviews"):
             return reviews or []
         if path.startswith("/issues/15/comments"):
-            return comments or []
+            return [_claim(), *(comments or [])]
         raise AssertionError(f"unexpected path: {path}")
 
     monkeypatch.setattr(review_gate, "_api", fake_api)
@@ -38,7 +49,7 @@ def _review(body: str, *, state: str = "APPROVED", login: str = "HugoXK-bot") ->
     return {
         "user": {"login": login},
         "state": state,
-        "body": body,
+        "body": f"{body}\nSeat-token: {SEAT_TOKEN}",
         "commit_id": HEAD,
         "submitted_at": "2026-11-29T00:00:00Z",
     }
@@ -133,7 +144,10 @@ def test_pass_comment_must_be_a_bound_verdict(monkeypatch) -> None:
     _install(
         monkeypatch,
         comments=[
-            {"user": {"login": "HugoXK-bot"}, "body": f"Verdict: PASS at {HEAD}"}
+            {
+                "user": {"login": "HugoXK-bot"},
+                "body": f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}",
+            }
         ],
     )
     assert review_gate.evaluate()[0] is True
@@ -190,7 +204,7 @@ def test_newer_request_changes_comment_overrides_older_pass(monkeypatch) -> None
         comments=[
             {
                 "user": {"login": "HugoXK-bot"},
-                "body": f"Verdict: PASS at {HEAD}",
+                "body": f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}",
                 "created_at": "2026-11-29T00:00:00Z",
             },
             {
@@ -213,7 +227,7 @@ def test_single_pass_comment_at_head_is_still_green(monkeypatch) -> None:
         comments=[
             {
                 "user": {"login": "HugoXK-bot"},
-                "body": f"Verdict: PASS at {HEAD}",
+                "body": f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}",
                 "created_at": "2026-11-29T00:10:00Z",
             }
         ],
@@ -237,7 +251,11 @@ def test_single_pass_comment_at_head_is_still_green(monkeypatch) -> None:
 def _comment(
     body: str, *, login: str = "HugoXK-bot", created: str = "2026-11-29T00:00:00Z"
 ) -> dict:
-    return {"user": {"login": login}, "body": body, "created_at": created}
+    return {
+        "user": {"login": login},
+        "body": f"{body}\nSeat-token: {SEAT_TOKEN}",
+        "created_at": created,
+    }
 
 
 @pytest.mark.parametrize(
