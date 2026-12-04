@@ -590,10 +590,22 @@ def _answer_signature(scenario: Scenario) -> Optional[str]:
     # because a number and its padded spelling are the same answer; everything
     # else stays a normalized string, so a word never equals a number. The
     # prefixes keep a number and the text of that number from cross-comparing.
+    #
+    # "up" and "down" stay unprefixed: ``_answer_word()`` derives exactly those
+    # two words from the outcome, so an explicit ``answer="up"`` and a scenario
+    # that states only ``outcome=1`` are stating the same answer. Prefixing the
+    # explicit one would split one answer across two namespaces and report a
+    # clean pack as contaminated. A numeric answer is still ``num:``-prefixed
+    # against that word, because a number and a word are never the same answer
+    # (#309 AC3) — ``answer=1`` beside an outcome-only ``up`` is a real
+    # conflict, and ``test_numeric_answer_conflicts_with_the_outcome_word``
+    # pins it as intended rather than as noise.
     number = _numeric_answer(scenario)
     if number is not None:
         return f"num:{number}"
     answer = _explicit_answer_text(scenario)
+    if answer in {"up", "down"}:
+        return answer
     if answer is not None:
         return f"text:{answer}"
     return _answer_word(scenario)

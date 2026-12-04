@@ -418,6 +418,27 @@ def test_numeric_and_text_signatures_do_not_cross_compare() -> None:
     ]
 
 
+def test_binary_answer_word_is_not_split_from_the_outcome() -> None:
+    """A stated ``answer="up"`` and an outcome-only ``1`` are one answer."""
+
+    assert _num_hits(
+        _num_scenario("s1", {"outcome": 1, "answer": "up"}),
+        _num_scenario("s2", {"outcome": 1}),
+    ) == []
+
+
+def test_numeric_answer_conflicts_with_the_outcome_word() -> None:
+    """#309 AC3: ``answer=1`` stays a number next to the outcome word "up"."""
+
+    assert _num_hits(
+        _num_scenario("s1", {"outcome": 1, "answer": 1}),
+        _num_scenario("s2", {"outcome": 1}),
+    ) == [
+        ("s1", OVERLAPPING_CONFLICT, "resolution_window:s2"),
+        ("s2", OVERLAPPING_CONFLICT, "resolution_window:s1"),
+    ]
+
+
 def test_numeric_answer_in_evidence_matches_token_not_substring() -> None:
     """#309 AC4: 42 is in "printed 42", not in "12.42"."""
 
