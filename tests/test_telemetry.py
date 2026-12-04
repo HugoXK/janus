@@ -13,11 +13,13 @@ import os
 import subprocess
 import sys
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from janus import metrics
 from janus.cli import app
 from janus.demo import run_demo
 from janus.logging import correlation_scope, log_event
@@ -43,8 +45,10 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JANUS_TRACES", raising=False)
     monkeypatch.delenv("JANUS_METRICS", raising=False)
     close_traces()
+    metrics.reset()
     yield
     close_traces()
+    metrics.reset()
 
 
 def _spans(tmp_path: Path) -> list[dict]:
@@ -119,6 +123,214 @@ def test_demo_output_is_byte_identical_with_tracing_off(
 def test_a_network_sink_is_refused_by_name() -> None:
     with pytest.raises(ValueError, match="does not push to a network endpoint"):
         configure_traces("https://collector.example/v1/traces")
+
+
+def test_metric_keys_carry_the_correlation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """F1: a metric key answers a provenance question without the trace file."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    # 08:00 at +08:00 is 00:00 UTC: the span and the key must spell one instant.
+    cut = datetime(2026, 1, 15, 8, tzinfo=timezone(timedelta(hours=8)))
+
+    with correlation_scope(run_id="run-1", entity_id="ACME", as_of=cut):
+        with span("forecast"):
+            pass
+    close_traces()
+    metrics.reset()
+
+    with correlation_scope(run_id="run-1", entity_id="ACME", as_of=cut):
+        metrics.observe_latency(12.5, stage="forecast")
+
+    assert metrics.snapshot() == {
+        "janus_latency_ms_total{as_of=2026-01-15T00:00:00+00:00,"
+        "entity_id=ACME,run_id=run-1,stage=forecast}": 12.5
+    }
+    (record,) = read_spans(path)
+    assert record["as_of"] == "2026-01-15T00:00:00+00:00"
+
+
+def test_metric_label_values_are_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F2: two counters differing only in label shape must not render alike."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+
+    metrics.increment("janus_custom_total", 1, reason="a,b=c}d\\e")
+    metrics.increment("janus_custom_total", 1, a="1,b=2")
+    metrics.increment("janus_custom_total", 1, a="1", b="2")
+
+    assert metrics.snapshot() == {
+        "janus_custom_total{reason=a\\,b\\=c\\}d\\\\e}": 1.0,
+        "janus_custom_total{a=1\\,b\\=2}": 1.0,
+        "janus_custom_total{a=1,b=2}": 1.0,
+    }
+
+
+def test_a_newline_in_a_label_cannot_forge_a_series(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5: one rendered key must stay one line, whatever the value holds."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    metrics.increment(metrics.ERRORS, 1, entity_id="ACME\nsynthetic 999999\r\nx")
+
+    rendered = metrics.snapshot()
+    (key,) = rendered
+    assert "\n" not in key and "\r" not in key
+    assert key == "janus_errors_total{entity_id=ACME\\nsynthetic 999999\\r\\nx}"
+
+
+def test_a_span_attribute_reaches_its_own_metric(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """F6: provenance given to span() reaches the metric that span records."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    cut = datetime(2026, 1, 15, 8, tzinfo=timezone(timedelta(hours=8)))
+
+    with span("forecast", as_of=cut, target="direction"):
+        pass
+    close_traces()
+
+    (record,) = read_spans(path)
+    (key,) = metrics.snapshot()
+    assert record["as_of"] == "2026-01-15T00:00:00+00:00"
+    assert key == (
+        "janus_latency_ms_total{as_of=2026-01-15T00:00:00+00:00,stage=forecast}"
+    )
+
+
+def test_the_span_attribute_wins_over_the_ambient_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """F6: the metric a span emits names the span's instant, not the scope's."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    scope_cut = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    span_cut = datetime(2026, 3, 1, tzinfo=timezone.utc)
+
+    with correlation_scope(as_of=scope_cut):
+        with span("forecast", as_of=span_cut):
+            pass
+    close_traces()
+
+    (record,) = read_spans(path)
+    (key,) = metrics.snapshot()
+    assert record["as_of"] == "2026-03-01T00:00:00+00:00"
+    assert key == (
+        "janus_latency_ms_total{as_of=2026-03-01T00:00:00+00:00,stage=forecast}"
+    )
+
+
+def test_a_caller_label_still_wins_over_the_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The span case must not stop an explicit label winning for other callers."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    scope_cut = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    label_cut = datetime(2026, 3, 1, tzinfo=timezone.utc)
+
+    with correlation_scope(as_of=scope_cut):
+        metrics.observe_latency(1.0, stage="ingest", as_of=label_cut)
+
+    assert metrics.snapshot() == {
+        "janus_latency_ms_total{as_of=2026-03-01T00:00:00+00:00,stage=ingest}": 1.0
+    }
+
+
+def test_a_token_in_a_metric_label_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F7: a label carrying a credential is masked before it is stored."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+
+    with correlation_scope(api_key=_FAKE_TOKEN):
+        metrics.increment("janus_custom_total", 1, stage="review")
+
+    rendered = json.dumps(metrics.snapshot())
+    assert _FAKE_TOKEN not in rendered
+    assert "***" in rendered
+
+
+def test_metrics_are_off_until_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert metrics.metrics_enabled() is False
+    metrics.increment(metrics.ERRORS, kind="import")
+    assert metrics.snapshot() == {}
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    assert metrics.metrics_enabled() is True
+    metrics.observe_latency(12.5, stage="forecast")
+    metrics.count_error("stale", entity="ACME")
+    metrics.observe_freshness(90.0, entity="ACME")
+
+    snapshot = metrics.snapshot()
+    assert snapshot["janus_latency_ms_total{stage=forecast}"] == 12.5
+    assert snapshot["janus_errors_total{entity=ACME,kind=stale}"] == 1.0
+    assert snapshot["janus_data_freshness_seconds{entity=ACME}"] == 90.0
+    assert metrics.KNOWN_NAMES == (
+        metrics.LATENCY_MS,
+        metrics.ERRORS,
+        metrics.DATA_FRESHNESS_SECONDS,
+    )
+
+
+def test_metrics_never_reach_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _no_socket(*args: object, **kwargs: object) -> None:
+        raise AssertionError("metrics must stay in-process")
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    monkeypatch.setattr("socket.socket", _no_socket)
+    metrics.reset()
+
+    run_demo()
+    snapshot = metrics.snapshot()
+    for stage in ("demo", *STAGES):
+        assert any(
+            key.startswith("janus_latency_ms_total{") and f"stage={stage}" in key
+            for key in snapshot
+        )
+    freshness = {
+        key: value
+        for key, value in snapshot.items()
+        if key.startswith("janus_data_freshness_seconds{")
+    }
+    # The newest visible price is one day before the cut.
+    assert list(freshness.values()) == [86400.0]
+    # The demo's correlation reaches the key, so provenance needs no trace file.
+    (freshness_key,) = freshness
+    assert "as_of=2026-01-15T00:00:00+00:00" in freshness_key
+    assert "entity_id=ACME" in freshness_key
+    assert "run_id=" in freshness_key
+
+
+def test_a_failing_span_counts_one_local_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JANUS_METRICS", "1")
+
+    with pytest.raises(RuntimeError):
+        with span("review"):
+            raise RuntimeError("boom")
+
+    snapshot = metrics.snapshot()
+    assert snapshot["janus_errors_total{kind=RuntimeError,stage=review}"] == 1.0
+    assert "janus_latency_ms_total{stage=review}" in snapshot
 
 
 def test_a_token_in_the_environment_reaches_neither_logs_nor_spans(
@@ -263,6 +475,8 @@ def test_the_otel_sink_hands_spans_to_the_host_sdk(
     assert demo.attributes["entity_id"] == "ACME"
     assert demo.attributes["as_of"] == "2026-01-15T00:00:00+00:00"
     assert demo.attributes["janus.status"] == "ok"
+    # The OTel path does not switch metrics on.
+    assert metrics.snapshot() == {}
 
 
 def test_the_otel_sink_names_the_missing_extra(monkeypatch: pytest.MonkeyPatch) -> None:

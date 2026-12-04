@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
+from . import metrics
 from .analysis.indicators import rsi
 from .forecast.calibration import brier_score, expected_calibration_error
 from .forecast.ledger import PredictionLedger
@@ -71,6 +72,8 @@ def _demo_body() -> None:
         visible = store.query_observations_as_of("ACME", as_of, kind=ObservationKind.price)
         closes = pd.Series([row.value["close"] for row in visible], dtype=float)
         current_rsi = float(rsi(closes).iloc[-1])
+        newest = max(row.published_at for row in visible)
+        metrics.observe_freshness((as_of - newest).total_seconds())
 
     tracker = ThesisTracker(store)
     thesis = tracker.create(

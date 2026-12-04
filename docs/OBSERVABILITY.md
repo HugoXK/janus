@@ -1,8 +1,8 @@
 # Observability: logs, traces, metrics
 
-Debugging a long run needs more than print statements. Janus emits structured
-logs and spans, and both are local: nothing here opens a socket, and the base
-install has no OpenTelemetry dependency.
+Debugging a long run needs more than print statements. Janus emits three
+independent signals, and all three are local by default: nothing here opens a
+socket, and the base install has no OpenTelemetry dependency.
 
 ## Structured logs
 
@@ -34,6 +34,29 @@ does not push traces to a collector.
 
 Tracing off changes nothing: no file, no socket, and `janus demo` output is
 byte-identical to the golden file in `tests/golden/demo.txt`.
+
+## Metrics
+
+Metrics are opt-in and in-process:
+
+```sh
+JANUS_METRICS=1 janus demo   # counters stay in the process
+```
+
+Three counters are fixed by name: `janus_latency_ms_total` (cumulative
+milliseconds per span `stage`, summed over that stage's spans — a total, not the
+latest duration), `janus_errors_total` (a failed stage, labelled `stage` and
+`kind`), and `janus_data_freshness_seconds` (the age of the newest visible row at
+the cut). Every key also carries the correlation of its scope (`run_id`,
+`entity_id`, `as_of`), and a span passes its own resolved provenance to the metric
+it records, so a span given `as_of=` as an attribute still lands on a key that
+names the instant.
+
+`metrics.snapshot()` is the only read path today — `name{label=value}` keys, with
+`\`, `,`, `=`, `{` and `}` backslash-escaped and a newline or carriage return
+rendered as the two characters `\n` / `\r`, so one key is always one line — and
+`reset()` clears them. Labels are masked by the logging redactor before they are
+stored. There is no `janus metrics` CLI yet. Nothing is pushed anywhere.
 
 ## Failure path
 
