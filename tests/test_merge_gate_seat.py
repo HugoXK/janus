@@ -1,0 +1,483 @@
+"""#399: an accepted verdict must prove the reviewer seat that claimed the head.
+
+`Written-by:` is a human label, not an authorization. On `#393` a non-seat
+writer produced an approved review signed `HugoXK-bot` at a live head and the
+gate could not tell it from a seat. The fix is a token whose sha256 the seat
+dispatcher published in the PR's claim comment:
+
+    claim: <seat> at <40-hex head>
+    Seat-token-sha256: <64 hex>
+
+    Seat-token: <32 hex>          # exactly one bare line, in the verdict
+
+Every refusal below is a named message, and none of them is green. The parser
+lives in `.github/scripts/seat_token.py`; `review_gate.evaluate()` (and therefore
+`merge_gate.py` and the merge-gate workflow) and the operator's shell check are
+callers of that one implementation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / ".github" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import review_gate  # noqa: E402
+import seat_token  # noqa: E402
+
+HEAD = "abcdef1234567890abcdef1234567890abcdef12"
+OLD = "1111111111111111111111111111111111111111"
+SEAT_TOKEN = bytes(range(16)).hex()
+SEAT_HASH = hashlib.sha256(SEAT_TOKEN.encode()).hexdigest()
+OTHER_TOKEN = bytes(range(16, 32)).hex()
+OTHER_HASH = hashlib.sha256(OTHER_TOKEN.encode()).hexdigest()
+
+
+DISPATCHER = "HugoXK"
+# The account that signs verdicts. Deliberately not a dispatcher: a seat that
+# could mint its own claim would make the token prove nothing.
+REVIEW_ACCOUNT = "HugoXK-bot"
+
+
+def _claim(
+    *,
+    head: str = HEAD,
+    seat: str = "Reviewer 1",
+    token_hash: str = SEAT_HASH,
+    login: str = DISPATCHER,
+) -> dict:
+    return {
+        "user": {"login": login},
+        "body": (
+            f"claim: {seat} at {head}\n"
+            f"Seat-token-sha256: {token_hash}\n"
+        ),
+        "created_at": "2026-12-04T00:00:00Z",
+    }
+
+
+def _review(body: str, *, stamp: str = "2026-12-04T01:00:00Z") -> dict:
+    return {
+        "user": {"login": "HugoXK-bot"},
+        "state": "APPROVED",
+        "body": body,
+        "commit_id": HEAD,
+        "submitted_at": stamp,
+    }
+
+
+def _pass(*, token: str | None = SEAT_TOKEN, written_by: str | None = None) -> str:
+    body = f"Verdict: PASS at {HEAD}\n\n"
+    if token is not None:
+        body += f"Seat-token: {token}\n"
+    if written_by is not None:
+        body += f"Written-by: {written_by}\n"
+    return body
+
+
+def _install(monkeypatch, *, reviews=(), comments=()) -> None:
+    monkeypatch.setenv("GH_REPO", "HugoXK/janus")
+    monkeypatch.setenv("PR", "15")
+    monkeypatch.setenv("REVIEWER_LOGIN", "HugoXK-bot")
+
+    def fake_api(path: str):
+        route = path.split("?")[0]
+        if route == "/pulls/15":
+            return {"user": {"login": "HugoXK"}, "head": {"sha": HEAD}}
+        if route.startswith("/pulls/15/reviews"):
+            return list(reviews)
+        if route.startswith("/issues/15/comments"):
+            return list(comments)
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(review_gate, "_api", fake_api)
+
+
+def _evaluate(monkeypatch, *, reviews, comments) -> tuple[bool, str]:
+    _install(monkeypatch, reviews=reviews, comments=comments)
+    return review_gate.evaluate()
+
+
+# --- the positive control -------------------------------------------------
+
+
+def test_a_matching_claim_and_token_are_green(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_claim()]
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Reviewer 1" in detail
+
+
+def test_the_same_seat_and_token_on_a_second_comment_still_is_one_claim(monkeypatch) -> None:
+    # Re-posting the same claim is not a second token: the hash is identical.
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_claim(), _claim()]
+    )
+
+    assert ok is True, detail
+
+
+# --- the #393 shape -------------------------------------------------------
+
+
+def test_the_393_shape_rejects_the_verdict_signed_only_by_account(monkeypatch) -> None:
+    unbound = _review(
+        _pass(token=None, written_by="HugoXK-bot"), stamp="2026-12-04T02:00:00Z"
+    )
+    bound = _review(_pass(), stamp="2026-12-04T01:00:00Z")
+
+    ok, detail = _evaluate(monkeypatch, reviews=[bound, unbound], comments=[_claim()])
+
+    assert ok is False
+    assert "not a reviewer seat" in detail
+    assert "HugoXK-bot" in detail
+
+
+# --- every named refusal --------------------------------------------------
+
+
+def test_a_pass_without_a_token_is_refused(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass(token=None))], comments=[_claim()]
+    )
+
+    assert ok is False
+    assert "no bare `Seat-token:` line" in detail
+
+
+def test_a_hash_mismatch_is_refused(monkeypatch) -> None:
+    other = hashlib.sha256(b"not-the-token").hexdigest()
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_claim(token_hash=other)]
+    )
+
+    assert ok is False
+    assert "does not match the claim's Seat-token-sha256" in detail
+
+
+def test_a_token_issued_for_an_older_head_is_void(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_claim(head=OLD)]
+    )
+
+    assert ok is False
+    assert "void when the head moves" in detail
+    assert OLD in detail and HEAD in detail
+
+
+def test_a_second_token_for_the_same_seat_and_head_is_refused(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(), _claim(token_hash=OTHER_HASH)],
+    )
+
+    assert ok is False
+    assert "second token for the same seat and head is refused" in detail
+
+
+def test_a_token_claimed_by_two_seats_is_refused(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(), _claim(seat="Reviewer 2")],
+    )
+
+    assert ok is False
+    assert "one token belongs to one seat" in detail
+
+
+def test_a_malformed_token_is_refused_with_its_shape(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass(token="short"))], comments=[_claim()]
+    )
+
+    assert ok is False
+    assert "must be 32 hex characters" in detail
+
+
+def test_two_bare_token_lines_are_refused(monkeypatch) -> None:
+    body = f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}\nSeat-token: {OTHER_TOKEN}\n"
+    ok, detail = _evaluate(monkeypatch, reviews=[_review(body)], comments=[_claim()])
+
+    assert ok is False
+    assert "2 `Seat-token:` lines" in detail
+
+
+def test_no_claim_at_this_head_is_refused(monkeypatch) -> None:
+    ok, detail = _evaluate(monkeypatch, reviews=[_review(_pass())], comments=[])
+
+    assert ok is False
+    assert "no claim comment for head" in detail
+
+
+# --- fenced copies are examples, never evidence ---------------------------
+
+
+def test_a_fenced_quoted_token_does_not_shadow_the_real_line(monkeypatch) -> None:
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "For example, an earlier verdict carried:\n"
+        "```\n"
+        f"Seat-token: {OTHER_TOKEN}\n"
+        "```\n\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(monkeypatch, reviews=[_review(body)], comments=[_claim()])
+
+    assert ok is True, detail
+
+
+def test_a_token_only_inside_a_fence_is_not_evidence(monkeypatch) -> None:
+    body = f"Verdict: PASS at {HEAD}\n\n```\nSeat-token: {SEAT_TOKEN}\n```\n"
+
+    ok, detail = _evaluate(monkeypatch, reviews=[_review(body)], comments=[_claim()])
+
+    assert ok is False
+    assert "no bare `Seat-token:` line" in detail
+
+
+# --- the claim side -------------------------------------------------------
+
+
+def _legacy_claim(*, login: str = DISPATCHER, seat: str = "Reviewer 1") -> dict:
+    """A pre-protocol claim: `claim:` line, no `Seat-token-sha256:` line."""
+
+    return {
+        "user": {"login": login},
+        "body": f"claim: {seat} at {HEAD}\n",
+        "created_at": "2026-12-04T00:00:00Z",
+    }
+
+
+def test_a_legacy_claim_does_not_refuse_a_valid_verdict(monkeypatch) -> None:
+    # Case B: the pre-protocol claim comments already sitting on PRs (#410's
+    # 7403703902) cannot be deleted, so they must not poison a PR forever.
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(), _legacy_claim()],
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Reviewer 1" in detail
+
+
+def test_a_legacy_claim_alone_still_refuses_and_says_so(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_legacy_claim()]
+    )
+
+    assert ok is False
+    assert "no claim comment for head" in detail
+    assert "carried no `Seat-token-sha256:` line and were ignored" in detail
+
+
+def test_a_stranger_claim_shaped_comment_cannot_refuse_the_pr(monkeypatch) -> None:
+    # Case D: on a public PR any account can post this line. It is not evidence
+    # and it is not a veto, so the real seat's verdict still passes.
+    stranger = _legacy_claim(login="some-passer-by", seat="some passer-by")
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[stranger, _claim()]
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Reviewer 1" in detail
+
+
+def test_a_stranger_cannot_claim_a_seat_even_with_a_hash(monkeypatch) -> None:
+    stranger = {
+        "user": {"login": "some-passer-by"},
+        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+    }
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[stranger]
+    )
+
+    assert ok is False, detail
+    assert "no claim comment for head" in detail
+
+
+def test_a_dispatcher_claim_with_a_malformed_hash_is_refused(monkeypatch) -> None:
+    claim = {
+        "user": {"login": DISPATCHER},
+        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH[:-1]}\n",
+    }
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[claim]
+    )
+
+    assert ok is False
+    assert "is not 64 hex characters" in detail
+
+
+def test_a_hash_without_a_leading_claim_line_is_refused(monkeypatch) -> None:
+    claim = {
+        "user": {"login": DISPATCHER},
+        "body": f"Seat-token-sha256: {SEAT_HASH}\n",
+    }
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[claim]
+    )
+
+    assert ok is False
+    assert "no leading" in detail
+
+
+def test_a_claim_seat_must_be_a_reviewer_label(monkeypatch) -> None:
+    claim, error = seat_token.parse_claim(
+        f"claim: @@@ at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n"
+    )
+
+    assert claim is None
+    assert error is not None and "not a reviewer seat label" in error
+
+
+@pytest.mark.parametrize("label", ["hugoxk", "HugoXK", "hugoxk-bot"])
+def test_a_claim_seat_cannot_be_an_account_login(label: str) -> None:
+    # docs/REVIEW.md:53 promises this refusal by name: an account is not a seat.
+    # Without the guard, `claim: hugoxk-bot at <head>` from the dispatcher is a
+    # green PASS whose verified seat is the review account — #393 at the label
+    # level.
+    claim, error = seat_token.parse_claim(
+        f"claim: {label} at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+        author=DISPATCHER,
+    )
+
+    assert claim is None
+    assert error is not None and "account login" in error
+    assert label in error
+
+
+def test_an_account_label_claim_does_not_bind_a_pass(monkeypatch) -> None:
+    claim = {
+        "user": {"login": DISPATCHER},
+        "body": f"claim: HugoXK-bot at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+    }
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[claim]
+    )
+
+    assert ok is False, detail
+    assert "account login" in detail
+
+
+def test_the_review_account_cannot_dispatch_its_own_seat(monkeypatch) -> None:
+    # Security block at `f75928c`: with the review account in the dispatcher set,
+    # the credential behind a forged PASS also publishes the claim the gate checks
+    # it against, so the token attests nothing about the #393 writer. A claim and
+    # a verdict both authored by the review account must not be green.
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(login=REVIEW_ACCOUNT)],
+    )
+
+    assert ok is False, detail
+    assert "no claim comment for head" in detail
+
+
+def test_a_main_account_claim_binds_a_review_account_verdict(monkeypatch) -> None:
+    # The positive direction of the same invariant: Lead posts the claim with the
+    # main credential, the seat signs the verdict, the two sets are disjoint.
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(login=DISPATCHER)],
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Reviewer 1" in detail
+
+
+def test_a_comment_without_an_author_is_not_a_dispatcher_claim(monkeypatch) -> None:
+    # `review_gate` always has a login; a row without one is an API anomaly.
+    # Treating it as the operator CLI path (`author is None`) would let an
+    # author-less comment authorize a seat, so the empty login must read as
+    # "no claim" and refuse the PASS by name.
+    comment = {
+        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+    }
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[comment]
+    )
+
+    assert ok is False, detail
+    assert "no claim comment for head" in detail
+
+
+def test_the_dispatcher_set_is_disjoint_from_the_review_account() -> None:
+    assert "hugoxk" in seat_token.DISPATCHER_LOGINS
+    assert REVIEW_ACCOUNT.casefold() not in seat_token.DISPATCHER_LOGINS
+    assert not seat_token.DISPATCHER_LOGINS & seat_token.ACCOUNT_LOGINS - {"hugoxk"}
+
+
+# --- the merge gate enforces the same invariant ---------------------------
+
+
+def test_merge_gate_main_is_red_on_an_unbound_approval(monkeypatch, capsys) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "merge_gate_seat", SCRIPTS / "merge_gate.py"
+    )
+    assert spec is not None and spec.loader is not None
+    merge_gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(merge_gate)
+
+    _install(monkeypatch, reviews=[_review(_pass(token=None))], comments=[_claim()])
+    monkeypatch.setattr(sys, "argv", ["merge_gate.py"])
+
+    code = 0
+    try:
+        merge_gate.main()
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    out = capsys.readouterr().out
+
+    assert code == 1
+    assert "no bare `Seat-token:` line" in out
+
+
+# --- the operator CLI reads bodies from files, never argv -----------------
+
+
+def test_the_cli_verifies_from_files(tmp_path: Path, capsys) -> None:
+    verdict = tmp_path / "verdict.md"
+    claims = tmp_path / "claims.json"
+    verdict.write_text(_pass(), encoding="utf-8")
+    claims.write_text(json.dumps([_claim()["body"]]), encoding="utf-8")
+
+    code = seat_token.main(
+        ["--head", HEAD, "--verdict", str(verdict), "--claims", str(claims)]
+    )
+
+    assert code == 0
+    assert "seat: PASS bound to Reviewer 1" in capsys.readouterr().out
+
+
+def test_the_cli_refuses_an_unbound_verdict(tmp_path: Path, capsys) -> None:
+    verdict = tmp_path / "verdict.md"
+    claims = tmp_path / "claims.json"
+    verdict.write_text(_pass(token=None), encoding="utf-8")
+    claims.write_text("[]", encoding="utf-8")
+
+    code = seat_token.main(
+        ["--head", HEAD, "--verdict", str(verdict), "--claims", str(claims)]
+    )
+
+    assert code == 1
+    assert "no bare `Seat-token:` line" in capsys.readouterr().out

@@ -1,0 +1,133 @@
+# Review contract: a verdict belongs to a seat
+
+This page is the machine-checkable half of the review process. `Written-by:` is a
+human label, not an authorization: it names who says they wrote a verdict, and
+nobody verifies it. A verdict is accepted because it proves the seat that claimed
+the head wrote it — not because it is signed.
+
+The gap is `#393`: one approved review and one PASS comment at the same head,
+signed `HugoXK-bot`, came from a writer that was not a reviewer seat. The gate
+saw no difference. `#399` closes it with a claim token.
+
+## The claim comment
+
+The seat dispatcher writes **one comment per claimed seat** on the PR, before any
+verdict:
+
+```
+claim: <seat> at <40-hex head>
+Seat-token-sha256: <64 hex>
+```
+
+- `<seat>` is the reviewer seat label (`Reviewer 1`, `Reviewer 2`, …), not a
+  GitHub login. A login is refused (`Written-by:` and claim seats name seats).
+- `<40-hex head>` is the full head sha the token was issued for.
+- `<64 hex>` is `sha256(<raw token>)`. Only the hash is public.
+- The claim comment must be the *first non-empty line* of the comment; quoting
+  it in prose or in a fenced block does not create a claim.
+
+Claims are read from the PR over the API, never from a local file, so
+`auto-merge.sh`, a fresh clone and CI reach the same verdict for the same PR.
+
+### Which comments count
+
+Only a claim comment written by the **seat dispatcher** counts, and the
+dispatcher is the main account (`HugoXK`) — the one the Lead already posts
+handoff comments from. **Claims are posted by the Lead, never by the seat.** The
+two credentials are kept disjoint on purpose: `HugoXK-bot` signs verdicts, and if
+it could also publish claims, the account behind a forged PASS could mint the
+claim the gate checks it against, which is the `#393` failure `#399` exists to
+close. Every other comment on the PR is invisible to the gate, whatever it says:
+
+- A claim-shaped comment from any other login (`claim: some passer-by at <head>`)
+  is **ignored**. On a public repository any account can write one, and a gate
+  that read it could be refused from outside the team — one line would block
+  every merge on the PR.
+- A **pre-protocol claim** — a `claim:` line with no `Seat-token-sha256:` line at
+  all — is ignored too. Comments from before this protocol (for example `#410`'s
+  `7403703902`) cannot be deleted by the seat, and they cannot authorize anything
+  either: a token with no digest to match is not a claim. If no claim matches a
+  verdict, the refusal says how many legacy claims were skipped.
+- A dispatcher comment that **intends** the protocol and is malformed — a
+  `Seat-token-sha256:` line that is not 64 hex, a hash with no leading `claim:`
+  line, two hash lines, a seat label that is a login — is refused **by name**.
+  That is a dispatch-side typo the operator can fix; ignoring it would leave the
+  seat waiting for a claim the gate never read.
+
+## The raw token
+
+The dispatcher delivers the raw 32-hex token to the seat out of band (its own
+chat). The PR carries the claim's hash before the verdict, and the verdict itself
+is public, so the token is readable from the moment the seat posts it. The
+guarantee is head-binding, not secrecy:
+
+- a copy replayed **at the same head** is a second PASS for the same seat, which
+  seat counting already counts once;
+- a copy replayed **at a moved head** is void, because the claim's digest is bound
+  to the old head and a new head needs a new claim.
+
+What the published digest buys is that nobody can mint a verdict line that was
+never issued. If you need more than that, the token has to leave the PR body.
+
+**One token per (seat, head sha).** The token is void when the head moves: a
+verdict at a new head needs a new claim and a new token. A second token for the
+same seat and head — or the same token claimed by two seats — is refused, not
+accepted.
+
+**One token may sign more than one verdict at the same head.** Re-posting a
+verdict with the same token resolves to the same seat, so seat counting stays
+honest; what is refused is a *second digest* for the same seat and head. Reuse
+is a convenience for a re-posted verdict, not a second seat.
+
+## The verdict
+
+The verdict body carries exactly one bare line:
+
+```
+Seat-token: <32 hex>
+```
+
+`sha256(token)` must equal the claim's `Seat-token-sha256`, and the claim's head
+must equal the `Verdict: … at <sha>` head. The token line is parsed after fenced
+code blocks and `>`-quoted lines are stripped: a quoted example never counts as
+the verdict's own line, and it never shadows the real one either.
+
+## What the gate does with it
+
+`review_gate.evaluate()` — used by the `review-gate` workflow and by
+`merge_gate.py` (and therefore by the `merge-gate` workflow) — refuses a PASS
+unless the token binds to a claim at the live head. `merge_gate.py` imports the
+same `evaluate()`; `.github/scripts/seat_token.py` is the one parser for both,
+and the operator's `check-verdict.sh` must call the same parser rather than keep
+a second implementation (adding that call is an operator step, not repo code).
+
+Named refusals, all of them red:
+
+| Reason | Message starts with |
+| --- | --- |
+| no token line | `seat: verdict has no bare \`Seat-token:\` line` |
+| account signature | `seat: \`Written-by:\` names the GitHub account …` |
+| hash mismatch | `seat: Seat-token does not match the claim's Seat-token-sha256` |
+| moved head | `seat: the token was issued for …; a token is void when the head moves` |
+| duplicate token | `seat: … second token for the same seat and head is refused` |
+| malformed hash | `seat: claim … has a \`Seat-token-sha256:\` line that is not 64 hex characters` |
+| missing claim | `seat: no claim comment for head …` |
+
+## Operator step for the shell path
+
+`check-verdict.sh` and `auto-merge.sh` live outside this repository and are
+shared tooling; this change does not edit them silently. To enforce the same
+rule on the manual merge path, the shell check replaces its
+`grep -q '^Written-by:'` presence test with a call to the shared parser:
+
+```sh
+gh api "repos/HugoXK/$repo/issues/$pr/comments?per_page=100" \
+  --jq '[.[].body]' > /tmp/claims.json
+python3 .github/scripts/seat_token.py \
+  --head "$head" --verdict /tmp/verdict.body --claims /tmp/claims.json
+```
+
+`auto-merge.sh` keeps draining only on `check-verdict.sh` rc 0 and keeps every
+existing skip (`state:hold`, `security-block`, `needs-owner`, the `risk:T2`
+handoff); the seat check is added to that checker, not swapped for any of them.
+`Written-by:` stays as the human attribution in the verdict and the merge record.

@@ -31,6 +31,10 @@ Everything you need to land a docs or test PR is on two pages:
   that exercises it.
 - `docs/REVIEW-CHECKLIST.md` — the five gates, what a reviewer checks, and how a
   merge is allowed to happen.
+- `docs/REVIEW.md` — the seat/token contract: a verdict is bound to the seat that
+  claimed the head, and `Written-by:` is attribution, not authorization. The Lead
+  posts the claim with the main credential (`HugoXK`) and passes the raw token to
+  the seat; the review account (`HugoXK-bot`) signs the verdict and cannot claim.
 
 The short version: take a card that is `state:ready`, one issue gets one branch
 and one PR, run the gates on the tip, and put the command output in the PR body.

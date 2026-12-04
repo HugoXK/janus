@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib.util
 from pathlib import Path
 
@@ -17,6 +18,8 @@ review_gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(review_gate)
 
 HEAD = "abcdef1234567890abcdef1234567890abcdef12"
+SEAT_TOKEN = bytes(range(16)).hex()
+SEAT_HASH = hashlib.sha256(SEAT_TOKEN.encode()).hexdigest()
 FILES = {
     "core/janus/memory/store.py": "\n".join(f"line {i}" for i in range(1, 198)),  # 197 lines
     "docs/a/notes.md": "one\ntwo\nthree",
@@ -53,7 +56,12 @@ def _install(
         if route.startswith("/pulls/15/reviews"):
             return [_review(body)] if body is not None else []
         if route.startswith("/issues/15/comments"):
-            return []
+            return [
+                {
+                    "user": {"login": "HugoXK"},
+                    "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+                }
+            ]
         raise AssertionError(f"unexpected path: {path}")
 
     monkeypatch.setattr(review_gate, "_api", fake_api)
@@ -63,7 +71,7 @@ def _review(body: str) -> dict:
     return {
         "user": {"login": "HugoXK-bot"},
         "state": "APPROVED",
-        "body": body,
+        "body": f"{body}\nSeat-token: {SEAT_TOKEN}",
         "commit_id": HEAD,
         "submitted_at": "2026-12-04T00:00:00Z",
     }

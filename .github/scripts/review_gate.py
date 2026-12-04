@@ -13,6 +13,13 @@ on the same line as the verdict phrase. Two weaker bindings were removed:
 * ``head[:7]`` appearing anywhere in a comment body — any prose quoting the
   short SHA satisfied it.
 
+A verdict also has to prove which reviewer seat wrote it (#399): the claim
+comment publishes ``Seat-token-sha256: <64 hex>`` for one seat and one head, the
+verdict carries exactly one bare ``Seat-token: <32 hex>``, and the sha256 of that
+token must equal the claim's hash at the verdict's head. ``Written-by:`` is a
+human label, not an authorization; the one parser lives in ``seat_token.py`` so
+this gate and the operator's check cannot drift into two implementations.
+
 Fenced code blocks and ``>``-quoted lines are stripped before parsing, so a
 verdict pasted into a quote or a fence does not count.
 
@@ -29,6 +36,15 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
+# The gate is run both as `python3 .github/scripts/review_gate.py` (cwd =
+# .github/scripts, as the workflow does) and imported by path from tests, so the
+# script directory is not always on sys.path.
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+import seat_token  # noqa: E402  (same directory, after the sys.path bootstrap)
+
 VERDICT_RE = re.compile(
     r"(?:^|\n)\s*(?:Verdict\s*:\s*)(PASS|REQUEST_CHANGES)\b",
     re.IGNORECASE,
@@ -40,7 +56,6 @@ SHA_AFTER_VERDICT_RE = re.compile(
     r"[`*_(\[<]*[ \t]*([0-9a-fA-F]{7,})",
     re.IGNORECASE,
 )
-FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 HEAD_LEN = 40
 
 
@@ -165,25 +180,7 @@ def _api(path: str) -> Any:
         raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}") from exc
 
 
-def strip_noise(body: str) -> str:
-    """Drop fenced code blocks and `>`-quoted lines before parsing verdicts."""
-
-    kept: list[str] = []
-    fence: Optional[str] = None
-    for line in (body or "").splitlines():
-        match = FENCE_RE.match(line)
-        if fence is None:
-            if match:
-                fence = match.group(1)[0]
-                continue
-            if line.lstrip().startswith(">"):
-                continue
-            kept.append(line)
-        else:
-            if match and match.group(1)[0] == fence:
-                fence = None
-            continue
-    return "\n".join(kept)
+strip_noise = seat_token.strip_noise
 
 
 def _verdict_context(stripped: str, match: re.Match[str]) -> tuple[str, str]:
@@ -215,6 +212,24 @@ def bound_verdict(body: str, head: str) -> Optional[str]:
     if len(sha) != HEAD_LEN or sha.lower() != head.lower():
         return None
     return verdict
+
+
+def _issue_comments(pr_number: str) -> list[dict[str, Any]]:
+    """Every issue comment, following pagination.
+
+    The claim comment is not guaranteed to be on page one, and a claim the gate
+    cannot see reads as "no seat", which would refuse a legitimate PASS.
+    """
+
+    rows: list[dict[str, Any]] = []
+    for page in range(1, 11):
+        chunk = _api(f"/issues/{pr_number}/comments?per_page=100&page={page}")
+        if not isinstance(chunk, list) or not chunk:
+            break
+        rows.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return rows
 
 
 def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -256,7 +271,14 @@ def evaluate() -> tuple[bool, str]:
     if author == reviewer:
         return False, f"reviewer {reviewer} is the PR author; identities must be separate"
 
-    comments = _api(f"/issues/{pr_number}/comments?per_page=100")
+    comments = _issue_comments(pr_number)
+    # Keep the author with the body: only a dispatcher's comment can be a claim,
+    # and a claim-shaped comment from anyone else must be ignored rather than
+    # allowed to refuse the PR. `seat_token` decides which logins may claim.
+    claim_comments = [
+        ((row.get("user") or {}).get("login") or "", row.get("body") or "")
+        for row in comments
+    ]
 
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
     for review in _newest([row for row in reviews if row["user"]["login"] == reviewer]):
@@ -265,7 +287,12 @@ def evaluate() -> tuple[bool, str]:
             bad, notes = check_refs(review.get("body") or "", head)
             if bad:
                 return False, _ref_failure(head, bad, notes)
-            return True, f"{reviewer} verdict PASS at {head[:7]} (review)"
+            seat, seat_detail = seat_token.verify(
+                claim_comments, review.get("body") or "", head
+            )
+            if seat is None:
+                return False, seat_detail
+            return True, f"{reviewer} verdict PASS at {head[:7]} (review; {seat_detail})"
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
@@ -277,7 +304,12 @@ def evaluate() -> tuple[bool, str]:
             bad, notes = check_refs(comment.get("body") or "", head)
             if bad:
                 return False, _ref_failure(head, bad, notes)
-            return True, f"{reviewer} verdict PASS at {head[:7]} (comment)"
+            seat, seat_detail = seat_token.verify(
+                claim_comments, comment.get("body") or "", head
+            )
+            if seat is None:
+                return False, seat_detail
+            return True, f"{reviewer} verdict PASS at {head[:7]} (comment; {seat_detail})"
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
