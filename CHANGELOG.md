@@ -55,17 +55,26 @@ Release v0.2.0
 
 ### Added
 
-- Briefs: a scheduled run can render one of two jobs. `[brief] job` is
-  `brief` (the default) or `quality-report`; an unknown value is refused by name
-  instead of falling back to `brief`, `entities` is required by `brief` and
-  refused by `quality-report`, and `janus briefs run --job <kind>` overrides it
-  for one invocation. `quality-report` writes
+- Briefs: a scheduled run can render one of three jobs. `[brief] job` is
+  `brief` (the default), `quality-report` or `drift-check`; an unknown value is
+  refused by name instead of falling back to `brief`, `entities` is required by
+  `brief` and refused by the other two, and `janus briefs run --job <kind>`
+  overrides the declared job for one invocation. `quality-report` writes
   `<output_dir>/quality-<stamp>.json` — one entry per source with its check
-  counts and issues, with the `as_of` cut applied in SQL. The report is a
-  deterministic function of the store at the run instant, `[[brief.targets]]`
-  delivers it like a brief, and `janus briefs status` gains `by_job` (one group
-  per kind seen in the log plus the declared kind) while a log line without
-  `job` still reads as `brief` (#433).
+  counts and issues, with the `as_of` cut applied in SQL — and `drift-check`
+  writes `drift-<stamp>.json`. Both are deterministic functions of the store at
+  the run instant, `[[brief.targets]]` delivers all three kinds, and
+  `janus briefs status` gains `by_job` (one group per kind seen in the log plus
+  the declared kind) while a log line without `job` still reads as `brief`
+  (#433).
+- Briefs: `drift-check` reports calibration drift on the schedule: it passes
+  `drift_window_days` (1..365, default 30), `drift_baseline_days` (1..730,
+  default 90, must be `>=` the window), `drift_min_samples` (1..10000, default
+  20) and `drift_threshold` ((0, 1], Brier) to `JanusService.calibration_drift`,
+  echoes the applied knobs, and reports `status: drift` when any cohort drifted
+  (the run still exits 0). `counts.points` is the module's own
+  `recent_samples + baseline_samples` and `counts.skipped` its non-probabilistic
+  rows, so the job never recounts a statistic (#434).
 - Briefs: `janus briefs run` retries a failed attempt up to `[brief]
   retries` (0..5) with `backoff_seconds * 2**(attempt-1)` between attempts, and
   each attempt appends one typed run-log line that shares the run instant, so a

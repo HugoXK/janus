@@ -678,7 +678,7 @@ def briefs_run(
     job: Optional[str] = typer.Option(
         None,
         "--job",
-        help="Job to run: brief (default) or quality-report",
+        help="Job to run: brief (default), quality-report or drift-check",
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
