@@ -178,7 +178,7 @@ observation_id)` vintage of each period at or before `as_of` wins, and the rows 
 supersedes are counted in `superseded_vintages`. Periods are ordered and
 transformed first; each change is then dated by the later vintage's publication
 day — the first day it could be known — and the changes one release day makes
-knowable together aggregate into that day's single value (sum for `diff`,
+visible together aggregate into that day's single value (sum for `diff`,
 compounding for `pct`). A row that names no reference period is ignored, counted
 in `skipped_no_period`, and warned about. `beta_hash` is the SHA-256 of the
 canonical report, so the same store, panel, and `as_of` can be checked for byte

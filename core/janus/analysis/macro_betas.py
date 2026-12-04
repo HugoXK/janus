@@ -265,7 +265,7 @@ def _series_from_observations(
     counted in ``superseded_vintages``. Periods are ordered and transformed, and
     each change is then placed on the day the later vintage became visible — the
     first day the change could have been known. Several period changes that one
-    release day makes knowable aggregate into that day's single change (sum for
+    release day makes visible aggregate into that day's single change (sum for
     ``diff``, compounding for ``pct``), so the session forward fill still sees one
     value per day.
 
