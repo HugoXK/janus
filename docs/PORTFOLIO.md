@@ -105,6 +105,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio mark ACCOUNT SYMBOL --price P --source S --as-of T` | record an explicit valuation |
 | `janus portfolio show ACCOUNT --as-of T [--json]` | replay the book |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
+| `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE]` | spend one drawdown budget across the book |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--json]` | plan trades to target weights |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
@@ -152,6 +153,27 @@ contributions are recomputed on the final kept book after the post-scale
 `min_notional` drop, because scale-invariance does not survive a name leaving
 the book.
 
+### Shrinkage
+
+`--shrinkage λ` (default `0.0`) estimates the covariance one step away from the
+sample matrix:
+
+```
+Σ̂ = (1 - λ) Σ + λ F        F_ij = σ_i σ_j ρ̄   (i ≠ j),   F_ii = σ_i²
+```
+
+`ρ̄` is the mean off-diagonal sample correlation, `σ_i` the sample volatility,
+so `F` is the constant-correlation matrix and `λ = 1` gives every pair the same
+correlation. The λ actually used is printed and recorded in the report
+(`shrinkage_applied`), and `λ = 0` reproduces the unshrunk report byte for byte:
+the budget hash is identical, which is a test, not a promise.
+
+`--sectors FILE` takes a two-column CSV, `symbol,sector`. It must name every
+symbol in the book and nothing else — a missing sector or an unknown symbol is
+refused by name rather than bucketed. Each sector is printed with the sum of the
+final weights, and a sector above half the book sets `status=concentration` on
+the same rule that already looks at a single name.
+
 `cash = 1 - sum(w)`, and the report writes `scale`, `sigma_p`, `dd` and
 `budget_hash` so the whole thing can be recomputed from its own inputs. An
 input probability is **not a return forecast**: it is a caller-supplied belief,
@@ -165,7 +187,7 @@ behind a benign one):
 | `zero_edge` | every name is flat (probability at or below 0.5, or under `min_notional`); `cli` exits 3 |
 | `gross_scaled` | the capped weights summed past 100%; the book was scaled to full investment first, and `1/g` bound at or below the drawdown ratio, so `scale = 1/g` |
 | `drawdown_scaled` | `dd` exceeded the budget; every weight was multiplied by `scale < 1` |
-| `concentration` | one name carries more than half of the risk; warns, never cuts — cutting is a strategy decision |
+| `concentration` | one name carries more than half of the risk, or `--sectors` puts more than half the book in one sector; warns, never cuts — cutting is a strategy decision |
 | `capacity_capped` | at least one name sits exactly at `participation * adv / equity` |
 | `ok` | none of the above |
 
@@ -179,12 +201,15 @@ Four limitations, stated because they change what the number means:
 1. **The drawdown is parametric, not a path.** `dd` is a normal-quantile proxy
    over the horizon; it is not a historical drawdown, not a Monte Carlo path,
    and not a worst case.
-2. **One window, one covariance.** `Σ` comes from the same trailing window for
-   every name; no shrinkage, no regime weighting, no robustness (slice 2).
+2. **One window, one covariance.** `Σ` (or its shrunk form `Σ̂`) comes from the
+   same trailing window for every name; no regime weighting, no robust
+   estimator, and `λ` is a caller's knob rather than a fitted one — the
+   Ledoit-Wolf optimum is not implemented.
 3. **No optimiser.** Weights come from Kelly plus caps, then one common scale;
    this is not mean-variance, risk parity or a cvxpy solve.
-4. **No sector or roll-up view.** Concentration is per name only; sector
-   aggregation belongs to slice 2. There is no MCP tool for it.
+4. **The sector view is a sum, not a model.** `--sectors` adds weights within a
+   sector; there is no sector covariance, no sector limit and no roll-up of the
+   risk contributions. There is no MCP tool for the budget yet.
 
 ## Three limits of the model
 
@@ -197,10 +222,11 @@ Four limitations, stated because they change what the number means:
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.
 
-Not in scope: mean-variance or risk-parity optimisation, covariance shrinkage
-and robust estimation, sector roll-up, portfolio attribution, NAV time-series
-export, and MCP tools. The covariance used by `## Risk budget` is the plain
-sample estimator over one trailing window, and the doc says so above.
+Not in scope: mean-variance or risk-parity optimisation, robust (non-shrinkage)
+covariance estimation, sector limits and sector risk decomposition, portfolio
+attribution, NAV time-series export, and MCP tools. The covariance used by
+`## Risk budget` is the sample estimator shrunk toward a constant-correlation
+target, and the doc says so above.
 
 ## Tests
 

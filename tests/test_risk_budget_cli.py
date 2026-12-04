@@ -191,3 +191,69 @@ def test_the_parser_refuses_a_probability_outside_the_open_unit_interval(
     assert "--forecast" in message
     assert "AAA" in message
     assert "must be in (0, 1)" in message
+
+
+# --- slice 2 surface: --shrinkage and --sectors ----------------------------
+
+
+def _sector_file(tmp_path, text: str):
+    path = tmp_path / "sectors.csv"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _book_args(tmp_path) -> list[str]:
+    return [
+        "portfolio",
+        "budget",
+        "--prices",
+        str(_csv(tmp_path)),
+        "--as-of",
+        AS_OF_TEXT,
+        "--equity",
+        "1000000",
+        "--forecast",
+        "AAA=0.9",
+        "--forecast",
+        "BBB=0.9",
+        "--max-weight",
+        "1.0",
+    ]
+
+
+def test_cli_prints_the_shrinkage_it_used_and_the_identity_holds(tmp_path) -> None:
+    plain = _invoke(*_book_args(tmp_path))
+    shrunk = _invoke(*_book_args(tmp_path), "--shrinkage", "0.5")
+
+    assert plain.exit_code == 0, plain.output
+    assert shrunk.exit_code == 0, shrunk.output
+    assert "shrinkage=0.000000" in plain.output
+    assert "shrinkage=0.500000" in shrunk.output
+    assert plain.output != shrunk.output
+
+
+def test_cli_prints_one_line_per_sector(tmp_path) -> None:
+    sectors = _sector_file(tmp_path, "symbol,sector\nAAA,tech\nBBB,energy\n")
+    result = _invoke(*_book_args(tmp_path), "--sectors", str(sectors))
+
+    assert result.exit_code == 0, result.output
+    assert "sector energy " in result.output
+    assert "sector tech " in result.output
+
+
+def test_cli_refuses_a_sector_file_that_cannot_place_a_name(tmp_path) -> None:
+    sectors = _sector_file(tmp_path, "symbol,sector\nAAA,tech\n")
+    result = _invoke(*_book_args(tmp_path), "--sectors", str(sectors))
+
+    assert result.exit_code == 2
+    detail = f"{result.output}\n{result.exception}"
+    assert "missing a sector for BBB" in detail
+
+
+def test_cli_refuses_a_sector_file_without_the_columns(tmp_path) -> None:
+    sectors = _sector_file(tmp_path, "ticker,group\nAAA,tech\n")
+    result = _invoke(*_book_args(tmp_path), "--sectors", str(sectors))
+
+    assert result.exit_code == 2
+    detail = f"{result.output}\n{result.exception}"
+    assert "--sectors" in detail and "needs symbol,sector columns" in detail
