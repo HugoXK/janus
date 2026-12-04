@@ -30,6 +30,8 @@ from ..memory.store import JanusStore
 from .report import DISCLAIMER, ResearchReport, _cell, _inline, build_research_report
 
 CASEFILE_VERSION = 1
+#: Fields that record what the cut dropped; outside the hash by design.
+HASH_EXCLUDED = frozenset({"bundle_hash", "excluded_after_as_of"})
 MAX_ENTITIES = 10
 MAX_LIMIT = 500
 
@@ -184,7 +186,18 @@ class Casefile:
         }
 
     def bundle_hash(self) -> str:
-        return hashlib.sha256(_canonical(self.content())).hexdigest()
+        """Hash the archive, not the audit trail.
+
+        `excluded_after_as_of` records what the cut dropped (#394); counting a
+        later row must never move the hash a citation points at.
+        """
+
+        content = {
+            key: value
+            for key, value in self.content().items()
+            if key not in HASH_EXCLUDED
+        }
+        return hashlib.sha256(_canonical(content)).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.content(), "bundle_hash": self.bundle_hash()}
@@ -296,7 +309,21 @@ def build_casefile(
     entities: list[dict[str, Any]] = []
     snapshot_refs: list[dict[str, Any]] = []
     citations: list[dict[str, Any]] = []
-    excluded = {"observations": 0, "theses": 0, "predictions": 0, "debriefs": 0}
+    excluded = {
+        "observations": 0,
+        "theses": 0,
+        "predictions": 0,
+        "settlements": 0,
+        "debriefs": 0,
+    }
+    thesis_entity = {thesis.id: thesis.entity_id for thesis in store.list_theses()}
+    late_settlements: dict[str, int] = {}
+    for prediction, outcome in store.settled_predictions():
+        if outcome.realized_at <= stamp:
+            continue
+        owner = thesis_entity.get(prediction.thesis_id)
+        if owner is not None:
+            late_settlements[owner] = late_settlements.get(owner, 0) + 1
     for entity_id in selected:
         report = build_research_report(store, entity_id, stamp, limit=limit)
         entities.append(
@@ -325,6 +352,7 @@ def build_casefile(
             "SELECT COUNT(*) FROM thesis WHERE entity_id = ? AND as_of > ?",
             (entity_id, stamp_text),
         )
+        excluded["settlements"] += late_settlements.get(entity_id, 0)
         excluded["predictions"] += _count(
             store,
             "SELECT COUNT(*) FROM prediction p JOIN thesis t ON t.id = p.thesis_id "
@@ -434,7 +462,9 @@ def verify_casefile(path: Path) -> CasefileVerification:
         return CasefileVerification(False, ("invalid JSON: casefile.json is not an object",))
 
     errors: list[str] = []
-    content = {key: value for key, value in payload.items() if key != "bundle_hash"}
+    content = {
+        key: value for key, value in payload.items() if key not in HASH_EXCLUDED
+    }
     if hashlib.sha256(_canonical(content)).hexdigest() != payload.get("bundle_hash"):
         errors.append("mismatch: casefile.json")
     if payload.get("casefile_version") != CASEFILE_VERSION:

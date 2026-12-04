@@ -77,6 +77,16 @@
   scope (the demo's) keeps its own `run_id`, so existing span and metric keys are
   byte-identical.
 
+### Fixed
+
+- Case file determinism (#394): a settlement written after `as_of` no longer
+  rewrites the archive. `forecasts[].outcome_id` and `calibration`
+  (`n`/Brier/ECE/log loss) now read the settlement view at the cut
+  (`realized_at <= as_of`), the drops are counted in
+  `excluded_after_as_of.settlements`, and `excluded_after_as_of` sits outside
+  `bundle_hash`, so a later settlement leaves the hash a citation points at
+  unchanged.
+
 ### Security
 
 - Team token mode is hardened (#339). Configured secrets must be at least 32

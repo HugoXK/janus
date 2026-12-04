@@ -188,13 +188,24 @@ class CalibrationService:
         cls,
         store: Any,
         *,
+        as_of: Optional[Any] = None,
         regime_resolver: Optional[Callable[[Any], Optional[str]]] = None,
     ) -> CalibrationReport:
+        """Settled predictions, optionally only those visible at ``as_of``.
+
+        With ``as_of`` set, a prediction counts only if it was written at or
+        before the cut and its settlement was realized at or before it, so a
+        later settlement cannot move the numbers (#394).
+        """
         probabilities: list[float] = []
         outcomes: list[float] = []
         metadata: list[dict[str, Any]] = []
         for prediction, outcome in store.settled_predictions():
             if prediction.probability is None or outcome.score is None:
+                continue
+            if as_of is not None and (
+                prediction.as_of > as_of or outcome.realized_at > as_of
+            ):
                 continue
             probabilities.append(float(prediction.probability))
             outcomes.append(float(outcome.score))

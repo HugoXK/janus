@@ -120,7 +120,7 @@ class ResearchReport:
                 "",
                 "## Calibration",
                 "",
-                "- scope: store-wide (all entities, all times)",
+                "- scope: settled at or before the cut (all entities)",
                 f"- settled: {self.calibration.get('n')}",
                 f"- Brier: {self.calibration.get('brier')}",
                 f"- ECE: {self.calibration.get('ece')}",
@@ -168,12 +168,23 @@ def build_research_report(
         if thesis.entity_id == entity_id and thesis.as_of <= as_of
     ]
     thesis_ids = {thesis["id"] for thesis in theses}
-    forecasts = [
-        forecast.model_dump(mode="json")
-        for forecast in store.list_predictions()
-        if forecast.thesis_id in thesis_ids and forecast.as_of <= as_of
-    ]
-    calibration = _sanitize(asdict(CalibrationService.from_store(store)))
+    # A settlement written later is not part of the archive at this cut: the
+    # outcome view is filtered by `realized_at`, not by the prediction row's
+    # `outcome_id`, which the settlement sets afterwards (#394).
+    settled_at_cut = {
+        outcome.prediction_id: outcome
+        for outcome in store.list_outcomes()
+        if outcome.realized_at <= as_of
+    }
+    forecasts = []
+    for forecast in store.list_predictions():
+        if forecast.thesis_id not in thesis_ids or forecast.as_of > as_of:
+            continue
+        row = forecast.model_dump(mode="json")
+        outcome = settled_at_cut.get(forecast.id)
+        row["outcome_id"] = outcome.id if outcome is not None else None
+        forecasts.append(row)
+    calibration = _sanitize(asdict(CalibrationService.from_store(store, as_of=as_of)))
     quality = _quality_payload(check_observations(observations, as_of=as_of))
     evidence = [
         {

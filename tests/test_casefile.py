@@ -19,10 +19,11 @@ from typer.testing import CliRunner
 from janus.cli import app
 from janus.eval.bundle import _canonical
 from janus.forecast.ledger import PredictionLedger
-from janus.memory.models import Observation, ObservationKind, Review
+from janus.memory.models import Observation, ObservationKind, Outcome, Review
 from janus.memory.spans import SourceSpan, SpanStore
 from janus.memory.store import JanusStore, open_store
 from janus.review.casefile import (
+    HASH_EXCLUDED,
     InvalidCasefileInput,
     UnknownCasefileEntity,
     build_casefile,
@@ -125,13 +126,65 @@ def _export(tmp_path: Path) -> Path:
     return out
 
 
+def test_a_post_cut_settlement_moves_nothing_but_the_drop_count() -> None:
+    """#394: a settlement written after the cut may not rewrite the archive."""
+
+    store = _store()
+    before = build_casefile(store, ["ACME"], as_of=AS_OF)
+    entry = before.entities[0]
+    forecast = entry["report"]["forecasts"][0]
+    assert forecast["outcome_id"] is None
+    assert entry["report"]["calibration"]["n"] == 0
+
+    store.insert_outcome(
+        Outcome(
+            id="oc-late",
+            prediction_id=forecast["id"],
+            realized_value={"direction": "up"},
+            realized_at=AS_OF + timedelta(days=5),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(forecast["id"], "oc-late")
+
+    after = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert after.entities[0]["report"]["forecasts"][0]["outcome_id"] is None
+    assert after.entities[0]["report"]["calibration"]["n"] == 0
+    assert after.bundle_hash() == before.bundle_hash()
+    assert after.excluded_after_as_of["settlements"] == 1
+
+
+def test_a_settlement_at_the_cut_is_part_of_the_archive() -> None:
+    """The counter is a cut, not a blanket ban: `realized_at == as_of` is in view."""
+
+    store = _store()
+    forecast = build_casefile(store, ["ACME"], as_of=AS_OF).entities[0]["report"]["forecasts"][0]
+    store.insert_outcome(
+        Outcome(
+            id="oc-now",
+            prediction_id=forecast["id"],
+            realized_value={"direction": "up"},
+            realized_at=AS_OF,
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(forecast["id"], "oc-now")
+
+    after = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert after.entities[0]["report"]["forecasts"][0]["outcome_id"] == "oc-now"
+    assert after.entities[0]["report"]["calibration"]["n"] == 1
+    assert after.excluded_after_as_of["settlements"] == 0
+
+
 def test_casefile_is_byte_stable_and_bundle_hash_recomputes() -> None:
     store = _store()
     first = build_casefile(store, ["BETA", "ACME"], as_of=AS_OF)
     assert first.to_json() == build_casefile(store, ["ACME", "BETA"], as_of=AS_OF).to_json()
     content = {
         key: value for key, value in json.loads(first.to_json()).items()
-        if key != "bundle_hash"
+        if key not in HASH_EXCLUDED
     }
     assert hashlib.sha256(_canonical(content)).hexdigest() == first.to_dict()["bundle_hash"]
 
