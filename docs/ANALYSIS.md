@@ -124,15 +124,16 @@ lookback.
 instead of eyeballing the window. `EventStudySpec` names the event types, an
 inclusive estimation window (default `(-60, -10)` sessions), an inclusive event
 window (default `(-5, 5)`), and a floor on the number of events. The
-estimation window must end strictly before the event — that rule is enforced
-when the spec is built, so a normal-return model cannot see the event it
-scores.
+estimation window must end before the event window starts — that rule is enforced
+when the spec is built, so a normal-return model cannot see any event-window
+session it scores.
 
 Normal return is the mean daily return over the estimation window (a mean
 adjustment, not a market model). Each `EventResult` carries the per-session
 `ar` list, the `car`, the normal return, and at least one citation id that
-resolves to an observation visible at `as_of`. Events whose event window is not
-fully observable at `as_of` are excluded and listed in
+resolves to an observation visible at `as_of`. A citation list is all-or-nothing:
+if any named id does not resolve at `as_of`, the event is not scored. Events whose
+event window is not fully observable at `as_of` are excluded and listed in
 `skipped_incomplete_window`; events without a resolvable citation are listed in
 `skipped_no_citation`; an event date that is not a session is listed in
 `skipped_no_session`. Rows are sorted by `(event_date, entity_id, event_id)` and
@@ -149,9 +150,9 @@ moves when a macro factor moves, using only what was known at `as_of`.
 
 **Direction.** A row's `beta` is the OLS coefficient on the factor's change:
 `beta > 0` means a one-unit factor change moves the entity's daily return by
-`beta` in return units (a `0.02` beta on a percentage-point rate change is two
-basis points of return per point). `stderr`, `t`, and `r2` are ordinary least
-squares statistics with `n - k - 1` degrees of freedom.
+`beta` in return units (a `0.02` beta on a percentage-point rate change is 200
+basis points — 2 percentage points — of return per point). `stderr`, `t`, and
+`r2` are ordinary least squares statistics with `n - k - 1` degrees of freedom.
 
 **`diff` or `pct`.** `diff` is for level series — rates, credit spreads, an
 index level used as a level change — and `pct` for series whose scale is
@@ -170,10 +171,18 @@ shown with it.
 
 **Vintage clock.** Series come from
 `janus.data.macro.load_macro_observations`, so a revision published after
-`as_of` is invisible. When one release date carries more than one vintage the
-newest `(published_at, observation_id)` wins and the rest are counted in
-`superseded_vintages`. `beta_hash` is the SHA-256 of the canonical report, so
-the same store, panel, and `as_of` can be checked for byte identity.
+`as_of` is invisible. One stored ALFRED pull carries many reference periods at a
+single `published_at`, so a series is keyed by the period a value describes
+(`value["date"]`, else `valid_from`): the newest `(published_at,
+observation_id)` vintage of each period at or before `as_of` wins, and the rows it
+supersedes are counted in `superseded_vintages`. Periods are ordered and
+transformed first; each change is then dated by the later vintage's publication
+day — the first day it could be known — and the changes one release day makes
+knowable together aggregate into that day's single value (sum for `diff`,
+compounding for `pct`). A row that names no reference period is ignored, counted
+in `skipped_no_period`, and warned about. `beta_hash` is the SHA-256 of the
+canonical report, so the same store, panel, and `as_of` can be checked for byte
+identity.
 
 **Sector rows.** Sectors exist only through an explicit `symbol,sector` map
 (CLI `--sector-file`). A sector's return is the equal-weight mean of its
@@ -183,9 +192,10 @@ map, or a map entry that is not in the panel, is an error naming the symbol.
 
 Limits, stated rather than hidden: a fixed short window is one regime, not a
 time-varying beta; factors that are collinear raise an error instead of being
-dropped; standard errors are plain OLS, not HAC or robust; and the output is a
-historical sensitivity, not a return forecast. This is research tooling: it
-does not promise a return and has no execution path.
+dropped; standard errors are plain OLS, not HAC or robust; a non-positive price
+close raises naming the symbol and session instead of becoming an infinite
+return; and the output is a historical sensitivity, not a return forecast. This
+is research tooling: it does not promise a return and has no execution path.
 
 ## Liquidity and capacity
 

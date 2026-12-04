@@ -211,6 +211,7 @@ def test_all_rows_insufficient_exits_3(tmp_path: Path) -> None:
 
     assert result.exit_code == 3, _combined(result)
     assert "status=insufficient_history" in result.output
+    assert "no estimable rows: 0 of 2" in _combined(result)
 
 
 def test_stale_factor_warns_on_stderr(tmp_path: Path) -> None:

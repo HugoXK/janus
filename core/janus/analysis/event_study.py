@@ -3,7 +3,7 @@
 An event study asks one narrow question: once an event is on the tape, how far
 did the entity's return move from what its own pre-event history says is normal?
 The answer is only honest if the normal-return model never sees the event, so
-the estimation window ends strictly before the event and the event window is
+the estimation window ends before the event window starts and the event window is
 read forward only. Both windows are session offsets from the event date, and a
 window that is not fully observable at ``as_of`` excludes the event instead of
 shortening it.
@@ -58,8 +58,9 @@ class EventStudySpec:
 
     ``estimation_window`` and ``event_window`` are inclusive ``(start, end)``
     offsets in sessions relative to the event date. The estimation window must
-    end before ``0`` — that is the look-ahead guard, expressed in the type the
-    caller passes rather than in a comment.
+    end before the event window starts — that is the look-ahead guard, expressed
+    in the type the caller passes rather than in a comment, and it keeps the
+    normal-return mean from ever containing an event-window session.
     """
 
     event_types: tuple[str, ...]
@@ -90,6 +91,12 @@ class EventStudySpec:
             raise EventStudyInputError(
                 "event window must be (start, end) with start < end, "
                 f"got {tuple(self.event_window)!r}"
+            )
+        if estimation[1] >= event[0]:
+            raise EventStudyInputError(
+                "estimation window must end before the event window starts "
+                f"(estimation ends at offset {estimation[1]}, "
+                f"event window starts at {event[0]})"
             )
         if self.min_events < 1:
             raise EventStudyInputError("min_events must be at least 1")
@@ -293,6 +300,7 @@ def _citations(
             f"event {observation.id}: citation_ids must be a list of observation ids"
         )
     resolved: list[str] = []
+    missing: list[str] = []
     for item in raw:
         candidate = str(item).strip()
         if not candidate:
@@ -301,8 +309,13 @@ def _citations(
             )
         found = store.get_observation(candidate)
         if found is None or found.published_at > as_of:
+            missing.append(candidate)
             continue
         resolved.append(candidate)
+    if missing:
+        # The citation list is the event's proof, and a subset is not proof: an
+        # event naming even one invisible id is skipped and counted by the caller.
+        return ()
     return tuple(sorted(set(resolved)))
 
 

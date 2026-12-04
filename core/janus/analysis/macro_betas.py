@@ -6,10 +6,13 @@ module:
 
 - **The vintage clock.** Macro values are read through
   :func:`janus.data.macro.load_macro_observations`, so a revision published after
-  ``as_of`` never enters a series, and a `(release_date, published_at)`
-  tie-break makes the row a function of stored data, not of query order.
-- **The session clock.** A release-date series is forward-filled onto the price
-  panel's sessions up to ``as_of``; a bar after ``as_of`` is invisible.
+  ``as_of`` never enters a series. A series is keyed by the reference period a
+  value describes (``value["date"]``, else ``valid_from``), and the newest
+  vintage of each period at or before ``as_of`` wins, so the row is a function of
+  stored data, not of query order.
+- **The session clock.** The period changes of a series, each dated by the later
+  vintage's publication day, are forward-filled onto the price panel's sessions
+  up to ``as_of``; a bar after ``as_of`` is invisible.
 
 The estimate is an ordinary least squares with an intercept over the last
 ``window`` common sessions. A row that cannot be estimated says
@@ -222,56 +225,116 @@ def _naive_index(index: pd.Index) -> pd.DatetimeIndex:
     return stamps
 
 
-def _release_date(observation: Any) -> date:
-    return observation.published_at.astimezone(timezone.utc).date()
+def _period_of(observation: Any) -> Optional[date]:
+    """The reference period a vintage describes: ``value["date"]``, else ``valid_from``."""
+
+    raw = observation.value.get("date")
+    if isinstance(raw, str):
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            pass
+    if observation.valid_from is not None:
+        return observation.valid_from.astimezone(timezone.utc).date()
+    return None
+
+
+@dataclass(frozen=True)
+class _FactorBuild:
+    """A transformed factor series plus what had to be discarded to get it."""
+
+    series: pd.Series
+    superseded_vintages: int
+    skipped_no_period: int
+    dropped_non_finite_changes: int
+    latest_release_date: Optional[date]
 
 
 def _series_from_observations(
     factor: FactorSpec,
     observations: Sequence[Any],
-) -> tuple[pd.Series, int, Optional[date]]:
-    """One value per release date; the newest vintage of a date wins.
+    *,
+    as_of: datetime,
+) -> _FactorBuild:
+    """One value per reference period, then one change per release day.
 
-    Observations arrive ordered by the vintage clock. Re-sorting by
-    ``(release_date, published_at, observation_id)`` before the dedupe means the
-    value picked for a date is the one the world knew last at ``as_of``, and the
-    count of discarded rows is returned rather than hidden.
+    An ALFRED pull writes one row per reference period at a single
+    ``published_at``, so the chain identity is the period a value describes
+    (``value["date"]``, else ``valid_from``), never the publication day. For each
+    period the newest vintage published at or before ``as_of`` wins; the rest are
+    counted in ``superseded_vintages``. Periods are ordered and transformed, and
+    each change is then placed on the day the later vintage became visible — the
+    first day the change could have been known. Several period changes that one
+    release day makes knowable aggregate into that day's single change (sum for
+    ``diff``, compounding for ``pct``), so the session forward fill still sees one
+    value per day.
+
+    A row that names no period and has no ``valid_from`` cannot be placed on the
+    clock; it is skipped and counted rather than guessed onto ``published_at``.
     """
 
     points: list[tuple[date, datetime, str, float]] = []
+    skipped_no_period = 0
     for observation in observations:
         value = _finite_number(observation.value.get("value"))
         if value is None:
             continue
-        points.append(
-            (
-                _release_date(observation),
-                observation.published_at,
-                observation.id,
-                value,
-            )
-        )
+        period = _period_of(observation)
+        if period is None:
+            skipped_no_period += 1
+            continue
+        published = observation.published_at.astimezone(timezone.utc)
+        if published > as_of:
+            # Observed-mode reads can carry a row published after the clock; the
+            # vintage clock still hides it.
+            continue
+        points.append((period, published, observation.id, value))
     if not points:
         raise MacroBetaSeriesMissing(
             f"macro series {factor.series_id} has no observation at or before as_of"
         )
     points.sort()
-    picked: dict[date, float] = {}
+    picked: dict[date, tuple[datetime, str, float]] = {}
     superseded = 0
-    for release, _published, _observation_id, value in points:
-        if release in picked:
+    for period, _published, _observation_id, value in points:
+        if period in picked:
             superseded += 1
-        picked[release] = value
+        picked[period] = (_published, _observation_id, value)
 
-    index = pd.DatetimeIndex([pd.Timestamp(day) for day in sorted(picked)])
-    series = pd.Series([picked[day] for day in sorted(picked)], index=index, dtype=float)
+    periods = sorted(picked)
+    levels = pd.Series(
+        [picked[period][2] for period in periods],
+        index=pd.DatetimeIndex([pd.Timestamp(period) for period in periods]),
+        dtype=float,
+    )
     if factor.transform == "diff":
-        transformed = series.diff()
+        changed = levels.diff().iloc[1:]
     else:
-        transformed = series.pct_change()
-    transformed.name = factor.name
-    latest = max(picked)
-    return transformed.dropna(), superseded, latest
+        changed = levels.pct_change().iloc[1:]
+    changed.index = pd.DatetimeIndex(
+        [
+            pd.Timestamp(max(picked[earlier][0], picked[later][0]).date())
+            for earlier, later in zip(periods, periods[1:])
+        ]
+    )
+    changed.name = factor.name
+
+    finite = np.isfinite(changed.to_numpy(dtype=float))
+    dropped = int((~finite).sum())
+    changed = changed[finite]
+    if not changed.empty:
+        if factor.transform == "diff":
+            changed = changed.groupby(level=0).sum()
+        else:
+            changed = (1.0 + changed).groupby(level=0).prod() - 1.0
+    latest = max(published for published, _observation_id, _value in picked.values()).date()
+    return _FactorBuild(
+        series=changed,
+        superseded_vintages=superseded,
+        skipped_no_period=skipped_no_period,
+        dropped_non_finite_changes=dropped,
+        latest_release_date=latest,
+    )
 
 
 def load_factor_series(
@@ -281,11 +344,12 @@ def load_factor_series(
     as_of: datetime,
     mode: str = "published",
 ) -> dict[str, pd.Series]:
-    """Release-date factor-change series, each read by the vintage clock.
+    """Reference-period factor-change series, each read by the vintage clock.
 
-    The series is indexed by ``release_date`` and transformed by the factor's
-    ``diff``/``pct`` rule. It is not yet aligned to the price panel: the loader
-    does not receive the panel, so the trading-calendar forward fill happens in
+    The series is indexed by the day the change became visible — the publication
+    day of the later vintage — and transformed by the factor's ``diff``/``pct``
+    rule. It is not yet aligned to the price panel: the loader does not receive
+    the panel, so the trading-calendar forward fill happens in
     :func:`macro_betas`, where both sides are in hand.
 
     ``mode`` only accepts ``published``/``observed``. A series with no row at or
@@ -306,12 +370,17 @@ def load_factor_series(
         observations = load_macro_observations(
             store, as_of=stamp, series_id=factor.series_id, mode=mode
         )
-        series, superseded, latest = _series_from_observations(factor, observations)
+        build = _series_from_observations(factor, observations, as_of=stamp)
+        series = build.series
         series.attrs["series_id"] = factor.series_id
         series.attrs["transform"] = factor.transform
         series.attrs["mode"] = mode
-        series.attrs["superseded_vintages"] = superseded
-        series.attrs["latest_release_date"] = None if latest is None else latest.isoformat()
+        series.attrs["superseded_vintages"] = build.superseded_vintages
+        series.attrs["skipped_no_period"] = build.skipped_no_period
+        series.attrs["dropped_non_finite_changes"] = build.dropped_non_finite_changes
+        series.attrs["latest_release_date"] = (
+            None if build.latest_release_date is None else build.latest_release_date.isoformat()
+        )
         result[factor.name] = series
     return result
 
@@ -376,6 +445,11 @@ def _estimate(
     design = np.column_stack(
         [np.ones(n)] + [frame[factor].to_numpy(dtype=float) for factor in factor_names]
     )
+    if not (np.isfinite(target).all() and np.isfinite(design).all()):
+        raise MacroBetaDataError(
+            f"non-finite input for {kind} {name!r}: refusing to report a coefficient "
+            "computed from a non-finite return"
+        )
     if np.linalg.matrix_rank(design) < design.shape[1]:
         left, right = _collinear_pair(design, factor_names)
         raise MacroBetaError(
@@ -393,6 +467,15 @@ def _estimate(
     sigma2 = ss_res / degrees
     covariance = sigma2 * np.linalg.inv(design.T @ design)
     stderr = np.sqrt(np.diag(covariance))
+    if not (
+        np.isfinite(coefficients).all()
+        and np.isfinite(stderr).all()
+        and math.isfinite(r2)
+    ):
+        raise MacroBetaDataError(
+            f"non-finite estimate for {kind} {name!r}: the fitted coefficients or "
+            "standard errors are not representable"
+        )
 
     rows: list[MacroBetaRow] = []
     for offset, factor in enumerate(factor_names, start=1):
@@ -413,6 +496,32 @@ def _estimate(
             )
         )
     return rows
+
+
+def _reject_infinite(returns: pd.DataFrame | pd.Series) -> None:
+    """Refuse a non-finite return, naming the symbol and the session.
+
+    A zero (or otherwise non-positive) previous close makes ``pct_change``
+    infinite. Leaving that in the design produces a NaN coefficient while the row
+    still says ``status="ok"``, so it is refused here instead. A plain ``NaN`` is
+    different: it means the panel has no observation for that session, and the
+    frame build drops that session.
+    """
+
+    if isinstance(returns, pd.Series):
+        frame = returns.to_frame(name=str(returns.name))
+    else:
+        frame = returns
+    infinite = np.isinf(frame.to_numpy(dtype=float))
+    if not infinite.any():
+        return
+    row, column = np.argwhere(infinite)[0]
+    symbol = str(frame.columns[column])
+    session = frame.index[row]
+    raise MacroBetaDataError(
+        f"non-finite return for {symbol!r} on {session.date().isoformat()}: "
+        "a non-positive close cannot produce a finite return"
+    )
 
 
 def _panel_returns(
@@ -440,8 +549,10 @@ def _panel_returns(
         )
     prices_only = frame.drop(columns=[benchmark]) if benchmark is not None else frame
     returns = prices_only.pct_change().iloc[1:]
+    _reject_infinite(returns)
     if benchmark is not None:
         benchmark_returns = frame[benchmark].pct_change().iloc[1:]
+        _reject_infinite(benchmark_returns.rename(benchmark))
         returns = returns.sub(benchmark_returns, axis=0)
     return returns.sort_index(axis=1)
 
@@ -495,7 +606,8 @@ def macro_betas(
     as ``insufficient_history`` with ``beta=None``; a singular design raises
     :class:`MacroBetaError` naming the collinear pair. A factor whose latest
     release is older than ``config.max_staleness_days`` marks its rows ``stale``
-    and adds one warning, but still reports the estimate.
+    and adds one warning, but still reports the estimate. A non-finite price
+    return raises :class:`MacroBetaDataError` naming the symbol and session.
     """
 
     stamp = _require_aware(as_of)
@@ -520,7 +632,19 @@ def macro_betas(
     stale_factors: dict[str, bool] = {}
     warnings: list[str] = []
     for name in names:
-        latest = factor_series[name].attrs.get("latest_release_date")
+        attrs = factor_series[name].attrs
+        no_period = int(attrs.get("skipped_no_period", 0))
+        if no_period:
+            warnings.append(
+                f"factor {name}: ignored {no_period} observation(s) with no reference "
+                "period (neither value['date'] nor valid_from)"
+            )
+        dropped = int(attrs.get("dropped_non_finite_changes", 0))
+        if dropped:
+            warnings.append(
+                f"factor {name}: dropped {dropped} non-finite change(s) from the transform"
+            )
+        latest = attrs.get("latest_release_date")
         stale = False
         if latest is not None:
             published = date.fromisoformat(str(latest))
@@ -575,6 +699,14 @@ def macro_betas(
                 "superseded_vintages": int(
                     factor_series[factor.name].attrs.get("superseded_vintages", 0)
                 ),
+                "skipped_no_period": int(
+                    factor_series[factor.name].attrs.get("skipped_no_period", 0)
+                ),
+                "dropped_non_finite_changes": int(
+                    factor_series[factor.name].attrs.get(
+                        "dropped_non_finite_changes", 0
+                    )
+                ),
                 "latest_release_date": factor_series[factor.name].attrs.get(
                     "latest_release_date"
                 ),
@@ -586,7 +718,10 @@ def macro_betas(
         "entities": sorted(returns.columns),
         "sectors": sorted(sector_excluded) if sector_of is not None else [],
         "sector_excluded_sessions": dict(sorted(sector_excluded.items())),
-        "tie_break": "same release_date: max (published_at, observation_id)",
+        "tie_break": (
+            "per reference period: newest (published_at, observation_id) at or before "
+            "as_of; a change is dated by the later vintage's publication day"
+        ),
         "not_a_forecast": "historical sensitivity over a fixed window; not a return forecast",
     }
     return MacroBetaReport(

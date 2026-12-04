@@ -198,6 +198,21 @@ def test_event_without_resolvable_citation_is_skipped_and_counted() -> None:
     assert report.skipped_no_citation == ("AAA:evt-blind",)
 
 
+def test_event_with_a_partly_resolvable_citation_is_skipped_and_counted() -> None:
+    """Every named citation must resolve; a subset is not proof."""
+
+    store = JanusStore(":memory:")
+    days = _seed_prices(store, count=80)
+    _event(store, "evt-ok", "AAA", days[40])
+    _event(store, "evt-half", "AAA", days[45], citations=["evt-ok", "missing-observation"])
+    stamp = datetime.combine(days[55], time(23, 59, 59), tzinfo=UTC)
+
+    report = run_event_study(store, spec=_spec(min_events=1), as_of=stamp)
+
+    assert [event.event_id for event in report.events] == ["evt-ok"]
+    assert report.skipped_no_citation == ("AAA:evt-half",)
+
+
 def test_event_date_without_a_session_is_counted_not_dropped() -> None:
     store = JanusStore(":memory:")
     days = _seed_prices(store, count=80)
@@ -227,6 +242,7 @@ def test_naive_as_of_is_rejected() -> None:
         ({"event_types": ("merger",)}, "unknown event_type 'merger'"),
         ({"estimation_window": (-10, 0)}, "must end before the event"),
         ({"estimation_window": (-10, -20)}, "start <= end"),
+        ({"estimation_window": (-5, -1), "event_window": (-3, 3)}, "must end before the event"),
         ({"event_window": (5, -5)}, "event window must be"),
         ({"event_window": (3, 3)}, "event window must be"),
         ({"min_events": 0}, "min_events"),

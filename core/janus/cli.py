@@ -4612,7 +4612,13 @@ def macro_betas_command(
                 f"status={row.status} stale={str(row.stale).lower()}"
             )
         typer.echo(f"beta_hash {payload['beta_hash']}")
-    if not any(row.status == STATUS_OK for row in report.rows):
+    estimable = sum(1 for row in report.rows if row.status == STATUS_OK)
+    if estimable == 0:
+        typer.echo(
+            f"error: no estimable rows: 0 of {len(report.rows)} "
+            f"(need n >= {config.min_observations} common sessions per row)",
+            err=True,
+        )
         raise typer.Exit(code=3)
 
 

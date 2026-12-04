@@ -11,6 +11,7 @@ import pytest
 
 from janus.analysis.macro_betas import (
     MacroBetaConfig,
+    MacroBetaDataError,
     MacroBetaError,
     MacroBetaInputError,
     MacroBetaSeriesMissing,
@@ -28,14 +29,17 @@ FRESH = "2025-05-01"
 STALE = "2024-12-01"
 
 
-def _macro(
+def _macro_point(
     store: JanusStore,
     obs_id: str,
     *,
     series: str,
     published: datetime,
+    period: str,
     value: float,
 ) -> None:
+    """One stored vintage: ``published`` says when, ``period`` says what it describes."""
+
     store.insert_observation(
         Observation(
             id=obs_id,
@@ -44,10 +48,29 @@ def _macro(
             source="fred",
             published_at=published,
             observed_at=published,
-            value={"series_id": series, "date": published.date().isoformat(), "value": value},
+            value={"series_id": series, "date": period, "value": value},
             unit="index",
             raw_hash=f"hash:{obs_id}",
         )
+    )
+
+
+def _macro(
+    store: JanusStore,
+    obs_id: str,
+    *,
+    series: str,
+    published: datetime,
+    value: float,
+    period: str | None = None,
+) -> None:
+    _macro_point(
+        store,
+        obs_id,
+        series=series,
+        published=published,
+        period=period if period is not None else published.date().isoformat(),
+        value=value,
     )
 
 
@@ -104,6 +127,64 @@ def test_loader_applies_pct_and_honours_the_vintage_clock(tmp_path) -> None:
     )["rates"]
     assert early.tolist() == pytest.approx([4.2 / 4.0 - 1.0])
     assert early.attrs["latest_release_date"] == "2025-02-10"
+
+
+def test_one_vintage_with_many_periods_keeps_the_series_usable(tmp_path) -> None:
+    """One ALFRED pull carries many reference periods at a single ``published_at``.
+
+    Keying by publication day collapsed those rows to zero usable points; keying by
+    period keeps them, and the several period changes that become knowable on the
+    same release day aggregate into that day's factor change.
+    """
+
+    store = JanusStore(tmp_path / "vintage.db")
+    published = datetime(2025, 4, 1, tzinfo=UTC)
+    for index, period in enumerate(("2024-10-01", "2024-11-01", "2024-12-01", "2025-01-01")):
+        _macro_point(
+            store,
+            f"one-pull-{index}",
+            series="DGS10",
+            published=published,
+            period=period,
+            value=4.0 + 0.1 * index,
+        )
+
+    series = load_factor_series(store, [FactorSpec("rates", "DGS10")], as_of=AS_OF)["rates"]
+
+    assert list(series.index.strftime("%Y-%m-%d")) == ["2025-04-01"]
+    assert series.tolist() == pytest.approx([0.3])
+    assert series.attrs["superseded_vintages"] == 0
+    assert series.attrs["latest_release_date"] == "2025-04-01"
+
+    pct = load_factor_series(
+        store, [FactorSpec("rates", "DGS10", "pct")], as_of=AS_OF
+    )["rates"]
+    assert pct.tolist() == pytest.approx([4.3 / 4.0 - 1.0])
+
+
+def test_two_vintages_of_one_period_pick_the_visible_one(tmp_path) -> None:
+    store = JanusStore(tmp_path / "vintage.db")
+    _macro(store, "jan", series="DGS10", published=datetime(2025, 2, 1, tzinfo=UTC),
+           period="2025-01-01", value=4.0)
+    _macro(store, "feb", series="DGS10", published=datetime(2025, 3, 1, tzinfo=UTC),
+           period="2025-02-01", value=4.2)
+    _macro(store, "feb-revised", series="DGS10", published=datetime(2025, 4, 1, tzinfo=UTC),
+           period="2025-02-01", value=4.5)
+
+    before = load_factor_series(
+        store, [FactorSpec("rates", "DGS10")], as_of=datetime(2025, 3, 15, tzinfo=UTC)
+    )["rates"]
+    visible = load_factor_series(
+        store, [FactorSpec("rates", "DGS10")], as_of=AS_OF
+    )["rates"]
+
+    assert list(before.index.strftime("%Y-%m-%d")) == ["2025-03-01"]
+    assert before.tolist() == pytest.approx([0.2])
+    assert before.attrs["superseded_vintages"] == 0
+    assert list(visible.index.strftime("%Y-%m-%d")) == ["2025-04-01"]
+    assert visible.tolist() == pytest.approx([0.5])
+    assert visible.attrs["superseded_vintages"] == 1
+    assert visible.attrs["latest_release_date"] == "2025-04-01"
 
 
 def test_loader_names_a_missing_series(tmp_path) -> None:
@@ -227,6 +308,28 @@ def test_short_history_is_insufficient_not_zero() -> None:
     assert row.status == "insufficient_history"
     assert row.beta is None
     assert row.n == len(short) - 1
+
+
+def test_zero_close_raises_instead_of_reporting_nan() -> None:
+    """A zero close makes ``pct_change`` infinite; that row must not say ``ok``."""
+
+    count = len(SESSIONS)
+    first = np.linspace(-0.01, 0.01, count)
+    prices = _prices({"AAA": first})
+    prices.iloc[40, 0] = 0.0
+
+    with pytest.raises(MacroBetaDataError) as caught:
+        macro_betas(
+            prices,
+            {"rates": _factor("rates", first)},
+            as_of=AS_OF,
+            factors=[FactorSpec("rates", "DGS10")],
+        )
+
+    message = str(caught.value)
+    assert "AAA" in message
+    assert "non-finite" in message
+    assert SESSIONS[41].strftime("%Y-%m-%d") in message
 
 
 def test_collinear_factors_raise_and_name_the_pair() -> None:
