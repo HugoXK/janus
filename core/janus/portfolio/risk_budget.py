@@ -227,6 +227,26 @@ def _shrink_covariance(covariance: pd.DataFrame, *, shrinkage: float) -> pd.Data
     return shrunk.mul(sigma, axis=0).mul(sigma, axis=1)
 
 
+def budget_payload(report: BudgetReport) -> dict[str, Any]:
+    """The exact bytes the digest covers — and the shape `--json` publishes.
+
+    `to_dict()` always carries every key so a reader can see the defaults; the
+    digest drops `budget_hash` and the two keys a caller who did not ask for
+    them never influenced, which is what keeps a default report hashing exactly
+    as slice 1 did. Publishing this dict (plus the hash) means a reader can
+    verify the report by hashing what it was given, with no second rule to
+    learn — `docs/PORTFOLIO.md` says so and the tests pin it.
+    """
+
+    payload = report.to_dict()
+    payload.pop("budget_hash")
+    if not report.shrinkage_applied:
+        payload.pop("shrinkage_applied")
+    if not report.sector_weights:
+        payload.pop("sector_weights")
+    return payload
+
+
 def risk_budget(
     forecasts: Mapping[str, float],
     prices: pd.DataFrame,
@@ -538,16 +558,9 @@ def risk_budget(
         shrinkage_applied=float(shrinkage),
         sector_weights=sector_weights,
     )
-    payload = report.to_dict()
-    payload.pop("budget_hash")
-    # The new keys are dropped when the caller did not use them, so a report
-    # with the defaults hashes exactly as slice 1 did: the compatibility claim
-    # in docs/PORTFOLIO.md is then a property of the bytes, not of the code.
-    if not report.shrinkage_applied:
-        payload.pop("shrinkage_applied")
-    if not report.sector_weights:
-        payload.pop("sector_weights")
     digest = hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        json.dumps(budget_payload(report), sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
     ).hexdigest()
     return BudgetReport(**{**report.__dict__, "budget_hash": digest})

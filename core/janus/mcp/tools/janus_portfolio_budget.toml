@@ -1,0 +1,4 @@
+name = "janus_portfolio_budget"
+scope = "read"
+description = "Budget Kelly weights against one drawdown budget and return the risk-budget report"
+order = 10

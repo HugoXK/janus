@@ -33,6 +33,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_forecast_list` | List forecasts |
 | `janus_forecast_combine` | Inverse-Brier weighted stack of a thesis's open forecasts |
 | `janus_forecast_settle` | Resolve a P(up) forecast against prices |
+| `janus_portfolio_budget` | Budget Kelly weights against one drawdown budget and return the risk-budget report |
 | `janus_review_debrief` | Attribution, calibration, and lessons |
 | `janus_calibrate` | Calibration report over settled predictions |
 | `janus_entity_resolve` | Resolve a ticker, CIK, or name alias |

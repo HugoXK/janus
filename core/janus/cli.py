@@ -5610,6 +5610,7 @@ def portfolio_budget(
     sectors: Optional[Path] = typer.Option(
         None, "--sectors", help="CSV of symbol,sector; enables the sector roll-up"
     ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON instead of the panel"),
 ) -> None:
     """Spend one drawdown budget across the book: Kelly weights, covariance, scale.
 
@@ -5656,6 +5657,16 @@ def portfolio_budget(
         raise typer.BadParameter(str(exc)) from exc
     except SizingError as exc:  # a second line of defence behind the range check
         raise typer.BadParameter(f"--forecast: {exc}") from exc
+
+    if as_json:
+        # The payload is the one the hash covers, so a reader verifies the report
+        # by hashing what it was handed; `to_dict()`'s default keys stay out.
+        from .portfolio.risk_budget import budget_payload
+
+        _emit_json({**budget_payload(report), "budget_hash": report.budget_hash})
+        if report.status == "zero_edge":
+            raise typer.Exit(code=3)
+        return
 
     for name in report.names:
         typer.echo(
