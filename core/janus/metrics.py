@@ -18,7 +18,7 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from .logging import current_correlation
+from .logging import current_correlation, redact
 
 METRICS_ENV = "JANUS_METRICS"
 
@@ -31,7 +31,15 @@ KNOWN_NAMES: tuple[str, ...] = (LATENCY_MS, ERRORS, DATA_FRESHNESS_SECONDS)
 # Single-threaded only, by design: one run, one process, no lock.
 _COUNTERS: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
 _TRUE = {"1", "true", "yes", "on"}
-_ESCAPED = frozenset('\\,=}{')
+_ESCAPED = {
+    "\\": "\\\\",
+    ",": "\\,",
+    "=": "\\=",
+    "}": "\\}",
+    "{": "\\{",
+    "\n": "\\n",
+    "\r": "\\r",
+}
 
 
 def metrics_enabled() -> bool:
@@ -67,9 +75,11 @@ def increment(name: str, value: float = 1.0, **labels: Any) -> None:
     correlated = {
         key: field for key, field in current_correlation().items() if field is not None
     }
-    key = _key(name, {**correlated, **labels})
+    # Labels are masked like every other surface: a caller forwarding attributes
+    # must not be able to route a credential into ``snapshot()``.
+    labelled = redact({**correlated, **labels})
+    key = _key(name, labelled)
     _COUNTERS[key] = _COUNTERS.get(key, 0.0) + float(value)
-
 
 
 def observe_latency(milliseconds: float, **labels: Any) -> None:
@@ -95,9 +105,14 @@ def observe_freshness(seconds: float, **labels: Any) -> None:
 
 
 def _escape(text: str) -> str:
-    """Backslash-escape the characters that separate a rendered key's parts."""
+    """Escape the characters that separate a rendered key's parts.
 
-    return "".join("\\" + char if char in _ESCAPED else char for char in text)
+    A newline becomes the two characters ``\\n``, never a backslash followed by a
+    raw newline: one rendered key must stay one line, or a label value could forge
+    a second series for anything that prints the snapshot.
+    """
+
+    return "".join(_ESCAPED.get(char, char) for char in text)
 
 
 def _render(key: tuple[str, tuple[tuple[str, str], ...]]) -> str:

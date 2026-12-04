@@ -47,12 +47,16 @@ Three counters are fixed by name: `janus_latency_ms_total` (cumulative
 milliseconds per span `stage`, summed over that stage's spans — a total, not the
 latest duration), `janus_errors_total` (a failed stage, labelled `stage` and
 `kind`), and `janus_data_freshness_seconds` (the age of the newest visible row at
-the cut). Every key also carries the correlation of the scope it was recorded in
-(`run_id`, `entity_id`, `as_of`), so provenance is answerable from the key alone.
+the cut). Every key also carries the correlation of its scope (`run_id`,
+`entity_id`, `as_of`), and a span passes its own resolved provenance to the metric
+it records, so a span given `as_of=` as an attribute still lands on a key that
+names the instant.
 
 `metrics.snapshot()` is the only read path today — `name{label=value}` keys, with
-`\`, `,`, `=` and `}` backslash-escaped — and `reset()` clears them. There is no
-`janus metrics` CLI yet. Nothing is pushed anywhere.
+`\`, `,`, `=`, `{` and `}` backslash-escaped and a newline or carriage return
+rendered as the two characters `\n` / `\r`, so one key is always one line — and
+`reset()` clears them. Labels are masked by the logging redactor before they are
+stored. There is no `janus metrics` CLI yet. Nothing is pushed anywhere.
 
 ## Failure path
 

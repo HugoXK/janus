@@ -294,10 +294,17 @@ def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
         record["duration_ms"] = duration_ms
         _SPAN_STACK.reset(token)
         _TRACE_ID.reset(trace_token)
-        # Metrics are independent of the sink: they work with tracing off.
-        metrics.observe_latency(duration_ms, stage=name)
+        # Metrics are independent of the sink: they work with tracing off. The
+        # span's own resolved provenance goes with them, so a caller that passes
+        # ``as_of=`` as an attribute gets it on the metric even with no scope.
+        provenance = {
+            key: record[key]
+            for key in ("run_id", "entity_id", "as_of")
+            if record.get(key) is not None
+        }
+        metrics.observe_latency(duration_ms, stage=name, **provenance)
         if error_kind is not None:
-            metrics.count_error(error_kind, stage=name)
+            metrics.count_error(error_kind, stage=name, **provenance)
         if enabled:
             _emit(record)
 

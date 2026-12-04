@@ -171,6 +171,103 @@ def test_metric_label_values_are_escaped(monkeypatch: pytest.MonkeyPatch) -> Non
     }
 
 
+def test_a_newline_in_a_label_cannot_forge_a_series(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5: one rendered key must stay one line, whatever the value holds."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    metrics.increment(metrics.ERRORS, 1, entity_id="ACME\nsynthetic 999999\r\nx")
+
+    rendered = metrics.snapshot()
+    (key,) = rendered
+    assert "\n" not in key and "\r" not in key
+    assert key == "janus_errors_total{entity_id=ACME\\nsynthetic 999999\\r\\nx}"
+
+
+def test_a_span_attribute_reaches_its_own_metric(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """F6: provenance given to span() reaches the metric that span records."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    cut = datetime(2026, 1, 15, 8, tzinfo=timezone(timedelta(hours=8)))
+
+    with span("forecast", as_of=cut, target="direction"):
+        pass
+    close_traces()
+
+    (record,) = read_spans(path)
+    (key,) = metrics.snapshot()
+    assert record["as_of"] == "2026-01-15T00:00:00+00:00"
+    assert key == (
+        "janus_latency_ms_total{as_of=2026-01-15T00:00:00+00:00,stage=forecast}"
+    )
+
+
+def test_the_span_attribute_wins_over_the_ambient_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """F6: the metric a span emits names the span's instant, not the scope's."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    scope_cut = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    span_cut = datetime(2026, 3, 1, tzinfo=timezone.utc)
+
+    with correlation_scope(as_of=scope_cut):
+        with span("forecast", as_of=span_cut):
+            pass
+    close_traces()
+
+    (record,) = read_spans(path)
+    (key,) = metrics.snapshot()
+    assert record["as_of"] == "2026-03-01T00:00:00+00:00"
+    assert key == (
+        "janus_latency_ms_total{as_of=2026-03-01T00:00:00+00:00,stage=forecast}"
+    )
+
+
+def test_a_caller_label_still_wins_over_the_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The span case must not stop an explicit label winning for other callers."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    scope_cut = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    label_cut = datetime(2026, 3, 1, tzinfo=timezone.utc)
+
+    with correlation_scope(as_of=scope_cut):
+        metrics.observe_latency(1.0, stage="ingest", as_of=label_cut)
+
+    assert metrics.snapshot() == {
+        "janus_latency_ms_total{as_of=2026-03-01T00:00:00+00:00,stage=ingest}": 1.0
+    }
+
+
+def test_a_token_in_a_metric_label_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F7: a label carrying a credential is masked before it is stored."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+
+    with correlation_scope(api_key=_FAKE_TOKEN):
+        metrics.increment("janus_custom_total", 1, stage="review")
+
+    rendered = json.dumps(metrics.snapshot())
+    assert _FAKE_TOKEN not in rendered
+    assert "***" in rendered
+
+
 def test_metrics_are_off_until_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     assert metrics.metrics_enabled() is False
     metrics.increment(metrics.ERRORS, kind="import")
