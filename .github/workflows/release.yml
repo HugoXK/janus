@@ -3,6 +3,9 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # The weekly-release tag job pushes the tag with GITHUB_TOKEN, and a push made
+  # with that token starts no workflow. The job dispatches this one explicitly.
+  workflow_dispatch:
 
 permissions:
   contents: write
