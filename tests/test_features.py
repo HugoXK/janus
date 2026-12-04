@@ -80,6 +80,28 @@ def test_feature_store_rejects_rewriting_history() -> None:
     assert feature_store.get("ACME", as_of)["close"] == 101.0
 
 
+def test_feature_store_rejects_a_rewritten_source_hash() -> None:
+    """#402 N1: provenance is identity, so a new source hash is a conflict."""
+
+    store = JanusStore(":memory:")
+    feature_store = FeatureStore(store)
+    as_of = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    feature_store.materialize("ACME", as_of, {"close": 100.0}, source_hash="src-1")
+    with pytest.raises(FeatureConflict) as error:
+        feature_store.materialize("ACME", as_of, {"close": 100.0}, source_hash="src-2")
+
+    message = str(error.value)
+    assert "src-1" in message and "src-2" in message
+    assert "allow_revision" in message
+    assert feature_store.snapshot("ACME", as_of)["source_hash"] == "src-1"
+
+    feature_store.materialize(
+        "ACME", as_of, {"close": 100.0}, source_hash="src-2", allow_revision=True
+    )
+    assert feature_store.snapshot("ACME", as_of)["source_hash"] == "src-2"
+
+
 def test_features_hash_changes_with_values() -> None:
     first = {"close": 100.0, "rsi_14": 50.0}
     second = {"close": 101.0, "rsi_14": 50.0}
