@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -261,6 +262,53 @@ class JanusService:
             offset=start,
         )
         return [_dump(row) for row in rows]
+
+    def portfolio_budget(
+        self,
+        *,
+        prices_csv: str,
+        as_of: str | datetime,
+        equity: float,
+        forecasts: dict[str, float],
+        drawdown_budget: float = 0.15,
+        horizon_days: int = 20,
+        confidence: float = 0.95,
+        max_weight: float = 0.10,
+        participation_rate: float = 0.10,
+        shrinkage: float = 0.0,
+        sector_of: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Return the risk-budget report as the same payload `--json` prints.
+
+        The panel arrives as CSV text rather than a path: an MCP caller has no
+        filesystem, and a path argument would turn a read tool into an arbitrary
+        file reader. Everything else is the CLI's call, unchanged — this method
+        must not grow arithmetic of its own.
+        """
+
+        self.require_read("janus_portfolio_budget")
+        from ..analysis.factors import FactorInputError, load_panel_csv
+        from ..portfolio.risk_budget import budget_payload, risk_budget
+
+        try:
+            panel, volumes = load_panel_csv(io.StringIO(prices_csv))
+        except FactorInputError as exc:
+            raise ValueError(f"prices_csv: {exc}") from exc
+        report = risk_budget(
+            forecasts,
+            panel,
+            volumes=volumes,
+            as_of=_parse_time(as_of),
+            equity=equity,
+            drawdown_budget=drawdown_budget,
+            horizon_days=horizon_days,
+            confidence=confidence,
+            max_weight=max_weight,
+            participation_rate=participation_rate,
+            shrinkage=shrinkage,
+            sector_of=sector_of,
+        )
+        return {**budget_payload(report), "budget_hash": report.budget_hash}
 
     def create_thesis(
         self,

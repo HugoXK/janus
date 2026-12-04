@@ -174,6 +174,43 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_portfolio_budget(
+        prices_csv: str,
+        as_of: str,
+        equity: float,
+        forecasts: dict[str, float],
+        drawdown_budget: float = 0.15,
+        horizon_days: int = 20,
+        confidence: float = 0.95,
+        max_weight: float = 0.10,
+        participation_rate: float = 0.10,
+        shrinkage: float = 0.0,
+        sector_of: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Spend one drawdown budget across the book and return the report.
+
+        ``prices_csv`` is the long ``date,symbol,close,volume`` panel as text —
+        not a path, because an MCP caller has no filesystem and a path argument
+        would make this a file reader. The payload is ``BudgetReport.to_dict()``,
+        the same bytes the CLI prints under ``--json`` and the same payload
+        ``budget_hash`` covers.
+        """
+        return service.portfolio_budget(
+            prices_csv=prices_csv,
+            as_of=as_of,
+            equity=equity,
+            forecasts=forecasts,
+            drawdown_budget=drawdown_budget,
+            horizon_days=horizon_days,
+            confidence=confidence,
+            max_weight=max_weight,
+            participation_rate=participation_rate,
+            shrinkage=shrinkage,
+            sector_of=sector_of,
+        )
+
+    @server.tool()
+    @_guarded
     def janus_thesis_create(
         entity_id: str,
         statement: str,

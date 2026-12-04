@@ -486,6 +486,22 @@ def _blind_service(store: JanusStore) -> JanusService:
 
 _READ_AS_OF = "2026-01-01T00:00:00+00:00"
 
+def _budget_csv(sessions: int = 60) -> str:
+    """A long panel with one name, enough history for the budget's warm-up."""
+
+    import pandas as pd
+
+    dates = pd.bdate_range(end="2026-01-01", periods=sessions)
+    rows = ["date,symbol,close,volume"]
+    rows += [
+        f"{stamp.date().isoformat()},AAA,{100.0 * 1.001**index:.4f},1000000"
+        for index, stamp in enumerate(dates)
+    ]
+    return "\n".join(rows) + "\n"
+
+
+_BUDGET_CSV = _budget_csv()
+
 #: One invocation per READ tool. The call may raise a domain error; the matrix
 #: only requires that a read caller is not denied by the scope guard. The
 #: version tool has no domain method (its guard lives in the server handler),
@@ -521,6 +537,12 @@ READ_INVOCATIONS = {
     ),
     "janus_universe_members": lambda service: service.universe_members(
         "SP500", _READ_AS_OF
+    ),
+    "janus_portfolio_budget": lambda service: service.portfolio_budget(
+        prices_csv=_BUDGET_CSV,
+        as_of=_READ_AS_OF,
+        equity=1_000_000.0,
+        forecasts={"AAA": 0.6},
     ),
     "janus_persona_list": lambda service: service.list_personas(),
     "janus_beliefbench_run": lambda service: service.beliefbench("bench.json"),

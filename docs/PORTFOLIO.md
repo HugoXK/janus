@@ -105,7 +105,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio mark ACCOUNT SYMBOL --price P --source S --as-of T` | record an explicit valuation |
 | `janus portfolio show ACCOUNT --as-of T [--json]` | replay the book |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
-| `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE]` | spend one drawdown budget across the book |
+| `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE] [--json]` | spend one drawdown budget across the book |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--json]` | plan trades to target weights |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
@@ -230,13 +230,32 @@ Four limitations, stated because they change what the number means:
 
 Not in scope: mean-variance or risk-parity optimisation, robust (non-shrinkage)
 covariance estimation, sector limits and sector risk decomposition, portfolio
-attribution, NAV time-series export, and MCP tools. The covariance used by
+attribution, and NAV time-series export. The covariance used by
 `## Risk budget` is the sample estimator shrunk toward a constant-correlation
 target, and the doc says so above.
+
+### Reading the report as data
+
+`--json` prints the report as one object, and `janus_portfolio_budget` on the MCP
+server returns the same object: both call `budget_payload(report)`, the exact
+dict the digest covers, plus `budget_hash`. So a reader can verify a report by
+hashing what it was handed, with no second rule to learn:
+
+```
+janus portfolio budget ... --json | python -c 'import hashlib,json,sys; d=json.load(sys.stdin); h=d.pop("budget_hash"); print(h == hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",",":")).encode()).hexdigest())'
+```
+
+The defaults show up in `to_dict()` but not here: `shrinkage_applied` and
+`sector_weights` appear only when the caller used `--shrinkage` / `--sectors`,
+which is what keeps a default report hashing exactly as slice 1 did. The MCP tool
+takes the panel as **CSV text** rather than a path, because an MCP caller has no
+filesystem and a path argument would turn a read tool into a file reader; the
+arithmetic is the same `risk_budget` call, not a copy.
 
 ## Tests
 
 `tests/test_portfolio_sizing.py`, `tests/test_portfolio_ledger.py`,
 `tests/test_portfolio_rebalance.py`, `tests/test_portfolio_limits.py`,
-`tests/test_portfolio_cli.py`, `tests/test_risk_budget.py`, and the
+`tests/test_portfolio_cli.py`, `tests/test_risk_budget.py`,
+`tests/test_mcp_portfolio_budget.py`, and the
 `version=17` cases in `tests/test_migrations.py`.

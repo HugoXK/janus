@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import datetime
+
 import pandas as pd
 import pytest
 import typer
 from typer.testing import CliRunner
 
+from janus.analysis.factors import load_panel_csv
 from janus.cli import _portfolio_forecasts, _sector_map, app
+from janus.portfolio.risk_budget import budget_payload, risk_budget
 
 runner = CliRunner()
 
@@ -73,27 +79,6 @@ def test_cli_reports_one_line_per_name(tmp_path) -> None:
     assert len(lines) == 2
     assert all(len(line.split()) == 4 for line in lines)
     assert "budget_hash" in result.output
-
-
-def test_cli_refuses_the_removed_json_flag(tmp_path) -> None:
-    """`--json` is a slice-2 non-goal (#134); the flag must not exist yet."""
-
-    result = _invoke(
-        "portfolio",
-        "budget",
-        "--prices",
-        str(_csv(tmp_path)),
-        "--as-of",
-        AS_OF_TEXT,
-        "--equity",
-        "1000000",
-        "--forecast",
-        "AAA=0.7",
-        "--json",
-    )
-
-    assert result.exit_code == 2
-    assert "no such option" in result.output.lower()
 
 
 def test_cli_requires_as_of(tmp_path) -> None:
@@ -202,6 +187,25 @@ def _sector_file(tmp_path, text: str):
     return path
 
 
+def _module_report(tmp_path, **overrides):
+    """The report the CLI should be printing, computed without the CLI."""
+
+    panel, volumes = load_panel_csv(_csv(tmp_path))
+    return risk_budget(
+        {"AAA": 0.9, "BBB": 0.9},
+        panel,
+        volumes=volumes,
+        as_of=datetime.fromisoformat(AS_OF_TEXT),
+        equity=1_000_000.0,
+        drawdown_budget=0.15,
+        horizon_days=20,
+        confidence=0.95,
+        max_weight=1.0,
+        participation_rate=0.10,
+        **overrides,
+    )
+
+
 def _book_args(tmp_path) -> list[str]:
     return [
         "portfolio",
@@ -259,3 +263,49 @@ def test_cli_refuses_a_sector_file_without_the_columns(tmp_path) -> None:
     # CI's terminal width and a truncated panel is not a different refusal.
     with pytest.raises(typer.BadParameter, match="needs symbol,sector columns"):
         _sector_map(sectors)
+
+
+def test_json_prints_the_payload_the_hash_covers(tmp_path) -> None:
+    payload = json.loads(_invoke(*_book_args(tmp_path), "--json").stdout)
+
+    report = _module_report(tmp_path)
+    assert payload == {**budget_payload(report), "budget_hash": report.budget_hash}
+    # The hash is recomputable from what the caller was handed and nothing else.
+    digested = {key: value for key, value in payload.items() if key != "budget_hash"}
+    assert (
+        hashlib.sha256(
+            json.dumps(digested, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        == payload["budget_hash"]
+    )
+
+
+def test_json_leaves_out_the_slice_two_keys_until_they_are_used(tmp_path) -> None:
+    sectors = _sector_file(tmp_path, "symbol,sector\nAAA,tech\nBBB,tech\n")
+
+    plain = json.loads(_invoke(*_book_args(tmp_path), "--json").stdout)
+    shrunk = json.loads(
+        _invoke(
+            *_book_args(tmp_path),
+            "--json",
+            "--shrinkage",
+            "0.5",
+            "--sectors",
+            str(sectors),
+        ).stdout
+    )
+
+    assert "shrinkage_applied" not in plain and "sector_weights" not in plain
+    assert shrunk["shrinkage_applied"] == 0.5
+    invested = 1.0 - shrunk["cash_weight"]
+    assert sum(item["weight"] for item in shrunk["sector_weights"]) == pytest.approx(
+        invested
+    )
+
+
+def test_json_does_not_mix_panel_output_into_stdout(tmp_path) -> None:
+    result = _invoke(*_book_args(tmp_path), "--json")
+
+    assert result.exit_code == 0
+    json.loads(result.stdout)  # a panel line here would make this raise
+    assert "budget_hash " not in result.stdout
