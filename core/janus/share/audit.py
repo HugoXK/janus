@@ -35,7 +35,67 @@ from typing import Any, Iterator
 
 from ..memory.models import utcnow
 
-__all__ = ["AuditLog"]
+__all__ = ["AuditLog", "split_nul_splice"]
+
+_RECORD_FIELDS = ("at", "event", "request_id", "actor")
+
+
+def _is_record(value: Any) -> bool:
+    """The shape :meth:`AuditLog.append` writes, one predicate for both readers."""
+
+    return isinstance(value, dict) and all(
+        isinstance(value.get(field), str) for field in _RECORD_FIELDS
+    )
+
+
+def split_nul_splice(line: bytes) -> list[bytes] | None:
+    """Return the record parts of a NUL-spliced line, or ``None``.
+
+    The writer never emits a raw NUL (``json.dumps`` escapes control
+    characters), so a NUL inside a physical line is foreign. The ``2bd9f2c0``
+    splice joined two records with one; :func:`split_nul_splice` recognises
+    that shape only when every part is non-empty and parses as an audit
+    record, which is the condition the documented recovery relies on.
+    """
+
+    if b"\x00" not in line:
+        return None
+    parts = line.split(b"\x00")
+    if any(not part.strip() for part in parts):
+        return None
+    for part in parts:
+        try:
+            value = json.loads(part)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return None
+        if not _is_record(value):
+            return None
+    return parts
+
+
+def _line_offset(lines: list[bytes], index: int) -> int:
+    """Byte offset of line ``index`` in the original file."""
+
+    return sum(len(line) + 1 for line in lines[:index])
+
+
+def _splice_error(path: Path, line_number: int, offset: int, line: bytes) -> ValueError:
+    parts = split_nul_splice(line)
+    at = line.index(b"\x00")
+    if parts is not None:
+        detail = f"is {len(parts)} records joined by a NUL at +{at} — the 2bd9f2c0 splice"
+    else:
+        detail = f"contains a NUL at +{at}; the writer never emits one"
+    return ValueError(
+        f"audit log {path} line {line_number} (byte {offset}) {detail}; refusing to truncate"
+    )
+
+
+def _record_error(path: Path, line_number: int, offset: int, value: Any) -> ValueError:
+    return ValueError(
+        f"audit log {path} line {line_number} (byte {offset}) parses as JSON "
+        f"{type(value).__name__} but is not an audit record"
+    )
 
 
 def _fsync_dir(directory: Path) -> None:
@@ -182,19 +242,30 @@ class AuditLog:
         keep = len(lines)
         while keep > 0:
             candidate = lines[keep - 1]
+            if b"\x00" in candidate:
+                raise _splice_error(
+                    self.path, keep, _line_offset(lines, keep - 1), candidate
+                )
             if candidate.strip() == b"":
                 keep -= 1
                 continue
             try:
-                json.loads(candidate)
+                value = json.loads(candidate)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 keep -= 1
                 continue
+            if not _is_record(value):
+                raise _record_error(
+                    self.path, keep, _line_offset(lines, keep - 1), value
+                )
             break
         if keep == 0:
             raise ValueError(
-                f"audit log {self.path} has no parseable record; refusing to "
-                "append onto a log that cannot be read as the replay store"
+                f"audit log {self.path} has no parseable record; if its only "
+                "record was torn during the first append it cannot be repaired "
+                f"— remove {self.path} by hand to start a new replay store "
+                "(this discards replay memory; treat any bundle that was "
+                "mid-append as unverified)"
             )
         offset = len(b"\n".join(lines[:keep]))
         if keep == len(lines) and not terminated:
@@ -207,20 +278,35 @@ class AuditLog:
     def events(self) -> list[dict[str, Any]]:
         if not self.path.exists():
             return []
-        text = self.path.read_text(encoding="utf-8")
-        lines = [line for line in text.splitlines() if line.strip()]
+        raw = self.path.read_bytes()
+        text = raw.decode("utf-8")
+        lines = text.splitlines()
+        offsets: list[int] = []
+        cursor = 0
+        for line in lines:
+            offsets.append(cursor)
+            cursor += len(line.encode("utf-8")) + 1
+        positions = [index for index, line in enumerate(lines) if line.strip()]
         records: list[dict[str, Any]] = []
-        for index, line in enumerate(lines):
+        for position, index in enumerate(positions):
+            line = lines[index]
+            if "\x00" in line:
+                raise _splice_error(
+                    self.path, index + 1, offsets[index], line.encode("utf-8")
+                )
             try:
-                records.append(json.loads(line))
+                value = json.loads(line)
             except json.JSONDecodeError:
                 # A crash mid-``os.write`` can leave one torn line at the end.
                 # Skipping only a trailing partial line keeps every complete
                 # record while a future accept still parses the log; a torn
                 # line anywhere else is real corruption and is raised.
-                if index == len(lines) - 1:
+                if position == len(positions) - 1:
                     continue
                 raise
+            if not _is_record(value):
+                raise _record_error(self.path, index + 1, offsets[index], value)
+            records.append(value)
         return records
 
     def accepted_nonces(self) -> set[str]:

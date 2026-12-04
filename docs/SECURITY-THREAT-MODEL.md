@@ -185,6 +185,42 @@ unknown signer and `4` bad signature, expired, replayed or snapshot mismatch.
 | The audit trail is edited or deleted | The local record of who approved what is unreliable | Bundle path: append-only JSONL, `O_APPEND` + fsync per line, `O_NOFOLLOW` and `0600` so a planted link cannot redirect an append; every transition's append takes the same `flock` as the replay check, so a `requested`/`approved`/`rejected`/`signed` line cannot land inside another process's tail repair; bundles and requests are written `mkstemp` + `os.replace` at `0600` in `0700` directories. HMAC path: `share_audit` has `BEFORE UPDATE`/`BEFORE DELETE` triggers that abort | implemented | Neither log is a signed ledger; a same-user process can truncate the JSONL file |
 | Sharing leaks licensed data or provider keys | Terms-of-service breach or credential leak | `ShareService` refuses empty snapshot hashes; callers choose the payload | not implemented | There is no automatic provider-field/secret filter yet |
 
+**Damaged audit log — documented recovery, never automatic.** The log is the
+only copy of the accepted nonces, so the tool refuses to rewrite it. Two damage
+shapes are detected and named rather than silently truncated: a raw NUL in a
+line (the `2bd9f2c0` splice joined two records with one; the writer never emits
+a NUL) and a line that parses as JSON but is not an audit record (`at`,
+`event`, `request_id` and `actor` must be strings). A spliced log is repaired on
+a **copy**, only when every NUL-separated part parses as a record, and the
+recovered file is written `0600` under a new name — never in place:
+
+```python
+import os, shutil
+from pathlib import Path
+from janus.share.audit import split_nul_splice
+
+log = Path("~/.janus/share/audit.jsonl").expanduser()
+copy = log.with_name(log.name + ".copy")
+shutil.copy2(log, copy)                      # copy first; never rewrite in place
+parts: list[bytes] = []
+for line in copy.read_bytes().split(b"\n"):
+    split = split_nul_splice(line)           # None unless every part is a record
+    parts.extend(split if split is not None else ([line] if line else []))
+recovered = log.with_name(log.name + ".recovered")
+descriptor = os.open(recovered, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(descriptor, "wb") as handle:
+    handle.write(b"\n".join(parts) + b"\n")
+# Check a bundle that was mid-append returns "replayed" against the recovered
+# file before replacing the original. A spliced line carries no checksum, so a
+# non-record half cannot be recovered and must be reported, not guessed.
+```
+
+A torn **first** record is different: its nonce bytes never reached disk, so it
+**cannot be repaired** — remove the log by hand to start a new replay store, and
+treat any bundle that was mid-append as unverified (it may be accepted again).
+Deleting a replay store is an operator decision with a security consequence; no
+command performs it.
+
 **Open risks — sharing and approvals**
 
 - The HMAC signer is a local baseline, not a cross-party identity system. Do not

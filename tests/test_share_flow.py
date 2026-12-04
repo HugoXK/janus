@@ -21,7 +21,7 @@ import pytest
 import base64
 
 from janus.share import flow as flow_module
-from janus.share.audit import AuditLog
+from janus.share.audit import AuditLog, split_nul_splice
 from janus.share.bundle import BundleRequest, canonical_bytes
 from janus.share.flow import (
     accept,
@@ -1216,3 +1216,269 @@ def test_locked_append_inside_exclusive_does_not_deadlock(tmp_path: Path) -> Non
     with log.exclusive():
         log.append_locked("requested", request_id="r1", actor="operator", at=REQUESTED_AT)
     assert [event["event"] for event in log.events()] == ["requested"]
+
+
+# ---------------------------------------------------------------------------
+# #406: a damaged log must fail closed: a NUL splice is refused before any
+# truncate, a JSON-parseable non-record is refused by both readers, and a log
+# whose only record was torn names the human reset instead of guessing.
+# ---------------------------------------------------------------------------
+
+
+def _record_line(
+    event: str, request_id: str, *, actor: str = "operator", detail: object = None
+) -> bytes:
+    return json.dumps(
+        {
+            "at": REQUESTED_AT.isoformat(),
+            "event": event,
+            "request_id": request_id,
+            "actor": actor,
+            "detail": detail,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _spliced_log(tmp_path: Path, nonce: str) -> tuple[AuditLog, bytes]:
+    log = _audit(tmp_path)
+    prefix = _record_line("accepted", "r0", detail="a" * 32)
+    joined = _record_line("accepted", "r1", detail=nonce)
+    data = prefix + b"\n" + joined + b"\x00" + joined + b"\n"
+    log.path.write_bytes(data)
+    return log, data
+
+
+def test_nul_spliced_tail_does_not_replay(tmp_path: Path) -> None:
+    """The motivating case: the spliced nonce must not let the bundle replay."""
+
+    identity = _identity()
+    trusted = _trusted(identity)
+    bundle = sign_bundle(_request(), identity)
+    moment = REQUESTED_AT + timedelta(minutes=1)
+    nonce = bundle.payload["nonce"]
+    log, data = _spliced_log(tmp_path, nonce)
+
+    with pytest.raises(ValueError, match="NUL"):
+        accept(bundle, trusted, log, now=moment)
+    assert log.path.read_bytes() == data
+
+
+def test_cli_accept_refuses_a_nul_spliced_log_with_exit_2(tmp_path: Path) -> None:
+    request_id, bundle, trusted = _signed_bundle(tmp_path)
+    audit_path = tmp_path / "audit.jsonl"
+    nonce = json.loads(bundle.read_text(encoding="utf-8"))["payload"]["nonce"]
+    joined = _record_line("accepted", request_id, detail=nonce)
+    data = audit_path.read_bytes() + joined + b"\x00" + joined + b"\n"
+    audit_path.write_bytes(data)
+
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "accept", str(bundle),
+            "--trusted", str(trusted),
+            "--audit-log", str(audit_path),
+            "--now", REQUESTED_AT.isoformat(),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "refused:" in result.output
+    assert "NUL" in result.output and "2bd9f2c0" in result.output
+    assert str(audit_path) in result.output
+    assert "Traceback" not in result.output
+    assert audit_path.read_bytes() == data
+
+
+def test_nul_splice_is_refused_at_append_not_truncated(tmp_path: Path) -> None:
+    log, data = _spliced_log(tmp_path, "b" * 32)
+
+    with pytest.raises(ValueError, match="NUL"):
+        log.append("requested", request_id="r2", actor="operator", at=REQUESTED_AT)
+    assert log.path.read_bytes() == data
+
+
+def test_mid_log_nul_splice_is_named_by_events(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    joined = _record_line("accepted", "r1", detail="c" * 32)
+    data = (
+        _record_line("requested", "r0")
+        + b"\n"
+        + joined
+        + b"\x00"
+        + joined
+        + b"\n"
+        + _record_line("signed", "r2")
+        + b"\n"
+    )
+    log.path.write_bytes(data)
+
+    with pytest.raises(ValueError, match="NUL") as excinfo:
+        log.events()
+    assert "line 2" in str(excinfo.value)
+    assert "2bd9f2c0" in str(excinfo.value)
+
+
+def test_documented_nul_splice_recovery_restores_both_nonces(tmp_path: Path) -> None:
+    """The documented split (same helper) recovers both records, then replays."""
+
+    identity = _identity()
+    trusted = _trusted(identity)
+    bundle = sign_bundle(_request(), identity)
+    moment = REQUESTED_AT + timedelta(minutes=1)
+    nonce = bundle.payload["nonce"]
+    other = "d" * 32
+    pair = (
+        _record_line("accepted", "r1", detail=other)
+        + b"\x00"
+        + _record_line("accepted", "r1", detail=nonce)
+    )
+    log = _audit(tmp_path)
+    log.path.write_bytes(pair + b"\n")
+
+    copy = tmp_path / "audit.copy.jsonl"
+    copy.write_bytes(log.path.read_bytes())
+    parts: list[bytes] = []
+    for line in copy.read_bytes().split(b"\n"):
+        split = split_nul_splice(line)
+        if split is not None:
+            parts.extend(split)
+        elif line:
+            parts.append(line)
+    recovered = tmp_path / "audit.recovered.jsonl"
+    descriptor = os.open(recovered, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(b"\n".join(parts) + b"\n")
+
+    fixed = AuditLog(recovered)
+    assert fixed.accepted_nonces() == {other, nonce}
+    assert accept(bundle, trusted, fixed, now=moment).status == "replayed"
+    assert recovered.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("tail", [b"1", b"123", b'"x"', b"[]", b"null"])
+def test_non_record_tail_is_refused_not_appended(tmp_path: Path, tail: bytes) -> None:
+    log = _audit(tmp_path)
+    data = _record_line("requested", "r0") + b"\n" + tail + b"\n"
+    log.path.write_bytes(data)
+
+    with pytest.raises(ValueError, match="not an audit record"):
+        log.append("requested", request_id="r1", actor="operator", at=REQUESTED_AT)
+    assert log.path.read_bytes() == data
+
+
+def _request_cli_args(tmp_path: Path, payload: Path, audit_path: Path) -> list[str]:
+    return [
+        "share", "gate", "request",
+        "--kind", "thesis",
+        "--subject", "ACME",
+        "--payload", f"@{payload}",
+        "--as-of", REQUESTED_AT.isoformat(),
+        "--requested-by", "operator",
+        "--requested-at", REQUESTED_AT.isoformat(),
+        "--out", str(tmp_path),
+        "--audit-log", str(audit_path),
+        "--json",
+    ]
+
+
+def test_cli_request_refuses_a_non_record_tail_with_exit_2(tmp_path: Path) -> None:
+    audit_path = tmp_path / "audit.jsonl"
+    data = _record_line("requested", "r0") + b"\n123\n"
+    audit_path.write_bytes(data)
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+
+    result = runner.invoke(app, _request_cli_args(tmp_path, payload, audit_path))
+
+    assert result.exit_code == 2, result.output
+    assert "refused:" in result.output and "not an audit record" in result.output
+    assert "Traceback" not in result.output
+    assert audit_path.read_bytes() == data
+
+
+def test_cli_accept_refuses_a_non_record_log_with_exit_2(tmp_path: Path) -> None:
+    _request_id, bundle, trusted = _signed_bundle(tmp_path)
+    audit_path = tmp_path / "audit.jsonl"
+    audit_path.write_bytes(b"123\n")
+
+    result = runner.invoke(
+        app,
+        [
+            "share", "gate", "accept", str(bundle),
+            "--trusted", str(trusted),
+            "--audit-log", str(audit_path),
+            "--now", REQUESTED_AT.isoformat(),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "refused:" in result.output
+    assert "not an audit record" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_record_guard_accepts_every_shape_append_writes(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    log.append("requested", request_id="r", actor="operator", at=REQUESTED_AT)
+    log.append("approved", request_id="r", actor="operator", at=REQUESTED_AT)
+    log.append("rejected", request_id="r", actor="operator", detail=None, at=REQUESTED_AT)
+    log.append(
+        "signed", request_id="r", actor="operator",
+        detail={"note": "naïve"}, at=REQUESTED_AT,
+    )
+    log.append("accepted", request_id="r", actor="operator", detail="n", at=REQUESTED_AT)
+
+    events = log.events()
+    assert [event["event"] for event in events] == [
+        "requested", "approved", "rejected", "signed", "accepted",
+    ]
+    assert log.accepted_nonces() == {"n"}
+
+
+def test_a_parsed_object_missing_a_required_field_is_refused(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    data = b'{"event": "accepted"}\n'
+    log.path.write_bytes(data)
+
+    with pytest.raises(ValueError, match="not an audit record"):
+        log.events()
+    with pytest.raises(ValueError, match="not an audit record"):
+        log.append("requested", request_id="r", actor="operator", at=REQUESTED_AT)
+    assert log.path.read_bytes() == data
+
+
+def test_torn_only_log_message_names_the_reset(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    data = b'{"event": "accepted"'
+    log.path.write_bytes(data)
+
+    with pytest.raises(ValueError) as excinfo:
+        log.append("requested", request_id="r", actor="operator", at=REQUESTED_AT)
+    message = str(excinfo.value)
+    assert str(log.path) in message
+    assert "remove" in message and "cannot be repaired" in message
+    assert log.path.read_bytes() == data
+
+
+def test_cli_request_torn_only_log_still_exits_2_with_the_hint(tmp_path: Path) -> None:
+    audit_path = tmp_path / "audit.jsonl"
+    audit_path.write_bytes(b'{"event": "accepted"')
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+
+    result = runner.invoke(app, _request_cli_args(tmp_path, payload, audit_path))
+
+    assert result.exit_code == 2, result.output
+    assert "refused:" in result.output
+    assert f"remove {audit_path}" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_threat_model_documents_the_torn_first_record_reset() -> None:
+    document = (Path(__file__).resolve().parents[1] / "docs" / "SECURITY-THREAT-MODEL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "cannot be repaired" in document
+    assert "may be accepted again" in document
