@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,7 @@ from janus.brief.schedule import (
     run_scheduled_brief,
 )
 from janus.cli import app
+from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
@@ -430,6 +431,7 @@ def _run_schedule(
     targets: tuple = (),
     at: str = "07:30",
     tz: str = "America/New_York",
+    job: str = "brief",
 ) -> BriefSchedule:
     return BriefSchedule(
         at=at,
@@ -440,6 +442,7 @@ def _run_schedule(
         retries=retries,
         backoff_seconds=backoff,
         targets=tuple(targets),
+        job=job,
     )
 
 
@@ -1071,3 +1074,345 @@ def test_status_json_carries_the_schedule_summary(tmp_path: Path) -> None:
     assert payload["last"] is None
     assert payload["overdue"] is True
     assert payload["schedule"]["at"] == "07:30"
+
+
+# ---------------------------------------------------------------------------
+# Pack: scheduled job kinds — quality report (#433)
+# ---------------------------------------------------------------------------
+
+_JOB_AS_OF = datetime(2026, 2, 10, 12, 30, tzinfo=timezone.utc)
+
+
+def _job_config(
+    tmp_path: Path,
+    *,
+    job: str | None = None,
+    entities: tuple[str, ...] = ("ACME",),
+    extra: str = "",
+) -> Path:
+    lines = ["[brief]", 'at = "07:30"', 'timezone = "America/New_York"']
+    if entities:
+        lines.append("entities = [" + ", ".join(f'"{entity}"' for entity in entities) + "]")
+    lines.append(f'output_dir = "{tmp_path / "out"}"')
+    lines.append(f'log = "{tmp_path / "out" / "run.log"}"')
+    if job is not None:
+        lines.append(f'job = "{job}"')
+    target = tmp_path / "brief.toml"
+    target.write_text("\n".join(lines) + "\n" + extra, encoding="utf-8")
+    return target
+
+
+def _insert_price(
+    store: JanusStore,
+    *,
+    observation_id: str,
+    source: str,
+    published: datetime,
+    entity: str = "ACME",
+    raw_hash: str = "hash",
+    close: float = 10.0,
+) -> None:
+    store.insert_observation(
+        Observation(
+            id=observation_id,
+            entity_id=entity,
+            kind=ObservationKind.price,
+            source=source,
+            published_at=published,
+            value={"close": close},
+            raw_hash=raw_hash,
+        )
+    )
+
+
+# --- #433: the job kind and the quality report ------------------------------
+
+
+def test_the_job_defaults_to_brief_without_touching_the_brief_bytes(
+    tmp_path: Path,
+) -> None:
+    config = _job_config(tmp_path)
+    loaded = load_brief_schedule(config)
+    assert loaded.job == "brief"
+    assert "job" not in loaded.summary()
+
+    schedule = _run_schedule(tmp_path)
+    run = run_scheduled_brief(
+        JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+    )
+
+    written = json.loads(run.output.read_text(encoding="utf-8"))
+    assert set(written) == {"as_of", "briefs", "schedule"}
+    assert "job" not in written["schedule"]
+    assert set(_log_payloads(schedule)[-1]) == {"at", "status", "output"}
+
+
+def test_an_unknown_job_is_refused_naming_the_file_and_the_whole_set(
+    tmp_path: Path,
+) -> None:
+    config = _job_config(tmp_path, job="quality")
+    with pytest.raises(BriefScheduleError) as caught:
+        load_brief_schedule(config)
+    assert str(caught.value) == (
+        f"{config}: brief.job must be one of brief, quality-report, got 'quality'"
+    )
+
+
+@pytest.mark.parametrize("raw", ["5", "true", '["brief"]'])
+def test_a_non_string_job_is_refused(tmp_path: Path, raw: str) -> None:
+    config = _job_config(tmp_path, extra=f"job = {raw}\n")
+    with pytest.raises(BriefScheduleError, match=r"brief\.job must be one of"):
+        load_brief_schedule(config)
+
+
+def test_entities_are_refused_by_a_job_that_does_not_use_them(tmp_path: Path) -> None:
+    config = _job_config(tmp_path, job="quality-report", entities=("ACME",))
+    with pytest.raises(BriefScheduleError) as caught:
+        load_brief_schedule(config)
+    assert str(caught.value) == (
+        f"{config}: brief.entities is not used by job quality-report"
+    )
+
+
+def test_a_quality_report_config_needs_no_entities(tmp_path: Path) -> None:
+    loaded = load_brief_schedule(_job_config(tmp_path, job="quality-report", entities=()))
+    assert loaded.job == "quality-report"
+    assert loaded.entities == ()
+    assert loaded.summary()["job"] == "quality-report"
+
+
+def test_a_quality_report_names_each_source_and_its_issues(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path, job="quality-report")
+    store = JanusStore(":memory:")
+    _insert_price(
+        store, observation_id="clean-1", source="price-clean",
+        published=_JOB_AS_OF - timedelta(hours=2),
+    )
+    _insert_price(
+        store, observation_id="clean-2", source="price-clean",
+        published=_JOB_AS_OF - timedelta(hours=1), entity="BETA",
+    )
+    _insert_price(
+        store, observation_id="broken-1", source="price-broken",
+        published=_JOB_AS_OF - timedelta(hours=1), raw_hash="",
+    )
+
+    run = run_scheduled_brief(store, schedule=schedule, now=_JOB_AS_OF)
+
+    assert run.output.name == "quality-20260210T123000Z.json"
+    written = json.loads(run.output.read_text(encoding="utf-8"))
+    assert set(written) == {"as_of", "job", "sources", "schedule"}
+    assert written["as_of"] == "2026-02-10T12:30:00Z"
+    assert written["job"] == "quality-report"
+    assert written["schedule"]["job"] == "quality-report"
+    assert "entities" not in written["schedule"]
+
+    assert [entry["source"] for entry in written["sources"]] == [
+        "price-broken",
+        "price-clean",
+    ]
+    broken, clean = written["sources"]
+    assert (broken["checked"], broken["errors"], broken["warnings"]) == (1, 1, 0)
+    assert broken["status"] == "error"
+    assert [issue["code"] for issue in broken["issues"]] == ["missing_provenance"]
+    assert set(broken["issues"][0]) == {
+        "code", "severity", "message", "observation_id", "entity_id",
+    }
+    assert broken["issues"][0]["observation_id"] == "broken-1"
+    assert broken["issues"][0]["entity_id"] == "ACME"
+    assert (clean["checked"], clean["errors"], clean["issues"]) == (2, 0, [])
+    assert clean["status"] == "ok"
+    # Both entities in the store are covered, not only the first one read.
+    assert {entry["source"] for entry in written["sources"]} == {
+        "price-clean",
+        "price-broken",
+    }
+
+    line = _log_payloads(schedule)[-1]
+    assert line["status"] == "ok"
+    assert line["job"] == "quality-report"
+    assert line["sources"] == 2
+    assert "entities" not in line
+
+
+def test_a_quality_report_without_data_is_a_result_not_a_failure(
+    tmp_path: Path,
+) -> None:
+    schedule = _run_schedule(tmp_path, job="quality-report")
+    run = run_scheduled_brief(JanusStore(":memory:"), schedule=schedule, now=_JOB_AS_OF)
+
+    written = json.loads(run.output.read_text(encoding="utf-8"))
+    assert written["sources"] == []
+    assert written["insufficient"] == (
+        "no observation is stored at or before 2026-02-10T12:30:00Z"
+    )
+    line = _log_payloads(schedule)[-1]
+    assert (line["status"], line["sources"]) == ("ok", 0)
+
+
+def test_a_quality_report_stops_at_the_run_instant(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path, job="quality-report")
+    store = JanusStore(":memory:")
+    _insert_price(
+        store, observation_id="after-1", source="price-late",
+        published=_JOB_AS_OF + timedelta(hours=1),
+    )
+
+    run = run_scheduled_brief(store, schedule=schedule, now=_JOB_AS_OF)
+    written = json.loads(run.output.read_text(encoding="utf-8"))
+    assert written["sources"] == []
+    assert "future_timestamp" not in json.dumps(written["sources"])
+
+    later = run_scheduled_brief(
+        store, schedule=schedule, now=_JOB_AS_OF + timedelta(hours=2)
+    )
+    later_written = json.loads(later.output.read_text(encoding="utf-8"))
+    assert [entry["source"] for entry in later_written["sources"]] == ["price-late"]
+
+
+def test_a_quality_report_is_byte_identical_across_runs_and_insertion_orders(
+    tmp_path: Path,
+) -> None:
+    clean = dict(
+        observation_id="clean-1", source="price-clean",
+        published=_JOB_AS_OF - timedelta(hours=2),
+    )
+    broken = dict(
+        observation_id="broken-1", source="price-broken",
+        published=_JOB_AS_OF - timedelta(hours=1), raw_hash="",
+    )
+    schedule = _run_schedule(tmp_path, job="quality-report")
+
+    first_store = JanusStore(":memory:")
+    _insert_price(first_store, **clean)
+    _insert_price(first_store, **broken)
+    first = run_scheduled_brief(first_store, schedule=schedule, now=_JOB_AS_OF)
+    first_bytes = first.output.read_bytes()
+    again = run_scheduled_brief(first_store, schedule=schedule, now=_JOB_AS_OF)
+    assert again.output.read_bytes() == first_bytes
+
+    other_store = JanusStore(":memory:")
+    _insert_price(other_store, **dict(clean, observation_id="clean-9"))
+    _insert_price(other_store, **dict(broken, observation_id="broken-9"))
+    other = run_scheduled_brief(other_store, schedule=schedule, now=_JOB_AS_OF)
+    # The ids differ, so compare the order that must not depend on insertion.
+    assert [entry["source"] for entry in json.loads(first_bytes)["sources"]] == [
+        entry["source"] for entry in json.loads(other.output.read_bytes())["sources"]
+    ]
+
+
+def test_a_quality_report_failure_is_typed_and_leaves_no_document(
+    tmp_path: Path,
+) -> None:
+    class ExplodingStore:
+        class connection:  # noqa: N801 - a stand-in for the SQLite connection
+            @staticmethod
+            def execute(*_args, **_kwargs):
+                raise RuntimeError("store is locked")
+
+    schedule = _run_schedule(tmp_path, job="quality-report")
+    with pytest.raises(BriefRunError, match="quality-report run failed"):
+        run_scheduled_brief(ExplodingStore(), schedule=schedule, now=_JOB_AS_OF)
+
+    assert not list((tmp_path / "out").glob("quality-*.json"))
+    assert not list((tmp_path / "out").glob("*.tmp"))
+    line = _log_payloads(schedule)[-1]
+    assert line["status"] == "failed"
+    assert "store is locked" in line["error"]
+    assert len(line["error"]) <= 500
+
+
+def test_the_cli_overrides_the_job_and_refuses_an_unknown_one(tmp_path: Path) -> None:
+    config = _job_config(tmp_path)
+    base = ["briefs", "run", "--schedule", str(config), "--db", ":memory:"]
+    result = runner.invoke(
+        app, [*base, "--as-of", "2026-02-10T12:30:00Z", "--job", "quality-report"],
+        env=_RUNNER_ENV,
+    )
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "out" / "quality-20260210T123000Z.json").exists()
+
+    refused = runner.invoke(app, [*base, "--job", "quality"], env=_RUNNER_ENV)
+    assert refused.exit_code == 2, refused.output
+    assert _says(refused, "must be one of brief, quality-report")
+
+
+def test_targets_deliver_a_quality_report_too(tmp_path: Path) -> None:
+    target = tmp_path / "copy" / "quality.json"
+    schedule = _run_schedule(
+        tmp_path, job="quality-report", targets=(BriefTarget(kind="file", path=target),)
+    )
+    store = JanusStore(":memory:")
+    _insert_price(
+        store, observation_id="clean-1", source="price-clean",
+        published=_JOB_AS_OF - timedelta(hours=1),
+    )
+
+    run = run_scheduled_brief(store, schedule=schedule, now=_JOB_AS_OF)
+
+    written = json.loads(run.output.read_text(encoding="utf-8"))
+    assert [entry["status"] for entry in written["delivery"]] == ["ok"]
+    delivered = json.loads(target.read_text(encoding="utf-8"))
+    assert "delivery" not in delivered
+    assert delivered["sources"] == written["sources"]
+    line = _log_payloads(schedule)[-1]
+    assert (line["status"], line["job"], line["targets"]) == ("ok", "quality-report", 1)
+
+
+def test_the_job_builder_takes_as_of_as_a_required_argument(tmp_path: Path) -> None:
+    from janus.brief.quality_job import build_quality_document
+
+    schedule = _run_schedule(tmp_path, job="quality-report")
+    with pytest.raises(TypeError):
+        build_quality_document(JanusStore(":memory:"), schedule)  # type: ignore[call-arg]
+
+
+# --- #419 with a job kind: status groups by kind ----------------------------
+
+
+def test_status_groups_by_job_and_still_reads_a_brief_only_log(tmp_path: Path) -> None:
+    config = _job_config(tmp_path)
+    schedule = load_brief_schedule(config)
+    schedule.log_path.parent.mkdir(parents=True, exist_ok=True)
+    brief_only = json.dumps(
+        {"at": "2026-02-10T12:30:00Z", "status": "ok", "output": "brief-x.json"}
+    )
+    schedule.log_path.write_text(brief_only + "\n", encoding="utf-8")
+    as_of = datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+
+    # A log written before jobs existed still reads as one brief group.
+    status = read_run_status(schedule, as_of=as_of)
+    assert set(status["by_job"]) == {"brief"}
+    assert status["by_job"]["brief"]["last"]["output"] == "brief-x.json"
+    assert status["by_job"]["brief"]["overdue"] is False
+    assert status["by_job"]["brief"]["missed_by_seconds"] is None
+
+    # One group per kind seen, plus the declared one; the CLI prints each.
+    schedule.log_path.write_text(
+        brief_only
+        + "\n"
+        + json.dumps(
+            {
+                "at": "2026-02-10T12:30:00Z",
+                "status": "ok",
+                "job": "quality-report",
+                "sources": 1,
+                "output": "quality-x.json",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    status = read_run_status(schedule, as_of=as_of)
+    assert set(status["by_job"]) == {"brief", "quality-report"}
+    assert status["by_job"]["quality-report"]["last"]["output"] == "quality-x.json"
+    assert status["by_job"]["quality-report"]["overdue"] is False
+
+    result = runner.invoke(
+        app,
+        ["briefs", "status", "--schedule", str(config), "--as-of", "2026-02-10T13:00:00Z"],
+        env=_RUNNER_ENV,
+    )
+    assert result.exit_code == 0, result.output
+    assert _says(result, "job quality-report:")
+    assert _says(result, "job brief:")

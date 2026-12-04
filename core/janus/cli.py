@@ -6,6 +6,7 @@ import math
 import os
 import sqlite3
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -49,6 +50,7 @@ from .analysis.event_templates import (
     load_template,
 )
 from .brief.schedule import (
+    JOB_KINDS,
     BriefRunError,
     BriefScheduleError,
     load_brief_schedule,
@@ -673,13 +675,25 @@ def briefs_run(
     as_of: Optional[str] = typer.Option(
         None, "--as-of", help="Force the run instant instead of the clock"
     ),
+    job: Optional[str] = typer.Option(
+        None,
+        "--job",
+        help="Job to run: brief (default) or quality-report",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Render the configured briefs once, as an outside scheduler would."""
 
     stamp = _as_of_option(as_of) if as_of is not None else None
+    if job is not None and job not in JOB_KINDS:
+        raise typer.BadParameter(
+            f"job must be one of {', '.join(JOB_KINDS)}, got {job!r}",
+            param_hint="'--job'",
+        )
     try:
         loaded = load_brief_schedule(schedule)
+        if job is not None and job != loaded.job:
+            loaded = replace(loaded, job=job)
         load_settings()
         run = run_scheduled_brief(_open_store(db), schedule=loaded, now=stamp)
     except BriefScheduleError as exc:
@@ -691,7 +705,10 @@ def briefs_run(
     if as_json:
         _emit_json(run.to_dict())
         return
-    typer.echo(f"brief run as_of={run.as_of.isoformat()} entities={len(run.entities)}")
+    if run.job == "brief":
+        typer.echo(f"brief run as_of={run.as_of.isoformat()} entities={len(run.entities)}")
+    else:
+        typer.echo(f"{run.job} run as_of={run.as_of.isoformat()}")
     typer.echo(f"wrote {run.output}")
     typer.echo(f"log {run.log_path}")
 
@@ -736,6 +753,20 @@ def briefs_status(
     if status["overdue"] and status["missed_by_seconds"] is not None:
         overdue += f" missed_by_seconds={status['missed_by_seconds']}"
     typer.echo(f"overdue: {overdue}")
+    for kind, group in status["by_job"].items():
+        group_last = group["last"]
+        if group_last is None:
+            typer.echo(f"job {kind}: last never overdue=true")
+            continue
+        job_detail = group_last.get("output") or group_last.get("error") or ""
+        job_suffix = f" {job_detail}" if job_detail else ""
+        job_overdue = "true" if group["overdue"] else "false"
+        if group["overdue"] and group["missed_by_seconds"] is not None:
+            job_overdue += f" missed_by_seconds={group['missed_by_seconds']}"
+        typer.echo(
+            f"job {kind}: last {group_last['at']} status={group_last['status']}"
+            f"{job_suffix} overdue={job_overdue}"
+        )
     if status["truncated"]:
         typer.echo("truncated: true (only the retained run-log lines were read)")
 
