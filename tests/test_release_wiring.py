@@ -8,6 +8,7 @@ no network, no actionlint, no GitHub API — so the test fails in the same secon
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -65,3 +66,16 @@ def test_docs_name_the_hmac_limitation_and_the_install_side_check() -> None:
     assert "release verify" in docs
     assert "--sig" in docs
     assert "JANUS_RELEASE_KEY" in docs
+
+
+def test_the_release_job_refuses_a_dispatch_on_a_non_tag_ref() -> None:
+    workflow = read(".github/workflows/release.yml")
+
+    # Cut at the next job header (`  <name>:` at exactly two spaces), not at any
+    # indented line: the job's own keys are indented by four.
+    release_job = re.split(r"\n  (?=\S)", workflow.split("\n  release:\n", 1)[1], maxsplit=1)[0]
+    guard = "if: startsWith(github.ref, 'refs/tags/v')"
+
+    assert guard in release_job
+    # A guard after `steps:` would already have checked out and built.
+    assert release_job.index(guard) < release_job.index("steps:")
