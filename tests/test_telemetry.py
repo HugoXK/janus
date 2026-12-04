@@ -718,3 +718,73 @@ def test_a_naive_as_of_is_refused_not_coerced() -> None:
         with pytest.raises(ValueError, match="timezone-aware"):
             with telemetry.span("stamp", as_of=as_of):
                 pass
+
+
+def test_a_naive_cut_is_refused_not_printed(monkeypatch) -> None:
+    """#408 AC1: a naive ``as_of`` raises and stores no counter."""
+
+    from janus.logging import correlation_stamp
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    naive = datetime(2026, 1, 15, 12, 0)
+
+    with pytest.raises(ValueError) as stamp_error:
+        correlation_stamp(naive)
+    assert "timezone-aware" in str(stamp_error.value)
+
+    with pytest.raises(ValueError) as metric_error:
+        metrics.increment(metrics.LATENCY_MS, 1, as_of=naive)
+    assert "timezone-aware" in str(metric_error.value)
+    assert metrics.snapshot() == {}
+
+
+def test_one_instant_lands_on_one_key(monkeypatch) -> None:
+    """#408 AC2: ``+08:00`` and ``+00:00`` spellings of one instant share a key."""
+
+    from janus.logging import correlation_stamp
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    shifted = datetime(2026, 1, 15, 8, tzinfo=timezone(timedelta(hours=8)))
+    same_instant = datetime(2026, 1, 15, 0, tzinfo=timezone.utc)
+
+    assert correlation_stamp(shifted) == correlation_stamp(same_instant)
+    metrics.increment(metrics.LATENCY_MS, 1, as_of=shifted, stage="forecast")
+    metrics.increment(metrics.LATENCY_MS, 1, as_of=same_instant, stage="forecast")
+
+    keys = metrics.snapshot()
+    assert len(keys) == 1
+    assert "as_of=2026-01-15T00:00:00+00:00" in next(iter(keys))
+
+
+def test_the_three_surfaces_spell_one_instant_alike(monkeypatch, tmp_path) -> None:
+    """#408 AC3: the stamp, the metric label and the span carry the same text."""
+
+    path = tmp_path / "spans.jsonl"
+    monkeypatch.setenv("JANUS_TRACES", f"file://{path}")
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    cut = datetime(2026, 1, 15, 8, tzinfo=timezone(timedelta(hours=8)))
+
+    with telemetry.span("probe", as_of=cut) as record:
+        metrics.increment(metrics.LATENCY_MS, 1, as_of=cut, stage="probe")
+    close_traces()
+
+    label = next(iter(metrics.snapshot()))
+    as_of_text = label.split("as_of=", 1)[1].split(",", 1)[0]
+    assert record["as_of"] == as_of_text == "2026-01-15T00:00:00+00:00"
+
+
+def test_the_counter_key_space_is_bounded(monkeypatch) -> None:
+    """#408 AC4: past the cap new label sets collapse into one overflow key."""
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    metrics.reset()
+    overflow = metrics.MAX_COUNTER_KEYS + 50
+    for index in range(overflow):
+        metrics.increment(metrics.LATENCY_MS, 1, entity_id=f"e{index}")
+
+    keys = metrics.snapshot()
+    assert len(keys) == metrics.MAX_COUNTER_KEYS + 1
+    assert keys["janus_latency_ms_total{overflow=1}"] == 50.0

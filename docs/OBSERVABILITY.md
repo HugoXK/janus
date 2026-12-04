@@ -71,11 +71,37 @@ the cut). Every key also carries the correlation of its scope (`run_id`,
 it records, so a span given `as_of=` as an attribute still lands on a key that
 names the instant.
 
-`metrics.snapshot()` is the only read path today — `name{label=value}` keys, with
+`metrics.snapshot()` is the counter read path — `name{label=value}` keys, with
 `\`, `,`, `=`, `{` and `}` backslash-escaped and a newline or carriage return
 rendered as the two characters `\n` / `\r`, so one key is always one line — and
 `reset()` clears them. Labels are masked by the logging redactor before they are
 stored. There is no `janus metrics` CLI yet. Nothing is pushed anywhere.
+
+A label that is a `datetime` must be timezone-aware: a naive value names no
+fixed instant, so `metrics.increment()` and `logging.correlation_stamp()` raise
+`ValueError` rather than printing a second spelling of an instant nobody can
+name, and one instant given as `+00:00` and as `+08:00` lands on one key. The
+counter key space is capped at `metrics.MAX_COUNTER_KEYS` (1000) distinct keys:
+past the cap a new label set folds into one visible `overflow="1"` key per
+metric name, where its values keep accumulating, so a long-lived process stays
+bounded without an observation being silently dropped.
+
+### Latency quantiles and SLOs
+
+`metrics.observe_latency()` keeps adding to the summed counter and also appends
+the duration to a per-`stage` sample store bounded at
+`metrics.MAX_LATENCY_SAMPLES` (2000), dropping the oldest first; `reset()` clears
+the samples together with the counters. `metrics.percentile(p, stage=...)` sorts
+the retained samples and interpolates linearly (`numpy.quantile`'s default): no
+clock, no randomness, so two identical calls return bit-identical results, and
+`stage=None` merges every stage. `metrics.slo(errors=..., total=..., target=...)`
+returns the immutable `SloResult(observed, target, met)` from counts the caller
+supplies.
+
+Both refuse absence instead of inventing a number: `p` outside `(0, 1)`, a
+negative or non-numeric duration, a quantile over an empty sample set (naming the
+stage when one was given), a zero `total`, `errors > total`, and a `target`
+outside `(0, 1]` all raise `ValueError`.
 
 ## Failure path
 
