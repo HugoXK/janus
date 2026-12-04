@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
+import shlex
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -146,14 +148,37 @@ _SECTOR_ROW_FIELDS = (
 )
 _SECTOR_ROW_NUMBERS = ("relative_return_63d", "rs_ratio", "rs_momentum", "breadth")
 
+#: A panel identity ends up in two places that a newline can poison: a shell
+#: command line (``materialize_hint``) and a JSON field the MCP client renders.
+#: A resource URI is attacker-chosen, so the charset is closed rather than
+#: escaped: no whitespace, no quotes, no shell metacharacters. The colon is
+#: here for ``panel:market`` and nothing else.
+_PANEL_ENTITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+
+
+def _panel_entity(value: str, *, label: str) -> str:
+    """Refuse an identifier that would have to be quoted to be safe.
+
+    Returns the value so callers can write ``entity_id = _panel_entity(...)``
+    without a separate assignment, and raises ``ValueError`` naming both the
+    argument and what it received, so the refusal is actionable from the
+    message alone.
+    """
+
+    if not isinstance(value, str) or not _PANEL_ENTITY.fullmatch(value):
+        raise ValueError(
+            f"{label} must match [A-Za-z0-9][A-Za-z0-9._:-]{{0,63}}, got {value!r}"
+        )
+    return value
+
 
 def materialize_hint(entity_id: str) -> str:
     """The command that writes the missing panel vector, with its id filled in."""
 
-    return (
-        "janus features materialize --entity-id "
-        f"{entity_id} --as-of <iso8601> --features <file.json>"
-    )
+    # The id is validated at every entry point, but this line is handed to a
+    # human to paste, so it is quoted and cannot wrap: belt and braces.
+    quoted = shlex.quote(_panel_entity(entity_id, label="entity id"))
+    return f"janus features materialize --entity-id {quoted} --as-of <iso8601> --features <file.json>"
 
 
 def _not_materialized(
@@ -1641,8 +1666,8 @@ class JanusService:
         self.require_resource(
             "janus://sector" if name is None else "janus://sector/{name}"
         )
-        if name is not None and (not isinstance(name, str) or not name.strip()):
-            raise ValueError("sector name must be a non-empty string")
+        if name is not None:
+            name = _panel_entity(name, label="sector name")
         stamp = _parse_time(as_of)
         snapshot = FeatureStore(self.store).snapshot(SECTOR_PANEL_ENTITY, stamp)
         if snapshot is None:
@@ -1728,8 +1753,7 @@ class JanusService:
         """
 
         self.require_resource("janus://stock/{entity}")
-        if not isinstance(entity_id, str) or not entity_id.strip():
-            raise ValueError("entity id must be a non-empty string")
+        entity_id = _panel_entity(entity_id, label="entity id")
         stamp = _parse_time(as_of)
         dashboard = self.stock_dashboard(entity_id, stamp)
         if dashboard is None:

@@ -631,7 +631,7 @@ def build_server(
                 "template": "janus://stock/{entity}",
                 "hint": "read janus://stock/{entity} for one entity, e.g. "
                 "janus://stock/NVDA; the vector is written by "
-                + materialize_hint("<entity>"),
+                + materialize_hint("NVDA"),
             }
         )
 
