@@ -45,6 +45,21 @@ storing `0.0`, a non-numeric coordinate drops that one location, and a record
 with an unusable URL or an undecodable slice payload is skipped and counted in
 `skipped_reasons()` rather than aborting the batch.
 
+A published GKG 2.1 slice row has 27 columns and carries a V1 *and* a V2
+extraction for each field (`Locations`/`V2Locations`, `Persons`/`V2Persons`,
+`Organizations`/`V2Organizations`); on current slices the V1 columns are often
+empty. The adapter reads the V2 column when it is populated and falls back to
+V1, and pins the coordinate positions by token count because the two location
+layouts differ: V1 `type#name#cc#adm1#lat#lon#feature` (7 tokens, lat 4) versus
+V2 `type#name#cc#adm1#adm2#lat#lon#feature[#offset]` (8+, lat 5). Themes come
+from the V1 `Themes` column, which is the bare code list rather than the
+`code,count` V2 form. A published slice that GDELT has not produced yet answers
+`404`; that is not an error but it is counted as an `absent slice`, so "nothing
+in the window" and "the slice was never published" stay distinguishable. One
+verbatim row from the `2026-12-04T12:00Z` slice is pinned as
+`tests/fixtures/gdelt_gkg/20261204120000.gkg.sample.tsv`, so the real layout is
+tested, not just a synthetic one.
+
 GDELT runs two dedup layers before returning, both in
 `core/janus/data/gdelt_enrich.py` and both pure over the article list:
 

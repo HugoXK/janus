@@ -37,20 +37,44 @@ GKG_BASE_URL = "https://data.gdeltproject.org/gdeltv2"
 GKG_SCALE = "gdelt -100..100"
 SLICE = timedelta(minutes=15)
 
-# Column positions in a GKG 2.1 CSV row (tab separated).
+# Column positions in a GKG 2.1 CSV row (tab separated, 27 columns). The
+# published slice carries a V1 *and* a V2 column for each extraction
+# (`Locations` / `V2Locations`, `Persons` / `V2Persons`, ...); this adapter
+# reads the V2 column when it is populated and falls back to V1, because on a
+# 2.1 slice the V1 extraction is often empty while V2 is not. The V1
+# `Locations` layout has 7 tokens (`type#name#cc#adm1#lat#lon#feature`), the
+# V2 layout has 8+ (`type#name#cc#adm1#adm2#lat#lon#feature[#offset]`); the
+# difference is the coordinate position, so `parse_locations` dispatches on the
+# token count instead of guessing.
 COL_DATE = 1
 COL_SOURCE = 3
 COL_URL = 4
 COL_THEMES = 7
-COL_LOCATIONS = 8
-COL_PERSONS = 9
-COL_ORGANIZATIONS = 10
-COL_TONE = 11
-COL_ALL_NAMES = 19
+COL_V2_THEMES = 8
+COL_LOCATIONS = 9
+COL_V2_LOCATIONS = 10
+COL_PERSONS = 11
+COL_V2_PERSONS = 12
+COL_ORGANIZATIONS = 13
+COL_V2_ORGANIZATIONS = 14
+COL_TONE = 15
+COL_ALL_NAMES = 23
+COL_MIN_WIDTH = 16  # through V2Tone; trailing columns may be absent
 
 
 def _column(row: list[str], index: int) -> str:
     return row[index].strip() if index < len(row) else ""
+
+
+def _v2_or_v1(row: list[str], v2_index: int, v1_index: int) -> str:
+    """The V2 extraction when the slice populated it, else the V1 column.
+
+    On a GKG 2.1 slice one of the two is usually empty; reading only one of
+    them silently loses every record of the other. V1 stays a fallback, not a
+    second source, so a slice can never report the same name twice.
+    """
+
+    return _column(row, v2_index) or _column(row, v1_index)
 
 
 def _items(raw: str, separator: str) -> list[str]:
@@ -115,19 +139,28 @@ def parse_themes(raw: str) -> list[str]:
 
 
 def parse_locations(raw: str) -> list[dict[str, Any]]:
-    """``V2Locations`` -> typed rows; one bad coordinate drops one location."""
+    """``V2Locations`` (or V1 ``Locations``) -> typed rows.
+
+    One bad coordinate drops one location, never the record. The two layouts
+    put latitude/longitude at different indexes, so the token count decides:
+    7 tokens is V1 (lat 4, lon 5), 8+ is V2 (lat 5, lon 6, optional adm2).
+    """
 
     locations: list[dict[str, Any]] = []
     for entry in _items(raw, ";"):
         parts = entry.split("#")
-        if len(parts) < 6:
+        if len(parts) == 7:
+            lat_index, lon_index = 4, 5
+        elif len(parts) >= 8:
+            lat_index, lon_index = 5, 6
+        else:
             continue
         name = parts[1].strip()
         if not name:
             continue
         try:
-            lat = float(parts[4])
-            lon = float(parts[5])
+            lat = float(parts[lat_index])
+            lon = float(parts[lon_index])
         except (TypeError, ValueError):
             continue
         if lat != lat or lon != lon or abs(lat) > 90 or abs(lon) > 180:
@@ -170,8 +203,13 @@ def _stamp(value: datetime) -> str:
 def slice_timestamps(start: datetime, end: datetime) -> list[datetime]:
     """Every 15-minute slice that can hold a record in ``[start, end]``."""
 
-    first = start.astimezone(timezone.utc).replace(
-        minute=start.minute - start.minute % 15, second=0, microsecond=0
+    # Floor the value *after* converting to UTC: flooring the local minute and
+    # then converting lands on a slice that can be up to 15 minutes late, so
+    # the first one or two slices of the window are never fetched and their
+    # records vanish without an error or a skip counter.
+    utc_start = start.astimezone(timezone.utc)
+    first = utc_start.replace(
+        minute=utc_start.minute - utc_start.minute % 15, second=0, microsecond=0
     )
     last = end.astimezone(timezone.utc)
     stamps: list[datetime] = []
@@ -235,8 +273,12 @@ class GDELTKGSource(DataSource):
         """
 
         names: list[str] = []
-        for column in (COL_PERSONS, COL_ORGANIZATIONS, COL_ALL_NAMES):
-            names.extend(_items(_column(row, column), ";"))
+        for column in (
+            _v2_or_v1(row, COL_V2_PERSONS, COL_PERSONS),
+            _v2_or_v1(row, COL_V2_ORGANIZATIONS, COL_ORGANIZATIONS),
+            _column(row, COL_ALL_NAMES),
+        ):
+            names.extend(_items(column, ";"))
         for name in names:
             plain = name.split(",", 1)[0].strip()
             if not plain:
@@ -272,7 +314,10 @@ class GDELTKGSource(DataSource):
             self._wait()
             response = self.client.get(key)
             if response.status_code == 404:
-                # GDELT publishes with a lag; an absent slice is not an error.
+                # GDELT publishes with a lag: an absent slice is not an error,
+                # but it must be counted, or "the window had nothing" and "the
+                # slice was never published" look the same in the report.
+                self.skipped["absent slice"] += 1
                 return []
             if response.status_code == 429 or 500 <= response.status_code < 600:
                 last_error = f"HTTP {response.status_code}"
@@ -318,7 +363,7 @@ class GDELTKGSource(DataSource):
     def fetch(self, entity_id: str, start: datetime, end: datetime) -> list[Observation]:
         observations: dict[str, Observation] = {}
         for row in self._rows(start, end):
-            if len(row) < 10:
+            if len(row) < COL_MIN_WIDTH:
                 self.skipped["truncated row"] += 1
                 continue
             url = decode_url(_column(row, COL_URL))
@@ -344,11 +389,22 @@ class GDELTKGSource(DataSource):
                 "url": url,
                 "domain": _column(row, COL_SOURCE),
                 "actors": [
-                    *parse_persons(_column(row, COL_PERSONS), self._resolve),
-                    *parse_organizations(_column(row, COL_ORGANIZATIONS), self._resolve),
+                    *parse_persons(
+                        _v2_or_v1(row, COL_V2_PERSONS, COL_PERSONS), self._resolve
+                    ),
+                    *parse_organizations(
+                        _v2_or_v1(row, COL_V2_ORGANIZATIONS, COL_ORGANIZATIONS),
+                        self._resolve,
+                    ),
                 ],
-                "themes": parse_themes(_column(row, COL_THEMES)),
-                "locations": parse_locations(_column(row, COL_LOCATIONS)),
+                # V1 themes is the bare code list; V2 repeats it with counts
+                # and is only a fallback, so the typed value has no counts.
+                "themes": parse_themes(
+                    _column(row, COL_THEMES) or _column(row, COL_V2_THEMES)
+                ),
+                "locations": parse_locations(
+                    _v2_or_v1(row, COL_V2_LOCATIONS, COL_LOCATIONS)
+                ),
             }
             tone = parse_tone(_column(row, COL_TONE))
             if tone is not None:

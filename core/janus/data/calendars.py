@@ -33,7 +33,25 @@ class CalendarError(ValueError):
 
 
 class CalendarUnavailable(LookupError):
-    """The venue exists but the requested date is not answerable."""
+    """The venue exists but the requested date is not answerable.
+
+    Carries the provenance of the calendar file it was decided against, so a
+    row in ``CalendarStore.sessions()`` names its timezone, retrieval date and
+    source instead of being an anonymous ``unknown``.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        timezone: str = "",
+        retrieved_at: str = "",
+        source_uri: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.timezone = timezone
+        self.retrieved_at = retrieved_at
+        self.source_uri = source_uri
 
 
 def parse_date_option(value: str, option: str) -> Date:
@@ -263,10 +281,14 @@ class CalendarStore:
         ]
         if not eligible:
             earliest = min(calendar.retrieved_at for calendar in candidates)
+            newest = max(candidates, key=lambda calendar: calendar.retrieved_at)
             raise CalendarUnavailable(
                 f"insufficient data \u2014 no {mic} calendar retrieved at or before "
                 f"{as_of.isoformat()} (earliest "
-                f"{earliest.astimezone(timezone.utc).date().isoformat()})"
+                f"{earliest.astimezone(timezone.utc).date().isoformat()})",
+                timezone=newest.timezone,
+                retrieved_at=newest.retrieved_at.date().isoformat(),
+                source_uri=newest.source_uri,
             )
         return max(eligible, key=lambda calendar: calendar.retrieved_at)
 
@@ -279,7 +301,10 @@ class CalendarStore:
         if day.year not in calendar.covered_years:
             years = ", ".join(str(year) for year in sorted(calendar.covered_years))
             raise CalendarUnavailable(
-                f"insufficient data \u2014 {mic} calendar covers {years}, asked {day.year}"
+                f"insufficient data \u2014 {mic} calendar covers {years}, asked {day.year}",
+                timezone=calendar.timezone,
+                retrieved_at=retrieved,
+                source_uri=calendar.source_uri,
             )
         if day.weekday() >= 5:
             return CalendarSession(
@@ -346,6 +371,9 @@ class CalendarStore:
                         date=cursor,
                         status="unknown",
                         reason=str(exc),
+                        timezone=exc.timezone,
+                        retrieved_at=exc.retrieved_at,
+                        source_uri=exc.source_uri,
                     )
                 )
             cursor += timedelta(days=1)

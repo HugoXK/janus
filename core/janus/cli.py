@@ -5612,7 +5612,20 @@ def _calendar_store(explicit: Optional[Path]):
 def _render_calendar_session(session) -> str:
     stamp = f"(retrieved {session.retrieved_at}, source {session.source_uri})"
     if session.status == "unknown":
-        return f"{session.mic} {session.date.isoformat()} unknown \u2014 {session.reason}"
+        where = " ".join(
+            part
+            for part in (
+                session.timezone,
+                f"retrieved {session.retrieved_at}" if session.retrieved_at else "",
+                f"source {session.source_uri}" if session.source_uri else "",
+            )
+            if part
+        )
+        suffix = f" ({where})" if where else ""
+        return (
+            f"{session.mic} {session.date.isoformat()} unknown \u2014 "
+            f"{session.reason}{suffix}"
+        )
     head = f"{session.mic} {session.date.isoformat()} {session.status}"
     if session.status == "closed":
         return f"{head} \u2014 {session.reason} {stamp}"
@@ -5671,6 +5684,9 @@ def calendar_session(
             date=day,
             status="unknown",
             reason=str(exc),
+            timezone=exc.timezone,
+            retrieved_at=exc.retrieved_at,
+            source_uri=exc.source_uri,
         )
     if as_json:
         _emit_json(row.to_dict())

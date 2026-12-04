@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -19,13 +20,18 @@ from janus.memory.entities import Entity, EntityGraph
 from janus.memory.models import ObservationKind
 from janus.memory.store import JanusStore
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 START = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
 END = datetime(2026, 1, 2, 12, 14, tzinfo=timezone.utc)
 
 PERSONS = "Jane Doe,10;John Roe,20;Bob Smith,30"
 ORGS = "Acme Rocket Co,40;Globex,50"
 THEMES = "TAX_FNCACT,1;ECON_STOCKMARKET,2"
-LOCATIONS = "1#New York#US##40.7128#-74.0060#123;1#London#GB##51.5074#-0.1278#456"
+# V2Locations layout (GKG 2.1): type#name#country#adm1#adm2#lat#lon#feature#offset
+LOCATIONS = (
+    "1#New York#US#USNY##40.7128#-74.0060#123#0;"
+    "1#London#GB#GBLND##51.5074#-0.1278#456#0"
+)
 TONE = "1.5,2.0,-1.0,0.5,2.0,1.0,120"
 
 
@@ -41,18 +47,20 @@ def _row(
     all_names: str = "",
     gid: str = "20260102120000-T1",
 ) -> str:
-    row = [""] * 22
+    # A GKG 2.1 slice row is 27 columns; these are the ones the adapter reads
+    # (V1 extractions left empty, as the published slices usually do).
+    row = [""] * 27
     row[0] = gid
     row[1] = date
     row[2] = "1"
     row[3] = "example.com"
     row[4] = url
     row[7] = themes
-    row[8] = locations
-    row[9] = persons
-    row[10] = orgs
-    row[11] = tone
-    row[19] = all_names
+    row[10] = locations
+    row[12] = persons
+    row[14] = orgs
+    row[15] = tone
+    row[23] = all_names
     return "\t".join(row)
 
 
@@ -195,6 +203,91 @@ def test_parse_helpers_validate_input() -> None:
     # Only 15-minute boundaries are requested, once each.
     stamps = slice_timestamps(START, END)
     assert [s.strftime("%H%M") for s in stamps] == ["1200"]
+
+
+def test_window_floors_the_utc_start_not_the_local_minute() -> None:
+    # 10:52 at +05:30 is 05:22Z; the first slice that can hold the record is
+    # 05:15Z, not 05:45Z (which would skip 05:15 and 05:30 entirely).
+    tz = timezone(timedelta(hours=5, minutes=30))
+    start = datetime(2026, 1, 1, 10, 52, tzinfo=tz)
+    end = datetime(2026, 1, 1, 11, 22, tzinfo=tz)
+
+    stamps = slice_timestamps(start, end)
+
+    assert [stamp.strftime("%H%M") for stamp in stamps] == ["0515", "0530", "0545"]
+
+
+def test_an_offset_window_fetches_each_slice_once() -> None:
+    tz = timezone(timedelta(hours=5, minutes=30))
+    start = datetime(2026, 1, 1, 10, 52, tzinfo=tz)
+    end = datetime(2026, 1, 1, 11, 22, tzinfo=tz)
+    rows = [_row(url="https://example.com/a", date="20260101053000")]
+    source, calls = _source(rows)
+
+    source.fetch("ACME", start, end)
+
+    fetched = [str(call.url).rsplit("/", 1)[-1][:14] for call in calls]
+    assert fetched == ["20260101051500", "20260101053000", "20260101054500"]
+
+
+def test_parses_a_recorded_published_slice_row() -> None:
+    """One verbatim row from the 2026-12-04T12:00Z GKG slice (27 columns).
+
+    Pins the real published layout: V2Themes at 8, V2Locations at 10 (9 tokens,
+    lat 5 / lon 6), V2Organizations at 14, V2Tone at 15, AllNames at 23. The
+    V1 columns are mostly empty on a 2.1 slice, so reading V1 only would parse
+    themes as locations and locations as persons.
+    """
+
+    raw = FIXTURES.joinpath("gdelt_gkg", "20261204120000.gkg.sample.tsv").read_text(
+        encoding="utf-8"
+    )
+    row = raw.rstrip("\n").split("\t")
+    assert len(row) == 27
+
+    graph = EntityGraph(JanusStore(":memory:"))
+    graph.upsert(Entity(id="ACME", name="Texas Air National Guard"))
+    graph.add_alias("Texas Air National Guard", "ACME")
+    source, _ = _source([raw.rstrip("\n")], graph=graph)
+
+    observations = source.fetch(
+        "ACME",
+        datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        datetime(2026, 12, 4, 12, 14, tzinfo=timezone.utc),
+    )
+
+    assert len(observations) == 1
+    value = observations[0].value
+    assert value["url"] == row[4]
+    assert value["themes"][:2] == ["CRISISLEX_CRISISLEXREC", "ARMEDCONFLICT"]
+    assert value["locations"] == [
+        {
+            "name": "Texas, United States",
+            "country_code": "US",
+            "lat": 31.106,
+            "lon": -97.6475,
+        }
+    ]
+    actors = [actor for actor in value["actors"] if actor["kind"] == "organization"]
+    assert actors[0] == {
+        "name": "Texas Air National Guard",
+        "kind": "organization",
+        "entity_id": "ACME",
+    }
+    assert value["tone"]["raw"] == pytest.approx(-5.48446069469836)
+
+
+def test_an_absent_slice_is_counted_not_silently_empty() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    source = GDELTKGSource(
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        graph=_graph(),
+    )
+
+    assert source.fetch("ACME", START, END) == []
+    assert source.skipped_reasons() == {"absent slice": 1}
 
 
 def test_asof_cli_prints_the_observation_and_its_citation_url(tmp_path, monkeypatch) -> None:

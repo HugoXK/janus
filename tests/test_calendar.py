@@ -146,6 +146,39 @@ def test_out_of_range_year_is_unknown_not_closed() -> None:
     assert "covers 2026, asked 2027" in run.output
 
 
+def test_unknown_sessions_carry_the_calendar_provenance(tmp_path) -> None:
+    _calendar(tmp_path, "XAAA", "2026-01-01T00:00:00Z", years=[2026])
+    store = CalendarStore(tmp_path)
+
+    out_of_range = store.sessions("XAAA", date(2027, 1, 4), date(2027, 1, 5))
+    assert [row.status for row in out_of_range] == ["unknown", "unknown"]
+    for row in out_of_range:
+        assert row.timezone == "UTC"
+        assert row.retrieved_at == "2026-01-01"
+        assert row.source_uri == "https://example.com/XAAA"
+
+    no_version = store.sessions(
+        "XAAA",
+        date(2026, 12, 1),
+        date(2026, 12, 1),
+        datetime(2025, 6, 1, tzinfo=timezone.utc),
+    )
+    assert no_version[0].status == "unknown"
+    assert no_version[0].timezone == "UTC"
+    assert no_version[0].retrieved_at == "2026-01-01"
+    assert no_version[0].source_uri == "https://example.com/XAAA"
+
+    as_json = _run(
+        "session", "--mic", "XAAA", "--date", "2027-01-04",
+        "--calendar-dir", str(tmp_path), "--json",
+    )
+    assert as_json.exit_code == 3, as_json.output
+    row = json.loads(as_json.output)
+    assert row["status"] == "unknown"
+    assert row["timezone"] == "UTC"
+    assert row["retrieved_at"] == "2026-01-01"
+
+
 def test_session_rendering_uses_breaks_and_empty_break_venues(tmp_path) -> None:
     _calendar(
         tmp_path, "XSHG", "2025-11-20T00:00:00Z", years=[2026],

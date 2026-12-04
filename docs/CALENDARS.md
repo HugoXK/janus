@@ -91,3 +91,7 @@ with.
 means "the data cannot answer", and the command exits 3. Collapsing the two
 would let a script present a missing calendar as a holiday — a stale close
 labelled "as of yesterday" is a wrong number, which is worse than a missing one.
+An `unknown` row still carries the provenance of the file it was decided
+against: `timezone`, `retrieved_at` and `source_uri` appear in `--json` and in
+the text line, so a row the calendar cannot answer is never anonymous. For "no
+version at or before `as_of`" the provenance is the newest file that exists.
