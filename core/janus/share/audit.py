@@ -7,9 +7,15 @@ can refuse a verbatim replay without a second database.
 
 Because the log *is* the replay store, "read the accepted nonces, then append"
 has to be one critical section: :meth:`AuditLog.exclusive` takes an exclusive
-``flock`` on ``<log>.lock`` so two processes (or two threads, which ``flock``
-also serialises because every call opens its own descriptor) cannot both see a
-nonce as absent and both record it.
+``flock`` on ``<log>.lock`` so two processes cannot both see a nonce as absent
+and both record it. ``exclusive`` is a plain, non-reentrant lock: every
+outermost call opens its own descriptor, which is also why two threads are
+serialised. Every public transition takes it — :meth:`AuditLog.append` always
+locks — and the one nested caller (``accept()``) holds the section across the
+replay check and calls :meth:`AuditLog.append_locked`, which documents that the
+caller owns ``exclusive``. There is no in-process counter saying "already
+locked", because a counter is copied by ``fork`` into a child that does not
+hold the lock.
 
 The directory holding the log is created ``0700`` and the log itself ``0600``:
 the log names every subject a share was about, so it is not group-readable.
@@ -87,6 +93,34 @@ class AuditLog:
         detail: Any = None,
         at: datetime | None = None,
     ) -> dict[str, Any]:
+        """Append one record, taking the exclusive lock for this write.
+
+        The lock also covers the tail repair: two processes appending onto a
+        torn tail must not both truncate it.
+        """
+
+        with self.exclusive():
+            return self.append_locked(
+                event, request_id=request_id, actor=actor, detail=detail, at=at
+            )
+
+    def append_locked(
+        self,
+        event: str,
+        *,
+        request_id: str,
+        actor: str,
+        detail: Any = None,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Append one record; the caller must already hold :meth:`exclusive`.
+
+        This is the explicit in-lock path used by ``accept()``, which has to
+        read the replay store and write its ``accepted`` line in one critical
+        section. Calling this without ``exclusive()`` is a programming error:
+        the write would skip the lock instead of blocking on it.
+        """
+
         moment = at if at is not None else utcnow()
         if moment.tzinfo is None or moment.utcoffset() is None:
             raise ValueError("audit timestamps must be timezone-aware")

@@ -229,7 +229,10 @@ def accept(
     with audit.exclusive():
         if nonce and nonce in audit.accepted_nonces():
             return Verdict("replayed", f"bundle nonce {nonce} was already accepted")
-        audit.append(
+        # The section above is the lock: append_locked() documents that the
+        # caller owns it. A plain append() here would take the flock a second
+        # time and deadlock.
+        audit.append_locked(
             "accepted",
             request_id=request.id if request is not None else "unknown",
             actor=actor,

@@ -8,8 +8,11 @@ refuses an unapproved or expired request, and the audit log is the replay store.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -998,3 +1001,218 @@ def test_an_unparseable_non_empty_log_is_refused_not_truncated(tmp_path: Path) -
         )
 
     assert log.path.read_bytes() == original
+
+
+# ---------------------------------------------------------------------------
+# #398: every append path shares one flock, and a fork cannot inherit a claim
+# to it. The design is the card's option 1: ``exclusive()`` is a plain
+# non-reentrant flock, ``append()`` always takes it, and ``accept()`` uses the
+# explicit ``append_locked()`` while its outer section is held.
+# ---------------------------------------------------------------------------
+
+
+def test_flock_shape_for_append(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One ``[LOCK_EX, LOCK_UN]`` pair per outermost section, no fd leak."""
+
+    operations: list[int] = []
+    real_flock = fcntl.flock
+
+    def spy(descriptor: int, operation: int) -> None:
+        operations.append(operation)
+        real_flock(descriptor, operation)
+
+    monkeypatch.setattr(fcntl, "flock", spy)
+    log = _audit(tmp_path)
+    log.append("requested", request_id="r1", actor="operator", at=REQUESTED_AT)
+    assert operations == [fcntl.LOCK_EX, fcntl.LOCK_UN]
+
+    operations.clear()
+    with log.exclusive():
+        log.append_locked("approved", request_id="r1", actor="reviewer", at=REQUESTED_AT)
+    assert operations == [fcntl.LOCK_EX, fcntl.LOCK_UN]
+
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(100):
+        log.append("requested", request_id="r2", actor="operator", at=REQUESTED_AT)
+    after = len(os.listdir("/proc/self/fd"))
+    assert after == before
+    assert [event["event"] for event in log.events()][-1] == "requested"
+
+
+@pytest.mark.parametrize("path", ["request", "approve", "reject", "sign"])
+def test_every_flow_append_path_waits_for_the_lock(
+    tmp_path: Path, path: str
+) -> None:
+    """A worker parked in any transition's append cannot finish under the lock.
+
+    Red on ``d13b566f``: every path completes in ~0.04 s because only
+    ``accept()`` took ``exclusive()``.
+    """
+
+    log = _audit(tmp_path)
+    identity = _identity()
+    finished = threading.Event()
+
+    def worker() -> None:
+        request = _request()
+        request_share(request, tmp_path, log, at=REQUESTED_AT)
+        if path == "approve":
+            approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+        elif path == "reject":
+            reject(request.id, "reviewer", "not approved", tmp_path, log, at=REQUESTED_AT)
+        elif path == "sign":
+            approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+            sign_approved(request.id, identity, tmp_path, log, at=REQUESTED_AT)
+        finished.set()
+
+    thread = threading.Thread(target=worker)
+    with log.exclusive():
+        thread.start()
+        assert not finished.wait(0.2), f"{path} appended without the lock"
+    thread.join(timeout=10)
+    assert finished.is_set()
+    assert [event["event"] for event in log.events()][-1] in {
+        "requested",
+        "approved",
+        "rejected",
+        "signed",
+    }
+
+
+def _fork_child(child) -> tuple[int, int]:
+    """Fork ``child``, return ``(pid, read_fd)``; the caller holds any lock."""
+
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - child process
+        try:
+            os.close(read_fd)
+            start = time.monotonic()
+            try:
+                result = child()
+                payload = f"{time.monotonic() - start} {result}"
+            except BaseException as exc:  # report, then leave the child
+                payload = f"error {type(exc).__name__}: {exc}"
+            os.write(write_fd, payload.encode("utf-8"))
+            os.close(write_fd)
+        finally:
+            os._exit(0)
+    os.close(write_fd)
+    return pid, read_fd
+
+
+def _collect(pid: int, read_fd: int, timeout: float = 10.0) -> tuple[float, str]:
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        chunk = os.read(read_fd, 4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    os.close(read_fd)
+    os.waitpid(pid, 0)
+    payload = b"".join(chunks).decode("utf-8").strip()
+    elapsed_text, _, status = payload.partition(" ")
+    return float(elapsed_text), status
+
+
+def test_forked_child_accept_blocks_until_parent_releases(tmp_path: Path) -> None:
+    """The ``f200253`` regression: a forked child must take its own flock."""
+
+    log = _audit(tmp_path)
+    identity = _identity()
+    trusted = _trusted(identity)
+    bundle = sign_bundle(_request(), identity)
+    moment = REQUESTED_AT + timedelta(minutes=1)
+
+    with log.exclusive():
+        pid, read_fd = _fork_child(
+            lambda: accept(bundle, trusted, log, now=moment).status
+        )
+        time.sleep(0.35)
+
+    elapsed, status = _collect(pid, read_fd)
+    assert status == "valid"
+    assert elapsed >= 0.25, f"child accepted in {elapsed:.3f}s inside the parent's section"
+
+
+def test_forked_child_public_append_takes_the_lock(tmp_path: Path) -> None:
+    """Residual (3): a bare ``append()`` in a child blocks on the parent's flock."""
+
+    log = _audit(tmp_path)
+
+    with log.exclusive():
+        pid, read_fd = _fork_child(
+            lambda: log.append(
+                "requested", request_id="c" * 32, actor="child", at=REQUESTED_AT
+            )["event"]
+        )
+        time.sleep(0.35)
+
+    elapsed, status = _collect(pid, read_fd)
+    assert status == "requested"
+    assert elapsed >= 0.25, f"child appended in {elapsed:.3f}s without the lock"
+    assert log.path.read_bytes().count(b"\n") == 1
+
+
+def test_two_processes_append_while_a_repair_runs(tmp_path: Path) -> None:
+    """Two child processes append onto a tail that lost its newline.
+
+    Each round keeps the seeded record and gains exactly one line per child:
+    no line is merged, no NUL, no blank line, and neither child's record is
+    lost to the other's tail repair.
+    """
+
+    for round_number in range(20):
+        log = AuditLog(tmp_path / f"audit-{round_number}.jsonl")
+        seeded = {
+            "at": REQUESTED_AT.isoformat(),
+            "event": "requested",
+            "request_id": "f" * 32,
+            "actor": "seed",
+            "detail": None,
+        }
+        log.path.write_bytes(
+            json.dumps(seeded, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        )
+        pids: list[int] = []
+        for index in range(2):
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - child process
+                try:
+                    AuditLog(log.path).append(
+                        "requested",
+                        request_id=f"{index:032x}",
+                        actor=f"child-{index}",
+                        at=REQUESTED_AT,
+                    )
+                except BaseException:
+                    os._exit(1)
+                else:
+                    os._exit(0)
+            pids.append(pid)
+        for pid in pids:
+            _, status = os.waitpid(pid, 0)
+            assert os.waitstatus_to_exitcode(status) == 0
+
+        raw = log.path.read_bytes()
+        assert b"\x00" not in raw
+        assert b"\n\n" not in raw
+        lines = [line for line in raw.splitlines() if line.strip()]
+        assert len(lines) == 3, raw  # the seeded record + one line per child
+        records = [json.loads(line) for line in lines]
+        assert records[0] == seeded
+        # Either child may win the lock first; both must be present exactly
+        # once. Ordering is the lock's business, not the filesystem's.
+        assert {record["request_id"] for record in records[1:]} == {
+            "0" * 32,
+            "0" * 31 + "1",
+        }
+        assert all(record["event"] == "requested" for record in records)
+
+
+def test_locked_append_inside_exclusive_does_not_deadlock(tmp_path: Path) -> None:
+    log = _audit(tmp_path)
+    with log.exclusive():
+        log.append_locked("requested", request_id="r1", actor="operator", at=REQUESTED_AT)
+    assert [event["event"] for event in log.events()] == ["requested"]
