@@ -265,7 +265,7 @@ def test_structure_order_and_citation_shape() -> None:
         "casefile_version", "as_of", "entities", "debriefs", "citations",
         "snapshot_refs", "counts", "excluded_after_as_of", "disclaimer", "bundle_hash",
     }
-    assert payload["casefile_version"] == 1
+    assert payload["casefile_version"] == 2
     assert [item["entity_id"] for item in payload["entities"]] == ["ACME", "BETA"]
     assert set(payload["debriefs"]) == {"items", "orphan_debriefs", "skipped"}
     assert [item["id"] for item in payload["debriefs"]["items"]] == ["rv-1"]
@@ -411,3 +411,37 @@ def test_verify_rejects_an_empty_directory(tmp_path: Path) -> None:
     empty.mkdir()
     result = verify_casefile(empty)
     assert not result.ok and "casefile.json" in result.errors[0]
+
+
+def test_a_version_1_archive_is_unsupported_not_tampered(tmp_path: Path) -> None:
+    """#394 security: a format migration must not read as tampering."""
+
+    out = _export(tmp_path)
+    manifest = out / "casefile.json"
+    payload = json.loads(manifest.read_text())
+    payload["casefile_version"] = 1
+    # Recompute a v1 hash: version 1 hashed the audit counters too.
+    v1_content = {
+        key: value for key, value in payload.items() if key != "bundle_hash"
+    }
+    payload["bundle_hash"] = hashlib.sha256(_canonical(v1_content)).hexdigest()
+    manifest.write_text(json.dumps(payload, sort_keys=True, indent=2, default=str) + "\n")
+
+    result = verify_casefile(out)
+    assert result.ok is False
+    assert result.errors == ("unsupported casefile_version: 1",)
+
+
+def test_the_audit_counters_are_advisory_not_authenticated(tmp_path: Path) -> None:
+    """The doc says the counters are a hint; this pins that promise."""
+
+    out = _export(tmp_path)
+    manifest = out / "casefile.json"
+    payload = json.loads(manifest.read_text())
+    payload["excluded_after_as_of"] = {
+        key: 0 for key in payload["excluded_after_as_of"]
+    }
+    manifest.write_text(json.dumps(payload, sort_keys=True, indent=2, default=str) + "\n")
+
+    result = verify_casefile(out)
+    assert result.ok is True, result.errors

@@ -29,7 +29,7 @@ from ..memory.spans import SpanStore
 from ..memory.store import JanusStore
 from .report import DISCLAIMER, ResearchReport, _cell, _inline, build_research_report
 
-CASEFILE_VERSION = 1
+CASEFILE_VERSION = 2
 #: Fields that record what the cut dropped; outside the hash by design.
 HASH_EXCLUDED = frozenset({"bundle_hash", "excluded_after_as_of"})
 MAX_ENTITIES = 10
@@ -462,13 +462,18 @@ def verify_casefile(path: Path) -> CasefileVerification:
         return CasefileVerification(False, ("invalid JSON: casefile.json is not an object",))
 
     errors: list[str] = []
+    # The hash rule changed in version 2 (`excluded_after_as_of` left the hash),
+    # so a v1 archive is a format we cannot check here: say so, and do not call
+    # it tampering by reporting a hash mismatch (#394 security review).
+    if payload.get("casefile_version") != CASEFILE_VERSION:
+        return CasefileVerification(
+            False, (f"unsupported casefile_version: {payload.get('casefile_version')!r}",)
+        )
     content = {
         key: value for key, value in payload.items() if key not in HASH_EXCLUDED
     }
     if hashlib.sha256(_canonical(content)).hexdigest() != payload.get("bundle_hash"):
         errors.append("mismatch: casefile.json")
-    if payload.get("casefile_version") != CASEFILE_VERSION:
-        errors.append(f"unsupported casefile_version: {payload.get('casefile_version')!r}")
     try:
         casefile = _from_payload(payload)
         expected = {

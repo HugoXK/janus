@@ -79,7 +79,7 @@
 
 ### Fixed
 
-- Case file determinism (#394): a settlement written after `as_of` no longer
+- Case file determinism (#394): a settlement *realized* after `as_of` no longer
   rewrites the archive. `forecasts[].outcome_id` and `calibration`
   (`n`/Brier/ECE/log loss) now read the settlement view at the cut
   (`realized_at <= as_of`), the drops are counted in

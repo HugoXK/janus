@@ -35,14 +35,24 @@ runs/case-2026-01-10/
   entities/<id>.md       # one page per entity, the stored report verbatim
 ```
 
-`bundle_hash` is the SHA-256 of the canonical JSON of `casefile.json` without
-its own `bundle_hash` field, so tampering with any archived value changes it.
+`bundle_hash` is the SHA-256 of the canonical JSON of `casefile.json` without its
+own `bundle_hash` field and without `excluded_after_as_of`, so tampering with any
+archived value **except the audit counters** changes it. The counters are
+advisory metadata by design: they record what the cut dropped, they are not
+authenticated, and an archive can be edited to zero them without the hash
+changing. Treat them as a hint, not as proof.
+
+The hash rule is versioned: `casefile_version` is `2` since #394 (version 1
+hashed the counters too). `janus casefile verify` checks the version **before**
+the hash, so a version-1 archive reports `unsupported casefile_version: 1` and
+never `mismatch` — a format migration is not tampering. Version-1 archives stay
+readable as data, they are simply not verifiable by this build.
 
 ## Fields
 
 | key | meaning |
 | --- | --- |
-| `casefile_version` | format version, currently `1` |
+| `casefile_version` | format version, currently `2` (version 1 archives verify as `unsupported casefile_version`) |
 | `as_of` | the only clock in the archive |
 | `entities[]` | `{entity_id, status, report}` sorted by `entity_id`; `report` is `build_research_report(...).to_dict()` verbatim, `status` is `insufficient` when no evidence is visible at `as_of` |
 | `debriefs` | `{items, orphan_debriefs, skipped}`; items sorted by `(prediction_id, id)`, each with its thesis, entity, attribution, calibration and lessons |
