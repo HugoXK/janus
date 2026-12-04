@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -8,17 +9,42 @@ import pytest
 from typer.testing import CliRunner
 
 from janus.brief.schedule import (
+    BriefLogError,
     BriefRunError,
     BriefSchedule,
     BriefScheduleError,
+    BriefTarget,
     load_brief_schedule,
     next_run,
+    read_run_status,
     run_scheduled_brief,
 )
 from janus.cli import app
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
+
+#: A wide, unstyled terminal. Typer renders a bad parameter through Rich, which
+#: wraps the sentence inside a panel at the captured console width and styles it
+#: when the runner inherits colour; reading the wording with the layout removed
+#: keeps these assertions about the message rather than about the renderer. Same
+#: reasoning as ``tests/test_calibration_recalibrate.py``.
+_RUNNER_ENV = {"COLUMNS": "200", "TERM": "dumb", "NO_COLOR": "1"}
+_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_FRAME_RE = re.compile(r"[\u2500-\u257f|]")
+
+
+def _flatten(text: str) -> str:
+    """Return ``text`` with escapes, panel borders, wrapping and case removed."""
+
+    return "".join(_FRAME_RE.sub("", _ESCAPE_RE.sub("", text)).split()).lower()
+
+
+def _says(result: object, phrase: str) -> bool:
+    """Whether the rendered CLI message carries ``phrase``, whatever the layout."""
+
+    text = result.output + result.stderr  # type: ignore[attr-defined]
+    return _flatten(phrase) in _flatten(text)
 
 
 def _render(entity_id: str, as_of: datetime) -> dict:
@@ -388,3 +414,660 @@ def test_output_dir_that_is_an_existing_file_is_rejected_naming_the_field(
 
     with pytest.raises(BriefScheduleError, match=r"brief\.output_dir must be a directory"):
         load_brief_schedule(config)
+
+
+# ---------------------------------------------------------------------------
+# Pack: retries (#417), delivery targets (#418), status (#419)
+# ---------------------------------------------------------------------------
+
+
+def _run_schedule(
+    tmp_path: Path,
+    *,
+    entities: tuple[str, ...] = ("ACME",),
+    retries: int = 0,
+    backoff: float = 0.0,
+    targets: tuple = (),
+    at: str = "07:30",
+    tz: str = "America/New_York",
+) -> BriefSchedule:
+    return BriefSchedule(
+        at=at,
+        timezone=tz,
+        entities=entities,
+        output_dir=tmp_path / "out",
+        log_path=tmp_path / "out" / "run.log",
+        retries=retries,
+        backoff_seconds=backoff,
+        targets=tuple(targets),
+    )
+
+
+def _log_payloads(schedule: BriefSchedule) -> list[dict]:
+    return [
+        json.loads(line)
+        for line in schedule.log_path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def _exhausting_render(message: str = "transient failure"):
+    def boom(entity_id: str, as_of: datetime) -> dict:
+        raise RuntimeError(message)
+
+    return boom
+
+
+# --- #417: bounded retry ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["-1", "6", "true", '"2"'],
+)
+def test_retries_must_be_an_integer_in_range(tmp_path: Path, raw: str) -> None:
+    config = _config(tmp_path, extra=f"retries = {raw}\n")
+
+    with pytest.raises(
+        BriefScheduleError, match=r"brief\.retries must be an integer in 0\.\.5"
+    ):
+        load_brief_schedule(config)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["-0.5", "60.5", "nan", "inf", "true", '"1.0"'],
+)
+def test_backoff_must_be_a_finite_number_in_range(tmp_path: Path, raw: str) -> None:
+    config = _config(tmp_path, extra=f"backoff_seconds = {raw}\n")
+
+    with pytest.raises(
+        BriefScheduleError, match=r"brief\.backoff_seconds must be a number in 0\.\.60"
+    ):
+        load_brief_schedule(config)
+
+
+def test_retry_config_parses_and_defaults_are_off(tmp_path: Path) -> None:
+    default = load_brief_schedule(_config(tmp_path, path=tmp_path / "a.toml"))
+    assert default.retries == 0
+    assert default.backoff_seconds == 0.0
+    assert default.targets == ()
+
+    configured = load_brief_schedule(
+        _config(tmp_path, extra="retries = 3\nbackoff_seconds = 2.5\n", path=tmp_path / "b.toml")
+    )
+    assert configured.retries == 3
+    assert configured.backoff_seconds == 2.5
+
+
+def test_retry_then_success_keeps_one_line_per_attempt(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path, retries=2, backoff=1.0)
+    calls = {"n": 0}
+
+    def flaky(entity_id: str, as_of: datetime) -> dict:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("first attempt failed")
+        return {"entity_id": entity_id, "as_of": as_of.isoformat()}
+
+    waits: list[float] = []
+    run = run_scheduled_brief(
+        JanusStore(":memory:"),
+        schedule=schedule,
+        now=_clock(10),
+        render=flaky,
+        sleep=waits.append,
+    )
+
+    assert run.attempts == 2
+    payloads = _log_payloads(schedule)
+    assert [payload["attempt"] for payload in payloads] == [1, 2]
+    assert [payload["status"] for payload in payloads] == ["failed", "ok"]
+    assert {payload["at"] for payload in payloads} == {"2026-02-10T12:30:00Z"}
+    assert payloads[0]["error"] == "first attempt failed"
+    assert payloads[1]["output"] == str(run.output)
+    assert waits == [1.0]
+    assert run.output.exists()
+
+
+def test_exhaustion_logs_one_failed_line_per_attempt(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path, retries=2, backoff=0.0)
+    waits: list[float] = []
+
+    with pytest.raises(BriefRunError, match=r"after 3 attempt\(s\): render broke"):
+        run_scheduled_brief(
+            JanusStore(":memory:"),
+            schedule=schedule,
+            now=_clock(10),
+            render=_exhausting_render("render broke"),
+            sleep=waits.append,
+        )
+
+    payloads = _log_payloads(schedule)
+    assert len(payloads) == 3
+    assert [payload["attempt"] for payload in payloads] == [1, 2, 3]
+    assert all(payload["status"] == "failed" for payload in payloads)
+    assert all(payload["error"] == "render broke" for payload in payloads)
+    assert {payload["at"] for payload in payloads} == {"2026-02-10T12:30:00Z"}
+    assert waits == []
+
+
+def test_single_attempt_failure_keeps_the_existing_message(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+
+    with pytest.raises(BriefRunError, match=r"^brief run failed: render broke$"):
+        run_scheduled_brief(
+            JanusStore(":memory:"),
+            schedule=schedule,
+            now=_clock(10),
+            render=_exhausting_render("render broke"),
+        )
+
+
+def test_backoff_grows_exponentially_through_the_injected_sleeper(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path, retries=3, backoff=1.5)
+    waits: list[float] = []
+
+    with pytest.raises(BriefRunError):
+        run_scheduled_brief(
+            JanusStore(":memory:"),
+            schedule=schedule,
+            now=_clock(10),
+            render=_exhausting_render(),
+            sleep=waits.append,
+        )
+
+    assert waits == [1.5, 3.0, 6.0]
+
+
+def test_zero_backoff_calls_the_sleeper_zero_times(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path, retries=2, backoff=0.0)
+    waits: list[float] = []
+
+    with pytest.raises(BriefRunError):
+        run_scheduled_brief(
+            JanusStore(":memory:"),
+            schedule=schedule,
+            now=_clock(10),
+            render=_exhausting_render(),
+            sleep=waits.append,
+        )
+
+    assert waits == []
+
+
+def test_failed_attempts_leave_no_output_and_no_temp(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path, retries=2)
+    schedule.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def half_writing(entity_id: str, as_of: datetime) -> dict:
+        raise RuntimeError("render failed before any write")
+
+    with pytest.raises(BriefRunError):
+        run_scheduled_brief(
+            JanusStore(":memory:"),
+            schedule=schedule,
+            now=_clock(10),
+            render=half_writing,
+        )
+
+    leftovers = [
+        entry.name
+        for entry in schedule.output_dir.iterdir()
+        if entry.name != schedule.log_path.name
+    ]
+    assert leftovers == []
+
+
+def test_cli_exhaustion_exits_one_with_the_attempt_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path, extra="retries = 2\n")
+    from janus.mcp.service import JanusService
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("service exploded")
+
+    monkeypatch.setattr(JanusService, "brief", boom)
+    result = runner.invoke(
+        app,
+        ["briefs", "run", "--schedule", str(config), "--db", ":memory:", "--as-of", "2026-02-10T12:30:00Z"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "after 3 attempt(s): service exploded" in result.stdout + result.stderr
+    log = tmp_path / "out" / "run.log"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3
+
+
+# --- #418: delivery targets -------------------------------------------------
+
+
+def test_two_targets_receive_the_same_bytes(tmp_path: Path) -> None:
+    first = tmp_path / "copy" / "brief-a.json"
+    second = tmp_path / "copy" / "brief-b.json"
+    schedule = _run_schedule(
+        tmp_path, targets=(BriefTarget(kind="file", path=first), BriefTarget(kind="file", path=second))
+    )
+
+    run = run_scheduled_brief(
+        JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+    )
+
+    written = json.loads(run.output.read_text(encoding="utf-8"))
+    assert [entry["path"] for entry in written["delivery"]] == [str(first), str(second)]
+    assert all(entry["status"] == "ok" for entry in written["delivery"])
+    assert first.read_bytes() == second.read_bytes()
+    delivered = json.loads(first.read_text(encoding="utf-8"))
+    assert "delivery" not in delivered
+    assert delivered["briefs"] == written["briefs"]
+    line = _log_payloads(schedule)[-1]
+    assert line["status"] == "ok"
+    assert line["targets"] == 2
+    assert not list((tmp_path / "out").glob("*.tmp"))
+    assert not list((tmp_path / "copy").glob("*.tmp"))
+
+
+def test_failed_target_fails_the_run_and_keeps_the_output(tmp_path: Path) -> None:
+    good = tmp_path / "good.json"
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    bad = blocker / "brief.json"
+    schedule = _run_schedule(
+        tmp_path, targets=(BriefTarget(kind="file", path=good), BriefTarget(kind="file", path=bad))
+    )
+
+    with pytest.raises(BriefRunError, match="brief.json"):
+        run_scheduled_brief(
+            JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+        )
+
+    output = tmp_path / "out" / "brief-20260210T123000Z.json"
+    assert output.exists()
+    written = json.loads(output.read_text(encoding="utf-8"))
+    statuses = [entry["status"] for entry in written["delivery"]]
+    assert "failed" in statuses
+    failed = [entry for entry in written["delivery"] if entry["status"] == "failed"][0]
+    assert failed["path"] == str(bad)
+    assert failed["error"]
+    line = _log_payloads(schedule)[-1]
+    assert line["status"] == "failed"
+    assert "brief.json" in line["error"]
+
+
+def test_target_write_failure_keeps_the_sentinel_and_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    destination = tmp_path / "sentinel.json"
+    destination.write_text("sentinel", encoding="utf-8")
+    schedule = _run_schedule(tmp_path, targets=(BriefTarget(kind="file", path=destination),))
+    real_replace = os.replace
+
+    def failing_replace(source, target):
+        if str(target) == str(destination):
+            raise OSError("disk full")
+        return real_replace(source, target)
+
+    monkeypatch.setattr("janus.brief.schedule.os.replace", failing_replace)
+
+    with pytest.raises(BriefRunError, match="disk full"):
+        run_scheduled_brief(
+            JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+        )
+
+    assert destination.read_text(encoding="utf-8") == "sentinel"
+    assert not (tmp_path / "sentinel.json.tmp").exists()
+
+
+def test_rewrite_failure_leaves_the_first_write_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    destination = tmp_path / "delivered.json"
+    schedule = _run_schedule(tmp_path, targets=(BriefTarget(kind="file", path=destination),))
+    output = tmp_path / "out" / "brief-20260210T123000Z.json"
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def failing_rewrite(source, target):
+        calls["n"] += 1
+        if str(target) == str(output) and calls["n"] > 1:
+            raise OSError("rewrite exploded")
+        return real_replace(source, target)
+
+    monkeypatch.setattr("janus.brief.schedule.os.replace", failing_rewrite)
+
+    with pytest.raises(BriefRunError, match="rewrite exploded"):
+        run_scheduled_brief(
+            JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+        )
+
+    assert output.exists()
+    assert "delivery" not in json.loads(output.read_text(encoding="utf-8"))
+    names = {entry.name for entry in (tmp_path / "out").iterdir()}
+    assert names == {"run.log", "brief-20260210T123000Z.json"}
+
+
+def test_target_equal_to_the_run_output_is_refused(tmp_path: Path) -> None:
+    clash = tmp_path / "out" / "brief-20260210T123000Z.json"
+    schedule = _run_schedule(tmp_path, targets=(BriefTarget(kind="file", path=clash),))
+
+    with pytest.raises(BriefScheduleError, match="run output"):
+        run_scheduled_brief(
+            JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+        )
+
+    assert not clash.exists()
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ('[[brief.targets]]\nkind = "s3"\npath = "x.json"\n', r"kind must be one of file"),
+        ('[[brief.targets]]\npath = "x.json"\n', r"brief\.targets\[0\] is missing 'kind'"),
+        ('[[brief.targets]]\nkind = "file"\npath = ""\n', r"path must be a non-empty string"),
+        ('[[brief.targets]]\nkind = "file"\n', r"brief\.targets\[0\] is missing 'path'"),
+        (
+            '[[brief.targets]]\nkind = "file"\npath = "x.json"\nowner = "ops"\n',
+            r"unknown key",
+        ),
+    ],
+)
+def test_target_validation_names_the_target(
+    tmp_path: Path, extra: str, message: str
+) -> None:
+    config = _config(tmp_path, extra=extra)
+
+    with pytest.raises(BriefScheduleError, match=message):
+        load_brief_schedule(config)
+
+
+def test_duplicate_resolved_targets_are_refused(tmp_path: Path) -> None:
+    target = tmp_path / "one.json"
+    alias = tmp_path / "nested" / ".." / "one.json"
+    config = _config(
+        tmp_path,
+        extra=(
+            f'[[brief.targets]]\nkind = "file"\npath = "{target}"\n'
+            f'[[brief.targets]]\nkind = "file"\npath = "{alias}"\n'
+        ),
+    )
+
+    with pytest.raises(BriefScheduleError, match="duplicates"):
+        load_brief_schedule(config)
+
+
+def test_target_path_that_is_a_directory_is_refused(tmp_path: Path) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    config = _config(
+        tmp_path, extra=f'[[brief.targets]]\nkind = "file"\npath = "{folder}"\n'
+    )
+
+    with pytest.raises(BriefScheduleError, match="not a directory"):
+        load_brief_schedule(config)
+
+
+def test_no_target_run_stays_byte_identical_to_today(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    run = run_scheduled_brief(
+        JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+    )
+
+    payload = json.loads(run.output.read_text(encoding="utf-8"))
+    assert set(payload) == {"as_of", "briefs", "schedule"}
+    assert set(payload["schedule"]) == {
+        "at",
+        "timezone",
+        "entities",
+        "output_dir",
+        "log",
+        "source",
+    }
+    line = _log_payloads(schedule)[0]
+    assert set(line) == {"at", "status", "output"}
+
+
+def test_cli_failed_target_exits_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    config = _config(
+        tmp_path,
+        extra=f'[[brief.targets]]\nkind = "file"\npath = "{blocker / "brief.json"}"\n',
+    )
+
+    from janus.mcp.service import JanusService
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("never rendered")
+
+    monkeypatch.setattr(JanusService, "brief", boom)
+    result = runner.invoke(
+        app, ["briefs", "run", "--schedule", str(config), "--db", ":memory:"]
+    )
+
+    assert result.exit_code == 1, result.output
+
+
+# --- #419: briefs status ----------------------------------------------------
+
+
+def test_status_reports_last_next_and_overdue(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    run_scheduled_brief(
+        JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+    )
+
+    status = read_run_status(
+        schedule, as_of=datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+    )
+
+    assert status["last"]["status"] == "ok"
+    assert status["overdue"] is False
+    assert status["missed_by_seconds"] is None
+    assert status["prev_run"] == "2026-02-10T12:30:00Z"
+    assert status["next_run"] == "2026-02-11T12:30:00Z"
+    assert status["truncated"] is False
+    assert status["schedule"]["timezone"] == "America/New_York"
+
+
+def test_status_empty_log_is_a_state_not_a_failure(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    config = _config(tmp_path)
+
+    status = read_run_status(
+        schedule, as_of=datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+    )
+    assert status["last"] is None
+    assert status["overdue"] is True
+    assert status["missed_by_seconds"] is None
+
+    result = runner.invoke(
+        app,
+        [
+            "briefs",
+            "status",
+            "--schedule",
+            str(config),
+            "--as-of",
+            "2026-02-10T13:00:00Z",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "last: never" in result.stdout
+
+
+def test_status_overdue_by_one_missed_day(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    run_scheduled_brief(
+        JanusStore(":memory:"), schedule=schedule, now=_clock(9), render=_render
+    )
+
+    status = read_run_status(
+        schedule, as_of=datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+    )
+    assert status["overdue"] is True
+    assert status["missed_by_seconds"] == 86_400
+
+
+def test_status_grace_suppresses_a_late_run(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    schedule.log_path.parent.mkdir(parents=True, exist_ok=True)
+    schedule.log_path.write_text(
+        json.dumps({"at": "2026-02-10T12:00:00Z", "status": "ok", "output": "brief.json"})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    as_of = datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+    strict = read_run_status(schedule, as_of=as_of)
+    assert strict["overdue"] is True
+    assert strict["missed_by_seconds"] == 1_800
+
+    lenient = read_run_status(schedule, as_of=as_of, grace_seconds=3_600)
+    assert lenient["overdue"] is False
+    assert lenient["missed_by_seconds"] is None
+
+
+@pytest.mark.parametrize("value", [-1, 3_601, True, False])
+def test_status_grace_bounds_are_typed(tmp_path: Path, value) -> None:
+    schedule = _run_schedule(tmp_path)
+
+    with pytest.raises(BriefScheduleError, match="grace"):
+        read_run_status(
+            schedule, as_of=datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc), grace_seconds=value
+        )
+
+
+def test_status_cli_refuses_an_out_of_range_grace_window(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "briefs",
+            "status",
+            "--schedule",
+            str(config),
+            "--as-of",
+            "2026-02-10T13:00:00Z",
+            "--grace-seconds",
+            "3601",
+        ],
+        env=_RUNNER_ENV,
+    )
+
+    assert result.exit_code == 2, result.output
+    assert _says(result, "--grace-seconds")
+    assert _says(result, "0..3600")
+
+
+def test_status_cli_refuses_a_naive_as_of(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    result = runner.invoke(
+        app,
+        ["briefs", "status", "--schedule", str(config), "--as-of", "2026-02-10T12:30:00"],
+        env=_RUNNER_ENV,
+    )
+
+    assert result.exit_code == 2, result.output
+    assert _says(result, "--as-of must include a timezone offset")
+
+
+def test_status_refuses_a_corrupt_line_naming_path_and_line(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    schedule.log_path.parent.mkdir(parents=True, exist_ok=True)
+    schedule.log_path.write_text(
+        json.dumps({"at": "2026-02-10T12:30:00Z", "status": "ok", "output": "x"})
+        + "\n"
+        + "not a record\n",
+        encoding="utf-8",
+    )
+    config = _config(tmp_path)
+
+    with pytest.raises(BriefLogError, match=r"line 2 is not a run record"):
+        read_run_status(
+            schedule, as_of=datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+        )
+
+    result = runner.invoke(
+        app,
+        ["briefs", "status", "--schedule", str(config), "--as-of", "2026-02-10T13:00:00Z"],
+    )
+    assert result.exit_code == 1, result.output
+    assert "line 2 is not a run record" in result.stderr
+    assert str(schedule.log_path) in result.stderr
+
+
+def test_status_accepts_todays_three_field_line(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    schedule.log_path.parent.mkdir(parents=True, exist_ok=True)
+    today = {"at": "2026-02-10T12:30:00Z", "status": "ok", "output": "brief.json"}
+    schedule.log_path.write_text(json.dumps(today) + "\n", encoding="utf-8")
+
+    status = read_run_status(
+        schedule, as_of=datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+    )
+
+    assert status["last"] == today
+
+
+def test_status_marks_a_full_log_as_truncated(tmp_path: Path) -> None:
+    schedule = _run_schedule(tmp_path)
+    schedule.log_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps({"at": f"2026-02-{day:02d}T12:30:00Z", "status": "ok", "output": "x"})
+        for day in (8, 9, 10)
+    ]
+    schedule.log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    as_of = datetime(2026, 2, 10, 13, 0, tzinfo=timezone.utc)
+
+    assert read_run_status(schedule, as_of=as_of, max_log_lines=3)["truncated"] is True
+    assert read_run_status(schedule, as_of=as_of, max_log_lines=4)["truncated"] is False
+
+
+def test_status_writes_nothing(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    schedule = load_brief_schedule(config)
+    schedule.log_path.parent.mkdir(parents=True, exist_ok=True)
+    schedule.log_path.write_text(
+        json.dumps({"at": "2026-02-10T12:30:00Z", "status": "ok", "output": "x"}) + "\n",
+        encoding="utf-8",
+    )
+    before = {
+        entry.name: entry.stat().st_mtime_ns for entry in schedule.output_dir.iterdir()
+    }
+    log_before = schedule.log_path.read_bytes()
+
+    result = runner.invoke(
+        app,
+        ["briefs", "status", "--schedule", str(config), "--as-of", "2026-02-10T13:00:00Z"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert schedule.log_path.read_bytes() == log_before
+    after = {entry.name: entry.stat().st_mtime_ns for entry in schedule.output_dir.iterdir()}
+    assert after == before
+
+
+def test_status_json_carries_the_schedule_summary(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "briefs",
+            "status",
+            "--schedule",
+            str(config),
+            "--as-of",
+            "2026-02-10T13:00:00Z",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["last"] is None
+    assert payload["overdue"] is True
+    assert payload["schedule"]["at"] == "07:30"

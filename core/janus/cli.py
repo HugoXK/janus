@@ -52,6 +52,7 @@ from .brief.schedule import (
     BriefRunError,
     BriefScheduleError,
     load_brief_schedule,
+    read_run_status,
     run_scheduled_brief,
 )
 from .analysis.drift import (
@@ -675,6 +676,50 @@ def briefs_run(
     typer.echo(f"log {run.log_path}")
 
 
+@briefs_app.command("status")
+def briefs_status(
+    schedule: Optional[Path] = typer.Option(
+        None, "--schedule", help="Schedule file with the local time and zone"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Point in time to judge the run log against"
+    ),
+    grace_seconds: int = typer.Option(
+        0, "--grace-seconds", help="Tolerated lateness of the last run, in seconds (0..3600)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Report the last run, the next due instant and whether the last run is overdue."""
+
+    stamp = _as_of_option(as_of) if as_of is not None else datetime.now(timezone.utc)
+    try:
+        loaded = load_brief_schedule(schedule)
+        status = read_run_status(
+            loaded, as_of=stamp, grace_seconds=_grace_seconds_option(grace_seconds)
+        )
+    except BriefScheduleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(status)
+        return
+    typer.echo(f"brief status as_of={status['as_of']}")
+    last = status["last"]
+    if last is None:
+        typer.echo("last: never")
+    else:
+        detail = last.get("output") or last.get("error") or ""
+        suffix = f" {detail}" if detail else ""
+        typer.echo(f"last: {last['at']} status={last['status']}{suffix}")
+    typer.echo(f"next_run: {status['next_run']}")
+    overdue = "true" if status["overdue"] else "false"
+    if status["overdue"] and status["missed_by_seconds"] is not None:
+        overdue += f" missed_by_seconds={status['missed_by_seconds']}"
+    typer.echo(f"overdue: {overdue}")
+    if status["truncated"]:
+        typer.echo("truncated: true (only the retained run-log lines were read)")
+
+
 @app.command()
 def snapshot(
     entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
@@ -914,6 +959,14 @@ def _stamp_option(value: str, option: str = "--as-of") -> datetime:
 
 def _as_of_option(value: str) -> datetime:
     return _stamp_option(value, "--as-of")
+
+
+def _grace_seconds_option(value: object) -> int:
+    """Reject an out-of-range or boolean grace window before any file is read."""
+
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3600:
+        raise typer.BadParameter("--grace-seconds must be an integer in 0..3600")
+    return value
 
 
 _READ_MODES = ("published", "observed")

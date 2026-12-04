@@ -53,6 +53,25 @@ Release v0.2.0
 
 ### Added
 
+- Briefs: `janus briefs run` retries a failed attempt up to `[brief]
+  retries` (0..5) with `backoff_seconds * 2**(attempt-1)` between attempts, and
+  each attempt appends one typed run-log line that shares the run instant, so a
+  multi-attempt run is readable. The wait goes through an injected `sleep`, a
+  failed attempt leaves no output and no `.tmp` sibling, and exhaustion raises
+  `BriefRunError("brief run failed after N attempt(s): <error>")`. Defaults keep
+  the single-attempt behaviour and its line bytes unchanged (#417).
+- Briefs: `[[brief.targets]]` copies the finished artefact to other file paths
+  after the primary write, each through its own sibling-temp + `os.replace`, and
+  records a per-target `delivery` result in the output document. `kind` accepts
+  only `file`; unknown kinds and fields, duplicate resolved paths and a target
+  equal to the run's own output are refused. A failed target fails the run,
+  names the target, and keeps the output file as evidence (#418).
+- Briefs: `janus briefs status` answers whether the last run happened and
+  whether the next one is due: `last`, `prev_run`, `next_run`, `overdue` with
+  `--grace-seconds` (0..3600) and `missed_by_seconds`, a `truncated` flag at the
+  rotation bound, exit 0 for a never-run log, exit 1 for a log line that is not
+  a run record (naming the path and the 1-based line), and no writes at all
+  (#419).
 - Data: a GDELT GKG 2.1 adapter (`GDELTKGSource`) reads the surface that carries
   actors, themes, locations and tone (`data.gdeltproject.org/gdeltv2/<stamp>.gkg.csv.zip`)
   and rides the typed keys on the existing news observation id. Names resolve
