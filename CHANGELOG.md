@@ -47,6 +47,19 @@ Release v0.2.0
   `--require-as-of`), and `eval beliefbench` shares the one point-in-time
   refusal message. A `--json`-without-`--manifest` usage error is decided before
   any archive read and exits 2 (#322).
+- Analysis: `janus macro betas` regresses a book's daily returns on published
+  macro factors (OLS with intercept, `diff`/`pct` transforms, sector
+  equal-weight betas) at one `as_of`: vintage rows are de-duplicated before
+  fitting, a stale factor warns, thin history answers
+  `insufficient_history` with a null beta instead of a number, and the report
+  carries a `beta_hash` so two runs over the same inputs are byte-identical
+  (#123).
+- Analysis: `run_event_study()` measures mean-adjusted abnormal returns around
+  dated events, with an estimation window that must end before the event, an
+  event window that must be ordered, per-reason skip counters
+  (`skipped_no_citation`, `skipped_incomplete_window`, `skipped_no_session`)
+  and citations back to the row that named the event; results are ordered by
+  `(event_date, entity_id, event_id)` and carry a `report_hash` (#131).
 
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
   writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
