@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 from typing import Any, List, Optional
 from uuid import uuid4
 
+from ..config import Settings
+from ..data.licensing import guard_outbound, sources_in_payload
+from ..memory.audit import AuditChain
 from ..memory.models import utcnow
 from ..memory.store import JanusStore
 from .signing import ShareSigner, canonical_json, payload_hash
@@ -80,9 +83,16 @@ class ShareService:
     envelope. Rejections and approvals both write audit rows.
     """
 
-    def __init__(self, store: JanusStore, signer: Optional[ShareSigner] = None) -> None:
+    def __init__(
+        self,
+        store: JanusStore,
+        signer: Optional[ShareSigner] = None,
+        *,
+        settings: Settings | None = None,
+    ) -> None:
         self.store = store
         self.signer = signer
+        self.settings = settings
 
     def request(
         self,
@@ -100,13 +110,23 @@ class ShareService:
             raise ValueError("kind must not be empty")
         if not snapshot_hash:
             raise ValueError("snapshot_hash must not be empty")
+        as_of_stamp = _normalize_as_of(as_of)
+        sources = sources_in_payload(payload)
+        if sources:
+            guard_outbound(
+                chain=AuditChain(self.store),
+                sources=sources,
+                capability="share",
+                path="share request",
+                settings=self.settings,
+            )
         request_id = uuid4().hex
         created_at = utcnow().isoformat()
         row = {
             "id": request_id,
             "kind": str(kind),
             "created_at": created_at,
-            "as_of": _normalize_as_of(as_of),
+            "as_of": as_of_stamp,
             "snapshot_hash": str(snapshot_hash),
             "payload": payload,
             "status": "pending",

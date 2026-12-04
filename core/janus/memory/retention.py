@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
+from ..config import Settings
 from .models import Observation
 from .store import JanusStore
 
@@ -108,13 +109,24 @@ def apply_retention(
     store: JanusStore,
     *,
     as_of: datetime,
-    policy: RetentionPolicy,
+    policy: RetentionPolicy | None = None,
+    settings: Settings | None = None,
     dry_run: bool = False,
 ) -> RetentionResult:
-    """Delete observations whose policy expiration is at or before ``as_of``."""
+    """Delete observations whose policy expiration is at or before ``as_of``.
+
+    Without an explicit ``policy`` the source postures supply the windows from
+    their ``retention_days`` fields (``None`` means "no posture-driven
+    deletion").  The default is computed here rather than at import time so a
+    caller can pass an explicit policy without loading operator settings.
+    """
 
     if as_of.tzinfo is None or as_of.tzinfo.utcoffset(as_of) is None:
         raise ValueError("as_of must be timezone-aware")
+    if policy is None:
+        from ..data.licensing import posture_policy
+
+        policy = posture_policy(settings)
     rows = store.connection.execute(
         "SELECT id, entity_id, kind, source, published_at FROM observation"
     ).fetchall()

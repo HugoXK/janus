@@ -5,9 +5,11 @@ import logging
 import sys
 from datetime import datetime, timezone
 
+import pytest
 from typer.testing import CliRunner
 
 from janus.cli import app
+from janus.data.licensing import BUILTIN_POSTURES, LicenseDecision, LicensePosture
 from janus.data.scheduler import IngestionScheduler
 from janus.logging import (
     JsonFormatter,
@@ -20,6 +22,25 @@ from janus.logging import (
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
+
+# These scheduler doubles are test fixtures, not shipped adapters. Declare
+# their posture here so the production table stays closed to the real sources.
+_TEST_SOURCE_NAMES = ("failing", "leaky")
+
+
+@pytest.fixture(autouse=True)
+def _test_source_postures(monkeypatch) -> None:
+    for name in _TEST_SOURCE_NAMES:
+        monkeypatch.setitem(
+            BUILTIN_POSTURES,
+            name,
+            LicensePosture(
+                source=name,
+                storage=LicenseDecision.ALLOWED,
+                export=LicenseDecision.ALLOWED,
+                share=LicenseDecision.ALLOWED,
+            ),
+        )
 
 # Synthetic fixtures: built at runtime so the secret scanner does not treat
 # these obviously-fake test values as committed credentials.
