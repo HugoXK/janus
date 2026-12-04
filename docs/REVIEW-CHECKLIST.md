@@ -63,7 +63,13 @@ drift apart.
    `merge-gate`. A re-run that turns a red green counts only for the run it
    re-ran.
 4. **No `security-block`** label or comment is open on the PR.
-5. **Merge only through the script:**
+5. **For `risk:T2`/`risk:T3`, a Security clearance row is bound to that SHA:** a
+   comment whose first line is `Security: no blocker at <40-hex>` by a login in
+   `SECURITY_LOGINS`. `scripts/merge-pr.sh` enforces it
+   (`merge_gate.py --require-security-row`); the merge record must cite
+   `Security-row: <comment id>`. A marker or a `Security-clear:` header lifts a
+   veto but never satisfies this row — it names no head.
+6. **Merge only through the script:**
 
    ```
    make merge-pr PR=<n>
@@ -71,5 +77,5 @@ drift apart.
 
    `gh pr merge` and `--admin` are forbidden: the script re-checks the latest run
    per required check and re-reads the security veto immediately before merging.
-6. **After merge**, remove `needs-review` if it is still present, and let the
+7. **After merge**, remove `needs-review` if it is still present, and let the
    `Fixes #<n>` line close the card. Do not close issues by hand.
