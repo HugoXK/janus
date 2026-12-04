@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Optional
 from uuid import uuid4
 
+from ..logging import correlation_stamp, inherit_correlation
 from ..memory.audit import AuditChain, outcome_payload, prediction_payload
 from ..memory.models import Outcome, Prediction, utcnow
 from ..memory.store import JanusStore
@@ -37,7 +38,15 @@ class PredictionLedger:
     ) -> Prediction:
         """Record one forecast as a ``forecast`` span, then write it."""
 
-        with span("forecast", as_of=as_of, target=target, horizon=horizon):
+        thesis = self.store.get_thesis(thesis_id)
+        # A ledger call from a CLI entry point arrives with no correlation
+        # scope, so this entry point fills the missing provenance itself; an
+        # outer scope (the demo's) keeps its own run_id.
+        with inherit_correlation(
+            run_id=uuid4().hex,
+            entity_id=thesis.entity_id if thesis is not None else None,
+            as_of=correlation_stamp(as_of),
+        ), span("forecast", as_of=as_of, target=target, horizon=horizon):
             return self._record(
                 thesis_id=thesis_id,
                 target=target,
