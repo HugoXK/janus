@@ -1,0 +1,4 @@
+name = "janus_version"
+scope = "read"
+description = "Return the Janus version"
+order = 34

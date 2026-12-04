@@ -1,0 +1,17 @@
+# Scheduled daily brief. The time is local wall-clock in the named zone; the
+# zone is explicit because a brief must not silently use the host clock.
+#
+# The entry point is `janus briefs run`; call it from the system scheduler at
+# this local time. Nothing in this repository runs a daemon by itself.
+
+[brief]
+at = "07:30"
+timezone = "America/New_York"
+
+# Entities are rendered in this order in config but sorted in the output.
+entities = ["ACME"]
+
+# One JSON document per run, written under this directory. Relative paths are
+# resolved against the invocation directory; `.janus/` is gitignored.
+output_dir = ".janus/briefs"
+log = ".janus/briefs/run.log"

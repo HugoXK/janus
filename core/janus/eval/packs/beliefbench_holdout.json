@@ -1,0 +1,24 @@
+{
+  "pack_id": "beliefbench-holdout-v1",
+  "version": "1.0.0",
+  "split": "holdout",
+  "provenance": {
+    "authored": "in-repo",
+    "note": "Authored in this repository for BeliefBench as the hidden holdout: six fictional entities, none of which appears in the dev pack, and every scenario has its own historical as_of. The file is pinned by HOLDOUT.sha256; results on it may not be used for tuning.",
+    "cases": 12
+  },
+  "scenarios": [
+    {"id": "bb-holdout-orchid-01", "entity_id": "ORCHID", "as_of": "2025-01-08T00:00:00+00:00", "resolved_at": "2025-01-09T00:00:00+00:00", "question": "Will Orchid Labs report 2025Q1 revenue above $210M?", "resolution": {"outcome": 1}, "horizon": "1D", "tags": ["tech"], "regime": "risk-on"},
+    {"id": "bb-holdout-orchid-02", "entity_id": "ORCHID", "as_of": "2025-02-19T00:00:00+00:00", "resolved_at": "2025-02-26T00:00:00+00:00", "question": "Will Orchid Labs keep its 2025Q1 gross margin above 33%?", "resolution": {"outcome": 0}, "horizon": "1W", "tags": ["tech"], "regime": "risk-off"},
+    {"id": "bb-holdout-pelican-01", "entity_id": "PELICAN", "as_of": "2025-03-04T00:00:00+00:00", "resolved_at": "2025-04-03T00:00:00+00:00", "question": "Will Pelican Freight lift its 2025Q1 capital budget above $90M?", "resolution": {"outcome": 1}, "horizon": "1M", "tags": ["industrials"], "regime": "mixed"},
+    {"id": "bb-holdout-pelican-02", "entity_id": "PELICAN", "as_of": "2025-04-15T00:00:00+00:00", "resolved_at": "2025-07-14T00:00:00+00:00", "question": "Will Pelican Freight announce a depot expansion before 2025Q2 ends?", "resolution": {"outcome": 0}, "horizon": "3M", "tags": ["industrials"], "regime": "risk-on"},
+    {"id": "bb-holdout-quartz-01", "entity_id": "QUARTZ", "as_of": "2025-05-27T00:00:00+00:00", "resolved_at": "2025-06-26T00:00:00+00:00", "question": "Will Quartz Grid hold its 2025Q2 dividend unchanged?", "resolution": {"outcome": 1}, "horizon": "1M", "tags": ["utilities"], "regime": "risk-off"},
+    {"id": "bb-holdout-quartz-02", "entity_id": "QUARTZ", "as_of": "2025-07-08T00:00:00+00:00", "resolved_at": "2025-07-15T00:00:00+00:00", "question": "Will Quartz Grid report 2025Q2 unit volume above the prior year?", "resolution": {"outcome": 0}, "horizon": "1W", "tags": ["utilities"], "regime": "mixed"},
+    {"id": "bb-holdout-raven-01", "entity_id": "RAVEN", "as_of": "2025-08-19T00:00:00+00:00", "resolved_at": "2025-08-20T00:00:00+00:00", "question": "Will Raven Optics ship its 2025Q3 backlog before 2025Q4 begins?", "resolution": {"outcome": 1}, "horizon": "1D", "tags": ["tech"], "regime": "risk-on"},
+    {"id": "bb-holdout-raven-02", "entity_id": "RAVEN", "as_of": "2025-09-30T00:00:00+00:00", "resolved_at": "2025-12-29T00:00:00+00:00", "question": "Will Raven Optics raise its 2025Q3 guidance range?", "resolution": {"outcome": 1}, "horizon": "3M", "tags": ["tech"], "regime": "risk-off"},
+    {"id": "bb-holdout-sable-01", "entity_id": "SABLE", "as_of": "2025-10-11T00:00:00+00:00", "resolved_at": "2026-10-11T00:00:00+00:00", "question": "Will Sable Chemicals keep its 2025Q4 dividend unchanged?", "resolution": {"outcome": 0}, "horizon": "1Y", "tags": ["materials"], "regime": "mixed"},
+    {"id": "bb-holdout-sable-02", "entity_id": "SABLE", "as_of": "2025-11-22T00:00:00+00:00", "resolved_at": "2025-11-29T00:00:00+00:00", "question": "Will Sable Chemicals report 2025Q4 revenue above $180M?", "resolution": {"outcome": 1}, "horizon": "1W", "tags": ["materials"], "regime": "risk-on"},
+    {"id": "bb-holdout-thistle-01", "entity_id": "THISTLE", "as_of": "2026-01-03T00:00:00+00:00", "resolved_at": "2026-02-02T00:00:00+00:00", "question": "Will Thistle Media report 2025Q4 EPS above $1.10?", "resolution": {"outcome": 0}, "horizon": "1M", "tags": ["consumer"], "regime": "risk-off"},
+    {"id": "bb-holdout-thistle-02", "entity_id": "THISTLE", "as_of": "2026-02-14T00:00:00+00:00", "resolved_at": "2026-05-15T00:00:00+00:00", "question": "Will Thistle Media cut its 2026 operating budget?", "resolution": {"outcome": 1}, "horizon": "3M", "tags": ["consumer"], "regime": "mixed"}
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "market": {
+    "regime": "risk-on",
+    "breadth": {
+      "percent_above_ma": 0.62,
+      "mcclellan": 12.4
+    },
+    "volatility": {
+      "percentile": 0.41,
+      "vix": 16.8
+    },
+    "indices": {
+      "SPX": 6025.0,
+      "NDX": 21480.0
+    },
+    "regime_probabilities": {
+      "calm": 0.78,
+      "stressed": 0.22
+    },
+    "regime_stability": 0.91,
+    "regime_model": "regime-hmm-v1"
+  },
+  "sector": {
+    "benchmark": "SPX",
+    "sectors": [
+      {
+        "sector": "Technology",
+        "relative_return_63d": 0.081,
+        "rs_ratio": 104.2,
+        "rs_momentum": 101.8,
+        "quadrant": "leading",
+        "breadth": 0.68
+      },
+      {
+        "sector": "Energy",
+        "relative_return_63d": -0.024,
+        "rs_ratio": 96.1,
+        "rs_momentum": 98.9,
+        "quadrant": "lagging",
+        "breadth": 0.34
+      }
+    ]
+  },
+  "stock": {
+    "close": 232.5,
+    "rsi_14": 58.2,
+    "return_21d": 0.043,
+    "feature_version": "v1"
+  }
+}

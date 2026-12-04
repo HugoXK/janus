@@ -1,0 +1,212 @@
+# Security threat model
+
+Janus is local-first research software. It does not execute trades, holds no
+broker credentials, and has no network service listening for inbound
+connections. This document covers the three surfaces that do exist — the MCP
+boundary, local data at rest, and the sharing/approval surface — and states
+honestly which controls are live today.
+
+**Status vocabulary.** Every row uses exactly one of:
+
+- `implemented` — the control exists in shipped code and is exercised.
+- `partial` — a control exists but does not cover the whole threat.
+- `planned` — designed or backlogged, **not** shipped, protects nothing today.
+- `not implemented` — no control exists.
+
+`Status` reflects the code at the base this document was written against
+(`54158d0`, the `main` this revision was verified against); every citation
+below was re-checked against that tree. A planned control is never described as
+preventing anything. The sharing surface (JAN-043) ships a local HMAC baseline,
+not a cross-party identity system, and its rows below say so.
+
+## Surface: MCP tools and resources
+
+`core/janus/mcp/server.py` wraps `core/janus/mcp/service.py` in a `FastMCP`
+server launched over stdio. Nineteen tools are registered (including two admin
+approval tools), seventeen of them touching the store; six resources are
+read-only. Since JAN-143 (#151) every registration declares a scope in
+`core/janus/mcp/auth.py` and enforcement lives in the service layer, so calling
+the service directly is denied as well.
+
+| Threat | Impact | Mitigation | Status | Residual risk |
+| --- | --- | --- | --- | --- |
+| Any local process can call every MCP tool: the server has no authentication or authorization | Full read/write of the local store through the tool boundary; an actor can record theses and forecasts as the user | Per-caller tokens from `JANUS_MCP_TOKENS` with explicit `read`/`write`/`admin` scopes; a missing registry, missing token, unknown token, or expired token is denied (`core/janus/mcp/auth.py`; `docs/MCP.md`) | partial | Tokens are local environment data: a process that can set the server environment chooses its own token, and there is no transport encryption, OAuth/OIDC, or multi-tenant identity |
+| Arbitrary file read through `janus_beliefbench_run`'s `scenarios_path` argument | Read any file the process can open | The resolved path must equal, or sit below, the configured `scenarios_root` (`service.py:172-176`) | implemented | The root defaults to the working directory, so any file below it is loadable; there is no size or schema limit on the scenario file |
+| Write tools (`janus_thesis_create`, `janus_forecast_create`, `janus_forecast_settle`, `janus_review_debrief`) mutate the store without authorization | Forged or deleted research history | Writes are disabled unless `JANUS_MCP_WRITE_APPROVALS=1`; a write needs the `write` scope and an approval bound to caller, tool, canonical argument hash, and expiry; execution is exactly-once and an `admin`-scoped caller must decide (`core/janus/mcp/auth.py`, `core/janus/mcp/service.py`) | implemented | A caller holding both `write` and `admin` can self-approve; the least-privilege example keeps the admin token out of the agent process. Approvals and audit live in the same SQLite file, so direct SQLite edits are outside the control |
+| Ledger tampering: a recorded forecast is meant to be immutable | Ex-post rewriting of predictions would destroy calibration evidence | The API has no update or delete path for a prediction; settlement only attaches an outcome (`core/janus/forecast/ledger.py:11-17`, `core/janus/memory/store.py:360-366`). Every prediction and outcome is appended to a SHA-256 audit chain with append-only triggers (`core/janus/memory/audit.py`, migration 9); `janus audit verify` recomputes the chain and compares live rows with the audited payloads (`docs/AUDIT-CHAIN.md`) | implemented | No signature: the same OS user can drop the triggers and rewrite the whole chain; an exported checkpoint detects it only if it lives outside that process. Rows written outside the ledger API and pre-migration rows are not chained; `--require-complete` is an opt-in scan. The `record_share`/`record_override` hooks are tested but not called by production code; they become live when JAN-043 wires the sharing surface |
+| Resource disclosure: `janus://theses`, `janus://forecasts`, `janus://calibration` return full store contents | Leak of hypotheses and forecasts to any caller | Resources require an explicit scope, and a denied read is audited; the resource handlers reuse the scoped service methods (`server.py`, `service.py`) | partial | A `read` caller still gets full contents; there is no per-resource redaction or field-level filtering |
+| Denial of service / resource exhaustion: list tools and `janus_as_of_query` have optional or no limits, and a scenario file is loaded whole | Local process memory or CPU exhaustion | None; the design is single-user and local | not implemented | A malformed or huge input can stall the host process |
+| Untrusted tool output is fed to a reasoning model: observation text, theses and review notes are attacker-influenced data | Prompt injection against the assisting model | Software computes indicators, features, calibration and settlement deterministically; the model only reasons over returned data (`CONTRIBUTING.md`, "Principles" section; `docs/FORECASTING.md`, "LLM role" section) | partial | There is no output provenance marker or sanitization at the MCP boundary |
+| Error messages can include absolute local paths | Minor information disclosure in logs or chat | None systematic | not implemented | Paths appear in `ValueError` and `KeyError` text returned to the caller |
+| Repudiation: a denied or executed tool call cannot be attributed after the fact | No evidence of who attempted a write or who approved it | Denials, decisions, and executions append to `mcp_audit` with caller, tool, argument hash, and approval id; SQLite triggers reject `UPDATE`/`DELETE` (`core/janus/mcp/auth.py`) | partial | The audit table is not hash-chained or signed (JAN-148 covers tamper evidence); the same OS user can read or copy it |
+
+**Open risks — MCP tools**
+
+- MCP authentication and authorization now exist for the local stdio transport
+  (per-caller tokens, scopes, approvals, audit). They are not a hosted identity
+  system: there is no OAuth/OIDC, no transport encryption, and no multi-tenant
+  isolation. A caller holding both `write` and `admin` can self-approve.
+- The ledger now has hash-chain evidence (`docs/AUDIT-CHAIN.md`), but it is
+  not a signature: a same-user actor can drop the append-only triggers and
+  rewrite the whole chain. Export checkpoints to a separate location when
+  truncation or a rewrite must be detectable.
+- The MCP audit trail is append-only at the database level but not hash-chained
+  or signed, so deletion of the whole file or direct file edits remain outside
+  the control.
+
+## Surface: local data at rest
+
+The store is a SQLite database under `$JANUS_HOME` (default `~/.janus`,
+`config.py:46-60`). Settings and optional provider keys live in
+`config.toml` or the environment (`config.py:18-26,155-200`). HTTP responses
+and raw source documents may be cached on disk by `data/cache.py` and
+`data/blob.py`.
+
+Fitted model artifacts are a second local data location: `ModelRegistry`
+(`core/janus/forecast/registry.py`) writes one canonical JSON document per
+artifact to `$JANUS_HOME/models` (default `~/.janus/models`), named by the
+SHA-256 of its content and written with an atomic replace. A read re-derives
+that address, so an edited artifact is rejected as corrupt instead of used
+silently; nothing signs the directory, though, so an artifact placed there by
+the same OS user cannot be told apart from a locally fitted one
+(`docs/DATA_MODEL.md`, "Model artifacts (files)").
+
+| Threat | Impact | Mitigation | Status | Residual risk |
+| --- | --- | --- | --- | --- |
+| Provider API keys stored in plaintext in `config.toml` or the environment | Key theft, quota abuse, terms-of-service breach | Environment variables are preferred; `Settings` keeps keys out of `repr` and `redacted()` masks them in CLI output (defined in `core/janus/config.py`; surfaced by `janus config show` in `core/janus/cli.py`) | partial | No keychain or encryption; file permissions depend on the OS umask |
+| The SQLite store is readable and writable by any process running as the user | Disclosure of research history; silent tampering with observations, forecasts and reviews | Free-text thesis/prediction/outcome fields are AES-256-GCM sealed under a per-store data key wrapped by the master key (`core/janus/memory/encryption.py`, `store.py`); `janus keys` reports/rotates keys and migrates plaintext rows with a backup | partial | Observation values, features, reviews and model artifacts stay plaintext; a process that can read the environment can read the KEK |
+| Raw source documents in the blob store are readable on a copied disk, sync folder or backup | Licensed or personal payload disclosure | `EncryptedBlobStore` seals contents (`janus1.<key_id>.<nonce>.<ciphertext>`) while keeping the plaintext digest as the path; migration and rotation via `janus keys` (`docs/adr/0005-encryption-at-rest.md`) | implemented | Cache files remain plaintext; blob retention/deletion stays manual |
+| Licensed market data cached on disk can be copied or redistributed | Terms-of-service breach | Documented policy: respect each provider's terms and do not redistribute licensed data (`SECURITY.md`); the repository ignores `*.db`, `/data/` and `*.parquet` (`.gitignore`) | partial | The cache has no provenance or expiry metadata and nothing enforces the policy |
+| Provider credentials echoed in a failed fetch are persisted in the dead-letter row | Credential disclosure from a copied store file, export or backup | `IngestionScheduler._record_dead_letter` masks the error with `logging.redact()` before the INSERT, so the sequential and pooled paths share one masking point (`core/janus/data/scheduler.py`) | implemented | Rows written before this fix are not rewritten; a one-off scrub is a separate decision |
+| Secrets committed to the repository | Credential leak in public history | `gitleaks` runs on every push to `main` and every pull request as a blocking job (`.github/workflows/security.yml:15-25`); `.env`, `*.pem` and `*.key` are ignored (`.gitignore`) | implemented | Pattern-based scanning misses novel secret formats; files copied outside the repository are not scanned |
+| Environment variables (`JANUS_HOME`, `JANUS_CONFIG`, `JANUS_DB`) redirect reads and writes | An actor able to set the environment chooses which store the process opens | None; this is the local CLI configuration contract | not implemented | Accepted for a single-user local tool: the same actor already runs the process |
+
+### Pre-fix dead-letter rows (one-off cleanup)
+
+Before the write-path fix (`core/janus/data/scheduler.py`, #195), every
+`ingestion_dead_letter.error` was stored verbatim, so rows written earlier may
+contain provider credentials (`?api_key=…`, `Authorization: Bearer …`). The same
+holds for **every export, backup, snapshot or copied SQLite file taken while
+those rows existed** — copies are outside the store the command can reach.
+
+A matched credential must be treated as **exposed**:
+
+1. Revoke or rotate it first, recording who rotated, when, and the rotation
+   reference. The scrub refuses to apply without that record in the archived
+   report.
+2. Find and delete or rewrite the copies (exports, backups, snapshots). A scrub
+   of the live database **does not clean a copy taken yesterday**, and nothing
+   in this repository can reach a copy already moved off the machine.
+3. Then run the hygiene pass on the live store:
+   `janus dead-letter scrub --dry-run --out report.json` (deterministic, writes
+   nothing), review the report, and only then
+   `janus dead-letter scrub --apply --report report.json --backup pre-scrub.bak`.
+   Apply takes a SQLite backup, refuses a target that fails
+   `PRAGMA integrity_check`, re-checks the row set inside the write lock,
+   rewrites the reported rows in one transaction, and refuses to report
+   success unless the number of rows actually updated matches the report. The
+   backup restores to the pre-scrub bytes; `janus dead-letter drill` exercises
+   that restore on a scratch store, never on a live database.
+   Read the count as **`0 of N inspected rows`**, not as a bare zero: the
+   report carries `rows_inspected` beside `rows_to_rewrite`, and only the pair
+   distinguishes "inspected and clean" from "invisible to every rule".
+   Delete `pre-scrub.bak` once the restore check passes: it contains the
+   plaintext the scrub removes by design. The dry-run report and the rotation
+   record stay as evidence; the report holds no plaintext, the backup does.
+   The real scrub requires the service stopped, or an exclusive SQLite
+   transaction: `store.locked()` is a thread lock, so a second *process*
+   writing between the in-lock dry-run and the UPDATE would otherwise slip past
+   both guards. Apply takes `BEGIN EXCLUSIVE` for that window and refuses when
+   it cannot get it, rather than degrading. The required second dry-run is a
+   control, not a formality.
+   Same-id content drift is an audit-integrity failure, not a leak: masking is
+   re-derived from the current content, so the secret is still masked; what
+   breaks is that the archived report then describes text that was never
+   masked.
+4. Keep the dry-run report and the rotation record as evidence that the rewrite
+   was the reviewed one. The real-store run is gated on the scrub's own
+   fixtures: no live `--dry-run` or `--apply` until the report-hardening tests
+   (insert-after-check, delete-after-check, unsound backup) are green. The operator runs the apply; a developer branch does
+   not touch a real store.
+
+Masking the value does not undo the disclosure: this section is a statement of
+what is known, where it may still exist, and what an operator must do — it does
+**not** claim those rows are clean.
+
+**Open risks — local data at rest**
+
+- The listed free-text fields and blob contents are sealed (ADR 0005), and the
+  audit chain gives tamper evidence for predictions and outcomes today
+  (`docs/AUDIT-CHAIN.md`); the share/override hooks exist and are tested but are
+  not called in production until JAN-043 wires the sharing surface. Observation
+  values, features, reviews and model artifacts are still plaintext, and the
+  chain is detection, not a signature.
+- Cache files remain raw provider payloads; blob retention and deletion policy
+  is manual. `janus keys status` reports unsealed blobs but does not delete
+  them. Blob filenames stay the plaintext SHA-256, so a holder of a candidate
+  document can confirm whether it is in the store; content addressing is kept
+  deliberately.
+- The threat model does not cover the operating system, disk encryption, or
+  backups; those are the workflow owner's responsibility.
+
+## Surface: sharing and approvals
+
+`core/janus/share/` implements an approval-first baseline. A share request is
+created as `pending`, carries its `as_of`, snapshot hash and request id, and
+returns an `ApprovalCard`. Approval is a single guarded update
+(`WHERE id = ? AND status = 'pending'`), signs a canonical envelope with
+HMAC-SHA256, records an append-only `share_audit` row, and stores the envelope.
+The signed body includes the request id, kind, as-of, snapshot hash, payload
+hash, payload, and the approver identity/time, so an envelope cannot be moved
+to another request or made to claim another approver. Verification requires the
+expected request id. The CLI exposes `janus share request|approve|reject|list|verify`;
+the secret comes from `JANUS_SHARE_SECRET` and is never stored in the repository.
+
+The file-based bundle path is the asymmetric one and is pinned by tests: a
+`BundleRequest` carries `spec_version`, a nonce and an expiry, is signed with the
+operator's Ed25519 identity (`core/janus/share/keys.py`, seeded by RFC 8032
+vectors in `tests/test_share_keys.py`), and the trust anchor is the *fingerprint*
+— a trusted-keys file that carries the right raw key under another label is
+`unknown_signer`, not `valid` (`core/janus/share/signing.py`). The gate
+(`core/janus/share/flow.py`) only signs a request that is approved and unexpired,
+a rejection deletes the request and writes no bundle, and every transition is one
+compact JSON line in an append-only, fsynced audit log
+(`core/janus/share/audit.py`). That log is also the replay store: an accepted
+nonce cannot be accepted twice. The CLI surface is `janus share gate
+request|approve|reject|sign|accept`, with exit codes `2` refused gate, `3`
+unknown signer and `4` bad signature, expired, replayed or snapshot mismatch.
+
+| Threat | Impact | Mitigation | Status | Residual risk |
+| --- | --- | --- | --- | --- |
+| A shared bundle is modified in transit or at rest | The recipient reasons over forged history | Canonical payload hash plus HMAC-SHA256 signature, checked by `ShareSigner.verify`, bound to the request id | implemented | Symmetric HMAC is only as strong as secret distribution |
+| Sender or recipient identity is spoofed | A recipient trusts a bundle from the wrong party | Bundle path: Ed25519 signature plus a fingerprint-pinned trust anchor; the carried fingerprint must be derived from the signing key. HMAC path: envelope carries `identity.key_id` and `approval.approved_by` is inside the signature | implemented (bundle) / partial (HMAC) | No published key directory or bot-social handle binding yet; HMAC is symmetric |
+| An old, previously valid envelope is replayed | Stale or withdrawn forecasts are presented as current | Bundle path: 24h `expires_at` plus a nonce and an append-only accepted-nonce log, so a second `accept` returns `replayed`; sign refuses an expired approval. The nonce check and the `accepted` line it authorises are one critical section under an exclusive `flock` on `<log>.lock`, so concurrent accepts cannot both see the nonce as absent. HMAC path: unchanged | implemented (bundle) / not implemented (HMAC) | An operator who deletes the audit log loses the replay store |
+| An approval is bypassed or raced | A change that should need sign-off is applied anyway | Bundle path: `sign_approved` refuses unless the request is in `.approved/` and unexpired; a second decision raises; a rejection writes no bundle. HMAC path: one `UPDATE ... WHERE status = 'pending'` | implemented (bundle) / partial (HMAC) | A local process can still write `.approved/<id>.json` by hand; the signature then names the operator's own key |
+| The audit trail is edited or deleted | The local record of who approved what is unreliable | Bundle path: append-only JSONL, `O_APPEND` + fsync per line, `O_NOFOLLOW` and `0600` so a planted link cannot redirect an append; bundles and requests are written `mkstemp` + `os.replace` at `0600` in `0700` directories. HMAC path: `share_audit` has `BEFORE UPDATE`/`BEFORE DELETE` triggers that abort | implemented | Neither log is a signed ledger; a same-user process can truncate the JSONL file |
+| Sharing leaks licensed data or provider keys | Terms-of-service breach or credential leak | `ShareService` refuses empty snapshot hashes; callers choose the payload | not implemented | There is no automatic provider-field/secret filter yet |
+
+**Open risks — sharing and approvals**
+
+- The HMAC signer is a local baseline, not a cross-party identity system. Do not
+  describe a verified envelope as proof of a remote human identity.
+- Replay protection is implemented for the signed-bundle path only (nonce plus
+  the append-only audit log); the HMAC envelope path still has no nonce or
+  expiry. Revocation is not implemented on either path.
+- Any future asymmetric signer must keep the same envelope fields (request id,
+  approver, approval time) and update this document in the same change; the
+  signature must never be reduced to a payload-only attestation.
+- The MCP boundary and the sharing boundary must not share an implicit trust
+  channel: a bundle received from another party is untrusted input.
+
+## Cross-cutting controls
+
+| Control | Where | Status | Note |
+| --- | --- | --- | --- |
+| Secret scanning | `gitleaks`, `.github/workflows/security.yml:15-25` | implemented | Blocking; runs on push to `main` and on pull requests |
+| Dependency audit | `pip-audit`, `.github/workflows/security.yml:27-35` | partial | Advisory only (`continue-on-error: true`); it cannot fail a pull request |
+| Component inventory | `scripts/generate_sbom.py`, advisory `sbom` job | partial | CycloneDX 1.5 subset; Python entries are declared constraints, not resolved versions, because there is no lockfile |
+| Dependency updates | `.github/dependabot.yml` | implemented | Weekly for pip, npm and GitHub Actions; `open-pull-requests-limit: 5` per ecosystem is a ceiling, not the current count |
+| Static analysis / fuzzing | — | not implemented | No SAST, and no fuzzing focused on the security surfaces |
+| Reproducible builds | — | not implemented | No lockfile for Python and no build attestation |
+
+The dependency policy behind this table is in `SECURITY.md`.

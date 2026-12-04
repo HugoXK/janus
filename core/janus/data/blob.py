@@ -1,0 +1,459 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import uuid
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+from janus.memory.encryption import PlaintextBlobError, Sealer
+
+from ..memory.store import JanusStore
+
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+
+#: A blob written by an ingest that has not yet recorded ``raw_hash`` on its
+#: observation is indistinguishable from an orphan. GC therefore leaves blobs
+#: whose mtime is inside this window alone. Ingest also writes the blob before
+#: the row, so this only covers the gap between the two writes and clock skew;
+#: stopping ingest before a real GC is still the safe operation.
+BLOB_GC_GRACE = timedelta(minutes=5)
+
+
+class BlobReferencedError(RuntimeError):
+    """A manual delete named a digest an observation still references."""
+
+    def __init__(self, digest: str, references: int) -> None:
+        self.digest = digest
+        self.references = references
+        super().__init__(
+            f"blob {digest[:12]} is still referenced by {references} observation(s); "
+            "remove those rows or run 'janus blob gc' instead"
+        )
+
+
+@dataclass(frozen=True)
+class BlobGcResult:
+    """Outcome of one GC pass.
+
+    ``deleted``/``bytes_freed`` count what actually changed on disk; a dry run
+    reports the same candidates in ``would_delete``/``would_free`` and leaves
+    the first pair at zero, so the two runs cannot be confused.
+    """
+
+    scanned: int
+    kept: int
+    skipped: int
+    vanished: int
+    deleted: int
+    bytes_freed: int
+    would_delete: int
+    would_free: int
+    dry_run: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+def _size(path: Path) -> Optional[int]:
+    """Return the file size, or ``None`` if the file vanished mid-scan."""
+
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
+def _is_blob_path(path: Path) -> bool:
+    return (
+        path.is_file()
+        and _DIGEST.match(path.name) is not None
+        and path.parent.name == path.name[:2]
+    )
+
+
+def _write_atomically(path: Path, payload: bytes) -> None:
+    """Write ``payload`` to ``path`` without exposing a partial file."""
+
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+@dataclass(frozen=True)
+class BlobEncryptionStatus:
+    """Deterministic summary of the blobs under one root."""
+
+    total: int
+    sealed: int
+    plaintext: int
+    by_key_id: dict[str, int]
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "total": self.total,
+            "sealed": self.sealed,
+            "plaintext": self.plaintext,
+            "by_key_id": dict(sorted(self.by_key_id.items())),
+        }
+
+
+@dataclass(frozen=True)
+class RotationReport:
+    """Result of re-wrapping every sealed blob under the active key."""
+
+    scanned: int
+    rotated: int
+    plaintext: int
+    by_key_id: dict[str, int]
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "scanned": self.scanned,
+            "rotated": self.rotated,
+            "plaintext": self.plaintext,
+            "by_key_id": dict(sorted(self.by_key_id.items())),
+        }
+
+
+class LocalBlobStore:
+    """Content-addressed storage for raw source documents.
+
+    Identical bytes share one file. ``gc`` only deletes blobs that no
+    observation references through ``raw_hash``, so deleting one observation
+    cannot orphan a blob still used by another.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def put(self, data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.path(digest)
+        if path.exists() and self.verify(digest):
+            return digest
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomically(path, data)
+        return digest
+
+    def put_json(self, value: Any) -> str:
+        canonical = json.dumps(
+            value, sort_keys=True, separators=(",", ":"), default=str
+        ).encode("utf-8")
+        return self.put(canonical)
+
+    def get(self, digest: str) -> bytes:
+        return self.path(digest).read_bytes()
+
+    def get_json(self, digest: str) -> Any:
+        return json.loads(self.get(digest).decode("utf-8"))
+
+    def path(self, digest: str) -> Path:
+        return self.root / digest[:2] / digest
+
+    def verify(self, digest: str) -> bool:
+        path = self.path(digest)
+        if not path.exists():
+            return False
+        return hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+    def iter_digests(self) -> list[str]:
+        return sorted(path.name for path in self.root.glob("*/*") if _is_blob_path(path))
+
+    def metrics(self) -> dict[str, int]:
+        blobs = 0
+        size = 0
+        for digest in self.iter_digests():
+            length = _size(self.path(digest))
+            if length is None:
+                continue
+            blobs += 1
+            size += length
+        return {"blobs": blobs, "bytes": size}
+
+    def referenced_digests(self, store: JanusStore) -> set[str]:
+        rows = store.connection.execute(
+            "SELECT DISTINCT raw_hash FROM observation WHERE raw_hash <> ''"
+        ).fetchall()
+        return {str(row["raw_hash"]) for row in rows}
+
+    def gc(
+        self,
+        store: JanusStore,
+        *,
+        dry_run: bool = False,
+        now: Optional[datetime] = None,
+        grace: timedelta = BLOB_GC_GRACE,
+    ) -> BlobGcResult:
+        """Delete unreferenced blobs, leaving recent writes and vanished files.
+
+        ``now`` is injectable so tests do not depend on the host clock; it must
+        be timezone-aware. A blob is skipped when it was modified less than
+        ``grace`` before ``now``, which covers the window between ``put()`` and
+        the observation row that references it.
+        """
+
+        if now is None:
+            now = datetime.now(timezone.utc)
+        elif now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("gc now must be timezone-aware")
+        if grace < timedelta(0):
+            raise ValueError("gc grace must not be negative")
+
+        referenced = self.referenced_digests(store)
+        scanned = kept = skipped = vanished = deleted = bytes_freed = 0
+        would_delete = would_free = 0
+        for digest in self.iter_digests():
+            path = self.path(digest)
+            size = _size(path)
+            if size is None:
+                vanished += 1
+                continue
+            scanned += 1
+            if digest in referenced:
+                kept += 1
+                continue
+            try:
+                modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            except OSError:
+                vanished += 1
+                continue
+            if now - modified < grace:
+                skipped += 1
+                continue
+            would_delete += 1
+            would_free += size
+            if dry_run:
+                continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                vanished += 1
+                continue
+            deleted += 1
+            bytes_freed += size
+        return BlobGcResult(
+            scanned=scanned,
+            kept=kept,
+            skipped=skipped,
+            vanished=vanished,
+            deleted=deleted,
+            bytes_freed=bytes_freed,
+            would_delete=would_delete,
+            would_free=would_free,
+            dry_run=dry_run,
+        )
+
+    def delete(self, digest: str, store: JanusStore) -> Optional[int]:
+        """Delete one blob explicitly, refusing while a row still references it."""
+
+        references = store.connection.execute(
+            "SELECT COUNT(*) AS n FROM observation WHERE raw_hash = ?", (digest,)
+        ).fetchone()["n"]
+        if references:
+            raise BlobReferencedError(digest, int(references))
+        path = self.path(digest)
+        size = _size(path)
+        if size is None:
+            return None
+        path.unlink()
+        return size
+
+
+class EncryptedBlobStore:
+    """Seal every blob at rest while keeping content addressing by plaintext.
+
+    The path stays ``<root>/<aa>/<sha256(plaintext)>`` so ``raw_hash`` and
+    ``raw_uri`` in the store keep pointing at the same document after encryption
+    or rotation. The file contents are ``janus1.<key-id>.<nonce>.<ciphertext>``.
+
+    Reads of legacy plaintext files fail closed with :class:`PlaintextBlobError`
+    unless the caller explicitly passes ``allow_plaintext=True``; the supported
+    migration is :meth:`migrate_plaintext`.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        sealer: Sealer,
+        *,
+        allow_plaintext: bool = False,
+    ) -> None:
+        self.root = Path(root)
+        self.sealer = sealer
+        self.allow_plaintext = allow_plaintext
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def path(self, digest: str) -> Path:
+        return self.root / digest[:2] / digest
+
+    def put(self, data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.path(digest)
+        if path.exists():
+            raw = path.read_bytes()
+            if not self.sealer.is_sealed(raw):
+                # A legacy plaintext blob with this digest must not stay in
+                # clear text just because put() found it already on disk.
+                sealed = self.sealer.seal(
+                    raw, context=self._context(digest)
+                ).encode("ascii")
+                self._write(path, sealed)
+            return digest
+        sealed = self.sealer.seal(data, context=self._context(digest)).encode("ascii")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._write(path, sealed)
+        return digest
+
+    def put_json(self, value: Any) -> str:
+        canonical = json.dumps(
+            value, sort_keys=True, separators=(",", ":"), default=str
+        ).encode("utf-8")
+        return self.put(canonical)
+
+    def get(self, digest: str) -> bytes:
+        raw = self.path(digest).read_bytes()
+        if self.sealer.is_sealed(raw):
+            return self.sealer.unseal(raw.decode("ascii"), context=self._context(digest))
+        if self.allow_plaintext:
+            return raw
+        raise PlaintextBlobError(
+            f"blob {digest[:12]} is not sealed; run 'janus keys migrate' "
+            "to encrypt existing blobs before reading them"
+        )
+
+    def get_json(self, digest: str) -> Any:
+        return json.loads(self.get(digest).decode("utf-8"))
+
+    def is_sealed(self, digest: str) -> bool:
+        return self.sealer.is_sealed(self.path(digest).read_bytes())
+
+    def verify(self, digest: str) -> bool:
+        """Check the plaintext digest, decrypting a sealed blob when needed."""
+
+        try:
+            return hashlib.sha256(self.get(digest)).hexdigest() == digest
+        except (OSError, PlaintextBlobError):
+            return False
+
+    def iter_digests(self) -> list[str]:
+        return [digest for digest, _path in self._iter_blobs()]
+
+    def metrics(self) -> dict[str, int]:
+        blobs = 0
+        size = 0
+        for digest in self.iter_digests():
+            length = _size(self.path(digest))
+            if length is None:
+                continue
+            blobs += 1
+            size += length
+        return {"blobs": blobs, "bytes": size}
+
+    def gc(self, store: JanusStore, *, dry_run: bool = False) -> BlobGcResult:
+        """Reuse the plaintext GC: it only looks at digests and references."""
+
+        return LocalBlobStore(self.root).gc(store, dry_run=dry_run)
+
+    def delete(self, digest: str, store: JanusStore) -> Optional[int]:
+        return LocalBlobStore(self.root).delete(digest, store)
+
+    def status(self) -> BlobEncryptionStatus:
+        total = sealed = plaintext = 0
+        by_key_id: dict[str, int] = {}
+        for _digest, path in self._iter_blobs():
+            total += 1
+            raw = path.read_bytes()
+            if not self.sealer.is_sealed(raw):
+                plaintext += 1
+                continue
+            sealed += 1
+            key_id = self.sealer.key_id_of(raw.decode("ascii"))
+            by_key_id[key_id] = by_key_id.get(key_id, 0) + 1
+        return BlobEncryptionStatus(
+            total=total,
+            sealed=sealed,
+            plaintext=plaintext,
+            by_key_id=dict(sorted(by_key_id.items())),
+        )
+
+    def migrate_plaintext(self) -> int:
+        """Seal legacy plaintext blobs in place and return how many moved."""
+
+        migrated = 0
+        for digest, path in self._iter_blobs():
+            raw = path.read_bytes()
+            if self.sealer.is_sealed(raw):
+                continue
+            sealed = self.sealer.seal(raw, context=self._context(digest)).encode("ascii")
+            self._write(path, sealed)
+            migrated += 1
+        return migrated
+
+    def rotate(self) -> RotationReport:
+        """Re-wrap every sealed blob under the active key."""
+
+        scanned = rotated = plaintext = 0
+        by_key_id: dict[str, int] = {}
+        for digest, path in self._iter_blobs():
+            raw = path.read_bytes()
+            if not self.sealer.is_sealed(raw):
+                plaintext += 1
+                continue
+            scanned += 1
+            token = raw.decode("ascii")
+            key_id = self.sealer.key_id_of(token)
+            if key_id != self.sealer.active_key_id:
+                token = self.sealer.rotate(token, context=self._context(digest))
+                self._write(path, token.encode("ascii"))
+                rotated += 1
+                key_id = self.sealer.key_id_of(token)
+            by_key_id[key_id] = by_key_id.get(key_id, 0) + 1
+        return RotationReport(
+            scanned=scanned,
+            rotated=rotated,
+            plaintext=plaintext,
+            by_key_id=dict(sorted(by_key_id.items())),
+        )
+
+    def _iter_blobs(self) -> Iterator[tuple[str, Path]]:
+        for path in sorted(self.root.glob("*/*")):
+            if not path.is_file() or not _DIGEST.match(path.name):
+                continue
+            if path.parent.name != path.name[:2]:
+                continue
+            yield path.name, path
+
+    def _context(self, digest: str) -> str:
+        return f"blob:{digest}"
+
+    @staticmethod
+    def _write(path: Path, payload: bytes) -> None:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(payload)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+
+
+__all__ = [
+    "BLOB_GC_GRACE",
+    "BlobEncryptionStatus",
+    "BlobGcResult",
+    "BlobReferencedError",
+    "EncryptedBlobStore",
+    "LocalBlobStore",
+    "RotationReport",
+]

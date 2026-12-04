@@ -1,0 +1,137 @@
+# Changelog
+
+## [0.2.0]
+
+Release v0.2.0
+
+## [Unreleased]
+
+### Fixed
+
+- Feature history ordering is documented as what it is (#402 N5):
+  `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
+  key `(entity_id, as_of, name, version)` and the query's fixed entity/name/
+  version make `as_of` unique inside one history, so a tie cannot occur. The
+  dead `name ASC` tie-break is gone and a test pins the total order and the
+  primary key that guarantees it.
+- Observability: a misconfigured `JANUS_TRACES` warns once and degrades instead
+  of becoming a file in the working directory — `banana` or a bare `spans.jsonl`
+  no longer creates a span file, and `otel` without the `[otel]` extra warns
+  instead of raising out of the CLI. A failure after a span opened now ends that
+  span before the null sink is installed, so a host SDK never sees a start
+  without an end. An aware `as_of`, or an ISO-8601 string carrying an offset, is
+  stamped in one sortable UTC form; a naive value is refused, never coerced. Docs enumerate the accepted forms and each refusal
+  (#400).
+
+### Added
+
+- MCP dashboard resources (#52): `janus://market`, `janus://sector`,
+  `janus://sector/{name}` and `janus://stock/{entity}` now read dashboard
+  vectors from the feature store (`panel:market`, `panel:sector`, or the entity
+  itself) instead of answering a placeholder. Each payload validates against the
+  dashboard contract and echoes the instant its inputs were computed; a missing
+  vector, an unknown sector or an unmaterialized entity is an explicit
+  `not_materialized` payload naming the entity and the `janus features
+  materialize` command, and a blank name, a missing feature or a non-numeric
+  grid value raises a named `ValueError` instead of a zeroed dashboard
+  (`docs/MCP.md`).
+- Static leaderboard artefact (#222): `janus eval leaderboard --pack <pack>
+  --manifest <m.json> --out <file.md>` writes one row per baseline, the pack
+  sha256 and scenario count, the subset rule, the four #221 contamination
+  conditions as caveats and an explicit not-advice / no-return-promise line. The
+  manifest is required and must describe the exact pack (sha256, scenario count,
+  schema), two runs are byte-identical, and the command writes only `--out` —
+  no `docs/` file is added or modified.
+
+- Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
+  writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
+  `run_id`, `entity_id`, `as_of`, parent/child nesting and a duration;
+  `JANUS_TRACES=otel` hands the same spans to a host-configured OpenTelemetry
+  SDK (optional extra `[otel]`). Off by default: no file, no socket,
+  byte-identical demo output. The demo also emits a structured `demo.completed`
+  record carrying the run's correlation fields. `docs/OBSERVABILITY.md` states
+  the span shape and the failure path.
+- Observability: opt-in local metrics (#57). `JANUS_METRICS=1` keeps
+  `janus_latency_ms_total` (cumulative milliseconds per span `stage`),
+  `janus_errors_total` (a failed stage, by `stage` and `kind`) and
+  `janus_data_freshness_seconds` (the age of the newest visible row at the cut) in
+  the process. Every key carries the scope's `run_id`, `entity_id` and `as_of`, so
+  provenance is answerable from the key alone; label values are backslash-escaped
+  when rendered. Nothing is pushed anywhere, and with the switch unset every
+  helper returns immediately. `docs/OBSERVABILITY.md` lists the counters.
+- CLI UX v2 (#53): the six command groups (`thesis`, `forecast`, `review`,
+  `persona`, `features`, `beliefbench`) each have a help page; `janus thesis
+  list` filters by `--status` and `--as-of`, bare `janus features --json`
+  returns `{"as_of": ..., "features": [...], "hidden": n, "catalog_hash":
+  ...}` (an empty store is `[]`, exit 0), and `janus beliefbench` is the same
+  command as `janus eval beliefbench`. The JSON key sets of `thesis list` and
+  `forecast list` are pinned in `tests/golden/`, `--json` output is
+  byte-stable, and running the CLI with every `DSH_*` variable removed never
+  imports `dsh`. `docs/CLI.md` documents the groups, the `--as-of` rule and
+  the exit codes (0 success, 1 missing row, 2 bad input, 3 refusal).
+- Research case files (#146): `core/janus/review/casefile.py` freezes one
+  `as_of` view of several entities straight from the store — their stored
+  reports, the debriefs behind their forecasts, the source-span citation of
+  every evidence row, and one snapshot reference each — into `casefile.json`,
+  `casefile.md` and `entities/<id>.md`. One clock (`as_of`), dropped rows counted
+  in `excluded_after_as_of`, an entity with no visible evidence marked
+  `INSUFFICIENT` instead of faked, and a `bundle_hash` over the canonical JSON.
+  `docs/CASEFILE.md` states the contract and the split from `janus bundle`.
+- Sentiment features (#33): `janus sentiment features` scores local `(source, published_at, score, credibility)` rows with an exponential half-life (default 24h) and a closed credibility tier set. Only rows at or before `--as-of` count, future rows are reported in `coverage`, a naive timestamp is rejected by name, no usable row is `null` rather than `0.0`, and identical inputs produce byte-identical output. No paid feed, no live source, no scraping; `short_interest` stays a documented open item.
+- BeliefBench dev/holdout splits: packs carry a required `version` and an
+  optional `split`, a `split: "holdout"` pack loads only with `--allow-holdout`
+  after its bytes match `HOLDOUT.sha256`, and a question present in both packs is
+  reported as the fifth contamination condition `holdout-overlap`. The manifest
+  records `pack_id`, `pack_version`, `split` and `holdout_digest_verified`, so a
+  score names the questions it was measured on (#136).
+- DSH panel renderers: a pure `renderPanel(descriptor, payload)` in
+  `dsh-plugin/src/panel-render.ts` gives the market, sector and stock panels one
+  explicit state each — `ok` (with a distinct empty case), `not_materialized`
+  naming `janus://<panel>`, and `error` with the reason — plus a fixture demo
+  (`npm run render:fixtures`) that renders all three from committed fixtures with
+  no network and no store (#20).
+- Quantile forecasts read back end to end: `janus forecast list` prints the
+  stored interval, and `janus forecast coverage` scores it against settled
+  price returns with a Wilson interval and an explicit verdict (#37).
+- A no-build web console in `core/janus/web/`, served at `/` by `janus serve`:
+  one ledger read at one `as of` instant, with the watchlist, memory page and
+  foresight page sharing that instant. Static assets are served before the
+  bearer gate, the page sends a strict same-origin CSP, and unknown
+  `/assets/*` paths answer 404 instead of the page (#54).
+- Observability residual (#57): `PredictionLedger.record` and
+  `debrief_prediction` now fill `run_id`/`entity_id`/`as_of` themselves when no
+  correlation scope surrounds them, so a standalone `forecast` or `review` span
+  carries all three instead of only `as_of`. The fill is additive: a caller's
+  scope (the demo's) keeps its own `run_id`, so existing span and metric keys are
+  byte-identical.
+
+### Fixed
+
+- Case file determinism (#394): a settlement *realized* after `as_of` no longer
+  rewrites the archive. `forecasts[].outcome_id` and `calibration`
+  (`n`/Brier/ECE/log loss) now read the settlement view at the cut
+  (`realized_at <= as_of`), the drops are counted in
+  `excluded_after_as_of.settlements`, and `excluded_after_as_of` sits outside
+  `bundle_hash`, so a later settlement leaves the hash a citation points at
+  unchanged. Calibration reads the settlement rows at the cut instead of the
+  mutable `prediction.outcome_id`, a late debrief on an unselected entity is
+  counted rather than carried, and a settlement of a post-cut prediction is
+  counted once, in `predictions`.
+
+### Security
+
+- Team token mode is hardened (#339). Configured secrets must be at least 32
+  characters or startup names the token and refuses. Tokens that never resolve
+  share one process-wide bucket (100 burst, 10/s refill) and answer `429` with
+  `Retry-After` once it is empty, so guessing costs time. The denial audit keeps
+  the newest 1000 lines in memory, rotates its JSONL to `<name>.1` at 1 MiB, is
+  owner-only (`0600`), and names a known caller by `token_id` rather than a hash
+  of its secret; an unknown token gets only a salted HMAC prefix. CORS now
+  echoes loopback origins instead of sending `*` on every reply, and an
+  authorized response carries `X-Janus-Principal` (`docs/MCP.md`).
+
+## [0.1.0]
+
+Initial local-first research agent scaffold: bitemporal memory, analysis,
+forecast ledger, calibration, review, personas, MCP/CLI, BeliefBench, and the
+DSH descriptors.

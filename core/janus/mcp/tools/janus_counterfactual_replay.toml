@@ -1,0 +1,4 @@
+name = "janus_counterfactual_replay"
+scope = "read"
+description = "Replay a prediction with swapped evidence or persona"
+order = 17

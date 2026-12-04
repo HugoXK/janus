@@ -1,0 +1,42 @@
+{
+  "pack_id": "overlapping-conflict-pass",
+  "version": "1.0.0",
+  "provenance": {
+    "authored": "in-repo",
+    "note": "Minimal contamination fixture; authored here, no third-party text."
+  },
+  "scenarios": [
+    {
+      "id": "bb-contam-window-c",
+      "entity_id": "ACME",
+      "as_of": "2024-01-01T00:00:00+00:00",
+      "resolved_at": "2024-03-01T00:00:00+00:00",
+      "question": "Will Acme revenue exceed $100M?",
+      "resolution": {
+        "outcome": 1
+      },
+      "horizon": "1M",
+      "tags": [
+        "tech"
+      ],
+      "regime": "mixed",
+      "metric": "revenue"
+    },
+    {
+      "id": "bb-contam-window-d",
+      "entity_id": "ACME",
+      "as_of": "2024-02-01T00:00:00+00:00",
+      "resolved_at": "2024-04-01T00:00:00+00:00",
+      "question": "Will Acme revenue exceed $90M?",
+      "resolution": {
+        "outcome": 1
+      },
+      "horizon": "1M",
+      "tags": [
+        "tech"
+      ],
+      "regime": "mixed",
+      "metric": "revenue"
+    }
+  ]
+}

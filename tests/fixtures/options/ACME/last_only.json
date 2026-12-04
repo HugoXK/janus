@@ -1,0 +1,450 @@
+{
+  "entity_id": "ACME",
+  "id": "options:ACME:2026-02-13T21:00:00Z:last_only",
+  "kind": "option_chain",
+  "observed_at": "2026-02-13T21:00:00+00:00",
+  "published_at": "2026-02-13T21:00:00+00:00",
+  "raw_hash": "sha256:fb1f5c1de538f2d27f6bfae298d656782fc2676fe38f9d2eb9047b7537351e3e",
+  "source": "fixture",
+  "value": {
+    "currency": "USD",
+    "expiries": [
+      {
+        "contracts": [
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.4,
+            "last": 5.0,
+            "open_interest": 40,
+            "right": "call",
+            "strike": 85.0,
+            "volume": 100
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.42,
+            "last": 4.0,
+            "open_interest": 60,
+            "right": "put",
+            "strike": 85.0,
+            "volume": 100
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.37,
+            "last": 5.0,
+            "open_interest": 60,
+            "right": "call",
+            "strike": 90.0,
+            "volume": 101
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.38,
+            "last": 4.0,
+            "open_interest": 80,
+            "right": "put",
+            "strike": 90.0,
+            "volume": 101
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.34,
+            "last": 5.0,
+            "open_interest": 80,
+            "right": "call",
+            "strike": 95.0,
+            "volume": 102
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.35,
+            "last": 4.0,
+            "open_interest": 100,
+            "right": "put",
+            "strike": 95.0,
+            "volume": 102
+          },
+          {
+            "ask": null,
+            "bid": null,
+            "implied_vol": 0.317,
+            "last": 3.0,
+            "open_interest": 100,
+            "right": "call",
+            "strike": 100.0,
+            "volume": 103
+          },
+          {
+            "ask": 1.9,
+            "bid": 1.7,
+            "implied_vol": 0.323,
+            "last": 1.8,
+            "open_interest": 120,
+            "right": "put",
+            "strike": 100.0,
+            "volume": 103
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.28,
+            "last": 5.0,
+            "open_interest": 80,
+            "right": "call",
+            "strike": 105.0,
+            "volume": 104
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.3,
+            "last": 4.0,
+            "open_interest": 100,
+            "right": "put",
+            "strike": 105.0,
+            "volume": 104
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.26,
+            "last": 5.0,
+            "open_interest": 80,
+            "right": "call",
+            "strike": 110.0,
+            "volume": 105
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.28,
+            "last": 4.0,
+            "open_interest": 90,
+            "right": "put",
+            "strike": 110.0,
+            "volume": 105
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.25,
+            "last": 5.0,
+            "open_interest": 60,
+            "right": "call",
+            "strike": 115.0,
+            "volume": 106
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.27,
+            "last": 4.0,
+            "open_interest": 70,
+            "right": "put",
+            "strike": 115.0,
+            "volume": 106
+          }
+        ],
+        "expiry": "2026-03-20"
+      },
+      {
+        "contracts": [
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.36,
+            "last": 5.0,
+            "open_interest": 30,
+            "right": "call",
+            "strike": 85.0,
+            "volume": 100
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.38,
+            "last": 4.0,
+            "open_interest": 50,
+            "right": "put",
+            "strike": 85.0,
+            "volume": 100
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.33,
+            "last": 5.0,
+            "open_interest": 50,
+            "right": "call",
+            "strike": 90.0,
+            "volume": 101
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.35,
+            "last": 4.0,
+            "open_interest": 70,
+            "right": "put",
+            "strike": 90.0,
+            "volume": 101
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.3,
+            "last": 5.0,
+            "open_interest": 70,
+            "right": "call",
+            "strike": 95.0,
+            "volume": 102
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.32,
+            "last": 4.0,
+            "open_interest": 90,
+            "right": "put",
+            "strike": 95.0,
+            "volume": 102
+          },
+          {
+            "ask": 2.75,
+            "bid": 2.55,
+            "implied_vol": 0.297,
+            "last": 2.65,
+            "open_interest": 90,
+            "right": "call",
+            "strike": 100.0,
+            "volume": 103
+          },
+          {
+            "ask": 3.55,
+            "bid": 3.35,
+            "implied_vol": 0.303,
+            "last": 3.45,
+            "open_interest": 110,
+            "right": "put",
+            "strike": 100.0,
+            "volume": 103
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.26,
+            "last": 5.0,
+            "open_interest": 70,
+            "right": "call",
+            "strike": 105.0,
+            "volume": 104
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.28,
+            "last": 4.0,
+            "open_interest": 90,
+            "right": "put",
+            "strike": 105.0,
+            "volume": 104
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.24,
+            "last": 5.0,
+            "open_interest": 60,
+            "right": "call",
+            "strike": 110.0,
+            "volume": 105
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.26,
+            "last": 4.0,
+            "open_interest": 80,
+            "right": "put",
+            "strike": 110.0,
+            "volume": 105
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.23,
+            "last": 5.0,
+            "open_interest": 40,
+            "right": "call",
+            "strike": 115.0,
+            "volume": 106
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.25,
+            "last": 4.0,
+            "open_interest": 60,
+            "right": "put",
+            "strike": 115.0,
+            "volume": 106
+          }
+        ],
+        "expiry": "2026-06-19"
+      },
+      {
+        "contracts": [
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.34,
+            "last": 5.0,
+            "open_interest": 20,
+            "right": "call",
+            "strike": 85.0,
+            "volume": 100
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.36,
+            "last": 4.0,
+            "open_interest": 40,
+            "right": "put",
+            "strike": 85.0,
+            "volume": 100
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.31,
+            "last": 5.0,
+            "open_interest": 40,
+            "right": "call",
+            "strike": 90.0,
+            "volume": 101
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.33,
+            "last": 4.0,
+            "open_interest": 60,
+            "right": "put",
+            "strike": 90.0,
+            "volume": 101
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.27,
+            "last": 5.0,
+            "open_interest": 60,
+            "right": "call",
+            "strike": 95.0,
+            "volume": 102
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.32,
+            "last": 4.0,
+            "open_interest": 80,
+            "right": "put",
+            "strike": 95.0,
+            "volume": 102
+          },
+          {
+            "ask": 3.4,
+            "bid": 3.2,
+            "implied_vol": 0.29,
+            "last": 3.3,
+            "open_interest": 80,
+            "right": "call",
+            "strike": 100.0,
+            "volume": 103
+          },
+          {
+            "ask": 4.3,
+            "bid": 4.1,
+            "implied_vol": 0.3,
+            "last": 4.2,
+            "open_interest": 100,
+            "right": "put",
+            "strike": 100.0,
+            "volume": 103
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.25,
+            "last": 5.0,
+            "open_interest": 60,
+            "right": "call",
+            "strike": 105.0,
+            "volume": 104
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.27,
+            "last": 4.0,
+            "open_interest": 80,
+            "right": "put",
+            "strike": 105.0,
+            "volume": 104
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.23,
+            "last": 5.0,
+            "open_interest": 50,
+            "right": "call",
+            "strike": 110.0,
+            "volume": 105
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.25,
+            "last": 4.0,
+            "open_interest": 70,
+            "right": "put",
+            "strike": 110.0,
+            "volume": 105
+          },
+          {
+            "ask": 5.1,
+            "bid": 4.9,
+            "implied_vol": 0.22,
+            "last": 5.0,
+            "open_interest": 30,
+            "right": "call",
+            "strike": 115.0,
+            "volume": 106
+          },
+          {
+            "ask": 4.1,
+            "bid": 3.9,
+            "implied_vol": 0.24,
+            "last": 4.0,
+            "open_interest": 50,
+            "right": "put",
+            "strike": 115.0,
+            "volume": 106
+          }
+        ],
+        "expiry": "2026-09-18"
+      }
+    ],
+    "underlying_price": 100.0
+  }
+}

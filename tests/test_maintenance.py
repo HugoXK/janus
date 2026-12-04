@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from typer.testing import CliRunner
+
+from janus.cli import app
+from janus.memory import maintenance
+from janus.memory.maintenance import (
+    CONTROL_PLANE_TABLES,
+    _table_names,
+    backup,
+    integrity_check,
+    stats,
+    vacuum,
+)
+from janus.memory.models import Observation, ObservationKind
+from janus.memory.store import JanusStore
+from janus.thesis.tracker import ThesisTracker
+
+runner = CliRunner()
+
+
+def _seed(path) -> JanusStore:
+    store = JanusStore(path)
+    as_of = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.insert_observation(
+        Observation(
+            id="news",
+            entity_id="ACME",
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=as_of,
+            value={"title": "story"},
+            raw_hash="hash",
+        )
+    )
+    ThesisTracker(store).create(entity_id="ACME", statement="x", horizon="1M", as_of=as_of)
+    return store
+
+
+def test_integrity_and_stats(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    assert integrity_check(store).ok is True
+    payload = stats(store)
+    assert payload["rows"]["observation"] == 1
+    assert payload["rows"]["thesis"] == 1
+    assert payload["total_rows"] == 2
+    assert payload["bytes"] > 0
+    vacuum(store)
+
+
+def test_backup_is_a_complete_store(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    restored = JanusStore(target)
+    assert integrity_check(restored).ok is True
+    assert stats(restored)["total_rows"] == 2
+    assert restored.get_observation("news") is not None
+
+
+def test_db_cli_check_stats_backup(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path)
+    monkeypatch.setenv("JANUS_DB", str(path))
+
+    checked = runner.invoke(app, ["db", "check", "--json"])
+    assert checked.exit_code == 0, checked.output
+    assert json.loads(checked.output)["ok"] is True
+
+    counted = runner.invoke(app, ["db", "stats", "--json"])
+    assert counted.exit_code == 0, counted.output
+    assert json.loads(counted.output)["total_rows"] == 2
+
+    target = tmp_path / "backup.db"
+    saved = runner.invoke(app, ["db", "backup", str(target)])
+    assert saved.exit_code == 0, saved.output
+    assert target.exists()
+
+
+def test_integrity_check_reports_a_corrupt_database(tmp_path) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path).close()
+    # truncate the file so SQLite cannot read the schema/pages back
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+
+    report = integrity_check(str(path))
+    assert report.ok is False
+    assert report.integrity  # a reason is reported, not an exception
+
+    checked = runner.invoke(app, ["db", "check", "--db", str(path), "--json"])
+    assert checked.exit_code == 1
+    payload = json.loads(checked.output)
+    assert payload["ok"] is False
+    assert payload["integrity"]
+
+
+def test_backup_refuses_to_overwrite_without_force(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    target.write_text("not a database")
+
+    try:
+        backup(store, target)
+    except FileExistsError as exc:
+        assert "already exists" in str(exc)
+    else:  # pragma: no cover - the assertion below is the contract
+        raise AssertionError("backup overwrote an existing file without force")
+
+    backup(store, target, force=True)
+    restored = JanusStore(target)
+    assert integrity_check(restored).ok is True
+
+
+def test_stats_derives_tables_from_the_schema(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    payload = stats(store)
+    assert "audit_entry" in payload["rows"]
+    assert payload["rows"]["audit_entry"] == 0
+
+
+def test_vacuum_rejects_an_open_transaction(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    store.connection.execute("BEGIN")
+    try:
+        with pytest.raises(RuntimeError, match="open transaction"):
+            vacuum(store)
+    finally:
+        store.connection.rollback()
+
+
+def test_db_cli_vacuum(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path).close()
+    monkeypatch.setenv("JANUS_DB", str(path))
+    result = runner.invoke(app, ["db", "vacuum"])
+    assert result.exit_code == 0, result.output
+    assert "vacuum complete" in result.output
+
+
+def test_db_commands_open_encrypted_stores_through_the_loader(tmp_path) -> None:
+    import base64
+
+    db = tmp_path / "encrypted.db"
+    key = base64.b64encode(b"m" * 32).decode("ascii")
+    env = {"JANUS_MASTER_KEY": key}
+
+    initialized = runner.invoke(app, ["keys", "init", "--db", str(db)], env=env)
+    assert initialized.exit_code == 0, initialized.output
+
+    stats_result = runner.invoke(app, ["db", "stats", "--db", str(db), "--json"], env=env)
+    assert stats_result.exit_code == 0, stats_result.output
+    assert json.loads(stats_result.output)["exists"] is True
+
+    vacuumed = runner.invoke(app, ["db", "vacuum", "--db", str(db)], env=env)
+    assert vacuumed.exit_code == 0, vacuumed.output
+
+    saved = runner.invoke(
+        app, ["db", "backup", str(tmp_path / "encrypted-backup.db"), "--db", str(db)], env=env
+    )
+    assert saved.exit_code == 0, saved.output
+
+    denied = runner.invoke(app, ["db", "stats", "--db", str(db)], env={"JANUS_MASTER_KEY": ""})
+    assert denied.exit_code == 1
+    combined = denied.output + getattr(denied, "stderr", "")
+    assert "error [key_missing]" in combined
+    assert "Traceback" not in combined
+
+
+def test_control_plane_tables_is_the_single_source_of_the_exclusion(
+    tmp_path, monkeypatch
+) -> None:
+    store = _seed(tmp_path / "janus.db")
+    connection = store.connection
+    connection.execute("CREATE TABLE zz_control_probe (k TEXT)")
+    connection.execute("CREATE TABLE zz_research_probe (k TEXT)")
+    connection.commit()
+
+    # Without the constant, both new tables are ordinary tables.
+    assert "zz_control_probe" in _table_names(connection)
+    assert "zz_research_probe" in _table_names(connection)
+
+    # Registering the control-plane table in the constant is enough: the SQL is
+    # built from it, so the two cannot drift.
+    monkeypatch.setattr(
+        maintenance,
+        "CONTROL_PLANE_TABLES",
+        (*CONTROL_PLANE_TABLES, "zz_control_probe"),
+    )
+    names = _table_names(connection)
+    assert "zz_control_probe" not in names
+    assert "zz_research_probe" in names
+
+
+def test_control_plane_tables_are_the_documented_set() -> None:
+    assert CONTROL_PLANE_TABLES == ("schema_migrations", "audit_meta", "audit_event")
+
+
+def test_stats_does_not_count_control_plane_rows(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    before = stats(store)
+    assert set(CONTROL_PLANE_TABLES).isdisjoint(before["rows"])
+
+    store.connection.execute(
+        "INSERT OR REPLACE INTO audit_meta(key, value) VALUES ('probe', '1')"
+    )
+    store.connection.execute(
+        """
+        INSERT INTO audit_event (event_key, seq, kind, ref_id)
+        VALUES ('probe-key', 1, 'share', 'bundle-1')
+        """
+    )
+    store.connection.commit()
+
+    after = stats(store)
+    assert after["total_rows"] == before["total_rows"] == 2
+    assert "audit_meta" not in after["rows"]
+    assert "audit_event" not in after["rows"]
+
+
+def test_backup_never_opens_the_target_before_completion(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    temporary = target.with_name(target.name + ".tmp")
+    opened: list[str] = []
+    real_connect = sqlite3.connect
+
+    def tracking_connect(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    backup(store, target)
+
+    assert str(temporary) in opened
+    assert str(target) not in opened
+    assert not temporary.exists()
+    assert integrity_check(target).ok is True
+
+
+def test_interrupted_new_backup_leaves_no_target_or_temp(tmp_path, monkeypatch) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    temporary = target.with_name(target.name + ".tmp")
+
+    def partial(destination, *args, **kwargs):
+        destination.execute("CREATE TABLE fragment (x)")
+        destination.commit()
+        raise RuntimeError("simulated crash")
+
+    monkeypatch.setattr(store.connection, "backup", partial)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        backup(store, target)
+
+    assert not target.exists()
+    assert not temporary.exists()
+
+
+def test_interrupted_forced_backup_keeps_the_previous_complete_file(tmp_path, monkeypatch) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    backup(store, target)
+    before = target.read_bytes()
+
+    def partial(destination, *args, **kwargs):
+        destination.execute("CREATE TABLE fragment (x)")
+        destination.commit()
+        raise RuntimeError("simulated crash")
+
+    monkeypatch.setattr(store.connection, "backup", partial)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        backup(store, target, force=True)
+
+    assert target.read_bytes() == before
+    assert integrity_check(target).ok is True
+    assert not target.with_name(target.name + ".tmp").exists()
+
+
+def test_forced_backup_replaces_atomically(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    target.write_text("not a database")
+
+    backup(store, target, force=True)
+
+    restored = JanusStore(target)
+    assert integrity_check(restored).ok is True
+    assert stats(restored)["total_rows"] == 2
+    assert not target.with_name(target.name + ".tmp").exists()

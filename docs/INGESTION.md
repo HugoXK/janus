@@ -1,0 +1,270 @@
+# Ingestion
+
+The ingestion layer is a set of adapters plus a scheduler, a dead-letter queue,
+and post-ingest quality checks. Every observation keeps its source, raw hash, and
+publication time.
+
+## Adapters
+
+| Adapter | Input | Notes |
+| --- | --- | --- |
+| `TiingoSource` | EOD prices | API key, cache, rate limit |
+| `YFinanceSource` | Yahoo prices | Unofficial fallback |
+| `SECEdgarSource` | Filings and XBRL | Authoritative, as-filed facts |
+| `FREDSource` | Macro series | ALFRED vintages |
+| `GDELTSource` | Global news articles | Noisy; exact-URL + syndication dedup |
+| `RSSSource` | RSS 2.0 / Atom | TTL cache, canonical URL dedup |
+
+Adapters return `Observation` objects. They never write to the store directly;
+the scheduler owns persistence.
+
+GDELT runs two dedup layers before returning, both in
+`core/janus/data/gdelt_enrich.py` and both pure over the article list:
+
+1. **Exact URL** (in the adapter): `sha256(url)[:24]` makes the observation id,
+   so the same URL twice in one response is one row.
+2. **Syndication**: articles are grouped by `normalize_headline` (casefolded,
+   punctuation collapsed). A trailing `- <outlet>` suffix is stripped only when
+   the tail names a domain/outlet present in the same batch, so a meaningful
+   tail like `... - down 5%` stays in the key; an article with no title is never
+   grouped, so missing metadata cannot delete rows. The earliest article in a
+   group is the anchor; a later article is folded into
+   `anchor.value["syndicated_from"]` when its domain differs from the anchor's
+   and it is within 48 hours of the *anchor* (inclusive). The anchor keeps its
+   id, url, raw_uri and raw_hash; same-domain repeats and anything past the
+   window survive as their own rows with an empty `syndicated_from`.
+
+The same pass sets `value["entity_ids"]` from the `entity_alias` table (word
+boundary match on the normalized headline, every matching entity, sorted) and
+`value["link_method"]` to `alias_in_title` or `unlinked`, then derives
+`confidence`: 0.5 base, −0.1 unlinked, +0.1 when at least two outlets
+syndicated the item, clamped to [0, 1] and rounded to two decimals. Pass
+`alias_index=` to `GDELTSource` to enable linking; without it every article is
+`unlinked`. The stored row therefore never carries the adapter's old constant
+0.5 unless that is the calculated value.
+
+The index and the headline go through one function, `normalize_text` (casefold,
+every run of non-alphanumerics to one space, trim). `link_entities` normalizes
+the mapping it receives, so a hand-written `{alias: entity_id}` dict works as
+well as the graph's rows; `EntityGraph.all_aliases()` exposes the stored
+`normalized` key, which is the natural index key:
+
+```python
+alias_index = {row.normalized: row.entity_id for row in EntityGraph(store).all_aliases()}
+source = GDELTSource(alias_index=alias_index)
+```
+
+**Rows already stored are not re-derived.** This changes what a *new* `fetch`
+returns. Re-fetching a URL replaces that row in place (the id is derived from
+the URL), but rows the new pipeline folds away keep their old ids until
+retention deletes them; nothing re-dedupes or re-enriches them in place.
+`janus retention apply` (see `docs/DATA_MODEL.md`) is the aging path shipped
+here — there is no one-shot backfill.
+
+`ingest_window(as_of, lookback_hours=72)` is the planned entry point for a
+scheduler-driven window: it returns `(as_of - lookback, as_of)` and rejects a
+naive `as_of`. No caller in `core/` wires it yet; the scheduler's
+`run(start, end)` still takes an explicit window.
+
+## Blob store
+
+Raw documents are stored by SHA-256 in `core/janus/data/blob.py`. Identical
+payloads share one file; `put_json` canonicalizes before hashing. `put()` writes
+to a temporary sibling and renames it onto the digest path, so a crash cannot
+leave a truncated file at a digest another process may read; a `put()` that
+finds an already-corrupt file with the same digest rewrites it. `metrics()`
+reports blob count and bytes, `verify()` detects tampering, and `gc(store)`
+deletes only blobs that no observation references through `raw_hash`. Deleting
+one observation therefore cannot orphan a blob still used by another. The CLI
+exposes `janus blob metrics` and `janus blob gc`.
+
+GC has two safety rules:
+
+- **Grace window.** A blob whose mtime is within `BLOB_GC_GRACE` (5 minutes) of
+  the scan is `skipped`, not deleted. Ingest writes the blob before the
+  observation row that references it, so a GC in that window would otherwise
+  delete a file that is about to become referenced. The window is a bound on
+  that gap, not a guarantee: **stop ingest before a real `janus blob gc`**.
+- **Vanished files.** A path that disappears between the directory scan and its
+  `stat`/`unlink` is counted as `vanished` and does not abort the run.
+
+`janus blob gc --dry-run` is distinguishable from a real run in both output
+forms: the JSON carries `"dry_run": true`, `deleted`/`bytes_freed` stay zero,
+and the candidates appear as `would_delete`/`would_free`; the text line adds
+`dry_run=true would_delete=… would_free=…`. Only 64-character lowercase hex
+names in a matching two-character parent directory are considered blobs, so a
+stray file is neither counted nor deleted.
+
+`LocalBlobStore.delete(digest, store)` refuses with `BlobReferencedError` while
+any observation still names the digest; use `janus blob gc` for reference-safe
+removal.
+
+## Scheduler
+
+```python
+from janus.data import GDELTSource, IngestionScheduler
+
+result = IngestionScheduler(store, retries=3, max_concurrency=4).run(
+    GDELTSource(),
+    ["ACME", "BETA"],
+    start,
+    end,
+)
+print(result.fetched, result.stored, result.failed, result.dead_letters)
+```
+
+- `max_concurrency` bounds how many `source.fetch` calls run at once and
+  defaults to `1`, which keeps the sequential path. Values below 1 are rejected
+  by the constructor.
+- Only fetching is pooled. Every store write happens on the thread that called
+  `run`, after collection, in input entity order, because the SQLite connection
+  is single-threaded. Row order and dead-letter order therefore never depend on
+  which fetch finishes first; a pooled run holds one run's observations in
+  memory until collection ends.
+- Persistence still commits row by row on one connection, so a higher limit
+  shortens wall time only as far as fetching is the bottleneck. It is a bound on
+  in-flight provider calls, not a throughput promise.
+- Retries use exponential backoff, and an entity's attempts stay sequential
+  even when other entities fetch in parallel.
+- Exhausted entities go to `ingestion_dead_letter`; `replay` retries them and
+  stamps `replayed_at`.
+- `ingestion_run` records status and counts for each run. A failing fetch or
+  store write becomes a per-entity dead letter, so the run ends `partial` instead
+  of aborting or staying `running`.
+
+## Quality checks
+
+```python
+from datetime import date
+
+from janus.data.quality import check_observations
+
+report = check_observations(observations, as_of=as_of, max_age_days=7)
+if not report.ok:
+    raise RuntimeError([issue.code for issue in report.errors])
+```
+
+### P0 sources block the brief
+
+`blocking_errors(report, p0_sources=...)` returns only `error` issues whose
+`source` is in the caller's P0 set; `assert_brief_allowed(...)` raises
+`BriefBlocked` with one stable line per issue naming the source, entity, code,
+and message. Warnings and errors from non-P0 sources do not block, and an empty
+report passes. The gate is pure: no I/O, no network, no writes. It is owned by
+[#74](https://github.com/HugoXK/janus/issues/74); the daily brief's call site is
+[#21](https://github.com/HugoXK/janus/issues/21).
+
+Every code and its severity, read off `CHECK_SEVERITIES` in
+`core/janus/data/quality.py` (that mapping is the only place a severity is
+declared; no caller re-declares it):
+| Code | Severity | What it reports |
+| --- | --- | --- |
+| `duplicate_id` | `error` | the same observation id appears twice |
+| `missing_provenance` | `error` | `source` or `raw_hash` is missing |
+| `tz_naive_timestamp` | `error` | `published_at` or `observed_at` has no timezone |
+| `published_after_ingest` | `warning` | `published_at` is more than `CLOCK_SKEW_TOLERANCE` after `observed_at` |
+| `future_timestamp` | `error` | `published_at` is after the as-of time |
+| `missing_published_at` | `error` | `published_at` is missing, so order, the as-of boundary and freshness cannot be trusted |
+| `missing_price` | `warning` | a price observation has no numeric `close` |
+| `non_positive_price` | `error` | `close` is not positive |
+| `stale_feed` | `warning` | the entity's latest price is older than `max_age_days` |
+| `missing_session` | `error` | the entity has no price observation on an expected session date |
+
+A stale feed and a session gap are both attributable: each issue carries the
+`source`, the `entity_id`, and (`stale_feed`) the id of the latest price row it
+judged; the message names all three. A skew inside `CLOCK_SKEW_TOLERANCE`, or an
+ingest that follows publication, is not reported.
+
+The whole report — every code, not only the clock family — is ordered by
+`(source, entity_id, code, observation_id)`, so the same observations in any
+input order render identically.
+
+Session gaps need the caller's calendar, because this module does not import
+one:
+
+```python
+report = check_observations(
+    observations,
+    as_of=as_of,
+    expected_sessions=[date(2026, 1, 2), date(2026, 1, 3)],  # caller's trading calendar
+)
+```
+
+Coverage is judged per entity, as the card defines it: a `missing_session` needs
+the entity to have no price observation at all on that date, whichever source
+provided it; dates after `as_of` are not judged, and repeating a date does not
+repeat the issue. Non-price observations never satisfy a session.
+The session cut is the UTC date of `as_of`; a session date is the UTC date of `published_at`.
+
+`Observation` refuses a naive timestamp at construction (`core/janus/memory/models.py`),
+so `tz_naive_timestamp` fires only for a row that reached the check without the
+model — a legacy row or one written by hand. It is a guard, not an ingest gate:
+new observations cannot be naive.
+
+The freshness map behind `stale_feed` only takes rows with an aware
+`published_at`. A naive price row never enters the freshness map, so an entity
+with only naive prices never receives stale_feed. That is deliberate: the row is
+already an `error`, so a freshness warning would add noise; the consequence is
+documented rather than reported separately. A row with no `published_at` at all
+stays out of the freshness map for the same reason: it is already a
+`missing_published_at` error.
+
+Two price families run over each `(source, entity_id)` series, ordered by
+`published_at`:
+
+- **`unadjusted_split`** (`warning`): two adjacent closes move by a factor within
+  `SPLIT_RATIO_TOLERANCE` of a common split ratio (1.5, 2, 3, 4, 5, 10, 20, 100,
+  or its reciprocal) and neither date carries a `splitFactor`. The message names
+  the entity, both dates, and the matched factor. A row with
+  `splitFactor != 1` suppresses the warning, so a declared split is not reported.
+- **`dividend_as_price`** (`warning`): a price row carries `divCash` (or
+  `dividend`) but either no `close` or a `close` equal to the cash amount, while
+  the same entity has at least one genuine dividend row (`divCash` with a real
+  close). The message names both dates. Tiingo rows carry `divCash` and
+  `splitFactor`; no corporate-action table is added.
+
+One outlier family runs over each entity's own trailing window:
+
+- **`outlier_price`** (`warning`): `|close − median| / (1.4826 × MAD) >
+  OUTLIER_MAD_THRESHOLD` (3.5) over the previous `OUTLIER_WINDOW` (20) closes.
+  The message carries the observed value and the robust bound.
+- **`insufficient_sample`** (`warning`): fewer than `OUTLIER_MIN_SAMPLE + 1`
+  (11) closes, or a window whose MAD is zero, so no bound can be estimated. An
+  entity with a single price row is not warned about: there is nothing to
+  evaluate.
+
+The threshold and window are module constants (`OUTLIER_WINDOW`,
+`OUTLIER_MIN_SAMPLE`, `OUTLIER_MAD_THRESHOLD`) so a test fails if either changes
+silently. The price families feed the same single sort as every other code, so
+their rows are byte-stable across input orderings and the report order stays a
+function of the row multiset, not of caller order.
+
+The price families are point-in-time checks: they judge a row only when its
+`published_at` is aware and at or before `as_of`. A row with a missing or naive
+timestamp is already a clock-family error, so it is skipped rather than given a
+date nobody can trust — the split and outlier windows never reach forward past
+the caller's boundary.
+
+The checks fail closed on provenance and price errors. Feed the report into the
+daily brief or the scheduler run report.
+
+## Point-in-time rules
+
+- Store `published_at` (when the world could know) and `observed_at` (when we
+  ingested).
+- `published_at` is the authoritative clock for `as-of`: `janus_as_of_query`
+  defaults to `mode="published"` and keeps rows with `published_at <= as_of`.
+  `observed_at` is our own ingest clock; `mode="observed"` filters on it instead.
+  The quality check compares the two so a publisher clock that runs ahead of ours
+  becomes visible instead of silently widening what an `as-of` query can see.
+- Never fill a missing price with a later value.
+- For macro, prefer ALFRED vintages.
+- For filings, keep as-filed facts and do not overwrite them with restatements.
+
+## Tests
+
+- `tests/test_gdelt.py`
+- `tests/test_gdelt_enrich.py`
+- `tests/test_rss.py`
+- `tests/test_scheduler.py`
+- `tests/test_quality.py`

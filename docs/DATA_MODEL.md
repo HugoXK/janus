@@ -1,0 +1,705 @@
+# Data model
+
+The central rule: **an observation is only visible if it was published and valid
+at the requested `as_of` time.**
+
+## Schema version and migrations
+
+- `SCHEMA_VERSION` lives in `core/janus/contracts.py`; currently `5`.
+- `schemas/janus.schema.json` is the checked-in contract. `janus schema check`
+  fails if it drifts from the Pydantic models.
+- Migrations live in `core/janus/memory/migrations.py`. The `schema_migrations`
+  table records applied versions; `janus migrate --dry-run` lists what would run.
+- Compatibility policy: additive fields are allowed within a version; renames
+  and removals require a new version and a migration. No silent data loss.
+- All timestamps are timezone-aware and normalized to UTC by `UtcModel`; naive
+  timestamps are rejected at validation time.
+
+## Tables
+
+### `observation`
+
+| Column | Meaning |
+| --- | --- |
+| `published_at` | When the world could have known it |
+| `observed_at` | When Janus ingested it |
+| `valid_from` / `valid_to` | The fact's own validity window |
+| `source` | Provider or document |
+| `raw_hash` | Content hash for provenance |
+| `value` | JSON payload (close, EPS, headline, ...) |
+| `confidence` | Optional extraction confidence |
+
+An `option_chain` observation stores one atomic chain snapshot in `value`. The
+row id is `options:<entity>:<capture ISO>`, `source` names the capture path,
+and `raw_hash` is the SHA-256 of the canonical `value`:
+
+```json
+{
+  "underlying_price": 100.0,
+  "currency": "USD",
+  "expiries": [
+    {
+      "expiry": "2026-03-20",
+      "contracts": [
+        {
+          "right": "call",
+          "strike": 95.0,
+          "bid": 6.10,
+          "ask": 6.30,
+          "last": 6.20,
+          "volume": 120,
+          "open_interest": 1400,
+          "implied_vol": 0.34
+        }
+      ]
+    }
+  ]
+}
+```
+
+`right` is `call` or `put`; `implied_vol` is a decimal (`0.34` is 34%) and is
+read, not solved. `docs/ANALYSIS.md` defines how the snapshot is selected and
+which metrics are read from it.
+
+### `thesis`
+
+A belief with explicit assumptions, catalysts, risks, and falsifiers. A thesis
+is not a prediction; it is the reasoning that predictions test.
+
+### `prediction`
+
+An ex-ante forecast. It is immutable once written. The only allowed mutation is
+attaching an `outcome_id` after the outcome is known.
+
+### `outcome`
+
+The ex-post realization, with its source and optional score.
+
+### `persona`
+
+A structured taste profile: dimension vector, feature weights, rules, and
+version. Personas are priors, not prompt role-play.
+
+### `review`
+
+A debrief: attribution weights, calibration, and lessons.
+
+### `feature_value`
+
+Point-in-time materialized features. The primary key is
+`(entity_id, as_of, name, version)`. Reads return the latest materialization at
+or before the requested time, so a later restatement cannot leak into an earlier
+view. `features_hash` identifies the vector; `source_hash` points at the input
+snapshot.
+
+Read, write and trace a vector from the terminal (no feature math is computed
+here; `--features` is a declared JSON object of `name -> value`):
+
+- `janus features materialize --entity-id ID --as-of ISO --features FILE
+  [--version v1] [--source-hash H] [--allow-revision] [--json]` stores the
+  vector and prints `features_hash`, `source_hash` and the normalized as-of
+  stamp. The same call twice with the same `--source-hash` is idempotent: same
+  `features_hash`, no new rows and no rewritten provenance. Different values —
+  or the same values under a different `--source-hash`, because a vector's
+  provenance is part of what it stores — for the same
+  `(entity_id, as_of, version)` exit `1` with the `FeatureConflict` line naming
+  the entity, as-of, version and both hashes, and leave the stored vector
+  untouched: a vector must not end up naming an input snapshot it was not
+  computed from. A vector rewritten before this rule existed has already lost
+  its old `source_hash`; nothing invents one back. `--allow-revision` is the only way to overwrite, and
+  it is an explicit rewrite, never a silent one: a name the new payload does
+  not carry is deleted, so the stored rows always match the `features_hash`
+  and `source_hash` the vector reports.
+- `janus features show --entity-id ID --as-of ISO [--version v1]
+  [--names a,b] [--json]` prints the latest vector at or before the stamp with
+  `features_hash`, `source_hash` and `as_of`. An unknown entity, or a name in
+  `--names` that the vector does not carry, exits `1` with `not found: ...`;
+  an empty object is never printed as a success.
+- `janus features history --entity-id ID --name NAME --as-of ISO
+  [--version v1] [--limit 100] [--json]` returns rows at or before the cut,
+  newest first, each with its `features_hash` and `source_hash`. The order is
+  total, not "ties by name": `feature_value`'s primary key is
+  `(entity_id, as_of, name, version)` and this query pins entity, name and
+  version, so one `as_of` cannot appear twice and there is no tie to break.
+  Two runs with the same flags print identical JSON. An empty cut exits `1`
+  with `not found: ...`.
+
+Exit codes: `0` success; `1` conflict, not found, or unknown version; `2` an
+argument error — a naive `--as-of` without an offset, a missing or non-JSON
+`--features` file, and the like.
+
+### `feature_catalog`
+
+Metadata about a feature set, one row per `(name, version)`: `description`,
+`owner`, `lineage`, `freshness_slo_s`, `deprecated_at`, `recorded_at` and
+`record_digest`. Values are not duplicated here — the numbers stay in
+`feature_value` — so a catalog row never restates a payload. Migration `20`
+(`feature_catalog`) adds the table and an index on `recorded_at`.
+
+`lineage` is canonical JSON, a non-empty array of source objects such as
+`[{"source": "tiingo:prices", "as_of": "…", "source_hash": "…"}]`.
+`record_digest` is the sha256 of the other fields as canonical JSON
+(`sort_keys=True`, `separators=(",", ":")`), so it changes whenever any field
+does, `recorded_at` included. The row is not an append-only ledger: a field may
+be revised when the caller passes the current digest as `expect_digest`, and a
+change without it is a `CatalogConflict` naming the changed fields rather than a
+silent overwrite. Three rules constrain the revision:
+
+- `recorded_at` is monotonic — an update whose stamp is earlier than the stored
+  one is a `CatalogInputError`, because visibility is read off that field and a
+  backwards move would leak a later registration into an earlier view. An
+  unchanged row is the one exception: it is a no-op and returns before this
+  check, so a replay with any stamp writes nothing.
+- `deprecated_at` is final at the value it was first set to; changing it to a
+  different stamp is a `CatalogInputError`, and so is clearing it.
+- The two clocks must not cross. A row is visible only where
+  `recorded_at <= as_of < deprecated_at`, so a stamp at or after the row's own
+  deprecation stamp would hide an already published row at every clock — and the
+  two rules above would then refuse both ways back. An explicit `recorded_at`
+  at or after `deprecated_at` is a `CatalogInputError`; an edit that repeats the
+  final `deprecated_at` with the default `recorded_at=utcnow()` keeps the stored
+  read clock instead of moving it forward, which is what makes the documented
+  edit path ("pass the current digest and the same stamp") safe. A new row whose
+  deprecation stamp is not after its `recorded_at` is refused for the same
+  reason.
+
+Re-recording the same content is a no-op whatever stamp the caller supplies: it
+returns the stored digest and writes nothing, so a retry with the default
+`recorded_at=utcnow()` does not conflict. `name` and `version` are trimmed
+before they are stored, so a padded key cannot create a second row.
+
+Two clocks, both the caller's `as_of`:
+
+- **Visibility.** A row is visible only once `recorded_at <= as_of`, so a
+  registration never leaks backwards into an earlier view. `catalog()` reports
+  the number of rows the clock hid as `hidden`, which is how "the catalog is
+  empty" and "the clock filtered everything" stay distinguishable.
+- **Deprecation.** `deprecated_at` moves from `NULL` to a timestamp exactly
+  once; a later `record(deprecated_at=None)` and a change to a different stamp
+  are both `CatalogInputError`, because a retired feature must not be revived by
+  an edit and moving its stamp later would resurrect it in between. The timestamp takes effect at
+  itself: at `deprecated_at` the row is already gone from `catalog()` and
+  `entry` refuses it.
+
+Freshness is a policy, not a warning. `last_computed_at` is the maximum
+`computed_at` across entities for that `(name, version)` at or before the read
+clock, taken in one grouped query rather than one per entry; a materialisation
+stamped after the clock is not selected, so `age_seconds` cannot be negative.
+`age_seconds` is the distance from it to the clock; `stale` is true when the feature was never
+materialized or when the age exceeds `freshness_slo_s`. A plain listing carries
+the flag and never fails on it; only `--require-fresh` turns staleness into a
+refusal.
+
+From the terminal:
+
+- `janus features catalog --as-of ISO [--json]` lists the entries visible at the
+  stamp, ordered by `(name, version)`, with `hidden` and a `catalog_hash` over
+  the entries. Two runs on the same store and clock print identical bytes.
+- `janus features entry NAME [--version v1] --as-of ISO [--require-fresh]
+  [--json]` prints one entry with its lineage and freshness.
+
+Exit codes: `0` success; `2` an input error — a naive `--as-of` without an
+offset, an empty `description`/`owner`/`lineage`, a non-positive SLO; `3` a
+domain state — unknown name, unknown version, deprecated, or stale under
+`--require-fresh`. The MCP tool (`janus_feature_catalog`) and the `janus://features`
+resource are a follow-up; this slice is the read surface and the Python
+`record()` write path.
+
+### `audit_entry` / `audit_meta`
+
+`audit_entry` is the append-only hash chain over recorded events. `seq` is the
+monotonic position, `kind` is one of `prediction`/`outcome`/`share`/`override`/
+`portfolio_event`/`comment`/`thread`,
+`ref_id` points at the source row, `recorded_at` is the event time, `payload` is
+the canonical JSON that was audited, and `prev_hash`/`entry_hash` are the
+SHA-256 links. UPDATE and DELETE are rejected by the `audit_entry_no_update` and
+`audit_entry_no_delete` triggers; the chain only grows. Migration v9 adds the
+table and triggers.
+
+`audit_meta` stores chain-format metadata; `chain_format_version` records the
+hash framing (length-prefixed parts) used by the rows. The framing is part of
+the on-disk format: changing it requires a new version marker and a migration,
+and `AuditChain` raises `UnsupportedChainVersionError` rather than reporting a
+hash mismatch. Migration v15 adds the table and seeds version `1`.
+
+### `watchlists` / `alert_state`
+
+`watchlists` stores a named list of entity ids as a JSON array; saving the same
+name replaces that list. `alert_state` is the append-only record of emitted
+alerts: `kind`, `entity_id`, `fired_at`, the citation ids that justified the
+alert, the explanation, and `recorded_at`. A unique
+`(kind, entity_id, fired_at)` key makes replay idempotent, and triggers reject
+UPDATE and DELETE. `evaluate_alerts` is a pure read at `as_of`: it derives
+candidates from observations, conflict groups and thesis lifecycle transitions
+visible at that boundary, drops any candidate whose citations do not resolve at
+that boundary, and applies the rule's cooldown against the newest recorded
+alert. A `thesis_change` alert is the latest visible transition, stamped at the
+transition's own time and citing its evidence observations; a thesis with no
+recorded transition contributes no alert, and a later row-status write cannot
+rewrite an earlier answer. `record_alerts` is the only
+write and defaults `recorded_at` to the newest alert time, never to the wall
+clock, so the same batch records identically twice. Migration v18 adds both
+tables.
+
+### `threads` / `comments`
+
+A review thread attaches to a `thesis`, a `forecast` (prediction) or a `claim`;
+because there is no standalone claim table, a `claim` reference resolves against
+either a thesis or a prediction. `comments` stores the immutable body, author,
+time and reference, and triggers reject UPDATE and DELETE. Resolving a thread
+sets `resolved_at`/`resolved_by`/`decision` once; a second resolution raises
+`ThreadAlreadyResolvedError`, and later comments do not move the resolution.
+Threads and comments are also written to the audit chain as `thread` and
+`comment` entries. A comment or resolution may not predate its thread's
+`created_at`. `threads_as_of` requires a non-empty `ref_id`, hides comments
+newer than `as_of`, and reports a thread resolved after `as_of` as still open.
+Migration v18 adds both tables.
+
+### `share_request` / `share_audit`
+
+`share_request` stores a pending, approved, or rejected share payload with its
+`as_of`, snapshot hash, requester, approver, and signed envelope. The envelope
+is bound to the request id and records the approver and approval time inside the
+signature. `share_audit` is append-only: database triggers reject UPDATE and
+DELETE, and every request, approval, and rejection records an actor and
+timestamp. Migration v12 adds both tables.
+
+### `calibration_version`
+
+One pinned calibrator version per manual recalibration run (`janus calibration
+recalibrate`, #42). A row stores `digest` (SHA-256 over the window, the settled
+evidence rows, and the fitted Platt map), `as_of`, `window_start`, `window_days`,
+`half_life_days`, `min_effective`, `samples`, `effective_samples`, the fitted
+`a`/`b`, and the evidence `prediction_ids` as JSON. The table is append-only and
+keyed by `digest`, so re-running the same window adds nothing (`status:
+unchanged`), changed samples add a new row, and database triggers reject UPDATE
+and DELETE. A failed run writes no row, so the previous calibrator stays current.
+Migration v19 adds the table.
+
+### `ingestion_run` / `ingestion_dead_letter`
+
+`ingestion_run` records one scheduler run: source, start/finish, status, counts.
+`ingestion_dead_letter` records an entity that exhausted its retries; `replay`
+stamps `replayed_at` after a successful retry.
+
+### Source health
+
+`janus sources health --as-of <ISO> [--json]` scores each source from the
+`ingestion_run` rows that finished at or before the clock: a run counts only when
+`finished_at` is set and no later than `as_of`. A run that started before the
+clock and finished after it was still in flight, so its counts are facts that did
+not exist at `as_of`; it is skipped exactly like a `running` one. Runs still
+`running`, runs with no `finished_at` or one after the clock, and runs with
+unparseable `counts`, are never scored: a source with no usable completed run is
+reported as `insufficient data`, not `0` or `100`.
+
+`score = 100 × (0.5·recency + 0.3·reliability + 0.2·availability)`, where
+`recency` decays linearly from 1 to 0 over 72 hours since the last successful
+(`completed`, zero-failure) run, `reliability = 1 − failed/fetched`, and
+`availability = 1 − failed_runs/total_runs`. `healthy` is ≥ 80, `degraded` ≥ 50,
+`failing` below. The output lists every component so the score is auditable.
+
+A completed run that fetched nothing (`counts.fetched == 0`, `counts.failed == 0`)
+is **not** evidence of health: it shows the feed answered, not that it carried a
+row. It never counts as a successful run, so it cannot reset
+`last_success_age_hours` and cannot improve `recency`; that judgement is reported
+as `empty_feed=true` in both the text row and the `--json` record rather than
+being folded into the score. A source whose only completed runs are empty is
+reported as `insufficient data` with `empty_feed=true` — not `healthy`, and not a
+fabricated middle score.
+
+`next_poll_interval(score, consecutive_failures)` is the backoff a caller may
+apply: it starts at 300 seconds for a perfect score, grows toward 86 400 seconds
+as the score falls, doubles per consecutive failure (capped at 2⁸), is clamped to
+300–86 400 seconds, and returns integer seconds. Nothing in this slice changes
+the scheduler's cadence; the interval is a pure function for a follow-up call
+site.
+
+### Macro releases and vintages (#113)
+
+A macro value is stored as an observation whose `kind` is `macro` and whose
+`entity_id` is the series id (`fred.py` writes `series_id`, `date` and `value`
+into the payload). With an ALFRED vintage, one row exists per vintage: its
+`published_at` is the vintage date, so several values for one (series, period)
+coexist and are told apart by when the world could know them. `janus macro` is
+the read surface over those rows and ingests nothing.
+
+`janus macro calendar --from <date> --to <date> --as-of <ISO> [--series <id>]
+[--json]` lists the releases in the range, one row per stored observation:
+`series_id`, `release_date` (the vintage's UTC date), `period` (the row's own
+date), `value`, `unit` and the `observation_id` it was read from. Rows are ordered
+by `(release_date, series_id, observation_id)` and a `--series` that has no
+release in the range prints an explicit
+`insufficient data — no observation for <series> on <date>` line instead of
+disappearing; an empty range prints one `insufficient data — no observations
+between <from> and <to>` line and still exits 0.
+
+`janus macro vintages <series_id> --period <date> --as-of <ISO> [--json]` prints
+one row per vintage of that `(series, period)` in `published_at` order —
+`published_at`, `period`, `value`, `revision` (the delta against the previous
+vintage **of the same period**, `—` for the first) and `observation_id` — then
+`value_in_force`, the number in force at `as_of`. `--period` is required because
+the chain identity is `(series, period)`: one ALFRED pull writes a row per
+reference period at a single `published_at`, so a chain keyed on the series alone
+would report the month-over-month change as a revision. A vintage published after
+`as_of` is absent, not zero, and an `as_of` earlier than every stored vintage
+prints the explicit insufficient-data line naming the period and exits 0. An
+unknown series exits non-zero naming the series.
+
+Both commands take `--mode published|observed`, defaulting to `published`: the
+filtered time column is `published_at` (what the world could have known) or
+`observed_at` (what this system had ingested). The two differ for a backfilled
+`fred` pull, whose rows carry a past `published_at` and an ingest-time
+`observed_at`; the default keeps every existing answer unchanged.
+
+Both commands are pure reads of the store at `as_of`; the same store and the same
+boundary render byte-identically on a rerun.
+
+### Model artifacts (files)
+
+Fitted models are not rows. `ModelRegistry` writes one canonical JSON document
+per artifact to `$JANUS_HOME/models/<artifact_id>.json`, named by the SHA-256 of
+its content (`created_at` excluded). The document records the model card and
+parameters, the feature values and hash, the data snapshot, and the code
+version. Predictions reference an artifact through the existing `model_version`
+column using the `version@<artifact_id[:12]>` convention; no table or migration
+is added. See `docs/FORECASTING.md` for replay rules.
+
+## Source tiers and conflicts
+
+`core/janus/memory/conflicts.py` resolves competing observations only when both
+carry an explicit `fact`/`metric`/`field` key. The policy is ordered: source
+tier, observation confidence, corroborating-value count, then publication time.
+Source prefixes are matched case-insensitively and treat `-` and `_` alike.
+Both values stay in the report; a tie or a same-tier/same-time disagreement is
+explicitly `unresolved`. Human overrides are appended to a JSONL audit with the
+actor, reason, selected id, alternatives, and timestamp, never overwriting the
+original observations. Override files are single-writer: appends are not locked,
+so concurrent writers are unsupported, and readers skip unparseable lines and
+report how many were skipped. If the recorded selection no longer belongs to the
+rebuilt conflict group (for example after a restatement), the override is
+reported as `stale` with `selected_id=None` rather than re-pointing the group at
+a dangling observation.
+## Security master and universe membership
+
+`security` stores symbol/exchange/share-class rows with `valid_from`/`valid_to`;
+the same symbol can belong to different entities in different windows.
+`universe_membership` stores point-in-time index membership and joins to the
+security row. `SecurityMaster.resolve()` and `members()` filter both windows, so
+a universe query cannot include a delisted or not-yet-listed name. Migration v6
+adds both tables.
+
+## Corporate actions
+
+`corporate_action` stores splits, stock/cash dividends, mergers, spin-offs, and
+symbol changes with `effective_at`, source, raw hash, and payload. The ledger
+returns an explicit adjustment basis: split factors and cash dividends are
+applied deterministically, while merger/spin-off/symbol-change rows are flagged
+as manual actions rather than silently applied. Migration v7 adds the table.
+
+## Source spans
+
+`source_span` stores an exact locator (`page=12;paragraph=3`, table cell, etc.),
+excerpt, optional byte offsets, and a blob hash tied to an observation.
+`SpanStore.citation()` refuses a missing span and returns a citation containing
+source, published time, URI/hash, locator, and excerpt hash. Migration v8 adds
+the table.
+
+## Snapshot archives
+
+`core/janus/memory/snapshot_archive.py` exports an as-of freeze as
+`manifest.json` plus `observations.json` and `features.json` (and Parquet when
+an optional writer is available). The manifest records row counts, per-file
+SHA-256 hashes, lineage, and a content hash. `verify_snapshot` detects tampering
+or missing files before `import_snapshot` writes into a fresh store. The CLI
+exposes `janus archive export/verify/import`.
+
+## Retention and redaction
+
+`core/janus/memory/retention.py` applies source/kind retention windows and
+deletes only observations whose expiration is at or before `as_of`; a dry run
+reports the same counts without writing and sets `dry_run` on the result.
+Rules are evaluated in order and the **first match wins**, so a broad rule
+(`*:*:365`) placed first shadows every specific rule after it. `redact_value`
+masks named fields at any depth — top-level columns as well as nested keys in
+`value` — and `export_redacted` writes JSONL without mutating stored facts. The
+CLI exposes `janus retention apply` and `janus retention export`; both reject a
+naive `--as-of` so a destructive cutoff cannot silently use the host time zone.
+
+Retention deletes observation rows but leaves their content-addressed blobs on
+disk. Run `janus blob gc` afterwards when the raw documents were meant to age
+out as well. Stop ingestion first: GC skips blobs modified inside
+`BLOB_GC_GRACE`, but that window is a guard against the write-then-reference
+gap, not a substitute for quiescing the writer. Use `janus blob gc --dry-run`
+(dry-run is marked in both text and JSON) to preview `would_delete`/`would_free`
+before deleting.
+
+### Running retention on a schedule
+
+This repository ships no daemon. `config/schedule.toml` records the wall-clock
+time, an explicit IANA zone, and the rules to apply; an outside scheduler (cron,
+systemd timer) calls the single entry point at that local time:
+
+```sh
+janus retention run --schedule config/schedule.toml
+```
+
+`--default-days` and repeated `--rule SOURCE:KIND:DAYS` override the file for a
+one-off run. Every run pins `as_of` to the run instant in UTC, deletes only rows
+whose expiration is at or before it, and emits **one** `retention_run` log line
+carrying `at`, `schedule`, `timezone`, `scanned`, `deleted`, `kept`,
+`by_source`, `skipped`, `skipped_ids` and `dry_run`. `skipped` counts the rows
+the policy cannot age at all — no rule matched and no default is set — so a run
+that deletes nothing still shows whether the policy covered the rows.
+
+Two refusals keep a mistake out of the data: a schedule whose `at` is not
+`HH:MM` or whose `timezone` does not resolve exits 1 before the store is
+touched, and a policy with no rules and no default exits 1 instead of treating
+"no policy" as "keep everything silently". `--dry-run` reports the same counts
+and leaves every row in place. The configured time and zone document when the
+external scheduler should fire; they are validated here, not enforced.
+
+Rule values are typed, not coerced. A rule's `source` and `kind` must be
+strings, `kind` must name a known observation kind (`price`, `fundamental`,
+`news`, `macro`, `filing`, `sentiment`) or the `*` wildcard, and both `days`
+and `default_days` must be non-negative integers. A rule that could never match
+is refused at load time with its rule index and the offending value, rather
+than silently keeping its rows forever.
+
+## Maintenance
+
+`core/janus/memory/maintenance.py` wraps `PRAGMA integrity_check`,
+`PRAGMA foreign_key_check`, the SQLite backup API, `VACUUM`, and per-table row
+counts. The CLI exposes `janus db check|backup|vacuum|stats`; backups are written
+through SQLite's online backup API so the copy is consistent.
+
+A backup writes to a sibling `<target>.tmp` and `os.replace`s it onto the target
+only after the SQLite backup commits and closes. The target path is never opened
+or truncated before completion, so an interrupted backup leaves either the
+previous complete file (with `--force`) or no target at all — never a readable
+partial database at the restore path. If the process is killed mid-backup,
+delete the leftover `.tmp` before retrying; never restore from a `.bak` whose
+backup step did not report success.
+
+## Transcripts
+
+`transcript` and `transcript_turn` store one earnings call per JSON document:
+the call's entity, source, publish/observe timestamps, content hash, and ordered
+speaker turns with section, role, citation locator, and excerpt hash.
+`TranscriptStore.turns()` filters `published_at <= as_of` and orders by publish
+time, transcript id, then turn ordinal; a missing call raises
+`TranscriptNotFoundError` instead of returning an empty list. The CLI exposes
+`janus transcript import` and `janus transcript turns`. Migration v13 adds the
+tables. See `docs/TRANSCRIPTS.md`.
+
+`consensus_point` stores one content-addressed row per estimate or guidance
+point: entity, source, kind (`estimate`/`guidance`), metric (`eps`/`revenue`),
+period, publish and observe timestamps, value or low/high range, and the
+blob/payload hashes. `ConsensusStore.latest()`, `require()` and `history()` take
+`as_of` plus `mode`, mirroring the as-of table below: `published` (the default)
+filters `published_at <= as_of`, `observed` filters `observed_at <= as_of`.
+`require()` raises `ConsensusNotFoundError` instead of returning an empty list,
+and an unknown mode is rejected before the query runs.
+`revision()` compares the last two points on the same clock and
+`surprise()` scores an actual against the current estimate. Migration v14 adds the
+table with one lookup index and one index per clock. See `docs/CONSENSUS.md`.
+
+## Factor exposures
+
+`janus factors exposure --input <csv> --as-of <ISO>` reads a long panel with the
+header `date,symbol,close,volume` and computes a cross-sectional exposure panel
+in memory; it writes nothing. The panel holds three families from
+`analysis/factors.py`: `momentum_63` (63-session simple return), `low_vol_63`
+(negated annualized 63-session realized volatility), and `liquidity_21` (mean
+dollar volume over 21 sessions, in millions).
+
+For each name the panel reports the raw value, the winsorized value, and the
+cross-sectional z-score. Winsorization clips the raw cross-section at its 5th
+and 95th percentiles when there are at least five names; with fewer names it is
+skipped and the panel says `winsorized=false`. Standardization uses the
+population standard deviation (`ddof=0`), and a zero-variance cross-section is
+an error rather than a column of zeros. The `factors_hash` covers the sorted
+`(symbol, factor, z)` values, so the panel is addressable by digest.
+
+Only sessions at or before `--as-of` are used. If any name has less history than
+the longest factor window plus one session, the whole panel fails with a named
+`insufficient data` error; names are never silently dropped from the
+cross-section.
+
+## Earnings quality from as-filed fundamentals
+
+`janus fundamentals quality <entity> --as-of <ISO> [--periods N] [--json]` reads
+the `kind=fundamental` observations that `data.sec_edgar` stores and computes
+net margin per quarter, its stability, and restatement flags. The read path
+issues no network request and writes nothing.
+
+**Vintage selection.** For each `(concept, period_end)`, only observations with
+`published_at <= as_of` are candidates and the latest filing wins. A restatement
+filed after `as_of` is therefore invisible: the same stored rows answer
+differently on different clocks. Revenue prefers `Revenues` over
+`RevenueFromContractWithCustomerExcludingAssessedTax` when both exist, and net
+income is `NetIncomeLoss`.
+
+**Metrics.** `margin = net_income / revenue`, reported with the revenue
+observation's id and filing date. `margin_stability` is the population standard
+deviation (`ddof=0`) of margin and requires at least three periods. A period
+with net income but no revenue is printed as `excluded <period_end> Revenues
+missing`, stability reports `on 3 of 4 periods`, and the command exits 3 with
+the named period rather than silently dropping it. A zero revenue is `invalid
+input`, never `inf` or `NaN`.
+
+**Restatements.** Every `(concept, period_end)` with more than one visible
+vintage produces a row with both values, both observation ids, both filing
+dates, the delta, and the percentage delta. Rows are ordered by `(concept,
+period_end, first_filed)`. The footer carries the entity, the `as_of` used, and
+a `quality_hash` over the margin and restatement rows, so a snapshot is
+addressable without re-deriving it.
+
+Accruals, cash conversion, and revision breadth are not computed here: they need
+operating cash flow (`NetCashProvidedByUsedInOperatingActivities`), which
+`DEFAULT_CONCEPTS` does not ingest yet.
+
+## Feature drift and the SLO gate
+
+`janus features slo --policy <policy.json> --input <rows.csv> --as-of <ISO>` reads
+rows with the `feature_value` shape (`feature,version,entity_id,as_of,value`) and
+computes four signals per `(feature, version)`:
+
+- `psi` — Population Stability Index. Bin edges are the reference window's
+  quantiles at `k/5` for `k = 1..4`; bins are right-closed (`(-inf, e1]`,
+  `(e1, e2]`, …, `(e4, +inf)`). Each window's share is clamped up to `1e-6`
+  before `Σ (cur - ref) · ln(cur/ref)`, so an empty bin is a large finite
+  number, never `inf`.
+- `ks` — the two-sample Kolmogorov–Smirnov statistic on the empirical CDFs. No
+  p-value is computed; thresholds come from the policy.
+- `coverage` — distinct entities in the current window over the policy's
+  declared `universe_size`.
+- `age_hours` — hours between the current window and the reporting clock.
+
+A window is the set of rows sharing `(feature, version, as_of)`. The **current**
+window is the latest one at or before `--as-of`; the **baseline** is the
+earliest window before it. `--as-of` is therefore both the window selector and
+the freshness clock, and the same rows produce a different verdict on a
+different clock. A baseline with fewer than ten values is refused: quantile
+edges over four points are not a distribution.
+
+The policy has exactly `psi_max`, `ks_max`, `coverage_min`, `max_age_hours`, and
+`universe_size`; a missing or unknown key is an error. Breaches are reported as
+`promotion blocked — <feature> <version> (...)` and the command exits 3. The
+footer names the policy path and its SHA-256, the `as_of` used, each pair's
+baseline and current stamps with row counts, and a `drift_hash` over the sorted
+metrics, so a verdict can be cited without pasting the input.
+
+Promotion itself is not implemented here: `main` has no promotion command, so
+wiring the verdict into one is a separate change. This module is read-only,
+pure, and does not touch the store.
+
+## As-of semantics
+
+There are two questions, and two modes:
+
+| Mode | Question | Time column |
+| --- | --- | --- |
+| `published` | What could the world have known? | `published_at <= as_of` |
+| `observed` | What had this system actually ingested? | `observed_at <= as_of` |
+
+Both modes respect the fact's validity window:
+
+```sql
+SELECT * FROM observation
+WHERE entity_id = ?
+  AND <time_column> <= :as_of
+  AND (valid_from IS NULL OR valid_from <= :as_of)
+  AND (valid_to IS NULL OR valid_to > :as_of)
+  AND (:snapshot_id IS NULL OR snapshot_id = :snapshot_id)
+ORDER BY <time_column> ASC, id ASC
+LIMIT :limit OFFSET :offset;
+```
+
+Future rows may exist in the database; they are simply excluded. `test_asof.py`
+is the guardrail, and `test_asof_hypothesis.py` generates adversarial windows.
+
+The `observed` mode is intentionally different: it can include a row whose
+publication timestamp is in the future if the system ingested it early. That is
+a data-quality anomaly, not a license to use future knowledge; the published
+mode remains the default.
+
+## Encryption at rest
+
+Free-text columns in `thesis` (`statement`, `assumptions`, `catalysts`,
+`risks`, `falsifiers`), `prediction.target` and `outcome.realized_value` are
+sealed with AES-256-GCM under the data key named by the row's `key_id`. The data
+key is wrapped by the master key (KEK) and stored in `encryption_key`;
+`key_id IS NULL` means the row predates migration. Rotation progress lives in
+`encryption_rotation(target, last_rowid)`, so an interrupted rotation resumes.
+Ids, timestamps, statuses, numbers and hashes stay plaintext, which keeps `as_of`
+filtering, ordering and pagination independent of ciphertext. Each ciphertext is
+bound to `<table>.<column>:<row id>`, so a value moved to another column or row
+fails authentication. Blobs stay content-addressed by the plaintext SHA-256
+(`raw_hash`/`raw_uri` unchanged) while their contents are sealed. Full key
+hierarchy, migration and recovery: `docs/adr/0005-encryption-at-rest.md`.
+
+## Immutability
+
+- `observation` uses `INSERT OR REPLACE` for safe re-ingestion.
+- `thesis` status may change; the original statement and falsifiers stay.
+- `prediction` has one mutation path: `attach_outcome`.
+- `outcome`, `review`, `alert_state` and `comments` are append-only.
+- `threads` has one mutation path: the first resolution; later comments are new rows.
+
+## Why three timestamps
+
+Using only `fetched_at` creates lookahead bias: a backtest would see data that
+was ingested later but not available at the simulated decision time. Using only
+`published_at` loses ingestion reality. Keeping both lets you answer two
+different questions:
+
+- What could have been known at time T? (`published_at <= T`)
+- What did this system actually know at time T? (`observed_at <= T`)
+
+## Decision audit bundles (#48)
+
+A decision is only auditable if every component that produced it can be
+recovered from one artifact, later, without the originating database.
+`janus review audit --decision <prediction id> --as-of <stamp> --json` emits
+exactly that artifact (`core/janus/review/audit.py`).
+
+The bundle always carries the same six component keys:
+
+| Key | Row | Timestamp used for the as-of cut |
+| --- | --- | --- |
+| `thesis` | row named by `prediction.thesis_id` | `thesis.as_of` |
+| `evidence` | `observation` rows for `thesis.entity_id` | `published_at` |
+| `forecast` | `prediction` row `decision_id` | `prediction.as_of` |
+| `outcome` | row named by `prediction.outcome_id` | `outcome.realized_at` |
+| `review` | latest `review` for the prediction | `review.created_at` |
+| `signature` | none yet | — |
+
+Top level: `as_of`, `decision_id` and `digest`. The schema has no
+`knowledge_time` column, so the bundle does not invent one: each component
+keeps its own timestamp, and a component the world could not have known at
+`as_of` is recorded as `null` (never dropped). Evidence uses `published` mode
+with the validity window, i.e. exactly `query_observations_as_of`.
+
+`as_of` is a UTC instant, not a spelling: `+00:00` and `-08:00` forms of the
+same moment select the same evidence, because the store query receives the
+normalized instant rather than the caller's text.
+
+`digest.components` hashes the canonical JSON of `as_of`, `decision_id` and the
+six components (sorted keys, no whitespace, no NaN), so a bundle relabelled to
+another decision or backdated cannot verify; `digest.parts` holds the hash per
+component. `verify_bundle(bundle)` checks that all six keys are present — an
+absent key is refused even when the component was legitimately `null` — then
+recomputes both digests and returns `(False, "<key>")` for a tampered
+component — a refusal, not an exception — so a stored bundle can be checked
+offline by a third party. The bundle is integrity-checked, not signed: no
+signing key material lives in the repository, so `signature` stays `null`.
+
+`as_of` must be timezone-aware. A decision whose `prediction.as_of` is later
+than `as_of` raises `AuditError("decision not yet known at <as_of>")`, and a
+decision that predates its own thesis raises
+`AuditError("thesis not yet known at <as_of>")`; a decision with no
+`prediction` row, or whose thesis row is gone, raises
+`AuditError("missing: <key>")`. When the outcome or the review is not yet
+visible at `as_of`, the component is `null` and the forecast payload's
+`outcome_id` is masked to `null` too.

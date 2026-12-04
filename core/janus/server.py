@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import hmac
+import json
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Mapping, Optional, cast
+from urllib.parse import parse_qs, urlparse, urlsplit
+from uuid import uuid4
+
+from . import __version__
+from .api_schema import openapi_document
+from .config import load_settings
+from .contracts import SCHEMA_VERSION
+from .mcp.service import JanusService
+from .mcp.team_auth import AuthError, TeamAuth
+from .memory.store import JanusStore, open_store
+
+WEB_DIR = Path(__file__).resolve().with_name("web")
+STATIC_FILES = {
+    "index.html": "text/html; charset=utf-8",
+    "app.css": "text/css; charset=utf-8",
+    "app.js": "text/javascript; charset=utf-8",
+    "favicon.svg": "image/svg+xml",
+}
+WEB_CSP = (
+    "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
+    "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'"
+)
+
+CORS_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _cors_origin(origin: Optional[str]) -> Optional[str]:
+    """Return a loopback ``Origin`` to echo, or ``None`` for anything else.
+
+    The API binds localhost and the bundled page is same-origin, so the only
+    legitimate cross-origin callers are local tools (the DSH plugin on another
+    loopback port). Echoing just those origins keeps a wildcard off every reply
+    while leaving a plain browser client working.
+    """
+
+    if not origin:
+        return None
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if parsed.hostname not in CORS_ALLOWED_HOSTS:
+        return None
+    return origin
+
+
+PANEL_HINTS = {
+    "market": "materialize market features and build the market dashboard",
+    "sector": "materialize sector features and build the sector dashboard",
+    "stock": "materialize stock features and build the stock dashboard",
+}
+
+
+def _as_of(params: dict[str, str]) -> str:
+    return params.get("as_of") or datetime.now(timezone.utc).isoformat()
+
+
+def _not_materialized(panel: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "status": "not_materialized",
+        "panel": panel,
+        "hint": PANEL_HINTS[panel],
+        **extra,
+    }
+
+
+def _fixture_drift(as_of: datetime) -> dict[str, Any]:
+    """Build the market fixture's `drift` block from settled fixture points.
+
+    The block is produced by `build_dashboard_drift` rather than hand-written so
+    the fixture carries the documented shape (`window`, `thresholds`, `digest`)
+    and cannot drift from the contract. Twenty recent and twenty baseline
+    outcomes at probability 0.5 give both cohorts a Brier score of 0.25, so the
+    delta is zero and the fixture panel reads `ok` deterministically.
+    """
+
+    from .forecast.drift import SettledPoint
+    from .forecast.drift_dashboard import build_dashboard_drift
+
+    days = list(range(1, 21)) + list(range(31, 51))
+    points = [
+        SettledPoint(
+            prediction_id=f"fixture-{index:02d}",
+            outcome_id=f"fixture-outcome-{index:02d}",
+            probability=0.5,
+            outcome=0.0 if index % 2 == 0 else 1.0,
+            realized_at=as_of - timedelta(days=offset),
+            source="fixture",
+            horizon="1M",
+            regime="risk-on",
+        )
+        for index, offset in enumerate(days)
+    ]
+    return build_dashboard_drift(points, as_of=as_of)
+
+
+def _fixture(panel: str) -> dict[str, Any]:
+    """Return contract-shaped sample payloads for UI development."""
+
+    from .analysis.dashboards import (
+        build_market_dashboard,
+        build_sector_dashboard,
+        build_stock_dashboard,
+    )
+
+    as_of = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    dashboard: Any
+    if panel == "market":
+        dashboard = build_market_dashboard(
+            as_of=as_of,
+            regime="risk-on",
+            breadth={"percent_above_ma": 0.62, "mcclellan": 12.4},
+            volatility={"percentile": 0.41, "vix": 16.8},
+            indices={"SPX": 6025.0, "NDX": 21480.0},
+            features_hash="fixture-market",
+            drift=_fixture_drift(as_of),
+        )
+    elif panel == "sector":
+        import pandas as pd
+
+        sectors = pd.DataFrame(
+            {
+                "relative_return_63d": [0.081, -0.024],
+                "rs_ratio": [104.2, 96.1],
+                "rs_momentum": [101.8, 98.9],
+                "quadrant": ["leading", "lagging"],
+                "breadth": [0.68, 0.34],
+            },
+            index=["Technology", "Energy"],
+        )
+        dashboard = build_sector_dashboard(
+            as_of=as_of,
+            benchmark="SPX",
+            sectors=sectors,
+            features_hash="fixture-sector",
+        )
+    else:
+        dashboard = build_stock_dashboard(
+            as_of=as_of,
+            entity_id="AAPL",
+            close=232.5,
+            features={"rsi_14": 58.2, "return_21d": 0.043, "feature_version": "v1"},
+            features_hash="fixture-stock",
+        )
+    return dashboard.model_dump(mode="json")
+
+
+class _Metrics:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._started = time.monotonic()
+        self.requests = 0
+        self.errors = 0
+        self.by_path: dict[str, int] = {}
+
+    def record(self, path: str) -> None:
+        with self._lock:
+            self.requests += 1
+            self.by_path[path] = self.by_path.get(path, 0) + 1
+
+    def record_error(self) -> None:
+        with self._lock:
+            self.errors += 1
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "requests": self.requests,
+                "errors": self.errors,
+                "by_path": dict(sorted(self.by_path.items())),
+                "uptime_seconds": round(time.monotonic() - self._started, 3),
+            }
+
+
+class JanusHandler(BaseHTTPRequestHandler):
+    service: JanusService
+    token: Optional[str] = None
+    team_auth: Optional[TeamAuth] = None
+    metrics: _Metrics = _Metrics()
+    request_id: str = ""
+    principal: Optional[str] = None
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(204)
+        origin = _cors_origin(self.headers.get("Origin"))
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers", "Content-Type, Authorization"
+            )
+            self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
+
+    def _authorized(self) -> bool:
+        if self.token is None:
+            return True
+        supplied = self.headers.get("Authorization", "")
+        expected = f"Bearer {self.token}"
+        return hmac.compare_digest(supplied, expected)
+
+    def _authorize(self, route: str) -> bool:
+        """Check the shared token or, in team mode, the scoped token table.
+
+        A refusal answers here: the reason and headers come from the auth layer, so
+        the handler never invents a status, and a denial is already audited there.
+        """
+
+        if self.team_auth is not None:
+            try:
+                # ``http.client.HTTPMessage`` is mapping-like but not a
+                # ``Mapping`` subclass; the auth layer only calls ``.get``.
+                headers = cast(Mapping[str, str], self.headers)
+                principal = self.team_auth.authorize(
+                    headers, required="read", route=route
+                )
+            except AuthError as exc:
+                if exc.status == 401:
+                    # One body for missing, malformed and unknown tokens: the
+                    # detailed reason lives in the audit line, not in the reply.
+                    body = {
+                        "error": "unauthorized",
+                        "message": "request denied: authentication required",
+                    }
+                else:
+                    body = {
+                        "error": exc.reason,
+                        "message": f"request denied: {exc.reason}",
+                    }
+                if exc.status != 401 and exc.required is not None:
+                    body["required_scope"] = exc.required
+                self.metrics.record_error()
+                self._json(exc.status, body, headers=exc.headers())
+                return False
+            self.principal = principal.token_id
+            return True
+        if not self._authorized():
+            self.metrics.record_error()
+            self._json(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    @staticmethod
+    def _static_name(path: str) -> Optional[str]:
+        if path in ("/", "/index.html"):
+            return "index.html"
+        if path == "/favicon.svg":
+            return "favicon.svg"
+        if path.startswith("/assets/"):
+            name = path[len("/assets/") :]
+            return name if name in STATIC_FILES else None
+        return None
+
+    def _static(self, name: str, *, head: bool = False) -> None:
+        try:
+            body = (WEB_DIR / name).read_bytes()
+        except OSError:
+            self._json(404, {"error": "not_found", "path": self.path})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", STATIC_FILES[name])
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", WEB_CSP)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        name = self._static_name(parsed.path)
+        if name is None:
+            self.send_response(405)
+            self.send_header("Allow", "GET")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._static(name, head=True)
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        params = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
+        self.request_id = self.headers.get("X-Request-ID") or uuid4().hex
+        self.metrics.record(parsed.path)
+        try:
+            if parsed.path == "/openapi.json":
+                self._json(200, openapi_document())
+                return
+            if parsed.path == "/metrics":
+                self._json(200, self.metrics.snapshot())
+                return
+            if parsed.path == "/health":
+                self._json(
+                    200,
+                    {
+                        "status": "ok",
+                        "version": __version__,
+                        "schema_version": SCHEMA_VERSION,
+                    },
+                )
+                return
+            name = self._static_name(parsed.path)
+            if name is not None:
+                self._static(name)
+                return
+            if parsed.path.startswith("/assets/"):
+                self._json(404, {"error": "not_found", "path": parsed.path})
+                return
+            if not self._authorize(parsed.path):
+                return
+            if parsed.path == "/api/panels":
+                self._json(
+                    200,
+                    [
+                        {"id": panel, "hint": hint}
+                        for panel, hint in PANEL_HINTS.items()
+                    ],
+                )
+                return
+            if parsed.path.startswith("/api/panels/"):
+                panel = parsed.path.rsplit("/", 1)[-1]
+                if panel not in PANEL_HINTS:
+                    self._json(
+                        404, {"error": "not_found", "path": parsed.path}
+                    )
+                    return
+                if params.get("fixture") in {"1", "true", "yes"}:
+                    self._json(200, _fixture(panel))
+                    return
+                if panel != "stock":
+                    self._json(200, _not_materialized(panel))
+                    return
+                entity_id = params.get("entity_id", "")
+                if not entity_id:
+                    raise ValueError("entity_id is required for the stock panel")
+                dashboard = self.service.stock_dashboard(
+                    entity_id, _as_of(params)
+                )
+                if dashboard is None:
+                    self._json(
+                        200, _not_materialized(panel, entity_id=entity_id)
+                    )
+                else:
+                    self._json(200, dashboard)
+                return
+            if parsed.path == "/api/as_of":
+                entity_id = params.get("entity_id", "")
+                limit = int(params["limit"]) if params.get("limit") else None
+                offset = int(params.get("offset", "0"))
+                rows = self.service.as_of_query(
+                    entity_id,
+                    _as_of(params),
+                    mode=params.get("mode", "published"),
+                    kind=params.get("kind"),
+                    limit=limit,
+                    offset=offset,
+                )
+                self._json(200, rows)
+                return
+            if parsed.path == "/api/theses":
+                self._json(200, self.service.list_theses())
+                return
+            if parsed.path == "/api/forecasts":
+                self._json(200, self.service.list_forecasts(params.get("thesis_id")))
+                return
+            if parsed.path == "/api/calibrate":
+                self._json(200, self.service.calibrate())
+                return
+            if parsed.path == "/api/brief":
+                self._json(
+                    200,
+                    self.service.brief(
+                        params.get("entity_id", ""),
+                        params.get("as_of"),
+                        limit=10,
+                    ),
+                )
+                return
+            if parsed.path == "/api/snapshot":
+                entity_id = params.get("entity_id", "")
+                if not entity_id:
+                    raise ValueError("entity_id is required for a snapshot")
+                self._json(
+                    200, self.service.snapshot(entity_id, _as_of(params))
+                )
+                return
+            self._json(404, {"error": "not_found", "path": parsed.path})
+        except Exception as exc:  # noqa: BLE001 - local HTTP boundary
+            self.metrics.record_error()
+            self._json(400, {"error": type(exc).__name__, "message": str(exc)})
+
+    def _json(
+        self,
+        status: int,
+        payload: Any,
+        *,
+        headers: Optional[dict[str, str]] = None,
+    ) -> None:
+        body = json.dumps(payload, default=str).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        origin = _cors_origin(self.headers.get("Origin"))
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        if self.principal:
+            self.send_header("X-Janus-Principal", self.principal)
+        if self.request_id:
+            self.send_header("X-Request-ID", self.request_id)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+
+def make_server(
+    store: Optional[JanusStore] = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8766,
+    token: Optional[str] = None,
+    team_auth: Optional[TeamAuth] = None,
+) -> ThreadingHTTPServer:
+    if token is not None and team_auth is not None:
+        raise ValueError("pass either token or team_auth, not both")
+    service = JanusService(store or open_store(load_settings().database))
+    handler = type(
+        "BoundJanusHandler",
+        (JanusHandler,),
+        {
+            "service": service,
+            "token": token,
+            "team_auth": team_auth,
+            "metrics": _Metrics(),
+        },
+    )
+    return ThreadingHTTPServer((host, port), handler)
+
+
+def serve(
+    store: Optional[JanusStore] = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8766,
+    token: Optional[str] = None,
+    team_auth: Optional[TeamAuth] = None,
+) -> None:
+    server = make_server(
+        store, host=host, port=port, token=token, team_auth=team_auth
+    )
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()

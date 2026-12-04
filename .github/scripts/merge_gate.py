@@ -1,0 +1,441 @@
+"""Require reviewer approval and a green tests-ok check before merge.
+
+A live `security-block` outranks both: the machine veto must never degrade to
+advice. The veto is visible in two forms — the `security-block` label, and a
+blocking comment — and it is lifted only by a clearance written **after** the
+block, and only a *structured* statement counts — never prose: a
+`Security-block:`/`Security-clear:` first line, an HTML marker, or the
+line-anchored production sentences (`Security: BLOCK at …`,
+`Security: no blocker at …`).
+
+Provenance decides who may lift: a clear from any login but the PR author's
+lifts any block, while the author's login lifts only a block that same login
+posted or one derived from the label. Under a single shared account that is the
+only separable axis, and it is what lets the real #47 lift work without letting
+an author launder another seat's block.
+
+This is defence in depth, not the operative enforcement point: a comment or a
+label change fires no `pull_request` event, so no run lands on the head and the
+required contexts keep their previous conclusions. `scripts/merge-pr.sh`
+therefore re-runs this module in `--veto-only` mode after it has read the cached
+required checks and immediately before `gh pr merge`, so a live veto is re-read
+even when the gate itself did not run.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from typing import Any, Optional
+
+from review_gate import _api, evaluate
+
+# Who may lift a veto by comment: an explicit, named set — never "anyone who is
+# not the author" (public issue comments are writable by anyone) and never a
+# default that fails open. The set is checked before the author branch, so an
+# allowlisted login lifts any block, the author included when its login is in
+# the set. An empty or unparseable value leaves only the author's bounded
+# self-retraction (its own block or a label-derived one) and a human removing
+# the label: it fails closed.
+def _security_logins() -> frozenset[str]:
+    raw = os.environ.get("SECURITY_LOGINS", "HugoXK")
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
+SECURITY_LOGINS = _security_logins()
+BLOCK_LABEL = "security-block"
+CLEAR_MARKER = "security-clear"
+BLOCK_MARKER = "security-block"
+
+# A veto or a lift is a *structured* statement, never prose. A verdict comment
+# that merely discusses the markers must not block a PR permanently: with one
+# shared login there is no recovery path for a prose block, which is
+# fail-closed-to-a-wedge rather than fail-closed.
+#
+# Accepted forms, on a first non-empty line or as an HTML comment:
+#   Security-block: …        Security-clear: …
+#   <!-- security-block -->  <!-- security-clear -->
+#   Security: BLOCK at …     Security: no blocker at …
+# The last pair is what the seats actually wrote in production (#47 comments
+# 7247909044 and 7248008483); it is line-anchored, so quoting it in prose or in
+# a blockquote does not fire.
+BLOCK_HTML = "<!-- security-block -->"
+CLEAR_HTML = "<!-- security-clear -->"
+BLOCK_HEADER_RE = re.compile(r"^security-block:", re.IGNORECASE)
+CLEAR_HEADER_RE = re.compile(r"^security-clear:", re.IGNORECASE)
+BLOCK_SENTENCE_RE = re.compile(r"^security:\s*block\s+at\b", re.IGNORECASE)
+CLEAR_SENTENCE_RE = re.compile(r"^security:\s*no\s+blocker\s+at\b", re.IGNORECASE)
+
+FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+# "Security-clear: not valid" is a denial, not a lift.
+# A T2/T3 clearance row: the line-anchored production sentence with the full
+# 40-character head. Only a first-class comment line counts, so a marker
+# (`<!-- security-clear -->`) or the header (`Security-clear:`) lifts a veto but
+# cannot satisfy the row: neither can name a head.
+SECURITY_ROW_RE = re.compile(r"^security:\s*no\s+blocker\s+at\s+([0-9A-Za-z]+)\b", re.IGNORECASE)
+ROW_HEAD_LEN = 40
+TIERED = frozenset({"risk:T2", "risk:T3"})
+
+NEGATED_AFTER_RE = re.compile(
+    r"security-clear[^.;!?\n]{0,40}?\b(?:not|never|isn't|wasn't|doesn't|"
+    r"won't|invalid|denied|pending|await\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _lines(body: str) -> list[str]:
+    """Claim-bearing lines: fences dropped, blockquotes ignored, code blanked."""
+
+    text = FENCE_RE.sub("\n", body or "")
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(">"):
+            continue
+        line = INLINE_CODE_RE.sub(" ", line).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _claims_block(body: str) -> bool:
+    for index, line in enumerate(_lines(body)):
+        lowered = line.lower()
+        if BLOCK_HTML in lowered or BLOCK_SENTENCE_RE.match(line):
+            return True
+        if index == 0 and BLOCK_HEADER_RE.match(line):
+            return True
+    return False
+
+
+def _mentions_block(body: str) -> bool:
+    """Block claim on any line, including a `Security-block:` header below line 1."""
+
+    for line in _lines(body):
+        lowered = line.lower()
+        if (
+            BLOCK_HTML in lowered
+            or BLOCK_SENTENCE_RE.match(line)
+            or BLOCK_HEADER_RE.match(line)
+        ):
+            return True
+    return False
+
+
+def _claims_clear(body: str) -> bool:
+    # A comment that asserts both a block and a clearance is ambiguous: it is
+    # quoting one of them. Treat it as a block claim (fail closed), not a clear.
+    if _mentions_block(body):
+        return False
+    for index, line in enumerate(_lines(body)):
+        lowered = line.lower()
+        if CLEAR_HTML in lowered:
+            return True
+        if CLEAR_SENTENCE_RE.match(line) and not NEGATED_AFTER_RE.search(line):
+            return True
+        if index == 0 and CLEAR_HEADER_RE.match(line) and not NEGATED_AFTER_RE.search(line):
+            return True
+    return False
+
+
+def _timeline(pr_number: str) -> list[dict[str, Any]]:
+    """Every timeline event, following pagination.
+
+    The `labeled` event that carries a veto's timestamp is not necessarily on the
+    first page: on a busy PR it can be hundreds of events back. Reading only page
+    one would make a present label look timestamp-less, so paginate until a short
+    page (capped, to bound a required check's API traffic).
+    """
+
+    rows: list[dict[str, Any]] = []
+    for page in range(1, 21):
+        chunk = _api(f"/issues/{pr_number}/timeline?per_page=100&page={page}")
+        if not isinstance(chunk, list) or not chunk:
+            break
+        rows.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return rows
+
+
+def _comments(pr_number: str) -> list[dict[str, Any]]:
+    """Every issue comment, following pagination.
+
+    Same reason as the timeline: a block written on page two would otherwise be
+    invisible, which is fail-open — the one direction a veto must never fail.
+    """
+
+    rows: list[dict[str, Any]] = []
+    for page in range(1, 21):
+        chunk = _api(f"/issues/{pr_number}/comments?per_page=100&page={page}")
+        if not isinstance(chunk, list) or not chunk:
+            break
+        rows.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return rows
+
+
+def _stamp(row: dict[str, Any]) -> str:
+    return str(row.get("created_at") or row.get("submitted_at") or "")
+
+
+def _labelled_block_at(pr_number: str) -> Optional[str]:
+    """Timestamp of the most recent `security-block` label event, if any."""
+
+    times = [
+        _stamp(event)
+        for event in _timeline(pr_number)
+        if event.get("event") == "labeled"
+        and (event.get("label") or {}).get("name") == BLOCK_LABEL
+    ]
+    return max(times) if times else None
+
+
+def security_veto(pr_number: str, author: str) -> Optional[str]:
+    """Return a reason string when a live security block stands, else ``None``.
+
+    Two independent sources feed it: the label (with its own timestamp) and
+    structured block comments. The newest blocking signal decides.
+
+    Clearance has two channels, and both are bounded. `SECURITY_LOGINS` is the
+    allowlist and it is tested first: an allowlisted login lifts any block,
+    including one another login posted, and including the author's own when the
+    author's login is itself allowlisted (the default, ``HugoXK``). An empty
+    allowlist leaves only the author-only channel and human label removal — a
+    login in neither channel lifts nothing — so a missing configuration fails
+    closed instead of open. The author-only channel is for logins outside the
+    allowlist: it lifts a block the same login posted, or one derived from the
+    label, and never a block an allowlisted identity posted.
+
+    Fail-closed governs missing and ambiguous data: a `security-block` label
+    whose `labeled` event cannot be located still blocks; a comment naming both
+    a block and a clearance is quoting one, not lifting it, so it is not
+    clearance; and a mention that denies clearance ("not cleared", "no
+    security-clear") does not join the list either.
+    """
+
+    pull = _api(f"/pulls/{pr_number}")
+    labels = {label.get("name") for label in pull.get("labels") or []}
+    label_at = _labelled_block_at(pr_number) if BLOCK_LABEL in labels else None
+
+    comments = _comments(pr_number)
+
+    # Every structured clearance is collected; who it belongs to is decided by
+    # `eligible()` below, so an unknown login's clear is a recorded no-op rather
+    # than an absent one.
+    clears = [
+        (_stamp(comment), comment.get("user", {}).get("login"))
+        for comment in comments
+        if _claims_clear(comment.get("body") or "")
+    ]
+
+    def cleared_after(stamp: Optional[str], block_login: Optional[str] = None) -> bool:
+        """Who may lift: the allowlist first, then the author's bounded retraction.
+
+        Two channels. An allowlisted login lifts any block — including a block
+        another login posted — because otherwise a comment-sourced block from a
+        reviewer or a stranger could never be lifted once the seat shares the
+        author's login, and a comment block has no label to remove. The author
+        channel exists for logins the allowlist does not name: it lifts only a
+        block it posted itself or one derived from the label (the `#47`
+        anti-wedge path), never an allowlisted identity's block. A login in
+        neither channel is a no-op, and an empty allowlist leaves only the
+        author channel and human label removal: it fails closed rather than
+        open.
+        """
+
+        def eligible(login: Optional[str]) -> bool:
+            # The allowlist is tested FIRST. Testing the author branch first
+            # makes the allowlist unreachable whenever the seat and the author
+            # share a login — which they do here — so a block from another
+            # login (a reviewer, or a passer-by's HTML marker) could never be
+            # lifted: fail-closed to a wedge, with no label to remove for a
+            # comment-sourced block.
+            if login in SECURITY_LOGINS:
+                return True
+            if login == author:
+                # The author is a separate bounded channel for logins the
+                # allowlist does not name: it retracts its own block or a
+                # label-derived one, never a block an allowlisted identity
+                # posted.
+                return block_login is None or block_login == author
+            return False
+
+        stamps = [at for at, login in clears if eligible(login)]
+        if not stamps:
+            return False
+        if stamp is None:
+            return True
+        return max(stamps) > stamp
+
+    if BLOCK_LABEL in labels and label_at is None:
+        return (
+            f"{BLOCK_LABEL} label is set but its `labeled` timeline event could "
+            "not be located; failing closed"
+        )
+
+    if label_at is not None and not cleared_after(label_at):
+        return f"{BLOCK_LABEL} label is set and no {CLEAR_MARKER} comment follows it"
+
+    blocking: Optional[tuple[str, str, Optional[str]]] = None
+    for comment in comments:
+        login = comment.get("user", {}).get("login")
+        if not _claims_block(comment.get("body") or ""):
+            continue
+        stamp = _stamp(comment)
+        # A blocking comment is never cancelled here: clearance is only ever the
+        # `clears` list above. Letting a comment that mentions both markers
+        # reset `blocking` is what let any third party self-lift at 3e030459.
+        if blocking is None or stamp >= blocking[0]:
+            blocking = (stamp, (comment.get("body") or "").strip()[:160], login)
+
+    if blocking is not None and not cleared_after(blocking[0], blocking[2]):
+        return f"security veto stands: {blocking[1]}"
+
+    return None
+
+
+def security_row(pr_number: str) -> tuple[bool, str]:
+    """Require a clearance row that names the live head for a T2/T3 PR.
+
+    Absence must not read as clearance: today ``security_veto()`` only refuses a
+    live block, so a ``risk:T2`` PR with no row at all merges through the
+    sanctioned path. The row is a comment line — ``Security: no blocker at
+    <40-hex>`` — from a login in ``SECURITY_LOGINS``, parsed with ``_lines`` so a
+    fenced or quoted copy never counts. A short sha is refused rather than
+    prefix-matched, and a row bound to an older head is stale, not clearance.
+    """
+
+    pull = _api(f"/pulls/{pr_number}")
+    head = pull["head"]["sha"]
+    labels = {label.get("name") for label in pull.get("labels") or []}
+    if not labels & TIERED:
+        return True, "security row: not required"
+
+    rows: list[tuple[str, Any, str]] = []
+    for comment in _comments(pr_number):
+        login = comment.get("user", {}).get("login")
+        if login not in SECURITY_LOGINS:
+            continue
+        for line in _lines(comment.get("body") or ""):
+            match = SECURITY_ROW_RE.match(line)
+            if match:
+                rows.append(
+                    (str(comment.get("created_at") or ""), comment.get("id"), match.group(1))
+                )
+
+    if not rows:
+        return False, (
+            f"security row: missing for head {head} — expected a first line "
+            f"`Security: no blocker at <40-hex>` from a login in SECURITY_LOGINS"
+        )
+
+    rows.sort(key=lambda row: row[0], reverse=True)
+    _stamp_value, comment_id, token = rows[0]
+    if len(token) != ROW_HEAD_LEN:
+        return False, (
+            f"security row: {token} is not a full 40-character sha (head {head}); "
+            "prefix matching is refused"
+        )
+    if token.lower() != head.lower():
+        return False, f"security row at {token}, head is {head}: stale clearance"
+    return True, f"security row: comment {comment_id} at {head}"
+
+
+def _tests_ok(head: str) -> bool:
+    checks = _api(f"/commits/{head}/check-runs?per_page=100")
+    runs = [
+        run for run in checks.get("check_runs", []) if run.get("name") == "tests-ok"
+    ]
+    latest = max(
+        runs,
+        key=lambda run: str(run.get("completed_at") or run.get("started_at") or ""),
+        default=None,
+    )
+    return bool(
+        latest is not None
+        and latest.get("status") == "completed"
+        and latest.get("conclusion") == "success"
+    )
+
+
+def _veto_only_pr(argv: list[str]) -> Optional[str]:
+    """Return the PR number for ``--veto-only``, or ``None`` for a normal run.
+
+    The wrapper calls this mode *after* it has read the cached required checks
+    and immediately before `gh pr merge`, so a veto posted after the gate last
+    ran is re-read instead of trusting a stale green conclusion.
+    """
+
+    if "--veto-only" not in argv:
+        return None
+    try:
+        index = argv.index("--pr")
+        value = argv[index + 1]
+    except (ValueError, IndexError):
+        print("--veto-only requires --pr <number>", file=sys.stderr)
+        sys.exit(1)
+    if not value.isdigit() or int(value) < 1:
+        print(f"--pr must be a positive PR number, got {value!r}", file=sys.stderr)
+        sys.exit(1)
+    return value
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    veto_pr = _veto_only_pr(argv)
+    require_row = "--require-security-row" in argv
+    if veto_pr is not None:
+        try:
+            pull = _api(f"/pulls/{veto_pr}")
+            veto = security_veto(veto_pr, pull["user"]["login"])
+        except Exception as exc:  # noqa: BLE001 - a veto must fail closed
+            print(f"merge veto: could not evaluate: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if veto is not None:
+            print(veto)
+            sys.exit(1)
+        if require_row:
+            try:
+                row_ok, row_detail = security_row(veto_pr)
+            except Exception as exc:  # noqa: BLE001 - the row must fail closed
+                print(f"security row: could not evaluate: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print(row_detail)
+            if not row_ok:
+                sys.exit(1)
+        print("merge veto: clear")
+        return
+
+    ok, detail = evaluate()
+    if not ok:
+        print(detail)
+        sys.exit(1)
+
+    pr_number = os.environ["PR"]
+    pull = _api(f"/pulls/{pr_number}")
+    head = pull["head"]["sha"]
+
+    veto = security_veto(pr_number, pull["user"]["login"])
+    if veto is not None:
+        print(veto)
+        sys.exit(1)
+
+    if require_row:
+        row_ok, row_detail = security_row(pr_number)
+        print(row_detail)
+        if not row_ok:
+            sys.exit(1)
+
+    if not _tests_ok(head):
+        print(f"tests-ok is not green on {head[:7]}")
+        sys.exit(1)
+
+    print(f"merge gate: PASS on {head[:7]}")
+
+
+if __name__ == "__main__":
+    main()

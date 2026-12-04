@@ -1,0 +1,368 @@
+# MCP surface
+
+Janus exposes its core as an MCP server. The Python service is transport
+independent (`core/janus/mcp/service.py`); the FastMCP wrapper is in
+`core/janus/mcp/server.py`.
+
+```bash
+uv sync --extra dev --extra mcp
+uv run python -m janus.mcp.server
+```
+
+The `mcp` extra supports MCP 1.x and 2.x. The server uses `FastMCP` on 1.x and
+`MCPServer` on 2.x; CI exercises both.
+
+The default store is the configured SQLite database. Tests inject
+`JanusStore(":memory:")` through `build_server(store)`.
+
+## Tools
+
+<!-- BEGIN GENERATED: mcp-tools -->
+<!-- Generated from core/janus/mcp/tools/ by scripts/gen_mcp_registry.py;
+     do not edit this table by hand. Add a tool file, then run --write. -->
+
+| Tool | Purpose |
+| --- | --- |
+| `janus_as_of_query` | Read observations published at or before an as-of time |
+| `janus_thesis_create` | Create a thesis with falsifiers |
+| `janus_thesis_list` | List theses |
+| `janus_thesis_transition` | Append a cited, reversible lifecycle transition |
+| `janus_thesis_status` | Lifecycle status and history visible at `as_of` |
+| `janus_thesis_verify` | Recompute a lifecycle chain and evidence hashes |
+| `janus_forecast_create` | Record a forecast before the outcome |
+| `janus_forecast_list` | List forecasts |
+| `janus_forecast_combine` | Inverse-Brier weighted stack of a thesis's open forecasts |
+| `janus_forecast_settle` | Resolve a P(up) forecast against prices |
+| `janus_review_debrief` | Attribution, calibration, and lessons |
+| `janus_calibrate` | Calibration report over settled predictions |
+| `janus_entity_resolve` | Resolve a ticker, CIK, or name alias |
+| `janus_entity_show` | Show an entity with its aliases |
+| `janus_entity_list` | List entities in the graph |
+| `janus_persona_list` | List stored personas and weights |
+| `janus_beliefbench_run` | Run a baseline over a scenario file |
+| `janus_counterfactual_replay` | Replay a prediction with swapped evidence or persona |
+| `janus_persona_tournament` | Compare all personas on one fixed scenario set |
+| `janus_provenance_trace` | Resolve an observation to its citation and raw source |
+| `janus_corporate_actions` | List corporate actions, bounded by security and as-of |
+| `janus_adjust_price` | Split-adjusted price with an explicit basis |
+| `janus_source_spans` | Source spans attached to one observation |
+| `janus_source_citation` | Citation with span, locator, and excerpt |
+| `janus_mcp_approval_list` | List write approvals, as of a point in time (admin scope) |
+| `janus_mcp_approval_decide` | Approve or deny a pending write (admin scope) |
+| `janus_scenario_tree` | Generate an up/base/down tree with falsifiers |
+| `janus_quantile_forecast` | Empirical 10/50/90 return quantiles |
+| `janus_quality` | Duplicate/provenance/price/staleness checks for one as-of view |
+| `janus_conformal` | Split-conformal direction sets and return intervals from settled forecasts |
+| `janus_calibration_online` | Decay-weighted Platt recalibration and a recent-vs-reference drift alarm |
+| `janus_bundle_verify` | Recompute a research bundle's hashes and embedded snapshot |
+| `janus_leakage_fuzz` | Future-row, restatement, duplicate, and shuffle attacks on a temporal guard |
+| `janus_liquidity` | As-of ADV, spread proxies, impact and position capacity |
+| `janus_version` | Return the Janus version |
+| `janus_security_resolve` | Resolve a symbol to its security master row at an as-of time |
+| `janus_universe_members` | Return the point-in-time members of a universe |
+<!-- END GENERATED: mcp-tools -->
+## Resources
+
+| URI | Payload |
+| --- | --- |
+| `janus://theses` | All theses |
+| `janus://forecasts` | All forecasts |
+| `janus://calibration` | Calibration report |
+| `janus://entities` | Entity graph catalog |
+| `janus://provenance` | Citation catalog for known observations |
+| `janus://market` | Market dashboard, or an explicit `not_materialized` payload |
+| `janus://sector` | Sector dashboard with every sector row |
+| `janus://sector/{name}` | Sector dashboard with the named sector row |
+| `janus://stock` | Says which template answers a stock read |
+| `janus://stock/{entity}` | Stock dashboard for one entity |
+
+The three dashboard resources are **reads over materialized features**, not
+live computations: the vector is written by
+`janus features materialize --entity-id <id> --as-of <iso8601> --features
+<file.json>` and the resource validates it against the dashboard contract in
+`core/janus/analysis/dashboards.py`.
+
+| Resource | Materialized entity id | Required features |
+| --- | --- | --- |
+| `janus://market` | `panel:market` | `regime`, `breadth`, `volatility`, `indices`; optional `regime_probabilities`, `regime_stability`, `regime_model`, `drift` |
+| `janus://sector`, `janus://sector/{name}` | `panel:sector` | `benchmark`, `sectors` (one object per sector with `sector`, `relative_return_63d`, `rs_ratio`, `rs_momentum`, `quadrant`, `breadth`) |
+| `janus://stock/{entity}` | the entity id itself | whatever the stock dashboard carries, e.g. `close` |
+
+Each payload echoes the instant its inputs were computed (`as_of` from the
+feature vector), so the same read returns the same bytes. A missing vector, an
+unknown sector and an entity with no materialization answer
+`{"status": "not_materialized", "panel": ..., "entity_id": ..., "hint":
+"janus features materialize ..."}` — never a blank payload. A bad argument (an
+empty sector or entity name) and a malformed vector (a missing feature, a
+non-numeric grid value, a duplicate sector row) raise a named `ValueError`
+instead of rendering a zeroed dashboard; the message names the feature, row and
+field. The bare `janus://stock` form cannot answer without an entity, so it
+names the `janus://stock/{entity}` template rather than inventing a default.
+
+## Scoped auth and write approvals
+
+The MCP server runs with per-caller tokens and scope checks on every tool and
+resource. The implementation is `core/janus/mcp/auth.py`; enforcement lives in
+`core/janus/mcp/service.py`, so calling the service directly (bypassing the
+FastMCP wrapper) is denied exactly the same way.
+
+**Scopes.** `read` covers observation queries, theses/forecasts/personas
+listings, calibration, security and universe lookups, and BeliefBench runs.
+`write` covers `janus_thesis_create`, `janus_forecast_create`,
+`janus_forecast_settle`, and `janus_review_debrief`. `admin` covers listing and
+deciding approvals. Scopes do not imply each other: a caller needs `read`
+explicitly and `write` explicitly. A tool or resource with no declared scope is
+denied (fail closed), and a test enumerates the registrations and fails when a
+declaration is missing.
+
+**Configuration (environment).**
+
+| Variable | Meaning |
+| --- | --- |
+| `JANUS_MCP_TOKENS` | JSON registry: `{"callers": [{"id": "...", "token": "..." , "scopes": ["read"], "expires_at": "..."}]}`. `token_sha256` may replace `token`. |
+| `JANUS_MCP_TOKEN` | Raw token the server process presents (one caller per stdio process). |
+| `JANUS_MCP_WRITE_APPROVALS` | `1`/`true`/`yes`/`on` enables the approval path. Writes are disabled otherwise. |
+| `JANUS_MCP_APPROVAL_TTL_SECONDS` | Approval lifetime; default `900`. |
+
+Tokens are hashed with SHA-256 on load and never appear in errors, audit rows,
+or tool responses. A missing or bad token fails closed with `token_invalid`; an
+expired caller token fails with `token_expired`.
+
+**Approval flow.** The first call to a write tool records a pending approval
+(caller, tool, canonical argument hash, `created_at`, `expires_at`) and returns
+a typed `approval_required` error with the approval id. An `admin` caller
+approves it with `janus mcp approve <id>` (or the `janus_mcp_approval_decide`
+tool). The identical call then executes exactly once; a replay returns
+`approval_consumed`, changed arguments create a new approval, and a denied or
+expired approval returns `approval_denied` / `approval_expired`. No write
+happens until the approval is granted.
+
+**Least-privilege example.** Give the research agent a caller token with
+`["read", "write"]` and keep the `admin` token out of that process; approve
+writes from a separate shell:
+
+```bash
+export JANUS_MCP_TOKENS='{"callers":[
+  {"id":"agent","token":"agent-token","scopes":["read","write"]},
+  {"id":"operator","token":"operator-token","scopes":["read","admin"]}]}'
+export JANUS_MCP_WRITE_APPROVALS=1
+
+# agent process: write attempt -> approval_required (no data written)
+JANUS_MCP_TOKEN=agent-token uv run python -m janus.mcp.server
+
+# operator shell:
+JANUS_MCP_TOKEN=operator-token uv run janus mcp approve apv-...
+JANUS_MCP_TOKEN=operator-token uv run janus mcp audit --as-of 2026-01-02T03:04:05Z
+```
+
+**Audit.** Denials, approval decisions, executions, and failed executions append
+to `mcp_audit` (time, caller, tool, decision, code, argument hash, approval id;
+no secrets). SQLite triggers reject `UPDATE` and `DELETE`, so the trail is
+append-only. `janus mcp audit` and `janus mcp approvals` accept `--as-of` for
+point-in-time queries and return rows in `(recorded_at, seq)` order.
+
+**Not included.** OAuth/OIDC, multi-tenant identity, transport encryption,
+remote listeners, an approval notification UI, and a general policy engine. The
+transport remains local stdio/trusted, so a process that can set the server's
+environment can choose its own token; this is documented as residual risk in
+`docs/SECURITY-THREAT-MODEL.md`.
+
+## HTTP panel API
+
+`janus serve` exposes the same service over a local JSON API used by the DSH
+plugin. It is read-only:
+
+| Route | Payload |
+| --- | --- |
+| `GET /health` | Version and schema version |
+| `GET /openapi.json` | OpenAPI 3.1 contract for the local API |
+| `GET /metrics` | Request counters, error count, per-path counts, uptime |
+| `GET /api/as_of` | Observations published at or before `as_of` |
+| `GET /api/theses` | Theses and falsifiers |
+| `GET /api/forecasts` | Forecast ledger |
+| `GET /api/calibrate` | Calibration report |
+| `GET /api/brief` | Brief for one entity |
+| `GET /api/snapshot` | Hash-addressed as-of observation snapshot |
+| `GET /api/panels` | Available panels |
+| `GET /api/panels/market` | MarketDashboard or `not_materialized` |
+| `GET /api/panels/sector` | SectorDashboard or `not_materialized` |
+| `GET /api/panels/stock` | StockDashboard or `not_materialized` |
+
+When `JANUS_API_TOKEN` is set for `janus serve`, every `/api/*` route requires
+`Authorization: Bearer <token>`; `/health` remains open for readiness checks.
+
+`--team-tokens FILE` replaces that one shared secret with a scoped table
+(`core/janus/mcp/team_auth.py`):
+
+```json
+{
+  "tokens": {
+    "dash":  {"token": "…", "scopes": ["read"], "rate_limit_per_min": 120},
+    "agent": {"token": "…", "scopes": ["read", "write"], "rate_limit_per_min": 30},
+    "ops":   {"token": "…", "scopes": ["admin"], "rate_limit_per_min": 10}
+  }
+}
+```
+
+Each configured secret must be at least 32 characters long; a shorter one is a
+named startup error (`token 'dash' must be at least 32 characters (got 12)`),
+never a warning. Each caller gets its own sliding-window counter, so one client
+cannot spend another's budget; `admin` implies `read` and `write`. Only the
+sha256 of a token is kept after startup, and refusals answer `401` (missing,
+malformed or unknown token — one status, so a caller cannot enumerate valid
+tokens), `403` with the required scope in `WWW-Authenticate`, or `429` with a
+positive `Retry-After`.
+
+Tokens that never resolve share one process-wide bucket instead of a per-token
+counter: 100 refusals may burst, then 10 per second refill. Once it is empty,
+even a missing or unknown token answers `429` with `Retry-After`, so guessing
+costs wall-clock time without ever confirming whether a guess was right. A
+valid token keeps its own budget and is unaffected by that bucket.
+
+`--audit-log FILE` appends one JSON line per refusal with `token_id`, the route,
+the reason and the status — never the token. A caller whose token matched is
+named by its `token_id`; an unknown token has no id, so `token_hash_prefix`
+carries the first eight hex characters of an HMAC keyed by a per-process random
+salt, which cannot be recomputed from the secret alone. The in-memory ring keeps
+the newest 1000 lines, the file rotates to `<name>.1` once appending would pass
+1 MiB, and the file is owner-only (`0600`). An empty or malformed token table
+refuses to start instead of falling back to open access, and two token ids may
+not share one secret.
+
+On a team-mode authorization the response carries `X-Janus-Principal: <token_id>`
+next to `X-Request-ID`, so a caller can see which principal answered. CORS is
+narrowed to loopback origins: only an `Origin` whose host is `127.0.0.1`,
+`localhost` or `::1` is echoed back in `Access-Control-Allow-Origin` (with
+`Vary: Origin`), any other origin gets no CORS headers at all, and the wildcard
+`*` is never sent. `Access-Control-Allow-Headers` therefore only advertises
+`Authorization` to a loopback origin.
+
+The panel exposes only `GET` routes today, so `read` is the only scope any route
+demands: a `write` or `admin` token can read, and `write` alone is refused
+everywhere until a writing route exists. `--audit-log` requires `--team-tokens`,
+because the legacy shared token is not audited.
+
+Panel routes accept `fixture=1` for contract-shaped sample data. The stock route
+requires `entity_id` and reads the latest feature materialization at or before
+`as_of`; market and sector routes return an explicit `not_materialized` payload
+with a hint until those features exist.
+
+## Panel renderers
+
+`dsh-plugin/src/panel-render.ts` turns a panel descriptor plus whatever the
+resource returned into a `PanelView` with one explicit state per row:
+
+| State | When | What the panel shows |
+| --- | --- | --- |
+| `loading` | before the read resolves | `Loading janus://<panel>` |
+| `ok` | a dashboard payload | sections with values, `as_of`/`features_hash` footer |
+| `ok` + `empty` | a valid payload with nothing in it | `No data for janus://<panel>` |
+| `not_materialized` | `payload.status == "not_materialized"` | `Not materialized: janus://<panel>` plus the payload's hint |
+| `error` | a rejected read, invalid JSON, or a malformed payload | `Failed to read janus://<panel>: <reason>` |
+
+`renderPanel(descriptor, payload)` is pure: same descriptor and payload produce
+the same bytes, and it never reads a clock. `renderFrom(descriptor, read)`
+performs exactly one read and converts a rejection into `error`, so no branch
+leaves the panel blank. Three components consume the view — `market`, `sector`
+and `stock` from `panelComponents` — and each renders to plain lines, which is
+what the headless tests assert.
+
+### Fixture demo (no network, no store)
+
+```bash
+cd dsh-plugin
+npm run render:fixtures              # ok panels from fixtures/panels.json
+npm run render:fixtures -- --not-materialized
+node dist/demo.js --file fixtures/panels.json   # same, explicit path
+```
+
+The fixture reader is a map lookup over `dsh-plugin/fixtures/panels.json`; an
+unknown `janus://` URI throws instead of falling back to a request, and the test
+stubs `fetch` to fail if anything tried to use it. `npm test` renders all three
+panels from that file and asserts zero network calls.
+
+## Charts and drill-down
+
+`dsh-plugin/src/charts.ts` is the layer above the panel renderer: it draws a
+panel payload for exactly one `as_of` and makes every plotted value traceable.
+It is pure TypeScript (`tsc` only, no chart library) and produces an inline
+`<svg>` string; the same descriptor, payload and options always produce the
+same bytes.
+
+Chart lines, one per panel descriptor:
+
+| Descriptor | Charted series | Point key |
+| --- | --- | --- |
+| `market` (`janus://market`) | `indices` | `indices.<index>` |
+| `sector` (`janus://sector`) | `relative_return_63d` per sector | `sectors.<sector>.relative_return_63d` |
+| `stock` (`janus://stock`) | every finite entry of `features`, plus `close` | `features.<name>`, `close` |
+
+The sector chart plots the primary series; the other row fields stay in the
+panel table. Rows carrying their own `as_of` that is later than the selector
+are never drawn and are counted in `dropped`.
+
+### The `as-of` gate
+
+`renderChart(descriptor, payload, {asOf})` returns exactly one of four states:
+
+| State | When | Result |
+| --- | --- | --- |
+| `ok` | `asOf` and `payload.as_of` are the same instant (parsed, not prefix-compared) | `{svg, series, dropped, provenance}` |
+| `stale` | the two instants differ | `{selector, payloadAsOf, message}` |
+| `not_materialized` | `payload.status == "not_materialized"` | `{resource, message}` — the same semantics as the panel state |
+| `error` | `asOf` missing, `payload.as_of` missing or malformed, or no chartable values | `{message}` naming the reason (`as-of` for a missing selector) |
+
+A chart without a selector is an error, never a chart of "now": the renderer
+reads no clock. `svg` carries `as-of=` and the first 12 characters of
+`features_hash` in a `<text>` label, and never contains scripts, event
+handlers or remote references.
+
+### Drill-down and provenance
+
+`drillDown(payload, pointKey)` returns `{state: "ok", evidence: [...]}` with
+each item shaped `{source_id, published_at, as_of, kind}`, sorted by
+`published_at` and filtered to `published_at <= payload.as_of` — evidence is
+not allowed to come from the future either. Evidence refs come from the
+payload's `sources[]` entries whose `points` list contains the key. When there
+is nothing to cite the answer is explicit and never an empty success:
+
+```json
+{"state": "no_evidence", "pointKey": "indices.NDX", "message": "no evidence for indices.NDX on janus://market"}
+```
+
+Panels whose payload has no source references answer `no_evidence` for every
+point; that is the honest state, and the point is still visible in the chart.
+`renderProvenance(payload)` returns lines beginning `as_of=` and
+`features_hash=`, followed by sources sorted by `source_id`; a payload without
+`as_of` returns `{state: "error", message: "as-of missing"}` instead of an
+empty panel.
+
+### Fixture demo
+
+```bash
+cd dsh-plugin
+npm run build
+npm test        # cron, panel and chart tests, including the negative paths
+```
+
+The chart tests build their payloads from `fixtures/panels.json` and add the
+`sources[]` evidence refs the fixtures need, so the demo still runs with no
+network and no store. The MCP resources keep returning the same
+`not_materialized` payloads they returned before: this layer renders, it does
+not invent data.
+
+## Notes
+
+- The server is read/write only through explicit tools; resources are read-only.
+- `janus_forecast_settle` expects target `direction` or `up`; the probability is
+  P(up).
+- The MCP dependency is optional; the core library and CLI do not need it.
+- `janus_beliefbench_run` is restricted to the server's `scenarios_root`
+  (default: the working directory).
+- The DSH plugin is a thin shell over this surface; it does not reimplement
+  memory or calibration.
+- The feature catalog (`feature_catalog`, migration 20) is CLI-only in this
+  slice. Its MCP surface is a follow-up in one piece: a `janus_feature_catalog`
+  tool in `core/janus/mcp/server.py` with the method on `JanusService`, and a
+  `janus://features` resource declared in `core/janus/mcp/auth.py`. Until that
+  lands, `janus features catalog` / `janus features entry` are the read paths.

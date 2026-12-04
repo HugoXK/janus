@@ -1,0 +1,4 @@
+name = "janus_persona_list"
+scope = "read"
+description = "List stored personas and weights"
+order = 15

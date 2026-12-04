@@ -1,0 +1,1731 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import pandas as pd
+
+from ..analysis.dashboards import (
+    build_market_dashboard,
+    build_sector_dashboard,
+    build_stock_dashboard,
+)
+from ..analysis.feature_store import FeatureStore
+from ..eval.baselines import ConstantBaseline, RandomBaseline
+from ..eval.beliefbench import BeliefBench, Scenario, ScenarioResult
+from ..eval.bundle import verify_bundle
+from ..eval.leakage import (
+    TemporalRow,
+    fuzz_temporal_guard,
+    leaky_guard,
+    published_guard,
+)
+from ..forecast.calibration_service import CalibrationService
+from ..forecast.ledger import PredictionLedger
+from ..forecast.quantile_coverage import validate_quantiles
+from ..forecast.settlement import DirectionOutcomeResolver, SettlementService
+from ..memory.models import ObservationKind
+from ..memory.store import JanusStore
+from ..review.debrief import debrief_prediction
+from ..thesis.tracker import ThesisTracker
+from .auth import AuthorizationError, Authorizer
+
+
+def _member_key(model_version: str, horizon: str) -> str:
+    """The stack member is one ``(model, horizon)`` pair, not one model.
+
+    A model routinely forecasts several horizons of the same thesis. Keying the
+    stack by ``model_version`` alone made those collide, so the tool answered
+    ``duplicate member`` (or, with ``--horizon``, fell under ``min_members``)
+    for the normal case. The Brier history is keyed the same way, so a model's
+    calibration is measured per horizon instead of pooled across them.
+    """
+
+    return f"{model_version}:{horizon}"
+
+
+# The three forecast families the stack adapter can name. The ledger has no
+# family column, so the row shape decides: a row that carries quantiles is the
+# quantile family, a regime-conditioned model version is the regime family, and
+# everything else is a plain logistic direction forecast. A family with no row
+# is named in the report rather than silently skipped, so a thesis that only
+# ever carried one model cannot look like a three-family ensemble.
+FORECAST_FAMILIES = ("logistic", "quantile", "regime")
+
+
+def _forecast_family(prediction: Any) -> str:
+    """Classify one prediction row into :data:`FORECAST_FAMILIES`."""
+
+    if getattr(prediction, "quantiles", None):
+        return "quantile"
+    version = (getattr(prediction, "model_version", "") or "").lower()
+    if "regime" in version:
+        return "regime"
+    return "logistic"
+
+
+def _family_report(
+    payload: dict[str, Any],
+    family_rows: dict[str, list[str]],
+    family_unusable: dict[str, list[str]],
+    thesis_id: str,
+    stamp: datetime,
+) -> dict[str, list[dict[str, Any]]]:
+    """Name which families contributed to the stack and why the rest did not."""
+
+    member_family = {
+        member["member"]: member.get("family", "") for member in payload["members"]
+    }
+    excluded_by_family: dict[str, list[str]] = {name: [] for name in FORECAST_FAMILIES}
+    for entry in payload.get("excluded", []):
+        family = entry.get("family", "")
+        if family in excluded_by_family:
+            excluded_by_family[family].append(
+                f"{entry['member']} was excluded ({entry['reason']})"
+            )
+
+    contributed: list[dict[str, Any]] = []
+    missing: list[dict[str, Any]] = []
+    for family in FORECAST_FAMILIES:
+        names = sorted(
+            member for member, name in member_family.items() if name == family
+        )
+        if names:
+            contributed.append({"family": family, "members": names})
+            continue
+        if not family_rows[family]:
+            reason = (
+                f"no open {family} prediction for thesis {thesis_id} at or "
+                f"before {stamp.isoformat()}"
+            )
+        else:
+            details = family_unusable[family] + excluded_by_family[family]
+            reason = (
+                "; ".join(details)
+                if details
+                else "its open prediction did not enter the stack"
+            )
+        missing.append({"family": family, "reason": reason})
+    return {"contributed": contributed, "missing": missing}
+
+
+def _parse_time(value: datetime | str) -> datetime:
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+#: Feature-store entities that carry the dashboard inputs (#52).
+#:
+#: A dashboard resource is a read over one materialized feature vector, not a
+#: live computation: ``janus features materialize`` writes the inputs at an
+#: ``as_of`` and this module only validates them and shapes the contract. The
+#: ids live here so the resource handler and the ``not_materialized`` hint
+#: cannot drift apart.
+MARKET_PANEL_ENTITY = "panel:market"
+SECTOR_PANEL_ENTITY = "panel:sector"
+
+_MARKET_PANEL_REQUIRED = ("regime", "breadth", "volatility", "indices")
+_SECTOR_ROW_FIELDS = (
+    "sector",
+    "relative_return_63d",
+    "rs_ratio",
+    "rs_momentum",
+    "quadrant",
+    "breadth",
+)
+_SECTOR_ROW_NUMBERS = ("relative_return_63d", "rs_ratio", "rs_momentum", "breadth")
+
+
+def materialize_hint(entity_id: str) -> str:
+    """The command that writes the missing panel vector, with its id filled in."""
+
+    return (
+        "janus features materialize --entity-id "
+        f"{entity_id} --as-of <iso8601> --features <file.json>"
+    )
+
+
+def _not_materialized(
+    panel: str, *, entity_id: str, as_of: datetime, **extra: Any
+) -> dict[str, Any]:
+    """An explicit missing-data answer, never a blank payload."""
+
+    return {
+        "status": "not_materialized",
+        "panel": panel,
+        "entity_id": entity_id,
+        "as_of": as_of.isoformat(),
+        "hint": materialize_hint(entity_id),
+        **extra,
+    }
+
+
+def _panel_number(panel: str, field: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"{panel} panel feature {field!r} must be a finite number, "
+            f"got {type(value).__name__}"
+        )
+    number = float(value)
+    if math.isnan(number) or math.isinf(number):
+        raise ValueError(f"{panel} panel feature {field!r} must be finite")
+    return number
+
+
+def _panel_numbers(panel: str, name: str, value: Any) -> dict[str, float]:
+    """Validate one dashboard grid: an object of finite numbers, not blanks."""
+
+    if not isinstance(value, dict) or not value:
+        raise ValueError(
+            f"{panel} panel feature {name!r} must be a non-empty object of numbers"
+        )
+    return {
+        str(key): _panel_number(panel, f"{name}.{key}", entry)
+        for key, entry in value.items()
+    }
+
+
+def _strict_time(value: datetime | str) -> datetime:
+    """Point-in-time argument that refuses a naive timestamp.
+
+    ``_parse_time`` coerces a naive value to UTC because historical readers are
+    lenient there. The calibration dashboard and the manual recalibration are
+    new surfaces, and a naive stamp there silently answers a different question,
+    so they fail closed instead.
+    """
+
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+        raise ValueError("as_of must be timezone-aware")
+    return stamp.astimezone(timezone.utc)
+
+
+def _dump(model: Any) -> dict[str, Any]:
+    return model.model_dump(mode="json")
+
+
+def _price_field(value: dict[str, Any], *names: str) -> Any:
+    """Pick the first present alias from an OHLCV observation payload."""
+
+    for name in names:
+        if value.get(name) is not None:
+            return value[name]
+    return None
+
+
+def _quantile_center(quantiles: dict[str, float]) -> Optional[float]:
+    """Return the 0.5 quantile, tolerating ``"0.5"`` and ``"0.50"`` keys."""
+
+    for key, value in quantiles.items():
+        try:
+            level = float(key)
+        except (TypeError, ValueError):
+            continue
+        if abs(level - 0.5) <= 1e-9 and value is not None:
+            return float(value)
+    return None
+
+
+def _realized_return(realized: dict[str, Any]) -> Optional[float]:
+    """Read a realized return, either explicit or from start/end prices."""
+
+    if realized.get("return") is not None:
+        try:
+            return float(realized["return"])
+        except (TypeError, ValueError):
+            return None
+    try:
+        start = float(realized["start_price"])
+        end = float(realized["end_price"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if start <= 0.0:
+        return None
+    return (end - start) / start
+
+
+class JanusService:
+    """The transport-independent surface behind MCP and the CLI.
+
+    ``authorizer`` is optional for backwards compatibility with the trusted
+    local CLI, but the MCP server always supplies one. When it is present,
+    every tool and resource checks its declared scope here, so calling the
+    service directly cannot bypass the FastMCP wrapper.
+    """
+
+    def __init__(
+        self,
+        store: JanusStore,
+        scenarios_root: Optional[Path] = None,
+        authorizer: Optional[Authorizer] = None,
+    ) -> None:
+        self.store = store
+        self.scenarios_root = scenarios_root
+        self.authorizer = authorizer
+
+    # ------------------------------------------------------------------
+    # Scoped access
+    # ------------------------------------------------------------------
+    def require_read(self, tool: str) -> None:
+        if self.authorizer is not None:
+            self.authorizer.require_read(tool)
+
+    def require_resource(self, uri: str) -> None:
+        if self.authorizer is not None:
+            self.authorizer.require_resource(uri)
+
+    def _write(
+        self, tool: str, arguments: dict[str, Any], action: Callable[[], Any]
+    ) -> Any:
+        if self.authorizer is None:
+            return action()
+        return self.authorizer.authorize_write(tool, arguments, action)
+
+    def list_approvals(self, as_of: str | datetime | None = None) -> list[dict[str, Any]]:
+        if self.authorizer is None:
+            raise AuthorizationError(
+                "scope_denied", "approvals require a scoped authorizer"
+            )
+        stamp = _parse_time(as_of) if as_of is not None else None
+        return self.authorizer.list_approvals(stamp)
+
+    def decide_approval(self, approval_id: str, decision: str) -> dict[str, Any]:
+        if self.authorizer is None:
+            raise AuthorizationError(
+                "scope_denied", "approvals require a scoped authorizer"
+            )
+        return self.authorizer.decide(approval_id, decision)
+
+    def as_of_query(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        *,
+        mode: str = "published",
+        kind: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        self.require_read("janus_as_of_query")
+        observation_kind = ObservationKind(kind) if kind else None
+        rows = self.store.query_observations_as_of(
+            entity_id,
+            _parse_time(as_of),
+            kind=observation_kind,
+            mode=mode,
+            limit=limit,
+            offset=offset,
+        )
+        return [_dump(row) for row in rows]
+
+    def create_thesis(
+        self,
+        *,
+        entity_id: str,
+        statement: str,
+        horizon: str,
+        as_of: str | datetime,
+        persona_id: Optional[str] = None,
+        assumptions: Optional[list[str]] = None,
+        catalysts: Optional[list[str]] = None,
+        risks: Optional[list[str]] = None,
+        falsifiers: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        arguments: dict[str, Any] = {
+            "entity_id": entity_id,
+            "statement": statement,
+            "horizon": horizon,
+            "as_of": as_of,
+            "persona_id": persona_id,
+            "assumptions": assumptions,
+            "catalysts": catalysts,
+            "risks": risks,
+            "falsifiers": falsifiers,
+        }
+        return self._write(
+            "janus_thesis_create",
+            arguments,
+            lambda: self._create_thesis(**arguments),
+        )
+
+    def _create_thesis(
+        self,
+        *,
+        entity_id: str,
+        statement: str,
+        horizon: str,
+        as_of: str | datetime,
+        persona_id: Optional[str] = None,
+        assumptions: Optional[list[str]] = None,
+        catalysts: Optional[list[str]] = None,
+        risks: Optional[list[str]] = None,
+        falsifiers: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        thesis = ThesisTracker(self.store).create(
+            entity_id=entity_id,
+            statement=statement,
+            horizon=horizon,
+            as_of=_parse_time(as_of),
+            persona_id=persona_id,
+            assumptions=assumptions,
+            catalysts=catalysts,
+            risks=risks,
+            falsifiers=falsifiers,
+        )
+        return _dump(thesis)
+
+    def list_theses(self) -> list[dict[str, Any]]:
+        self.require_read("janus_thesis_list")
+        return [_dump(thesis) for thesis in self.store.list_theses()]
+
+    def thesis_transition(
+        self,
+        thesis_id: str,
+        *,
+        status: str,
+        reason: str,
+        evidence: list[str],
+        as_of: str | datetime,
+        transition_id: Optional[str] = None,
+        expected_digest: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Append a cited lifecycle transition and return the visible state."""
+
+        from ..thesis.lifecycle import ThesisLifecycle
+
+        stamp = _parse_time(as_of)
+
+        def action() -> dict[str, Any]:
+            return ThesisLifecycle(self.store).transition(
+                thesis_id,
+                status=status,
+                reason=reason,
+                evidence=evidence,
+                as_of=stamp,
+                transition_id=transition_id,
+                expected_digest=expected_digest,
+            ).to_dict()
+
+        return self._write(
+            "janus_thesis_transition",
+            {
+                "thesis_id": thesis_id,
+                "status": status,
+                "evidence": list(evidence),
+                "as_of": stamp.isoformat(),
+                "expected_digest": expected_digest,
+            },
+            action,
+        )
+
+    def thesis_status(
+        self, thesis_id: str, as_of: str | datetime
+    ) -> dict[str, Any]:
+        """Return the lifecycle status visible at ``as_of``."""
+
+        from ..thesis.lifecycle import ThesisLifecycle
+
+        self.require_read("janus_thesis_status")
+        return ThesisLifecycle(self.store).report(
+            thesis_id, as_of=_parse_time(as_of)
+        ).to_dict()
+
+    def thesis_verify(self, thesis_id: str) -> dict[str, Any]:
+        """Recompute a thesis lifecycle chain against the store."""
+
+        from ..thesis.lifecycle import ThesisLifecycle
+
+        self.require_read("janus_thesis_verify")
+        return ThesisLifecycle(self.store).verify(thesis_id)
+
+    def create_forecast(
+        self,
+        *,
+        thesis_id: str,
+        target: str,
+        horizon: str,
+        as_of: str | datetime,
+        probability: float,
+        model_version: str,
+        features_hash: str,
+        quantiles: Optional[dict[str, float]] = None,
+    ) -> dict[str, Any]:
+        arguments: dict[str, Any] = {
+            "thesis_id": thesis_id,
+            "target": target,
+            "horizon": horizon,
+            "as_of": as_of,
+            "probability": probability,
+            "model_version": model_version,
+            "features_hash": features_hash,
+            "quantiles": quantiles,
+        }
+        return self._write(
+            "janus_forecast_create",
+            arguments,
+            lambda: self._create_forecast(**arguments),
+        )
+
+    def _create_forecast(
+        self,
+        *,
+        thesis_id: str,
+        target: str,
+        horizon: str,
+        as_of: str | datetime,
+        probability: float,
+        model_version: str,
+        features_hash: str,
+        quantiles: Optional[dict[str, float]] = None,
+    ) -> dict[str, Any]:
+        prediction = PredictionLedger(self.store).record(
+            thesis_id=thesis_id,
+            target=target,
+            horizon=horizon,
+            as_of=_parse_time(as_of),
+            model_version=model_version,
+            features_hash=features_hash,
+            probability=probability,
+            quantiles=validate_quantiles(quantiles),
+        )
+        return _dump(prediction)
+
+    def list_forecasts(
+        self, thesis_id: Optional[str] = None, as_of: str | datetime | None = None
+    ) -> list[dict[str, Any]]:
+        self.require_read("janus_forecast_list")
+        stamp = _parse_time(as_of) if as_of is not None else None
+        rows = self.store.list_predictions(thesis_id=thesis_id)
+        if stamp is not None:
+            rows = [row for row in rows if row.as_of <= stamp]
+        return [_dump(prediction) for prediction in rows]
+
+    def combine_forecasts(
+        self,
+        thesis_id: str,
+        as_of: str | datetime,
+        *,
+        horizon: Optional[str] = None,
+        max_weight: float = 0.5,
+        min_members: int = 2,
+        min_history: int = 10,
+        brier_floor: float = 0.01,
+    ) -> dict[str, Any]:
+        """Combine one thesis's open member forecasts by inverse-Brier weight.
+
+        Members are ``model_version`` values. Only open predictions whose
+        ``as_of`` is at or before the request join the stack; only outcomes
+        resolved at or before the request calibrate the weights.
+        """
+
+        self.require_read("janus_forecast_combine")
+        from ..forecast.combination import (
+            MemberForecast,
+            MemberOutcome,
+            combine_forecasts,
+        )
+
+        stamp = _parse_time(as_of)
+        if self.store.get_thesis(thesis_id) is None:
+            raise KeyError(f"unknown thesis: {thesis_id}")
+
+        members = []
+        skipped = 0
+        excluded = 0
+        family_rows: dict[str, list[str]] = {name: [] for name in FORECAST_FAMILIES}
+        family_unusable: dict[str, list[str]] = {
+            name: [] for name in FORECAST_FAMILIES
+        }
+        for prediction in self.store.list_predictions(
+            thesis_id=thesis_id, open_only=True
+        ):
+            if prediction.as_of.astimezone(timezone.utc) > stamp:
+                excluded += 1
+                continue
+            if horizon is not None and prediction.horizon != horizon:
+                continue
+            member = _member_key(prediction.model_version, prediction.horizon)
+            family = _forecast_family(prediction)
+            family_rows[family].append(member)
+            if prediction.probability is None:
+                skipped += 1
+                # A named family with no usable probability is a reason, not a
+                # silent skip: a quantile-only row cannot weigh in a stack of
+                # probabilities, and the report has to say so.
+                family_unusable[family].append(f"{member} carries no probability")
+                continue
+            members.append(
+                MemberForecast(
+                    member=member,
+                    probability=float(prediction.probability),
+                    as_of=prediction.as_of,
+                    horizon=prediction.horizon,
+                    prediction_id=prediction.id,
+                    family=family,
+                )
+            )
+
+        history = []
+        for prediction, outcome in self.store.settled_predictions():
+            if outcome.realized_at.astimezone(timezone.utc) > stamp:
+                continue
+            # The member loop above refuses a forecast made after the cut; the
+            # history loop has to agree, or a prediction created after `as_of`
+            # but settled with a backdated `realized_at` calibrates the weights
+            # with information that did not exist yet.
+            if prediction.as_of.astimezone(timezone.utc) > stamp:
+                continue
+            if horizon is not None and prediction.horizon != horizon:
+                continue
+            if (
+                prediction.probability is None
+                or outcome.score is None
+                or float(outcome.score) not in (0.0, 1.0)
+            ):
+                continue
+            history.append(
+                MemberOutcome(
+                    member=_member_key(prediction.model_version, prediction.horizon),
+                    probability=float(prediction.probability),
+                    outcome=int(float(outcome.score)),
+                    resolved_at=outcome.realized_at,
+                    prediction_id=prediction.id,
+                )
+            )
+
+        report = combine_forecasts(
+            members,
+            history,
+            as_of=stamp,
+            max_weight=max_weight,
+            min_members=min_members,
+            min_history=min_history,
+            brier_floor=brier_floor,
+        )
+        payload = report.to_dict()
+        payload["thesis_id"] = thesis_id
+        payload["horizon"] = horizon
+        payload["skipped"] = skipped
+        payload["excluded_after_as_of"] = excluded
+        payload["families"] = _family_report(
+            payload, family_rows, family_unusable, thesis_id, stamp
+        )
+        return payload
+
+    def settle_forecast(
+        self,
+        *,
+        prediction_id: str,
+        start_price: float,
+        end_price: float,
+        realized_at: str | datetime,
+        source: str = "mcp",
+    ) -> dict[str, Any]:
+        arguments: dict[str, Any] = {
+            "prediction_id": prediction_id,
+            "start_price": start_price,
+            "end_price": end_price,
+            "realized_at": realized_at,
+            "source": source,
+        }
+        return self._write(
+            "janus_forecast_settle",
+            arguments,
+            lambda: self._settle_forecast(**arguments),
+        )
+
+    def _settle_forecast(
+        self,
+        *,
+        prediction_id: str,
+        start_price: float,
+        end_price: float,
+        realized_at: str | datetime,
+        source: str = "mcp",
+    ) -> dict[str, Any]:
+        outcome = SettlementService(self.store).settle(
+            prediction_id,
+            DirectionOutcomeResolver(),
+            start_price=start_price,
+            end_price=end_price,
+            source=source,
+            realized_at=_parse_time(realized_at),
+        )
+        return _dump(outcome)
+
+    def debrief(
+        self,
+        *,
+        prediction_id: str,
+        features: dict[str, float],
+        regime: Optional[str] = None,
+        calibration: Optional[float] = None,
+        lessons: str = "",
+    ) -> dict[str, Any]:
+        arguments: dict[str, Any] = {
+            "prediction_id": prediction_id,
+            "features": features,
+            "regime": regime,
+            "calibration": calibration,
+            "lessons": lessons,
+        }
+        return self._write(
+            "janus_review_debrief",
+            arguments,
+            lambda: self._debrief(**arguments),
+        )
+
+    def _debrief(
+        self,
+        *,
+        prediction_id: str,
+        features: dict[str, float],
+        regime: Optional[str] = None,
+        calibration: Optional[float] = None,
+        lessons: str = "",
+    ) -> dict[str, Any]:
+        review = debrief_prediction(
+            self.store,
+            prediction_id=prediction_id,
+            features=features,
+            regime=regime,
+            calibration=calibration,
+            lessons=lessons,
+        )
+        return _dump(review)
+
+    def calibrate(self) -> dict[str, Any]:
+        self.require_read("janus_calibrate")
+        return asdict(CalibrationService.from_store(self.store))
+
+    def bundle_verify(self, path: str) -> dict[str, Any]:
+        """Verify a research bundle's manifest, files, and embedded snapshot."""
+
+        self.require_read("janus_bundle_verify")
+        return verify_bundle(Path(path)).to_dict()
+    def leakage_fuzz(
+        self,
+        rows: list[dict[str, Any]],
+        as_of: str | datetime,
+        *,
+        seed: int = 0,
+        leaked: bool = False,
+    ) -> dict[str, Any]:
+        """Run the temporal-leakage attacks against a guard.
+
+        ``rows`` are inline ``TemporalRow`` payloads. ``leaked=True`` runs the
+        deliberately broken guard; a correct suite then reports leaks, which is
+        the negative control for the harness itself.
+        """
+
+        self.require_read("janus_leakage_fuzz")
+        stamp = _parse_time(as_of)
+        parsed = [
+            TemporalRow(
+                row_id=str(entry["row_id"]),
+                key=str(entry["key"]),
+                published_at=_parse_time(entry["published_at"]),
+                value=entry["value"],
+            )
+            for entry in rows
+        ]
+        report = fuzz_temporal_guard(
+            parsed,
+            as_of=stamp,
+            guard=leaky_guard if leaked else published_guard,
+            seed=seed,
+        )
+        return report.to_dict()
+
+    def conformal_report(
+        self,
+        as_of: str | datetime,
+        *,
+        alpha: float = 0.1,
+        min_calibration: int = 20,
+        min_evaluation: int = 10,
+    ) -> dict[str, Any]:
+        """Split-conformal direction sets and intervals from settled forecasts.
+
+        Predictions are ordered by ``(resolved_at, prediction_id)``; the first
+        slice calibrates and the held-out tail evaluates empirical coverage. A
+        slice that is too short is reported as ``insufficient_data`` naming the
+        counts, and a too-small alpha fails closed in the calibrator.
+        """
+
+        self.require_read("janus_conformal")
+        from ..forecast.conformal import (
+            CONFORMAL_VERSION,
+            ConformalError,
+            DirectionSample,
+            IntervalSample,
+            evaluate_direction,
+            evaluate_interval,
+            fit_direction,
+            fit_interval,
+            split_samples,
+        )
+
+        stamp = _parse_time(as_of)
+        settled = [
+            (prediction, outcome)
+            for prediction, outcome in self.store.settled_predictions()
+            if outcome.realized_at.astimezone(timezone.utc) <= stamp
+        ]
+        settled.sort(key=lambda pair: (pair[1].realized_at, pair[0].id))
+
+        direction_samples = []
+        interval_samples = []
+        skipped_direction = 0
+        skipped_interval = 0
+        for prediction, outcome in settled:
+            if (
+                prediction.target in {"direction", "up"}
+                and prediction.probability is not None
+                and outcome.score is not None
+                and float(outcome.score) in (0.0, 1.0)
+            ):
+                direction_samples.append(
+                    DirectionSample(
+                        probability_up=float(prediction.probability),
+                        outcome=int(float(outcome.score)),
+                        horizon=prediction.horizon,
+                        regime="",
+                        prediction_id=prediction.id,
+                        resolved_at=outcome.realized_at,
+                    )
+                )
+            else:
+                skipped_direction += 1
+
+            center = _quantile_center(prediction.quantiles)
+            actual = _realized_return(outcome.realized_value)
+            if center is not None and actual is not None:
+                interval_samples.append(
+                    IntervalSample(
+                        point=center,
+                        actual=actual,
+                        horizon=prediction.horizon,
+                        regime="",
+                        prediction_id=prediction.id,
+                        resolved_at=outcome.realized_at,
+                    )
+                )
+            else:
+                skipped_interval += 1
+
+        def _section(
+            kind: str,
+            samples: list[Any],
+            skipped: int,
+            fit: Callable[..., Any],
+            evaluate: Callable[..., Any],
+        ) -> dict[str, Any]:
+            try:
+                calibration_samples, evaluation_samples = split_samples(
+                    samples,
+                    min_calibration=min_calibration,
+                    min_evaluation=min_evaluation,
+                )
+                model = fit(calibration_samples, alpha=alpha, as_of=stamp)
+                coverage = evaluate(model, evaluation_samples)
+            except ConformalError as exc:
+                return {
+                    "status": "insufficient_data",
+                    "samples": len(samples),
+                    "required": min_calibration + min_evaluation,
+                    "skipped": skipped,
+                    "reason": str(exc),
+                }
+            return {
+                "status": "ok",
+                "calibration": model.to_dict(),
+                "evaluation": coverage.to_dict(),
+                "skipped": skipped,
+                "provenance": {
+                    "calibration_ids": [
+                        sample.prediction_id for sample in calibration_samples
+                    ],
+                    "evaluation_ids": [
+                        sample.prediction_id for sample in evaluation_samples
+                    ],
+                },
+                "kind": kind,
+            }
+
+        direction = _section(
+            "direction", direction_samples, skipped_direction, fit_direction, evaluate_direction
+        )
+        intervals = _section(
+            "interval", interval_samples, skipped_interval, fit_interval, evaluate_interval
+        )
+        statuses = {direction["status"], intervals["status"]}
+        if statuses == {"ok"}:
+            status = "ok"
+        elif "ok" in statuses:
+            status = "partial"
+        else:
+            status = "insufficient_data"
+
+        return {
+            "as_of": stamp.isoformat(),
+            "alpha": float(alpha),
+            "version": CONFORMAL_VERSION,
+            "status": status,
+            "eligible_settled": len(settled),
+            "evaluation_policy": (
+                "ordered by (resolved_at, prediction_id); first "
+                "n-evaluation calibrate, tail evaluates"
+            ),
+            "direction": direction,
+            "intervals": intervals,
+        }
+
+    def online_calibration_report(
+        self,
+        as_of: str | datetime,
+        *,
+        half_life_days: float = 90.0,
+        min_effective: float = 10.0,
+        drift_window_days: float = 180.0,
+        drift_threshold: float = 0.05,
+        regime_resolver: Optional[Callable[[Any], Optional[str]]] = None,
+    ) -> dict[str, Any]:
+        """Decay-weighted Platt calibration plus a recent-vs-reference drift alarm.
+
+        Only outcomes resolved at or before ``as_of`` with a binary score enter
+        the fit. A prediction without a probability or a binary outcome score is
+        counted as ``skipped``; an outcome that resolves after ``as_of`` is
+        counted as ``excluded_after_as_of`` rather than silently dropped.
+        """
+
+        self.require_read("janus_calibration_online")
+        from ..forecast.online_calibration import (
+            OnlineSample,
+            calibrate_online,
+        )
+
+        stamp = _parse_time(as_of)
+        samples = []
+        skipped = 0
+        excluded = 0
+        for prediction, outcome in self.store.settled_predictions():
+            realized = outcome.realized_at.astimezone(timezone.utc)
+            if realized > stamp:
+                excluded += 1
+                continue
+            probability = prediction.probability
+            score = outcome.score
+            if (
+                probability is None
+                or score is None
+                or float(score) not in (0.0, 1.0)
+            ):
+                skipped += 1
+                continue
+            regime = ""
+            if regime_resolver is not None:
+                regime = regime_resolver(prediction) or ""
+            samples.append(
+                OnlineSample(
+                    probability=float(probability),
+                    outcome=int(float(score)),
+                    resolved_at=realized,
+                    regime=regime,
+                    prediction_id=prediction.id,
+                )
+            )
+
+        payload = calibrate_online(
+            samples,
+            as_of=stamp,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+            drift_window_days=drift_window_days,
+            drift_threshold=drift_threshold,
+        ).to_dict()
+        payload["skipped"] = skipped
+        payload["excluded_after_as_of"] = excluded
+        return payload
+
+    def calibration_drift(
+        self,
+        as_of: str | datetime,
+        *,
+        window_days: int = 30,
+        baseline_days: int = 90,
+        min_samples: int = 20,
+        thresholds: Optional[dict[str, float]] = None,
+        regime_resolver: Optional[Callable[[Any], Optional[str]]] = None,
+    ) -> dict[str, Any]:
+        """The dashboard's per-horizon and per-regime calibration-drift block.
+
+        Only settled outcomes at or before ``as_of`` enter. A cohort below the
+        floor is a reported ``insufficient_sample`` status with counts, not an
+        exception, so the dashboard can render the gap instead of disappearing.
+        """
+
+        self.require_read("janus_calibration_online")
+        from ..forecast.drift_dashboard import build_dashboard_drift
+
+        stamp = _strict_time(as_of)
+        points, skipped = self._drift_points(stamp, regime_resolver)
+        return build_dashboard_drift(
+            points,
+            as_of=stamp,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            thresholds=thresholds,
+            skipped_non_probabilistic=skipped,
+        )
+
+    def _drift_points(
+        self,
+        stamp: datetime,
+        regime_resolver: Optional[Callable[[Any], Optional[str]]],
+    ) -> tuple[list[Any], int]:
+        """Settled ledger rows as drift points, counting unusable scores."""
+
+        from ..forecast.drift import SettledPoint
+
+        points: list[Any] = []
+        skipped = 0
+        for prediction, outcome in self.store.settled_predictions():
+            probability = prediction.probability
+            score = outcome.score
+            if probability is None or score is None or float(score) not in (0.0, 1.0):
+                skipped += 1
+                continue
+            regime = None
+            if regime_resolver is not None:
+                regime = regime_resolver(prediction) or None
+            points.append(
+                SettledPoint(
+                    prediction_id=prediction.id,
+                    outcome_id=outcome.id,
+                    probability=float(probability),
+                    outcome=float(score),
+                    realized_at=outcome.realized_at.astimezone(timezone.utc),
+                    source=outcome.source,
+                    horizon=prediction.horizon,
+                    regime=regime,
+                )
+            )
+        return points, skipped
+
+    def recalibrate(
+        self,
+        as_of: str | datetime,
+        *,
+        window_days: int = 180,
+        min_samples: int = 20,
+        half_life_days: float = 90.0,
+        min_effective: float = 10.0,
+    ) -> dict[str, Any]:
+        """Pin one calibrator version from the settled window at ``as_of``.
+
+        The build is pure; the store's append-only, digest-keyed insert is the
+        only write. Re-running the same inputs returns ``unchanged`` and adds no
+        row, and a failure raises before the previous version is touched.
+
+        Authorization runs first: the whole pin is the authorized action, so a
+        scoped caller is refused before any ledger row is read. No write tool
+        spec declares ``janus_calibration_recalibrate`` yet, so such a caller
+        fails closed and the local CLI (which passes no authorizer) is the
+        supported surface.
+        """
+
+        return self._write(
+            "janus_calibration_recalibrate",
+            {
+                "as_of": as_of,
+                "window_days": window_days,
+                "min_samples": min_samples,
+                "half_life_days": half_life_days,
+                "min_effective": min_effective,
+            },
+            lambda: self._pin_calibration_version(
+                as_of=as_of,
+                window_days=window_days,
+                min_samples=min_samples,
+                half_life_days=half_life_days,
+                min_effective=min_effective,
+            ),
+        )
+
+    def _pin_calibration_version(
+        self,
+        *,
+        as_of: str | datetime,
+        window_days: int,
+        min_samples: int,
+        half_life_days: float,
+        min_effective: float,
+    ) -> dict[str, Any]:
+        """Build and append the version; the caller has already been authorized."""
+
+        from ..forecast.online_calibration import OnlineSample
+        from ..forecast.recalibration import build_calibration_version
+
+        stamp = _strict_time(as_of)
+        samples = []
+        for prediction, outcome in self.store.settled_predictions():
+            probability = prediction.probability
+            score = outcome.score
+            if probability is None or score is None or float(score) not in (0.0, 1.0):
+                continue
+            realized = outcome.realized_at.astimezone(timezone.utc)
+            if realized > stamp:
+                continue
+            samples.append(
+                OnlineSample(
+                    probability=float(probability),
+                    outcome=int(float(score)),
+                    resolved_at=realized,
+                    prediction_id=prediction.id,
+                )
+            )
+        version = build_calibration_version(
+            samples,
+            as_of=stamp,
+            window_days=window_days,
+            min_samples=min_samples,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+        )
+        created = self.store.insert_calibration_version(version)
+        payload = version.to_dict()
+        payload["status"] = "written" if created else "unchanged"
+        return payload
+
+    def quality_report(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        *,
+        limit: Optional[int] = 500,
+        max_age_days: int = 7,
+    ) -> dict[str, Any]:
+        self.require_read("janus_quality")
+        from ..data.quality import check_observations
+        from ..memory.models import Observation
+
+        stamp = _parse_time(as_of)
+        if limit is not None and not 1 <= limit <= 5000:
+            raise ValueError("limit must be between 1 and 5000")
+        rows = self.as_of_query(entity_id, stamp)
+        observations = [Observation.model_validate(row) for row in rows]
+        truncated = limit is not None and len(observations) > limit
+        if truncated and limit is not None:
+            observations = observations[-limit:]
+        report = check_observations(
+            observations, as_of=stamp, max_age_days=max_age_days
+        )
+        window = {
+            "from": observations[0].published_at.isoformat() if observations else None,
+            "to": observations[-1].published_at.isoformat() if observations else None,
+        }
+        return {
+            "entity_id": entity_id,
+            "as_of": stamp.isoformat(),
+            "checked": report.checked,
+            "limit": limit,
+            "truncated": truncated,
+            "window": window,
+            "errors": [asdict(issue) for issue in report.errors],
+            "warnings": [asdict(issue) for issue in report.warnings],
+        }
+
+    def liquidity_profile(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        *,
+        window: int = 20,
+        participation_rates: Optional[list[float]] = None,
+        source: Optional[str] = None,
+        max_staleness_days: int = 5,
+        impact_coefficient: float = 0.5,
+    ) -> dict[str, Any]:
+        """Compute an as-of liquidity/capacity profile from stored price bars.
+
+        The newest bar must be within ``max_staleness_days`` of ``as_of``; a
+        short history, a stale frame or a missing OHLCV field raises a typed
+        ``LiquidityError`` instead of returning a partial number.
+        """
+
+        self.require_read("janus_liquidity")
+        from ..analysis.liquidity import (
+            LiquidityConfig,
+            LiquidityInputError,
+            liquidity_profile,
+        )
+
+        stamp = _parse_time(as_of)
+        rows = self.store.query_observations_as_of(
+            entity_id,
+            stamp,
+            kind=ObservationKind.price,
+            mode="published",
+        )
+        if source is not None:
+            rows = [row for row in rows if row.source == source]
+        if not rows:
+            raise LiquidityInputError(
+                f"no price observations for {entity_id} at or before "
+                f"{stamp.isoformat()}"
+            )
+
+        records: list[dict[str, float]] = []
+        stamps = []
+        identifiers = []
+        source_names = []
+        for observation in rows:
+            value = observation.value
+            close = _price_field(value, "adjClose", "adj_close", "close")
+            high = _price_field(value, "adjHigh", "high")
+            low = _price_field(value, "adjLow", "low")
+            volume = _price_field(value, "adjVolume", "volume")
+            missing = [
+                name
+                for name, field_value in (
+                    ("close", close),
+                    ("high", high),
+                    ("low", low),
+                    ("volume", volume),
+                )
+                if field_value is None
+            ]
+            if missing:
+                raise LiquidityInputError(
+                    f"price observation {observation.id} is missing "
+                    + ", ".join(missing)
+                )
+            try:
+                numeric = (
+                    float(close),
+                    float(high),
+                    float(low),
+                    float(volume),
+                )
+            except (TypeError, ValueError) as exc:
+                raise LiquidityInputError(
+                    f"price observation {observation.id} has a non-numeric "
+                    "close/high/low/volume"
+                ) from exc
+            records.append(
+                {
+                    "close": numeric[0],
+                    "high": numeric[1],
+                    "low": numeric[2],
+                    "volume": numeric[3],
+                }
+            )
+            stamps.append(observation.published_at)
+            identifiers.append(observation.id)
+            source_names.append(observation.source)
+
+        index = pd.DatetimeIndex(stamps)
+        frame = pd.DataFrame(records, index=index)
+        provenance = pd.Series(identifiers, index=index, dtype="object")
+        sources = pd.Series(source_names, index=index, dtype="object")
+
+        config = LiquidityConfig(
+            adv_window=window,
+            min_observations=max(3, int(round(window * 0.75))),
+            max_staleness_days=max_staleness_days,
+            impact_coefficient=impact_coefficient,
+            participation_rates=(
+                tuple(participation_rates)
+                if participation_rates is not None
+                else (0.01, 0.05, 0.10)
+            ),
+        )
+        report = liquidity_profile(
+            frame,
+            as_of=stamp,
+            config=config,
+            provenance=provenance,
+            sources=sources,
+        )
+        payload = report.to_dict()
+        payload["entity_id"] = entity_id
+        payload["source"] = source
+        return payload
+
+    def provenance_trace(self, observation_id: str) -> dict[str, Any]:
+        self.require_read("janus_provenance_trace")
+        from ..memory.provenance import ProvenanceTracer
+
+        return ProvenanceTracer(self.store).require(observation_id).to_dict()
+
+    def provenance_catalog(self, limit: int = 200) -> list[dict[str, Any]]:
+        self.require_resource("janus://provenance")
+        from ..memory.provenance import ProvenanceTracer
+
+        return [
+            provenance.to_dict()
+            for provenance in ProvenanceTracer(self.store).catalog(limit)
+        ]
+
+    def security_resolve(
+        self, symbol: str, as_of: str | datetime, *, exchange: Optional[str] = None
+    ) -> dict[str, Any]:
+        self.require_read("janus_security_resolve")
+        from ..memory.security_master import SecurityMaster
+
+        security = SecurityMaster(self.store).resolve(
+            symbol, _parse_time(as_of), exchange=exchange
+        )
+        if security is None:
+            raise KeyError(f"security not found: {symbol}")
+        return security.to_dict()
+
+    def security_history(self, symbol: str) -> list[dict[str, Any]]:
+        from ..memory.security_master import SecurityMaster
+
+        return [item.to_dict() for item in SecurityMaster(self.store).history(symbol)]
+
+    def universe_members(
+        self, universe: str, as_of: str | datetime
+    ) -> list[dict[str, Any]]:
+        self.require_read("janus_universe_members")
+        from ..memory.security_master import SecurityMaster
+
+        return [
+            item.to_dict()
+            for item in SecurityMaster(self.store).members(
+                universe, _parse_time(as_of)
+            )
+        ]
+
+    def corporate_actions(
+        self, security_id: Optional[str] = None, as_of: Optional[str | datetime] = None
+    ) -> list[dict[str, Any]]:
+        self.require_read("janus_corporate_actions")
+        from ..memory.corporate_actions import CorporateActionLedger
+
+        stamp = _parse_time(as_of) if as_of is not None else None
+        return [
+            action.to_dict()
+            for action in CorporateActionLedger(self.store).list(
+                security_id, as_of=stamp
+            )
+        ]
+
+    def adjust_price(
+        self, security_id: str, raw_price: float, as_of: str | datetime
+    ) -> dict[str, Any]:
+        self.require_read("janus_adjust_price")
+        from ..memory.corporate_actions import CorporateActionLedger
+
+        return CorporateActionLedger(self.store).adjust_price(
+            security_id, raw_price, _parse_time(as_of)
+        )
+
+    def source_spans(self, observation_id: str) -> list[dict[str, Any]]:
+        self.require_read("janus_source_spans")
+        from ..memory.spans import SpanStore
+
+        return [span.to_dict() for span in SpanStore(self.store).list(observation_id)]
+
+    def source_citation(
+        self, observation_id: str, span_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        self.require_read("janus_source_citation")
+        from ..memory.spans import SpanStore
+
+        return SpanStore(self.store).citation(
+            observation_id, span_id=span_id
+        ).to_dict()
+
+    def resolve_entity(self, alias: str) -> dict[str, Any]:
+        self.require_read("janus_entity_resolve")
+        from ..memory.entities import EntityGraph
+
+        entity = EntityGraph(self.store).resolve(alias)
+        if entity is None:
+            raise KeyError(f"entity not found: {alias}")
+        return entity.to_dict()
+
+    def get_entity(self, entity_id: str) -> dict[str, Any]:
+        self.require_read("janus_entity_show")
+        from ..memory.entities import EntityGraph
+
+        graph = EntityGraph(self.store)
+        entity = graph.get(entity_id)
+        if entity is None:
+            raise KeyError(f"entity not found: {entity_id}")
+        return {
+            **entity.to_dict(),
+            "aliases": [alias.to_dict() for alias in graph.aliases(entity_id)],
+        }
+
+    def list_entities(self, limit: int = 200) -> list[dict[str, Any]]:
+        self.require_read("janus_entity_list")
+        from ..memory.entities import EntityGraph
+
+        return [entity.to_dict() for entity in EntityGraph(self.store).list(limit)]
+
+    def list_personas(self) -> list[dict[str, Any]]:
+        self.require_read("janus_persona_list")
+        return [_dump(persona) for persona in self.store.list_personas()]
+
+    def persona_tournament(
+        self,
+        scenarios_path: str,
+        *,
+        seed: int = 7,
+        bootstrap: int = 1000,
+        confidence: float = 0.95,
+    ) -> dict[str, Any]:
+        self.require_read("janus_persona_tournament")
+        from ..persona.tournament import PersonaTournament
+
+        if self.scenarios_root is None:
+            raise ValueError("scenario path is unavailable: no scenarios root configured")
+        path = Path(scenarios_path).resolve()
+        root = self.scenarios_root.resolve()
+        if path != root and root not in path.parents:
+            raise ValueError("scenario path is outside the configured root")
+        if not 1 <= bootstrap <= 10000:
+            raise ValueError("bootstrap must be between 1 and 10000")
+        tournament = PersonaTournament.load(path)
+        report = tournament.run(
+            self.store.list_personas(),
+            seed=seed,
+            bootstrap=bootstrap,
+            confidence=confidence,
+        )
+        payload = report.to_dict()
+        json.dumps(payload, allow_nan=False)
+        return payload
+
+    def counterfactual_replay(
+        self,
+        *,
+        prediction_id: str,
+        remove_evidence: Optional[list[str]] = None,
+        persona_id: Optional[str] = None,
+        feature_overrides: Optional[dict[str, float]] = None,
+    ) -> dict[str, Any]:
+        self.require_read("janus_counterfactual_replay")
+        from ..review.counterfactual import CounterfactualReplay
+
+        report = CounterfactualReplay(self.store).replay(
+            prediction_id,
+            remove_evidence=remove_evidence or [],
+            persona_id=persona_id,
+            feature_overrides=feature_overrides,
+        )
+        return report.to_dict()
+
+    def scenario_tree(
+        self,
+        *,
+        entity_id: str,
+        horizon: str,
+        as_of: str | datetime,
+        direction_probability: float,
+        volatility: float = 0.02,
+        trend: float = 0.0,
+        evidence: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        self.require_read("janus_scenario_tree")
+        from ..forecast.scenarios import generate_scenario_tree
+
+        tree = generate_scenario_tree(
+            entity_id=entity_id,
+            horizon=horizon,
+            as_of=_parse_time(as_of),
+            direction_probability=direction_probability,
+            volatility=volatility,
+            trend=trend,
+            evidence=evidence,
+        )
+        return _dump(tree)
+
+    def quantile_forecast(
+        self, returns: list[float], *, horizon: int = 1
+    ) -> dict[str, Any]:
+        self.require_read("janus_quantile_forecast")
+        from ..forecast.quantiles import EmpiricalQuantileModel
+
+        forecast = EmpiricalQuantileModel().fit(returns).predict(horizon=horizon)
+        return {**asdict(forecast), "width": forecast.width}
+    def brief(
+        self,
+        entity_id: str,
+        as_of: str | datetime | None = None,
+        *,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        stamp = _parse_time(as_of) if as_of is not None else datetime.now(timezone.utc)
+        observations = (
+            self.as_of_query(entity_id, stamp, limit=limit) if entity_id else []
+        )
+        return {
+            "as_of": stamp.isoformat(),
+            "entity_id": entity_id,
+            "calibration": self.calibrate(),
+            "theses": self.list_theses(),
+            "forecasts": self.list_forecasts(),
+            "observations": observations,
+            "sector": {"status": "not_materialized"},
+        }
+
+    def snapshot(
+        self, entity_id: str, as_of: str | datetime
+    ) -> dict[str, Any]:
+        stamp = _parse_time(as_of)
+        observations = self.as_of_query(entity_id, stamp)
+        payload = {
+            "entity_id": entity_id,
+            "as_of": stamp.isoformat(),
+            "observations": observations,
+        }
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), default=str
+        )
+        return {
+            **payload,
+            "count": len(observations),
+            "snapshot_hash": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        }
+
+    def stock_dashboard(
+        self, entity_id: str, as_of: str | datetime
+    ) -> Optional[dict[str, Any]]:
+        """Build the stock panel from the latest feature materialization.
+
+        Returns ``None`` when no features exist at or before ``as_of``; the
+        transport layer turns that into an explicit ``not_materialized``
+        payload rather than a zeroed dashboard.
+        """
+
+        snapshot = FeatureStore(self.store).snapshot(entity_id, _parse_time(as_of))
+        if snapshot is None:
+            return None
+        features = snapshot["features"]
+        dashboard = build_stock_dashboard(
+            as_of=datetime.fromisoformat(snapshot["as_of"]),
+            entity_id=entity_id,
+            close=float(features.get("close", 0.0)),
+            features=features,
+            features_hash=snapshot["features_hash"],
+        )
+        return _dump(dashboard)
+
+    def market_panel(self, as_of: str | datetime) -> dict[str, Any]:
+        """Read the market dashboard from its materialized feature vector.
+
+        The vector is written by ``janus features materialize --entity-id
+        panel:market``; this method validates it and shapes the contract, and a
+        missing vector is an explicit ``not_materialized`` payload naming the
+        command that writes it. The payload echoes the vector's own ``as_of``
+        (the instant the inputs were computed), so the same read returns the
+        same bytes.
+        """
+
+        self.require_resource("janus://market")
+        stamp = _parse_time(as_of)
+        snapshot = FeatureStore(self.store).snapshot(MARKET_PANEL_ENTITY, stamp)
+        if snapshot is None:
+            return _not_materialized(
+                "market", entity_id=MARKET_PANEL_ENTITY, as_of=stamp
+            )
+        features = snapshot["features"]
+        missing = [name for name in _MARKET_PANEL_REQUIRED if name not in features]
+        if missing:
+            raise ValueError(
+                f"market panel {MARKET_PANEL_ENTITY!r} at {snapshot['as_of']} is "
+                f"missing required feature(s): {', '.join(missing)}"
+            )
+        regime = features["regime"]
+        if not isinstance(regime, str) or not regime.strip():
+            raise ValueError(
+                "market panel feature 'regime' must be a non-empty string"
+            )
+        extra: dict[str, Any] = {}
+        probabilities = features.get("regime_probabilities")
+        if probabilities is not None:
+            extra["regime_probabilities"] = _panel_numbers(
+                "market", "regime_probabilities", probabilities
+            )
+        stability = features.get("regime_stability")
+        if stability is not None:
+            extra["regime_stability"] = _panel_number(
+                "market", "regime_stability", stability
+            )
+        model = features.get("regime_model")
+        if model is not None:
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError(
+                    "market panel feature 'regime_model' must be a non-empty string"
+                )
+            extra["regime_model"] = model
+        drift = features.get("drift")
+        if drift is not None:
+            if not isinstance(drift, dict):
+                raise ValueError("market panel feature 'drift' must be an object")
+            extra["drift"] = drift
+        dashboard = build_market_dashboard(
+            as_of=datetime.fromisoformat(snapshot["as_of"]),
+            regime=regime,
+            breadth=_panel_numbers("market", "breadth", features["breadth"]),
+            volatility=_panel_numbers("market", "volatility", features["volatility"]),
+            indices=_panel_numbers("market", "indices", features["indices"]),
+            features_hash=snapshot["features_hash"],
+            **extra,
+        )
+        return _dump(dashboard)
+
+    def sector_panel(
+        self, as_of: str | datetime, *, name: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Read one sector (or every sector) from the materialized sector vector.
+
+        ``janus features materialize --entity-id panel:sector`` writes the
+        ``benchmark`` and one row per sector; this method validates the rows
+        against the dashboard contract and refuses a blank, duplicated or
+        non-numeric row instead of rendering a zeroed table. A sector that the
+        vector does not carry is ``not_materialized`` and names the sector.
+        """
+
+        self.require_resource(
+            "janus://sector" if name is None else "janus://sector/{name}"
+        )
+        if name is not None and (not isinstance(name, str) or not name.strip()):
+            raise ValueError("sector name must be a non-empty string")
+        stamp = _parse_time(as_of)
+        snapshot = FeatureStore(self.store).snapshot(SECTOR_PANEL_ENTITY, stamp)
+        if snapshot is None:
+            return _not_materialized(
+                "sector",
+                entity_id=SECTOR_PANEL_ENTITY,
+                as_of=stamp,
+                **({"sector": name} if name is not None else {}),
+            )
+        features = snapshot["features"]
+        benchmark = features.get("benchmark")
+        if not isinstance(benchmark, str) or not benchmark.strip():
+            raise ValueError(
+                "sector panel feature 'benchmark' must be a non-empty string"
+            )
+        rows = features.get("sectors")
+        if not isinstance(rows, list):
+            raise ValueError("sector panel feature 'sectors' must be a list of objects")
+        if not rows:
+            raise ValueError(
+                f"sector panel {SECTOR_PANEL_ENTITY!r} at {snapshot['as_of']} "
+                "has no sector rows"
+            )
+        validated: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise ValueError(f"sector row {index} must be an object")
+            sector_name = row.get("sector")
+            if not isinstance(sector_name, str) or not sector_name.strip():
+                raise ValueError(
+                    f"sector row {index} field 'sector' must be a non-empty string"
+                )
+            if sector_name in seen:
+                raise ValueError(
+                    f"duplicate sector {sector_name!r} in sector panel "
+                    f"{SECTOR_PANEL_ENTITY!r}"
+                )
+            seen.add(sector_name)
+            missing = [field for field in _SECTOR_ROW_FIELDS if field not in row]
+            if missing:
+                raise ValueError(
+                    f"sector {sector_name!r} is missing field(s): "
+                    f"{', '.join(missing)}"
+                )
+            quadrant = row["quadrant"]
+            if not isinstance(quadrant, str) or not quadrant.strip():
+                raise ValueError(
+                    f"sector {sector_name!r} field 'quadrant' must be a "
+                    "non-empty string"
+                )
+            clean = dict(row)
+            for field in _SECTOR_ROW_NUMBERS:
+                clean[field] = _panel_number(
+                    "sector", f"{sector_name!r} field {field!r}", row[field]
+                )
+            validated.append(clean)
+        if name is not None:
+            selected = [row for row in validated if row["sector"] == name]
+            if not selected:
+                return _not_materialized(
+                    "sector",
+                    entity_id=SECTOR_PANEL_ENTITY,
+                    as_of=datetime.fromisoformat(snapshot["as_of"]),
+                    sector=name,
+                )
+            validated = selected
+        frame = pd.DataFrame(validated).set_index("sector")
+        dashboard = build_sector_dashboard(
+            as_of=datetime.fromisoformat(snapshot["as_of"]),
+            benchmark=benchmark,
+            sectors=frame,
+            features_hash=snapshot["features_hash"],
+        )
+        return _dump(dashboard)
+
+    def stock_panel(self, entity_id: str, as_of: str | datetime) -> dict[str, Any]:
+        """Read one entity's stock dashboard, or say why it is missing.
+
+        ``janus://stock/{entity}`` has no meaningful bare form, so the transport
+        composes the URI from the entity it was asked for; a missing
+        materialization names the entity and the command that writes it.
+        """
+
+        self.require_resource("janus://stock/{entity}")
+        if not isinstance(entity_id, str) or not entity_id.strip():
+            raise ValueError("entity id must be a non-empty string")
+        stamp = _parse_time(as_of)
+        dashboard = self.stock_dashboard(entity_id, stamp)
+        if dashboard is None:
+            return _not_materialized(
+                "stock", entity_id=entity_id, as_of=stamp
+            )
+        return dashboard
+
+    def beliefbench(
+        self, scenarios_path: str, baseline: str = "always_up"
+    ) -> dict[str, Any]:
+        self.require_read("janus_beliefbench_run")
+        path = Path(scenarios_path).resolve()
+        if self.scenarios_root is not None:
+            root = self.scenarios_root.resolve()
+            if path != root and root not in path.parents:
+                raise ValueError("scenario path is outside the configured root")
+        bench = BeliefBench.load(path)
+        runner: Callable[[Scenario], ScenarioResult]
+        if baseline == "always_up":
+            runner = ConstantBaseline(1.0)
+        elif baseline == "always_down":
+            runner = ConstantBaseline(0.0)
+        elif baseline == "random":
+            runner = RandomBaseline()
+        else:
+            raise ValueError("baseline must be always_up, always_down, or random")
+        return asdict(bench.run(runner))
+
+    def dump_json(self, payload: Any) -> str:
+        return json.dumps(payload, indent=2, sort_keys=True, default=str)

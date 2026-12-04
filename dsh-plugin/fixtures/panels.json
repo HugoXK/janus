@@ -1,0 +1,85 @@
+{
+  "note": "Committed fixture payloads for the DSH panel renderers. Contract-shaped, not real market data. Read by `npm run render:fixtures` and by dsh-plugin/test/panel-render.test.js; neither performs a network call.",
+  "panels": {
+    "janus://market": {
+      "as_of": "2026-11-28T21:00:00+00:00",
+      "regime": "risk_on",
+      "breadth": {
+        "advance_decline": 1.42,
+        "percent_above_50d": 0.61,
+        "percent_above_200d": 0.72
+      },
+      "volatility": {
+        "vix": 14.83,
+        "vix_percentile_1y": 0.22,
+        "realized_20d": 0.118
+      },
+      "indices": {
+        "SPX": 5823.4,
+        "NDX": 20841.2,
+        "RTY": 2410.7
+      },
+      "features_hash": "sha256:fixture-market"
+    },
+    "janus://sector": {
+      "as_of": "2026-11-28T21:00:00+00:00",
+      "benchmark": "SPX",
+      "sectors": [
+        {
+          "sector": "Technology",
+          "relative_return_63d": 0.0612,
+          "rs_ratio": 1.021,
+          "rs_momentum": 0.44,
+          "quadrant": "leading",
+          "breadth": 0.68
+        },
+        {
+          "sector": "Industrials",
+          "relative_return_63d": 0.0231,
+          "rs_ratio": 1.004,
+          "rs_momentum": 0.12,
+          "quadrant": "improving",
+          "breadth": 0.57
+        },
+        {
+          "sector": "Energy",
+          "relative_return_63d": -0.0408,
+          "rs_ratio": 0.972,
+          "rs_momentum": -0.35,
+          "quadrant": "weakening",
+          "breadth": 0.41
+        }
+      ],
+      "features_hash": "sha256:fixture-sector"
+    },
+    "janus://stock": {
+      "as_of": "2026-11-28T21:00:00+00:00",
+      "entity_id": "AAPL",
+      "close": 187.42,
+      "features": {
+        "momentum_63d": 0.0814,
+        "rsi_14": 0.5837,
+        "volatility_20d": 0.1922,
+        "volume_z_20d": -0.41
+      },
+      "features_hash": "sha256:fixture-stock"
+    }
+  },
+  "not_materialized": {
+    "janus://market": {
+      "status": "not_materialized",
+      "panel": "market",
+      "hint": "materialize features and build the market dashboard"
+    },
+    "janus://sector": {
+      "status": "not_materialized",
+      "panel": "sector",
+      "hint": "materialize sector features and build the sector dashboard"
+    },
+    "janus://stock": {
+      "status": "not_materialized",
+      "panel": "stock",
+      "hint": "materialize stock features and build the stock dashboard"
+    }
+  }
+}

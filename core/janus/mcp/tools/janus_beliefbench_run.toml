@@ -1,0 +1,4 @@
+name = "janus_beliefbench_run"
+scope = "read"
+description = "Run a baseline over a scenario file"
+order = 16

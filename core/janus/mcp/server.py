@@ -1,0 +1,599 @@
+from __future__ import annotations
+
+import functools
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from ..config import load_settings
+from ..memory.store import JanusStore, open_store
+from .auth import AuthorizationError, Authorizer, authorizer_from_env
+from .registry import load_registry
+from .service import JanusService, materialize_hint
+
+def _server_class() -> Any:
+    try:
+        from mcp.server.fastmcp import FastMCP
+
+        return FastMCP
+    except ImportError:
+        try:
+            from mcp.server.mcpserver import MCPServer
+        except ImportError as exc:  # pragma: no cover - optional extra
+            raise RuntimeError(
+                "MCP support is optional. Install it with: uv sync --extra mcp"
+            ) from exc
+        return MCPServer
+
+
+TOOLS = list(load_registry().names)
+
+RESOURCES = [
+    "janus://theses",
+    "janus://forecasts",
+    "janus://calibration",
+    "janus://entities",
+    "janus://market",
+    "janus://sector",
+    "janus://sector/{name}",
+    "janus://stock",
+    "janus://stock/{entity}",
+    "janus://provenance",
+]
+
+
+def _guarded(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Turn a typed authorization failure into a stable error payload."""
+
+    @functools.wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return function(*args, **kwargs)
+        except AuthorizationError as exc:
+            return {"error": exc.to_dict()}
+
+    return wrapper
+
+
+def _guarded_json(function: Callable[..., str]) -> Callable[..., str]:
+    @functools.wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> str:
+        try:
+            return function(*args, **kwargs)
+        except AuthorizationError as exc:
+            return json.dumps({"error": exc.to_dict()}, sort_keys=True)
+
+    return wrapper
+
+
+def build_server(
+    store: Optional[JanusStore] = None,
+    scenarios_root: Optional[Path] = None,
+    authorizer: Optional[Authorizer] = None,
+) -> Any:
+    """Build the MCP server.
+
+    The MCP dependency is optional (``uv sync --extra mcp``). Keeping the import
+    lazy means the core library and CLI work without it.
+    """
+
+    server_class = _server_class()
+
+    janus_store = store or open_store(load_settings().database)
+    service = JanusService(
+        janus_store,
+        scenarios_root=scenarios_root or Path.cwd(),
+        authorizer=authorizer or authorizer_from_env(janus_store),
+    )
+    server = server_class("janus")
+
+    @server.tool()
+    @_guarded
+    def janus_version() -> Any:
+        """Return the Janus version."""
+        from janus import __version__
+
+        service.require_read("janus_version")
+        return __version__
+
+    @server.tool()
+    @_guarded
+    def janus_as_of_query(
+        entity_id: str,
+        as_of: str,
+        mode: str = "published",
+        kind: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Return observations published at or before ``as_of``.
+
+        ``mode="observed"`` answers the same question on the ingest clock.
+        """
+        return service.as_of_query(
+            entity_id,
+            as_of,
+            mode=mode,
+            kind=kind,
+            limit=limit,
+            offset=offset,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_create(
+        entity_id: str,
+        statement: str,
+        horizon: str,
+        as_of: str,
+        persona_id: Optional[str] = None,
+        falsifiers: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """Create a thesis with explicit falsifiers."""
+        return service.create_thesis(
+            entity_id=entity_id,
+            statement=statement,
+            horizon=horizon,
+            as_of=as_of,
+            persona_id=persona_id,
+            falsifiers=falsifiers,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_list() -> list[dict[str, Any]]:
+        """List theses."""
+        return service.list_theses()
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_transition(
+        thesis_id: str,
+        status: str,
+        reason: str,
+        evidence: list[str],
+        as_of: str,
+        transition_id: Optional[str] = None,
+        expected_digest: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Append a cited, reversible thesis status transition."""
+        return service.thesis_transition(
+            thesis_id,
+            status=status,
+            reason=reason,
+            evidence=evidence,
+            as_of=as_of,
+            transition_id=transition_id,
+            expected_digest=expected_digest,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_status(thesis_id: str, as_of: str) -> dict[str, Any]:
+        """Return the lifecycle status visible at an as-of time."""
+        return service.thesis_status(thesis_id, as_of)
+
+    @server.tool()
+    @_guarded
+    def janus_thesis_verify(thesis_id: str) -> dict[str, Any]:
+        """Recompute a thesis lifecycle chain against the store."""
+        return service.thesis_verify(thesis_id)
+
+    @server.tool()
+    @_guarded
+    def janus_forecast_create(
+        thesis_id: str,
+        target: str,
+        horizon: str,
+        as_of: str,
+        probability: float,
+        model_version: str,
+        features_hash: str,
+        quantiles: Optional[dict[str, float]] = None,
+    ) -> dict[str, Any]:
+        """Record a forecast before the outcome is known."""
+        return service.create_forecast(
+            thesis_id=thesis_id,
+            target=target,
+            horizon=horizon,
+            as_of=as_of,
+            probability=probability,
+            model_version=model_version,
+            features_hash=features_hash,
+            quantiles=quantiles,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_forecast_list(
+        thesis_id: Optional[str] = None, as_of: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """List forecasts, optionally for one thesis at one instant."""
+        return service.list_forecasts(thesis_id=thesis_id, as_of=as_of)
+
+    @server.tool()
+    @_guarded
+    def janus_forecast_combine(
+        thesis_id: str,
+        as_of: str,
+        horizon: Optional[str] = None,
+        max_weight: float = 0.5,
+        min_members: int = 2,
+        min_history: int = 10,
+        brier_floor: float = 0.01,
+    ) -> dict[str, Any]:
+        """Combine a thesis's open forecasts by inverse-Brier weight."""
+        return service.combine_forecasts(
+            thesis_id,
+            as_of,
+            horizon=horizon,
+            max_weight=max_weight,
+            min_members=min_members,
+            min_history=min_history,
+            brier_floor=brier_floor,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_forecast_settle(
+        prediction_id: str,
+        start_price: float,
+        end_price: float,
+        realized_at: str,
+        source: str = "mcp",
+    ) -> dict[str, Any]:
+        """Settle a P(up) forecast against a start/end price pair."""
+        return service.settle_forecast(
+            prediction_id=prediction_id,
+            start_price=start_price,
+            end_price=end_price,
+            realized_at=realized_at,
+            source=source,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_review_debrief(
+        prediction_id: str,
+        features: dict[str, float],
+        regime: Optional[str] = None,
+        calibration: Optional[float] = None,
+        lessons: str = "",
+    ) -> dict[str, Any]:
+        """Attribution, calibration, and lessons for a settled prediction."""
+        return service.debrief(
+            prediction_id=prediction_id,
+            features=features,
+            regime=regime,
+            calibration=calibration,
+            lessons=lessons,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_calibrate() -> dict[str, Any]:
+        """Calibration report over settled predictions."""
+        return service.calibrate()
+
+    @server.tool()
+    @_guarded
+    def janus_entity_resolve(alias: str) -> dict[str, Any]:
+        """Resolve a ticker, CIK, or name alias to one entity."""
+        return service.resolve_entity(alias)
+
+    @server.tool()
+    @_guarded
+    def janus_entity_show(entity_id: str) -> dict[str, Any]:
+        """Show an entity with all aliases."""
+        return service.get_entity(entity_id)
+
+    @server.tool()
+    @_guarded
+    def janus_entity_list(limit: int = 200) -> list[dict[str, Any]]:
+        """List entities in the graph."""
+        return service.list_entities(limit)
+
+    @server.tool()
+    @_guarded
+    def janus_persona_list() -> list[dict[str, Any]]:
+        """List stored personas and their weights."""
+        return service.list_personas()
+
+    @server.tool()
+    @_guarded
+    def janus_beliefbench_run(
+        scenarios_path: str, baseline: str = "always_up"
+    ) -> dict[str, Any]:
+        """Run a baseline over a BeliefBench scenario file."""
+        return service.beliefbench(scenarios_path, baseline)
+
+    @server.tool()
+    @_guarded
+    @_guarded
+    def janus_counterfactual_replay(
+        prediction_id: str,
+        remove_evidence: Optional[list[str]] = None,
+        persona_id: Optional[str] = None,
+        feature_overrides: Optional[dict[str, float]] = None,
+    ) -> dict[str, Any]:
+        """Replay a decision with swapped evidence or persona."""
+        return service.counterfactual_replay(
+            prediction_id=prediction_id,
+            remove_evidence=remove_evidence,
+            persona_id=persona_id,
+            feature_overrides=feature_overrides,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_persona_tournament(
+        scenarios_path: str,
+        seed: int = 7,
+        bootstrap: int = 1000,
+        confidence: float = 0.95,
+    ) -> dict[str, Any]:
+        """Compare all stored personas on one fixed scenario set."""
+        return service.persona_tournament(
+            scenarios_path,
+            seed=seed,
+            bootstrap=bootstrap,
+            confidence=confidence,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_provenance_trace(observation_id: str) -> dict[str, Any]:
+        """Resolve an observation to its citation and source span."""
+        return service.provenance_trace(observation_id)
+
+    @server.resource("janus://provenance")
+    @_guarded_json
+    def provenance_resource() -> str:
+        return json.dumps(service.provenance_catalog(), default=str)
+
+    @server.tool()
+    @_guarded
+    def janus_scenario_tree(
+        entity_id: str,
+        horizon: str,
+        as_of: str,
+        direction_probability: float,
+        volatility: float = 0.02,
+        trend: float = 0.0,
+        evidence: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """Generate a scenario tree whose probabilities sum to one."""
+        return service.scenario_tree(
+            entity_id=entity_id,
+            horizon=horizon,
+            as_of=as_of,
+            direction_probability=direction_probability,
+            volatility=volatility,
+            trend=trend,
+            evidence=evidence,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_quantile_forecast(
+        returns: list[float], horizon: int = 1
+    ) -> dict[str, Any]:
+        """Return empirical 10/50/90 return quantiles and interval width."""
+        return service.quantile_forecast(returns, horizon=horizon)
+
+    @server.tool()
+    @_guarded
+    def janus_security_resolve(
+        symbol: str, as_of: str, exchange: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Resolve a symbol to its security master row at an as-of time."""
+        return service.security_resolve(symbol, as_of, exchange=exchange)
+
+    @server.tool()
+    @_guarded
+    def janus_universe_members(universe: str, as_of: str) -> list[dict[str, Any]]:
+        """Return the point-in-time members of a universe."""
+        return service.universe_members(universe, as_of)
+
+    @server.tool()
+    @_guarded
+    def janus_corporate_actions(
+        security_id: Optional[str] = None, as_of: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        """List corporate actions, optionally bounded by security and as-of."""
+        return service.corporate_actions(security_id, as_of)
+
+    @server.tool()
+    @_guarded
+    def janus_adjust_price(
+        security_id: str, raw_price: float, as_of: str
+    ) -> dict[str, Any]:
+        """Return a split-adjusted price with an explicit adjustment basis."""
+        return service.adjust_price(security_id, raw_price, as_of)
+
+    @server.tool()
+    @_guarded
+    def janus_source_spans(observation_id: str) -> list[dict[str, Any]]:
+        """List exact source spans attached to one observation."""
+        return service.source_spans(observation_id)
+
+    @server.tool()
+    @_guarded
+    def janus_source_citation(
+        observation_id: str, span_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Return a citation with the source span, locator, and excerpt."""
+        return service.source_citation(observation_id, span_id)
+
+    @server.tool()
+    @_guarded
+    def janus_mcp_approval_list(as_of: Optional[str] = None) -> Any:
+        """List write approvals, optionally as of a point in time (admin scope)."""
+        return service.list_approvals(as_of)
+
+    @server.tool()
+    @_guarded
+    def janus_mcp_approval_decide(approval_id: str, decision: str) -> Any:
+        """Approve or deny a pending write approval (admin scope)."""
+        return service.decide_approval(approval_id, decision)
+
+    @server.tool()
+    @_guarded
+    def janus_quality(
+        entity_id: str, as_of: str, limit: int = 500, max_age_days: int = 7
+    ) -> dict[str, Any]:
+        """Run data-quality checks over one entity's newest as-of observations."""
+        return service.quality_report(
+            entity_id, as_of, limit=limit, max_age_days=max_age_days
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_bundle_verify(path: str) -> dict[str, Any]:
+        """Verify a research bundle's manifest, files, and embedded snapshot."""
+        return service.bundle_verify(path)
+
+    @server.tool()
+    @_guarded
+    def janus_leakage_fuzz(
+        rows: list[dict[str, Any]],
+        as_of: str,
+        seed: int = 0,
+        leaked: bool = False,
+    ) -> dict[str, Any]:
+        """Attack a point-in-time guard with future, restated, duplicate, and shuffled rows."""
+        return service.leakage_fuzz(rows, as_of, seed=seed, leaked=leaked)
+
+    @server.tool()
+    @_guarded
+    def janus_conformal(
+        as_of: str,
+        alpha: float = 0.1,
+        min_calibration: int = 20,
+        min_evaluation: int = 10,
+    ) -> dict[str, Any]:
+        """Split-conformal direction sets and intervals from settled forecasts."""
+        return service.conformal_report(
+            as_of,
+            alpha=alpha,
+            min_calibration=min_calibration,
+            min_evaluation=min_evaluation,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_calibration_online(
+        as_of: str,
+        half_life_days: float = 90.0,
+        min_effective: float = 10.0,
+        drift_window_days: float = 180.0,
+        drift_threshold: float = 0.05,
+    ) -> dict[str, Any]:
+        """Decay-weighted calibration and a recent-vs-reference drift alarm."""
+        return service.online_calibration_report(
+            as_of,
+            half_life_days=half_life_days,
+            min_effective=min_effective,
+            drift_window_days=drift_window_days,
+            drift_threshold=drift_threshold,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_liquidity(
+        entity_id: str,
+        as_of: str,
+        window: int = 20,
+        participation_rates: Optional[list[float]] = None,
+        source: Optional[str] = None,
+        max_staleness_days: int = 5,
+    ) -> dict[str, Any]:
+        """Compute as-of ADV, spread proxies, impact and position capacity."""
+        return service.liquidity_profile(
+            entity_id,
+            as_of,
+            window=window,
+            participation_rates=participation_rates,
+            source=source,
+            max_staleness_days=max_staleness_days,
+        )
+
+    @server.resource("janus://entities")
+    @_guarded_json
+    def entities_resource() -> str:
+        service.require_resource("janus://entities")
+        return json.dumps(service.list_entities(), default=str)
+
+    @server.resource("janus://theses")
+    @_guarded_json
+    def theses_resource() -> str:
+        service.require_resource("janus://theses")
+        return json.dumps(service.list_theses(), default=str)
+
+    @server.resource("janus://forecasts")
+    @_guarded_json
+    def forecasts_resource() -> str:
+        service.require_resource("janus://forecasts")
+        return json.dumps(service.list_forecasts(), default=str)
+
+    @server.resource("janus://calibration")
+    @_guarded_json
+    def calibration_resource() -> str:
+        service.require_resource("janus://calibration")
+        return json.dumps(service.calibrate(), default=str)
+
+    @server.resource("janus://market")
+    @_guarded_json
+    def market_resource() -> str:
+        service.require_resource("janus://market")
+        return service.dump_json(service.market_panel(datetime.now(timezone.utc)))
+
+    @server.resource("janus://sector")
+    @_guarded_json
+    def sector_resource() -> str:
+        service.require_resource("janus://sector")
+        return service.dump_json(service.sector_panel(datetime.now(timezone.utc)))
+
+    @server.resource("janus://sector/{name}")
+    @_guarded_json
+    def sector_named_resource(name: str) -> str:
+        service.require_resource("janus://sector/{name}")
+        return service.dump_json(
+            service.sector_panel(datetime.now(timezone.utc), name=name)
+        )
+
+    @server.resource("janus://stock")
+    @_guarded_json
+    def stock_resource() -> str:
+        # The bare form cannot answer: a stock dashboard is one entity's vector.
+        # Say which template does, instead of returning a blank payload.
+        service.require_resource("janus://stock")
+        return service.dump_json(
+            {
+                "status": "not_materialized",
+                "panel": "stock",
+                "template": "janus://stock/{entity}",
+                "hint": "read janus://stock/{entity} for one entity, e.g. "
+                "janus://stock/NVDA; the vector is written by "
+                + materialize_hint("<entity>"),
+            }
+        )
+
+    @server.resource("janus://stock/{entity}")
+    @_guarded_json
+    def stock_named_resource(entity: str) -> str:
+        service.require_resource("janus://stock/{entity}")
+        return service.dump_json(
+            service.stock_panel(entity, datetime.now(timezone.utc))
+        )
+
+    return server
+
+
+def main() -> None:
+    build_server().run()
+
+
+if __name__ == "__main__":
+    main()

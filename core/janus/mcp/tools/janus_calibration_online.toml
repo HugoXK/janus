@@ -1,0 +1,4 @@
+name = "janus_calibration_online"
+scope = "read"
+description = "Decay-weighted Platt recalibration and a recent-vs-reference drift alarm"
+order = 30

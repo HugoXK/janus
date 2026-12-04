@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # The weekly-release tag job pushes the tag with GITHUB_TOKEN, and a push made
+  # with that token starts no workflow. The job dispatches this one explicitly.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: build and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+      - run: python3 scripts/release.py --root . --expect-tag "${GITHUB_REF_NAME#v}"
+      - run: uv build
+      - run: npm ci && npm pack --pack-destination ../dist
+        working-directory: dsh-plugin
+      - run: uv run python scripts/generate_sbom.py --output dist/SBOM.json
+      # A missing secret must fail the build: `--sign` exits 2 with
+      # `JANUS_RELEASE_KEY is not set`, so an unsigned release never uploads.
+      - name: sign the manifest
+        run: uv run janus release manifest --dist dist --out dist/MANIFEST.json --sign
+        env:
+          JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}
+      - name: verify before publishing
+        run: uv run janus release verify --dist dist --manifest dist/MANIFEST.json --sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}"
+        env:
+          JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}
+      - run: docker build -t janus:${{ github.ref_name }} .
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
+        with:
+          files: dist/*
+          generate_release_notes: true

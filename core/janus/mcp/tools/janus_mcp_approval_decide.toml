@@ -1,0 +1,4 @@
+name = "janus_mcp_approval_decide"
+scope = "admin"
+description = "Approve or deny a pending write (admin scope)"
+order = 25

@@ -1,0 +1,4 @@
+name = "janus_thesis_list"
+scope = "read"
+description = "List theses"
+order = 2

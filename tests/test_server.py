@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+import pytest
+
+from janus.analysis.feature_store import FeatureStore
+from janus.memory.models import Observation, ObservationKind
+from janus.memory.store import JanusStore
+from janus.server import make_server
+
+
+@pytest.fixture()
+def base_url():
+    store = JanusStore(":memory:")
+    as_of = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    FeatureStore(store).materialize(
+        "ACME",
+        as_of,
+        {"close": 101.5, "rsi_14": 61.0, "feature_version": "v1"},
+    )
+    store.insert_observation(
+        Observation(
+            id="news-1",
+            entity_id="ACME",
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=as_of,
+            value={"title": "ACME wins"},
+            raw_hash="hash-1",
+        )
+    )
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield url
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _get(url: str, token: str | None = None) -> dict:
+    request = urllib.request.Request(url)
+    if token is not None:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read().decode())
+
+
+def test_health(base_url) -> None:
+    payload = _get(f"{base_url}/health")
+    assert payload["status"] == "ok"
+    assert payload["schema_version"] >= 1
+
+
+def test_as_of_query(base_url) -> None:
+    rows = _get(
+        f"{base_url}/api/as_of?entity_id=ACME&as_of=2026-01-03T00:00:00%2B00:00"
+    )
+    assert [row["id"] for row in rows] == ["news-1"]
+
+
+def test_brief(base_url) -> None:
+    payload = _get(f"{base_url}/api/brief?entity_id=ACME")
+    assert payload["entity_id"] == "ACME"
+    assert payload["observations"][0]["id"] == "news-1"
+    assert "calibration" in payload
+    assert payload["sector"]["status"] == "not_materialized"
+
+
+def test_panel_index(base_url) -> None:
+    payload = _get(f"{base_url}/api/panels")
+    assert {row["id"] for row in payload} == {"market", "sector", "stock"}
+
+
+def test_market_and_sector_are_explicitly_not_materialized(base_url) -> None:
+    market = _get(f"{base_url}/api/panels/market")
+    sector = _get(f"{base_url}/api/panels/sector")
+    assert market["status"] == "not_materialized"
+    assert market["panel"] == "market"
+    assert sector["status"] == "not_materialized"
+    assert "hint" in sector
+
+
+def test_panel_fixtures_match_contracts(base_url) -> None:
+    market = _get(f"{base_url}/api/panels/market?fixture=1")
+    sector = _get(f"{base_url}/api/panels/sector?fixture=1")
+    stock = _get(f"{base_url}/api/panels/stock?fixture=1")
+    assert market["regime"] == "risk-on"
+    assert market["features_hash"] == "fixture-market"
+    assert market["drift"]["status"] == "ok"
+    assert set(market["drift"]["by_horizon"]) == {"1M"}
+    # The fixture carries the documented shape, not a hand-written subset.
+    assert set(market["drift"]["window"]) == {
+        "recent_days",
+        "baseline_days",
+        "recent_from",
+        "baseline_from",
+    }
+    assert market["drift"]["thresholds"]["brier"] == 0.05
+    assert market["drift"]["digest"]
+    assert sector["benchmark"] == "SPX"
+    assert sector["sectors"][0]["quadrant"] == "leading"
+    assert stock["entity_id"] == "AAPL"
+    assert stock["features_hash"] == "fixture-stock"
+
+
+def test_stock_panel_uses_materialized_features(base_url) -> None:
+    payload = _get(
+        f"{base_url}/api/panels/stock?entity_id=ACME"
+        "&as_of=2026-01-03T00:00:00%2B00:00"
+    )
+    assert payload["entity_id"] == "ACME"
+    assert payload["close"] == 101.5
+    assert payload["features"]["rsi_14"] == 61.0
+    assert payload["as_of"].startswith("2026-01-02")
+
+
+def test_stock_panel_reports_missing_features(base_url) -> None:
+    payload = _get(
+        f"{base_url}/api/panels/stock?entity_id=MISSING"
+        "&as_of=2026-01-03T00:00:00%2B00:00"
+    )
+    assert payload["status"] == "not_materialized"
+    assert payload["entity_id"] == "MISSING"
+
+
+def test_stock_panel_requires_entity(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(f"{base_url}/api/panels/stock")
+    assert excinfo.value.code == 400
+
+
+def test_unknown_panel_is_404(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(f"{base_url}/api/panels/nope")
+    assert excinfo.value.code == 404
+
+
+def test_openapi_contract_lists_panel_routes(base_url) -> None:
+    payload = _get(f"{base_url}/openapi.json")
+    assert payload["openapi"] == "3.1.0"
+    assert "/api/panels/stock" in payload["paths"]
+    assert "bearerAuth" in payload["components"]["securitySchemes"]
+    assert payload["paths"]["/api/panels/stock"]["get"]["security"] == [
+        {"bearerAuth": []}
+    ]
+
+
+def test_token_protects_api_but_not_health() -> None:
+    store = JanusStore(":memory:")
+    server = make_server(store, port=0, token="secret")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        assert _get(f"{url}/health")["status"] == "ok"
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/theses")
+        assert excinfo.value.code == 401
+        assert _get(f"{url}/api/theses", token="secret") == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_metrics_and_request_id(base_url) -> None:
+    request = urllib.request.Request(f"{base_url}/metrics")
+    request.add_header("X-Request-ID", "req-123")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        payload = json.loads(response.read().decode())
+        assert response.headers["X-Request-ID"] == "req-123"
+    assert payload["requests"] >= 1
+    assert payload["by_path"]["/metrics"] >= 1
+    assert payload["uptime_seconds"] >= 0
+
+
+def _get_text(url: str, token: str | None = None) -> tuple[int, str, bytes, dict]:
+    request = urllib.request.Request(url)
+    if token is not None:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return (
+            response.status,
+            response.headers.get("Content-Type", ""),
+            response.read(),
+            dict(response.headers),
+        )
+
+
+def test_web_console_and_assets_are_served(base_url) -> None:
+    status, content_type, body, headers = _get_text(f"{base_url}/")
+    assert status == 200
+    assert content_type.startswith("text/html")
+    assert b"JANUS" in body
+    assert b"/assets/app.js" in body
+    assert "Content-Security-Policy" in headers
+    assert headers["X-Content-Type-Options"] == "nosniff"
+
+    for name, expected in (
+        ("app.css", "text/css"),
+        ("app.js", "text/javascript"),
+        ("favicon.svg", "image/svg+xml"),
+    ):
+        status, content_type, body, _ = _get_text(f"{base_url}/assets/{name}")
+        assert status == 200
+        assert content_type.startswith(expected)
+        assert body
+
+    status, content_type, body, _ = _get_text(f"{base_url}/favicon.svg")
+    assert status == 200
+    assert content_type.startswith("image/svg+xml")
+
+
+def test_unknown_asset_is_404(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get_text(f"{base_url}/assets/nope.js")
+    assert excinfo.value.code == 404
+
+
+def test_static_assets_do_not_require_the_api_token() -> None:
+    store = JanusStore(":memory:")
+    server = make_server(store, port=0, token="secret")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        status, _, body, _ = _get_text(f"{url}/")
+        assert status == 200
+        assert b"secret" not in body
+        assert _get_text(f"{url}/assets/app.js")[0] == 200
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/theses")
+        assert excinfo.value.code == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _options(url: str, origin: str) -> tuple[int, dict]:
+    request = urllib.request.Request(url, method="OPTIONS")
+    request.add_header("Origin", origin)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, dict(response.headers)
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers)
+
+
+def _get_with_origin(url: str, origin: str) -> dict:
+    request = urllib.request.Request(url)
+    request.add_header("Origin", origin)
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return dict(response.headers)
+
+
+def test_cors_answers_only_loopback_origins_and_never_a_wildcard(base_url) -> None:
+    status, headers = _options(f"{base_url}/api/theses", "http://127.0.0.1:3080")
+    assert status == 204
+    assert headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:3080"
+    assert headers["Access-Control-Allow-Methods"] == "GET, OPTIONS"
+    assert "Authorization" in headers["Access-Control-Allow-Headers"]
+    assert headers["Vary"] == "Origin"
+
+    status, headers = _options(f"{base_url}/api/theses", "http://localhost:3080")
+    assert status == 204
+    assert headers["Access-Control-Allow-Origin"] == "http://localhost:3080"
+
+    for origin in ("https://evil.example", "http://127.0.0.1.evil.example"):
+        status, headers = _options(f"{base_url}/api/theses", origin)
+        assert status == 204
+        assert "Access-Control-Allow-Origin" not in headers
+        assert "Access-Control-Allow-Headers" not in headers
+
+    headers = _get_with_origin(f"{base_url}/health", "https://evil.example")
+    assert "Access-Control-Allow-Origin" not in headers
+    headers = _get_with_origin(f"{base_url}/health", "http://127.0.0.1:3080")
+    assert headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:3080"
+    assert headers["Access-Control-Allow-Origin"] != "*"
