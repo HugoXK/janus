@@ -30,6 +30,7 @@ covers that head.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import sys
@@ -94,9 +95,9 @@ FLOOR_TIER = 2
 # the regression: it edited `merge_gate.py`, `review_gate.py`, `ci.yml` and
 # `merge-pr.sh` under `risk:T1` and merged without a row.
 #
-# Globs, not an enumerated file list, for the two directories: a new gate module
-# or a new workflow must default to T2 rather than stay exempt until someone
-# remembers to add it. Additions to this table only ever raise the floor.
+# Globs, not an enumerated file list: a new gate module, workflow or gate test
+# must default to T2 rather than stay exempt until someone remembers to add it.
+# Additions to this table only ever raise the floor.
 RISK_FLOOR: tuple[str, ...] = (
     ".github/scripts/**",
     ".github/workflows/**",
@@ -106,12 +107,9 @@ RISK_FLOOR: tuple[str, ...] = (
     ".github/CODEOWNERS",
     "Makefile",
     "tests/test_security_row.py",
-    "tests/test_review_gate.py",
-    "tests/test_review_gate_refs.py",
     "tests/test_ci_required_checks.py",
-    "tests/test_merge_gate_veto.py",
-    "tests/test_merge_gate_veto_only.py",
-    "tests/test_merge_gate_status.py",
+    "tests/test_merge_gate_*.py",
+    "tests/test_review_gate*.py",
 )
 
 NEGATED_AFTER_RE = re.compile(
@@ -226,9 +224,11 @@ def path_matches(path: str, pattern: str) -> bool:
     """Repo-root-relative, case-sensitive floor match (#409 AC5).
 
     A `**` pattern and a pattern ending in `/` cover the whole subtree at any
-    depth; every other entry is one exact path. Unknown paths simply do not
-    match: the floor is a lower bound, so a path the table cannot classify can
-    never lower a tier.
+    depth; a pattern containing `*` or `?` is matched as a filename glob, so a
+    whole family (every `tests/test_merge_gate_*.py`) is floored by construction
+    rather than by remembering to append each new file; every other entry is one
+    exact path. Unknown paths simply do not match: the floor is a lower bound,
+    so a path the table cannot classify can never lower a tier.
     """
 
     if pattern.endswith("/**"):
@@ -236,6 +236,8 @@ def path_matches(path: str, pattern: str) -> bool:
         return path == prefix or path.startswith(prefix + "/")
     if pattern.endswith("/"):
         return path.startswith(pattern)
+    if "*" in pattern or "?" in pattern:
+        return fnmatch.fnmatchcase(path, pattern)
     return path == pattern
 
 
@@ -330,33 +332,40 @@ def _flip_after_review(pr_number: str, head: str) -> Optional[tuple[str, str]]:
     when a T2/T3 was unlabeled, a later `risk:T1` was applied, and that relabel
     is newer than the newest review on the *live* head. A review on an older
     head pins nothing; a row at the live head is checked by the caller.
+
+    The unlabel and the relabel are ordered by their **position in the
+    timeline**, not by `created_at`: GitHub stamps have second granularity and a
+    scripted unlabel+relabel lands in the same second, so a strict stamp
+    comparison returns no flip exactly when the evasion is scripted (#428 F1).
+    The review comparison keeps stamps but treats an equal second as a flip: a
+    false positive costs one row, a false negative costs the brace.
     """
 
     events = _timeline(pr_number)
-    unlabeled = [
-        _stamp(event)
-        for event in events
+    downgrades = [
+        index
+        for index, event in enumerate(events)
         if event.get("event") == "unlabeled"
         and (event.get("label") or {}).get("name") in TIERED
     ]
-    if not unlabeled:
+    if not downgrades:
         return None
-    newest_downgrade = max(unlabeled)
+    last_downgrade = max(downgrades)
     relabels = [
-        _stamp(event)
-        for event in events
-        if event.get("event") == "labeled"
+        index
+        for index, event in enumerate(events)
+        if index > last_downgrade
+        and event.get("event") == "labeled"
         and (event.get("label") or {}).get("name") == "risk:T1"
-        and _stamp(event) > newest_downgrade
     ]
     if not relabels:
         return None
-    newest_relabel = max(relabels)
+    newest_relabel = _stamp(events[max(relabels)])
     head_reviews = [row for row in _reviews(pr_number) if row.get("commit_id") == head]
     if not head_reviews:
         return None
     newest_review = max(_stamp(row) for row in head_reviews)
-    if newest_relabel <= newest_review:
+    if newest_relabel < newest_review:
         return None
     return newest_review, newest_relabel
 

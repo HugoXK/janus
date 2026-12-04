@@ -374,6 +374,78 @@ def test_a_relabel_before_the_review_is_not_a_downgrade(monkeypatch, capsys) -> 
     assert "security row: not required" in out
 
 
+def test_a_same_second_relabel_after_review_is_a_flip(monkeypatch, capsys) -> None:
+    # F1 (#428): `created_at` is second-granular and a scripted relabel does
+    # unlabel+label in the same second, so a strict timestamp comparison loses
+    # the downgrade. The timeline is ordered; equal seconds must still count.
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=["core/janus/server.py"],
+        timeline=[
+            _labelled("labeled", "risk:T2", "2026-12-04T19:59:00Z"),
+            _labelled("unlabeled", "risk:T2", "2026-12-04T20:00:00Z"),
+            _labelled("labeled", "risk:T1", "2026-12-04T20:00:00Z"),
+        ],
+        reviews=[
+            {
+                "commit_id": HEAD,
+                "submitted_at": "2026-12-04T19:00:00Z",
+                "user": {"login": "r"},
+            }
+        ],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "security row: missing" in out
+    assert "risk:T1 was applied at 2026-12-04T20:00:00Z" in out
+
+
+def test_a_relabel_ordered_before_the_unlabel_is_not_a_flip(monkeypatch, capsys) -> None:
+    # Equal stamps, so only timeline order tells these apart: a `risk:T1`
+    # applied before the T2 label is removed is not a downgrade.
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=["core/janus/server.py"],
+        timeline=[
+            _labelled("labeled", "risk:T1", "2026-12-04T20:00:00Z"),
+            _labelled("unlabeled", "risk:T2", "2026-12-04T20:00:00Z"),
+        ],
+        reviews=[
+            {
+                "commit_id": HEAD,
+                "submitted_at": "2026-12-04T19:00:00Z",
+                "user": {"login": "r"},
+            }
+        ],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert "security row: not required" in out
+
+
+def test_every_gate_test_file_is_floored() -> None:
+    # F2 (#428): the table exists so a gate test cannot be weakened under
+    # `risk:T1`, so no gate test may be the exception it forgot. A family
+    # assertion, not an appended name: the next `test_merge_gate_*.py` is born
+    # floored instead of waiting for someone to remember it.
+    families = ("test_merge_gate_*.py", "test_review_gate*.py")
+    names = sorted(
+        {path.name for family in families for path in (ROOT / "tests").glob(family)}
+    )
+    assert "test_merge_gate_seat.py" in names
+    for name in names:
+        path = f"tests/{name}"
+        assert merge_gate.path_floor([path]) == (2, path), path
+
+
 # --- #409 AC4: a floor, never a ceiling -----------------------------------
 
 
