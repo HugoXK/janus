@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -87,6 +87,16 @@ from .data.macro import (
     macro_calendar,
     macro_vintages,
     parse_release_date,
+)
+from .analysis.macro_betas import (
+    STATUS_OK,
+    FactorSpec,
+    MacroBetaConfig,
+    MacroBetaDataError,
+    MacroBetaInputError,
+    MacroBetaSeriesMissing,
+    load_factor_series,
+    macro_betas,
 )
 from .analysis.options import (
     DEFAULT_MAX_AGE_HOURS,
@@ -4433,6 +4443,177 @@ def macro_vintages_command(
             f"observation_id={point.observation_id}"
         )
     typer.echo(f"value_in_force={value_in_force:g}")
+
+
+def _panel_input(input_path: Optional[Path], prices_path: Optional[Path]) -> Path:
+    if (input_path is None) == (prices_path is None):
+        raise typer.BadParameter("give exactly one of --input or --prices")
+    return input_path if input_path is not None else prices_path  # type: ignore[return-value]
+
+
+def _factor_specs(values: Sequence[str], transforms: Sequence[str]) -> list[FactorSpec]:
+    pairs: list[tuple[str, str]] = []
+    for value in values:
+        if "=" not in value:
+            raise typer.BadParameter(f"--factor must be name=series, got {value!r}")
+        name, series = (part.strip() for part in value.split("=", 1))
+        if not name or not series:
+            raise typer.BadParameter(f"--factor must be name=series, got {value!r}")
+        pairs.append((name, series))
+
+    names = [name for name, _ in pairs]
+    chosen: dict[str, str] = {}
+    for value in transforms:
+        if "=" not in value:
+            raise typer.BadParameter(f"--transform must be name=diff|pct, got {value!r}")
+        name, transform = (part.strip() for part in value.split("=", 1))
+        if name not in names:
+            raise typer.BadParameter(f"--transform names unknown factor {name!r}")
+        chosen[name] = transform
+
+    specs: list[FactorSpec] = []
+    for name, series in pairs:
+        try:
+            specs.append(FactorSpec(name, series, chosen.get(name, "diff")))
+        except MacroBetaInputError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+    return specs
+
+
+def _read_sector_file(path: Path) -> dict[str, str]:
+    import csv
+
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            if not {"symbol", "sector"} <= set(reader.fieldnames or ()):
+                raise typer.BadParameter("--sector-file must have symbol,sector columns")
+            mapping: dict[str, str] = {}
+            for line, row in enumerate(reader, start=2):
+                symbol = str(row.get("symbol") or "").strip()
+                sector = str(row.get("sector") or "").strip()
+                if not symbol or not sector:
+                    raise typer.BadParameter(
+                        f"--sector-file line {line}: symbol and sector are required"
+                    )
+                if symbol in mapping:
+                    raise typer.BadParameter(
+                        f"--sector-file line {line}: duplicate symbol {symbol!r}"
+                    )
+                mapping[symbol] = sector
+    except OSError as exc:
+        raise typer.BadParameter(f"--sector-file: cannot read {path}: {exc}") from exc
+    if not mapping:
+        raise typer.BadParameter("--sector-file has no rows")
+    return mapping
+
+
+def _beta_text(value: Optional[float]) -> str:
+    return "n/a" if value is None else f"{value:.10f}"
+
+
+@macro_app.command("betas")
+def macro_betas_command(
+    input_path: Optional[Path] = typer.Option(
+        None, "--input", help="Long panel CSV with date,symbol,close,volume"
+    ),
+    prices_path: Optional[Path] = typer.Option(
+        None, "--prices", help="Alias for --input (give exactly one)"
+    ),
+    factor: list[str] = typer.Option(
+        ..., "--factor", help="name=series_id (repeatable), e.g. rates=DGS10"
+    ),
+    transform: list[str] = typer.Option(
+        [], "--transform", help="name=diff|pct (repeatable); default diff"
+    ),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    window: int = typer.Option(126, "--window", help="Sessions in the estimate window"),
+    min_observations: int = typer.Option(
+        60, "--min-observations", help="Minimum common sessions before a beta is reported"
+    ),
+    max_staleness_days: int = typer.Option(
+        10, "--max-staleness-days", help="Flag a factor whose latest release is older"
+    ),
+    mode: str = typer.Option(
+        "published", "--mode", help="published (world knowledge) or observed (ingested)"
+    ),
+    sector_file: Optional[Path] = typer.Option(
+        None, "--sector-file", help="CSV with symbol,sector columns"
+    ),
+    db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Point-in-time factor betas for panel entities and explicitly mapped sectors."""
+
+    panel_path = _panel_input(input_path, prices_path)
+    stamp = _as_of_option(as_of)
+    specs = _factor_specs(factor, transform)
+    try:
+        config = MacroBetaConfig(
+            window=window,
+            min_observations=min_observations,
+            max_staleness_days=max_staleness_days,
+        )
+    except MacroBetaInputError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    sector_of = _read_sector_file(sector_file) if sector_file is not None else None
+    try:
+        prices, _volumes = load_panel_csv(panel_path)
+    except FactorInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    store = _open_store(db)
+    for spec in specs:
+        known = store.connection.execute(
+            "SELECT 1 FROM observation WHERE kind = ? AND entity_id = ? LIMIT 1",
+            ("macro", spec.series_id),
+        ).fetchone()
+        if known is None:
+            typer.echo(f"error: unknown macro series {spec.series_id}", err=True)
+            raise typer.Exit(code=3)
+
+    try:
+        series = load_factor_series(store, specs, as_of=stamp, mode=mode)
+    except MacroBetaSeriesMissing as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except MacroBetaInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    try:
+        report = macro_betas(
+            prices,
+            series,
+            as_of=stamp,
+            factors=specs,
+            config=config,
+            sector_of=sector_of,
+        )
+    except MacroBetaInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except MacroBetaDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    for warning in report.warnings:
+        typer.echo(f"warning: {warning}", err=True)
+
+    payload = report.to_dict()
+    if as_json:
+        _emit_json(payload)
+    else:
+        for row in report.rows:
+            typer.echo(
+                f"{row.kind} {row.name} {row.factor} beta={_beta_text(row.beta)} "
+                f"t={_beta_text(row.t)} r2={_beta_text(row.r2)} n={row.n} "
+                f"status={row.status} stale={str(row.stale).lower()}"
+            )
+        typer.echo(f"beta_hash {payload['beta_hash']}")
+    if not any(row.status == STATUS_OK for row in report.rows):
+        raise typer.Exit(code=3)
 
 
 @eval_app.command("investorbench")

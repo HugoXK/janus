@@ -118,6 +118,75 @@ prove it. Window lengths come from configuration, not constants:
 `load_event_windows`); a configured window changes both the flag name and its
 lookback.
 
+## Event study (v1)
+
+`core/janus/analysis/event_study.py` measures abnormal returns around an event
+instead of eyeballing the window. `EventStudySpec` names the event types, an
+inclusive estimation window (default `(-60, -10)` sessions), an inclusive event
+window (default `(-5, 5)`), and a floor on the number of events. The
+estimation window must end strictly before the event — that rule is enforced
+when the spec is built, so a normal-return model cannot see the event it
+scores.
+
+Normal return is the mean daily return over the estimation window (a mean
+adjustment, not a market model). Each `EventResult` carries the per-session
+`ar` list, the `car`, the normal return, and at least one citation id that
+resolves to an observation visible at `as_of`. Events whose event window is not
+fully observable at `as_of` are excluded and listed in
+`skipped_incomplete_window`; events without a resolvable citation are listed in
+`skipped_no_citation`; an event date that is not a session is listed in
+`skipped_no_session`. Rows are sorted by `(event_date, entity_id, event_id)` and
+the same store plus `as_of` yields byte-identical JSON. Fewer than `min_events`
+scored events raises `EventStudyInsufficientError` with `n` and `min_n`; fewer
+than ten estimation returns raises it naming the entity.
+
+This is a historical measurement, not a forecast, and nothing here trades.
+
+## Macro betas
+
+`core/janus/analysis/macro_betas.py` estimates how far an entity's daily return
+moves when a macro factor moves, using only what was known at `as_of`.
+
+**Direction.** A row's `beta` is the OLS coefficient on the factor's change:
+`beta > 0` means a one-unit factor change moves the entity's daily return by
+`beta` in return units (a `0.02` beta on a percentage-point rate change is two
+basis points of return per point). `stderr`, `t`, and `r2` are ordinary least
+squares statistics with `n - k - 1` degrees of freedom.
+
+**`diff` or `pct`.** `diff` is for level series — rates, credit spreads, an
+index level used as a level change — and `pct` for series whose scale is
+relative, such as an FX rate or an oil price. The transform is part of the
+factor's provenance, so a report says which one produced it.
+
+**Window and floor.** The estimate uses the last `window` common sessions at or
+before `as_of` (default 126). Fewer than `min_observations` common sessions
+(default 60) reports `status="insufficient_history"` with `beta=None`; it never
+silently reports zero.
+
+**Staleness.** A factor whose latest release is older than
+`max_staleness_days` marks every row that uses it `stale=true` and adds one
+warning, but still reports the estimate: the number is shown, and its age is
+shown with it.
+
+**Vintage clock.** Series come from
+`janus.data.macro.load_macro_observations`, so a revision published after
+`as_of` is invisible. When one release date carries more than one vintage the
+newest `(published_at, observation_id)` wins and the rest are counted in
+`superseded_vintages`. `beta_hash` is the SHA-256 of the canonical report, so
+the same store, panel, and `as_of` can be checked for byte identity.
+
+**Sector rows.** Sectors exist only through an explicit `symbol,sector` map
+(CLI `--sector-file`). A sector's return is the equal-weight mean of its
+members' returns on the days where every member has a return; excluded days are
+counted in `provenance["sector_excluded_sessions"]`. A symbol missing from the
+map, or a map entry that is not in the panel, is an error naming the symbol.
+
+Limits, stated rather than hidden: a fixed short window is one regime, not a
+time-varying beta; factors that are collinear raise an error instead of being
+dropped; standard errors are plain OLS, not HAC or robust; and the output is a
+historical sensitivity, not a return forecast. This is research tooling: it
+does not promise a return and has no execution path.
+
 ## Liquidity and capacity
 
 `core/janus/analysis/liquidity.py` turns an as-of OHLCV frame into the numbers a
