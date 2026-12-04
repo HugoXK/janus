@@ -98,8 +98,7 @@ class _OtelExporter(_Exporter):
             from opentelemetry import trace as otel_trace
         except ImportError as exc:
             raise ValueError(
-                "JANUS_TRACES=otel needs the optional extra: "
-                "install janus-market[otel]"
+                "otel sink requested but the janus-market[otel] extra is not installed"
             ) from exc
         self._trace = otel_trace
         self.tracer = otel_trace.get_tracer("janus")
@@ -129,6 +128,22 @@ class _OtelExporter(_Exporter):
             self._open.pop().end()
 
 
+def _refuse(detail: str) -> _Exporter:
+    """Warn once, in one line, and hand back the null sink (#400 AC1/AC2).
+
+    A misconfiguration is not allowed to end the run the telemetry observes, so
+    every invalid value degrades here instead of raising out of the CLI.
+    """
+
+    if not _WARNED:
+        _WARNED.append(True)
+        logging.getLogger(LOGGER_NAME).warning(
+            "invalid JANUS_TRACES value: %s; accepted forms are file:///path and otel",
+            detail,
+        )
+    return _NullExporter()
+
+
 def _exporter_from(value: Optional[str]) -> _Exporter:
     """Build the sink named by ``JANUS_TRACES``; empty means off."""
 
@@ -138,21 +153,23 @@ def _exporter_from(value: Optional[str]) -> _Exporter:
     if text.startswith("file://"):
         path = text[len("file://") :]
         if not path:
-            raise ValueError("JANUS_TRACES=file:// needs a path")
+            return _refuse("file:// needs a path")
         return _FileExporter(Path(path))
     if text in {"otel", "otel://"}:
-        return _OtelExporter()
+        try:
+            return _OtelExporter()
+        except ValueError as exc:
+            return _refuse(str(exc))
     if text.startswith("otel://"):
-        raise ValueError(
-            "JANUS_TRACES=otel stays in-process; configure the exporter in the "
-            "host application instead of naming a collector"
+        return _refuse(
+            "otel stays in-process; configure the exporter in the host application "
+            "instead of naming a collector"
         )
     if text.startswith(("http://", "https://", "otlp://")):
-        raise ValueError(
-            "JANUS_TRACES does not push to a network endpoint; "
-            "use file:///path for the local exporter"
+        return _refuse(
+            "does not push to a network endpoint; use file:///path for the local exporter"
         )
-    return _FileExporter(Path(text))
+    return _refuse(f"{text!r} names no sink")
 
 
 def configure_traces(value: Optional[str] = None) -> bool:
@@ -216,8 +233,44 @@ def _disable(exc: Exception) -> None:
         logging.getLogger(LOGGER_NAME).warning(
             "trace exporter disabled after an error: %s", exc
         )
+    # End whatever the failing exporter already opened; the OTel host sees a
+    # closed span instead of one that started and never finished (#400 AC5).
+    current = _EXPORTER[0] if _EXPORTER else None
+    if current is not None:
+        try:
+            current.close()
+        except Exception:  # noqa: BLE001 - a dying exporter may fail to close
+            pass
     _EXPORTER.clear()
     _EXPORTER.append(_NullExporter())
+
+
+def _stamp_as_of(value: Any) -> Any:
+    """One sortable spelling for every `as_of` shape (#400 AC8).
+
+    An aware datetime, or an ISO-8601 string that carries an offset, is stamped
+    in UTC so spans for one instant never sort apart. A naive value is refused
+    rather than coerced: guessing the zone would invent an instant.
+    """
+
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return value
+        return _stamp_as_of(parsed)
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+            # Never invent an instant: a naive `as_of` is a caller bug, and every
+            # other boundary in the tree refuses it (Lead ruling on #400/#408).
+            raise ValueError("as_of must be timezone-aware")
+        return value.astimezone(timezone.utc).isoformat()
+    return value
 
 
 def _now() -> datetime:
@@ -245,13 +298,7 @@ def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
         "entity_id": attributes.pop("entity_id", None) or correlation.get("entity_id"),
         "as_of": attributes.pop("as_of", None) or correlation.get("as_of"),
     }
-    as_of = shared["as_of"]
-    if isinstance(as_of, datetime):
-        # An aware instant is written in UTC so a span and a metric key spell it
-        # identically, whichever offset the caller passed.
-        shared["as_of"] = (
-            as_of.astimezone(timezone.utc) if as_of.tzinfo is not None else as_of
-        ).isoformat()
+    shared["as_of"] = _stamp_as_of(shared["as_of"])
     payload = redact({**shared, **{key: value for key, value in attributes.items()}})
 
     if enabled and isinstance(_EXPORTER[0] if _EXPORTER else None, _OtelExporter):

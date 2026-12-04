@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Observability: a misconfigured `JANUS_TRACES` warns once and degrades instead
+  of becoming a file in the working directory — `banana` or a bare `spans.jsonl`
+  no longer creates a span file, and `otel` without the `[otel]` extra warns
+  instead of raising out of the CLI. A failure after a span opened now ends that
+  span before the null sink is installed, so a host SDK never sees a start
+  without an end. An aware `as_of`, or an ISO-8601 string carrying an offset, is
+  stamped in one sortable UTC form; a naive value is refused, never coerced. Docs enumerate the accepted forms and each refusal
+  (#400).
+
 ### Added
 
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
