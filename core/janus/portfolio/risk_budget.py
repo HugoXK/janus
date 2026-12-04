@@ -264,6 +264,7 @@ def risk_budget(
     raw_weights: dict[str, float] = {}
     name_status: dict[str, str] = {}
     for symbol in symbols:
+        adv = advs[symbol]
         sized = size_position(
             probability=float(forecasts[symbol]),
             price=prices_at[symbol],
@@ -271,8 +272,8 @@ def risk_budget(
             budget_weight=budget_weight,
             max_weight=max_weight,
             equity=equity,
-            adv_usd=advs[symbol],
-            participation_rate=participation_rate if advs[symbol] is not None else None,
+            adv_usd=adv,
+            participation_rate=participation_rate if adv is not None else None,
             min_notional=min_notional,
         )
         # `size_position` reports the Kelly/max-weight target and clamps only
@@ -280,8 +281,8 @@ def risk_budget(
         # to be clamped here for the covariance to see the capped book.
         target = sized.target_weight
         capacity: Optional[float] = None
-        if advs[symbol] is not None:
-            capacity = participation_rate * advs[symbol] / equity
+        if adv is not None:
+            capacity = participation_rate * adv / equity
             target = min(target, capacity)
         raw_weights[symbol] = target
         if sized.below_min_notional:
@@ -315,17 +316,14 @@ def risk_budget(
     total_weight = float(scaled.sum())
     names: list[NameBudget] = []
     for symbol in symbols:
+        adv = advs[symbol]
         weight = float(scaled[symbol])
         price = prices_at[symbol]
         notional = weight * equity
         shares = int(notional // price) if price > 0 else 0
+        capacity_weight = None if adv is None else participation_rate * adv / equity
         if name_status[symbol] == "ok" and weight > 0:
-            cap = (
-                None
-                if advs[symbol] is None
-                else participation_rate * advs[symbol] / equity
-            )
-            if cap is not None and weight >= cap - 1e-12:
+            if capacity_weight is not None and weight >= capacity_weight - 1e-12:
                 name_status[symbol] = "capacity_capped"
         names.append(
             NameBudget(
@@ -336,10 +334,8 @@ def risk_budget(
                 notional=notional,
                 shares=shares,
                 risk_contribution=float(contributions[symbol]),
-                adv_usd=advs[symbol],
-                capacity_weight=(
-                    None if advs[symbol] is None else participation_rate * advs[symbol] / equity
-                ),
+                adv_usd=adv,
+                capacity_weight=capacity_weight,
                 status=name_status[symbol],
             )
         )
