@@ -73,7 +73,7 @@ def _demo_body() -> None:
         closes = pd.Series([row.value["close"] for row in visible], dtype=float)
         current_rsi = float(rsi(closes).iloc[-1])
         newest = max(row.published_at for row in visible)
-        metrics.observe_freshness((as_of - newest).total_seconds(), entity="ACME")
+        metrics.observe_freshness((as_of - newest).total_seconds())
 
     tracker = ThesisTracker(store)
     thesis = tracker.create(

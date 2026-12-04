@@ -17,9 +17,11 @@ Every attribute goes through ``logging.redact`` before it is written: a token in
 the environment can reach a log record, but it cannot reach a span.
 
 Closing a span also feeds the opt-in metrics: its duration is counted as
-``janus_latency_ms{stage=<name>}`` and a raised exception as
-``janus_errors_total{stage=<name>,kind=<exception>}``. One stage is therefore one
-span and one latency observation, and a failed stage is visible in either view.
+``janus_latency_ms_total{stage=<name>}`` and a raised exception as
+``janus_errors_total{stage=<name>,kind=<exception>}``. Those keys carry the same
+``run_id``/``entity_id``/``as_of`` as the span, because ``metrics.increment``
+merges the active correlation scope. One stage is therefore one span and one
+latency observation, and a failed stage is visible in either view.
 
 An exporter that fails is disabled after one warning. Telemetry never fails the
 run it observes.
@@ -245,7 +247,11 @@ def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
     }
     as_of = shared["as_of"]
     if isinstance(as_of, datetime):
-        shared["as_of"] = as_of.isoformat()
+        # An aware instant is written in UTC so a span and a metric key spell it
+        # identically, whichever offset the caller passed.
+        shared["as_of"] = (
+            as_of.astimezone(timezone.utc) if as_of.tzinfo is not None else as_of
+        ).isoformat()
     payload = redact({**shared, **{key: value for key, value in attributes.items()}})
 
     if enabled and isinstance(_EXPORTER[0] if _EXPORTER else None, _OtelExporter):

@@ -4,15 +4,21 @@ Metrics are counters held in this process and rendered on demand. Nothing is
 pushed anywhere: there is no endpoint, no background thread and no timer. The
 switch is ``JANUS_METRICS``; with it unset every helper returns immediately.
 
-Three names are fixed because they are what an operator reads first: latency,
-errors and data freshness. Any other name is still accepted, so a caller can add
-a counter without changing this module.
+A counter key carries whatever correlation the caller is inside — ``run_id``,
+``entity_id`` and ``as_of`` — merged from ``logging.current_correlation()``, so a
+provenance question is answerable from the metric key alone, exactly as it is
+from a span record. Three names are fixed; any other name is still accepted, so a
+caller can add a counter without changing this module. ``snapshot()`` is the read
+path today; there is no CLI for it.
 """
 
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from typing import Any, Mapping
+
+from .logging import current_correlation
 
 METRICS_ENV = "JANUS_METRICS"
 
@@ -22,8 +28,10 @@ DATA_FRESHNESS_SECONDS = "janus_data_freshness_seconds"
 
 KNOWN_NAMES: tuple[str, ...] = (LATENCY_MS, ERRORS, DATA_FRESHNESS_SECONDS)
 
+# Single-threaded only, by design: one run, one process, no lock.
 _COUNTERS: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
 _TRUE = {"1", "true", "yes", "on"}
+_ESCAPED = frozenset('\\,=}{')
 
 
 def metrics_enabled() -> bool:
@@ -32,17 +40,36 @@ def metrics_enabled() -> bool:
     return str(os.environ.get(METRICS_ENV, "")).strip().lower() in _TRUE
 
 
+def _label_text(value: Any) -> str:
+    """One label value as text; an aware datetime renders in UTC, as a span does."""
+
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc)
+        return value.isoformat()
+    return str(value)
+
+
 def _key(name: str, labels: Mapping[str, Any]) -> tuple[str, tuple[tuple[str, str], ...]]:
-    return name, tuple(sorted((str(key), str(value)) for key, value in labels.items()))
+    return name, tuple(sorted((str(key), _label_text(value)) for key, value in labels.items()))
 
 
 def increment(name: str, value: float = 1.0, **labels: Any) -> None:
-    """Add ``value`` to the counter ``name`` with these labels; no-op when off."""
+    """Add ``value`` to the counter ``name`` with these labels; no-op when off.
+
+    Correlation fields the caller is inside join the labels, so every metric
+    carries ``run_id``/``entity_id``/``as_of`` without a per-call edit. A label
+    passed here wins over the same field from the correlation scope.
+    """
 
     if not metrics_enabled():
         return
-    key = _key(name, labels)
+    correlated = {
+        key: field for key, field in current_correlation().items() if field is not None
+    }
+    key = _key(name, {**correlated, **labels})
     _COUNTERS[key] = _COUNTERS.get(key, 0.0) + float(value)
+
 
 
 def observe_latency(milliseconds: float, **labels: Any) -> None:
@@ -67,12 +94,20 @@ def observe_freshness(seconds: float, **labels: Any) -> None:
     increment(DATA_FRESHNESS_SECONDS, seconds, **labels)
 
 
+def _escape(text: str) -> str:
+    """Backslash-escape the characters that separate a rendered key's parts."""
+
+    return "".join("\\" + char if char in _ESCAPED else char for char in text)
+
+
 def _render(key: tuple[str, tuple[tuple[str, str], ...]]) -> str:
     name, labels = key
     if not labels:
-        return name
-    rendered = ",".join(f"{label}={value}" for label, value in labels)
-    return f"{name}{{{rendered}}}"
+        return _escape(name)
+    rendered = ",".join(
+        f"{_escape(label)}={_escape(value)}" for label, value in labels
+    )
+    return f"{_escape(name)}{{{rendered}}}"
 
 
 def snapshot() -> dict[str, float]:

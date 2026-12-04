@@ -43,13 +43,16 @@ Metrics are opt-in and in-process:
 JANUS_METRICS=1 janus demo   # counters stay in the process
 ```
 
-Three counters are fixed because they are what an operator reads first:
-`janus_latency_ms_total` (cumulative milliseconds per span `stage`, summed over
-that stage's spans — a total, not the latest duration),
-`janus_errors_total` (a failed stage, labelled `stage` and `kind`), and
-`janus_data_freshness_seconds` (the age of the newest visible row at the cut,
-labelled `entity`). `metrics.snapshot()` renders them as `name{label=value}` keys
-and `reset()` clears them. Nothing is pushed anywhere.
+Three counters are fixed by name: `janus_latency_ms_total` (cumulative
+milliseconds per span `stage`, summed over that stage's spans — a total, not the
+latest duration), `janus_errors_total` (a failed stage, labelled `stage` and
+`kind`), and `janus_data_freshness_seconds` (the age of the newest visible row at
+the cut). Every key also carries the correlation of the scope it was recorded in
+(`run_id`, `entity_id`, `as_of`), so provenance is answerable from the key alone.
+
+`metrics.snapshot()` is the only read path today — `name{label=value}` keys, with
+`\`, `,`, `=` and `}` backslash-escaped — and `reset()` clears them. There is no
+`janus metrics` CLI yet. Nothing is pushed anywhere.
 
 ## Failure path
 
