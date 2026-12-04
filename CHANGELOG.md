@@ -33,6 +33,22 @@ Release v0.2.0
   (`on` by default) suppresses allowed rows only — a denial is always recorded —
   and `janus mcp audit --decision allowed|denied|all` filters presentation while
   keeping `--as-of` and `(recorded_at, seq)` ordering.
+- Local API: `janus serve` no longer starts open. With no credential it
+  generates a token, prints it once, and refuses `/api/*` without it; the
+  `/metrics` per-path map is capped and a 400 now carries a stable error code
+  and the `request_id`, never the exception text (#319).
+- Merge gate: the clearance tier is `max(declared label, floor(changed paths))`,
+  so editing the gate, a workflow, the merge scripts, CODEOWNERS, the Makefile or
+  a gate test forces T2 and is reported instead of silently accepted; a T2/T3
+  label replaced by `risk:T1` after the newest review on the live head is refused
+  without a row covering that head (#409).
+- Review gate: a PASS is accepted only when its `Seat-token:` hashes to the claim
+  comment's `Seat-token-sha256:` for the same seat and head; `Written-by:` is
+  attribution, not authorization, and a token is void once the head moves
+  (#399).
+- Share audit log: every append takes the log lock, and a NUL-spliced or
+  non-record line fails closed with a documented, manual recovery path instead of
+  being truncated (#398, #406).
 
 ### Fixed
 

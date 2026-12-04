@@ -4,6 +4,7 @@ import csv
 import json
 import math
 import os
+import secrets
 import sqlite3
 import tempfile
 from dataclasses import replace
@@ -798,6 +799,28 @@ def snapshot(
         )
 
 
+SERVE_AUTH_ENV = "JANUS_API_TOKEN"
+
+
+def _serve_api_token(team_auth: Optional[Any]) -> tuple[Optional[str], str]:
+    """Resolve the credential `janus serve` runs under: token (or None) and mode.
+
+    The old default was `None`: with neither `--team-tokens` nor
+    `JANUS_API_TOKEN`, every `/api/*` route answered unauthenticated while the
+    server printed only its URL. A user who starts the console should not have
+    to know the API beside it is open, so the default now generates a token and
+    prints it once. `--team-tokens` keeps the scoped table and needs no shared
+    token; an explicit `JANUS_API_TOKEN` still wins over generation.
+    """
+
+    if team_auth is not None:
+        return None, "team"
+    configured = os.environ.get(SERVE_AUTH_ENV)
+    if configured:
+        return configured, "env"
+    return secrets.token_urlsafe(32), "generated"
+
+
 @app.command()
 def serve(
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
@@ -838,15 +861,24 @@ def serve(
             )
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
+    token, auth_mode = _serve_api_token(team_auth)
     server = make_server(
         _open_store(db),
         host=host,
         port=port,
-        token=None if team_auth is not None else (os.environ.get("JANUS_API_TOKEN") or None),
+        token=token,
         team_auth=team_auth,
     )
     bound_port = server.server_address[1]
     typer.echo(f"janus api on http://{host}:{bound_port}")
+    if auth_mode == "generated":
+        typer.echo(
+            f"janus api auth: generated token for this run (shown once): Bearer {token}"
+        )
+    elif auth_mode == "env":
+        typer.echo(f"janus api auth: token from {SERVE_AUTH_ENV}")
+    else:
+        typer.echo("janus api auth: scoped team tokens (--team-tokens)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
