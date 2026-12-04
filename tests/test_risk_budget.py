@@ -226,6 +226,39 @@ def test_a_book_that_sums_past_one_is_scaled_to_full_investment() -> None:
     assert sum(name.notional for name in report.names) <= 1_000_000.0
 
 
+def test_sigma_p_describes_the_book_the_report_returns() -> None:
+    """A gross clamp must be inside the volatility, not beside it.
+
+    `sigma_p` is not scale-invariant, so measuring it before the clamp
+    publishes the risk of a portfolio the report does not hand back — exactly
+    the gross factor that was removed from the weights. Recomputed here from
+    the returned weights and the same panel covariance, the two must agree, and
+    the published figure must be the smaller one.
+    """
+
+    names = {f"S{index:02d}": [0.0001, -0.0001, 0.0001, -0.0001] for index in range(15)}
+    prices = _panel(names)
+    report = risk_budget(
+        {symbol: 0.90 for symbol in names},
+        prices,
+        as_of=AS_OF,
+        equity=1_000_000.0,
+        drawdown_budget=1.0,
+    )
+
+    assert report.status == "gross_scaled"
+    assert report.scale < 1.0
+    returns = prices.pct_change(fill_method=None).dropna()
+    held = [name.weight for name in report.names]
+    covariance = returns.cov().loc[list(names), list(names)]
+    recomputed = math.sqrt(float(pd.Series(held, index=list(names)) @ covariance @ pd.Series(held, index=list(names))))
+    assert report.sigma_p == pytest.approx(recomputed, rel=1e-12, abs=1e-12)
+    # The budget this report claims to respect is the budget of the held book.
+    drawdown = report.z_score * report.sigma_p * math.sqrt(report.horizon_days)
+    assert report.drawdown_proxy == pytest.approx(drawdown, rel=1e-12, abs=1e-12)
+    assert report.drawdown_proxy <= report.drawdown_budget + 1e-12
+
+
 def test_a_name_below_min_notional_stays_refused() -> None:
     report = _book(
         forecasts={"AAA": 0.51, "BBB": 0.51},

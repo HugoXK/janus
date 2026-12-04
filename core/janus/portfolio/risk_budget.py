@@ -306,7 +306,16 @@ def risk_budget(
 
     weights = pd.Series(raw_weights, dtype="float64").reindex(symbols)
     block = covariance.loc[symbols, symbols]
-    variance = float(weights @ block @ weights)
+
+    # The gross clamp comes first, and everything the report publishes is
+    # measured on the book *after* it. `sigma_p` is not scale-invariant, so a
+    # clamp applied afterwards would publish the volatility of a portfolio the
+    # report does not return — the two would differ by exactly the gross factor
+    # that was removed from the weights, and `drawdown_proxy` would inherit it.
+    gross = float(weights.sum())
+    gross_scale = 1.0 / gross if gross > 1.0 else 1.0
+    held = weights * gross_scale
+    variance = float(held @ block @ held)
     sigma_p = math.sqrt(max(variance, 0.0))
 
     z_score = statistics.NormalDist().inv_cdf(confidence)
@@ -315,12 +324,11 @@ def risk_budget(
         drawdown_budget / drawdown if 0.0 < drawdown_budget < drawdown else 1.0
     )
     # The drawdown ratio is not the only thing that can shrink a book: a
-    # per-name cap applied across many names still sums past 100%, and a
-    # levered book would make `sigma_p` describe a portfolio nobody can hold.
-    # A full book is a cap of its own, so the binding scale is the smaller of
-    # the two and the report says which one bound.
-    gross = float(weights.sum())
-    gross_scale = 1.0 / gross if gross > 1.0 else 1.0
+    # per-name cap applied across many names still sums past 100%. The gross
+    # cap is the outer clamp, so the drawdown ratio is measured on the already
+    # gross-scaled book above and the binding scale is the smaller of the two;
+    # `min` keeps the drawdown budget met when both bind, because the smaller
+    # factor only shrinks the book further.
     scale = min(drawdown_scale, gross_scale)
     scaled = weights * scale
     total = float(scaled.sum())
@@ -328,11 +336,12 @@ def risk_budget(
         scaled = scaled * (1.0 / total)
         total = float(scaled.sum())
 
-    if variance > 0.0:
+    base_variance = float(weights @ block @ weights)
+    if base_variance > 0.0:
         # Risk contributions are scale-invariant, so they are measured on the
         # unscaled book: the same shares, and no division by a scale that a
         # future path could zero.
-        contributions = (weights * (block @ weights)) / variance
+        contributions = (weights * (block @ weights)) / base_variance
         contributions = contributions.fillna(0.0)
     else:  # pragma: no cover - a flat book has no risk to share
         contributions = pd.Series(0.0, index=symbols)
