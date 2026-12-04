@@ -196,15 +196,21 @@ def inherit_correlation(**defaults: Any) -> Iterator[dict[str, Any]]:
 
 
 def correlation_stamp(value: datetime) -> str:
-    """Spell one instant one way: an aware value in UTC, a naive one as given.
+    """Spell one instant one way: an aware value in UTC.
 
     The scope feeds a span that carries no ``as_of`` attribute of its own, and
     the span file and the metric keys already write aware instants in UTC, so a
-    ``+08:00`` cut must not reach the scope in its original spelling.
+    ``+08:00`` cut must not reach the scope in its original spelling. A naive
+    value has no fixed instant, so it is refused like every other boundary in
+    the tree (``UtcModel``, ``--as-of``) instead of being printed as a second
+    spelling of an instant nobody can name.
     """
 
-    aware = value.astimezone(timezone.utc) if value.tzinfo is not None else value
-    return aware.isoformat()
+    if value.tzinfo is None:
+        raise ValueError(
+            "as_of must be a timezone-aware datetime; a naive value has no fixed instant"
+        )
+    return value.astimezone(timezone.utc).isoformat()
 
 
 class JsonFormatter(logging.Formatter):
