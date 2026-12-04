@@ -3,6 +3,7 @@ from .blob import LocalBlobStore
 from .cache import HttpCache
 from .fred import FREDSource
 from .gdelt import GDELTSource
+from .gdelt_gkg import GDELTKGSource
 from .quality import QualityIssue, QualityReport, check_observations
 from .rss import RSSSource
 from .scheduler import IngestionResult, IngestionScheduler, ReplayResult
@@ -15,6 +16,7 @@ __all__ = [
     "DataSource",
     "DataUnavailable",
     "FREDSource",
+    "GDELTKGSource",
     "GDELTSource",
     "HttpCache",
     "IngestionResult",

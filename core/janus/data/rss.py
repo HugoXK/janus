@@ -60,7 +60,12 @@ def _parse_date(value: str) -> Optional[datetime]:
 
 
 class RSSSource(DataSource):
-    """RSS 2.0 and Atom ingestion with canonical-URL dedup."""
+    """RSS 2.0 and Atom ingestion with canonical-URL dedup.
+
+    Fetches revalidate instead of re-downloading: a stored ``ETag`` /
+    ``Last-Modified`` is sent as ``If-None-Match`` / ``If-Modified-Since`` and a
+    ``304`` reuses the cached body. A fresh TTL hit still makes no request.
+    """
 
     name = "rss"
 
@@ -157,23 +162,58 @@ class RSSSource(DataSource):
             time.sleep(self.min_interval - elapsed)
         self._last_request = time.monotonic()
 
+    def _validators(self, url: str) -> tuple[dict[str, str], Optional[str]]:
+        """Headers for one revalidation, plus the cached body a 304 reuses."""
+
+        if self.cache is None:
+            return {}, None
+        entry = self.cache.entry(url)
+        if entry is None:
+            return {}, None
+        headers: dict[str, str] = {}
+        if entry.etag:
+            headers["If-None-Match"] = entry.etag
+        if entry.last_modified:
+            headers["If-Modified-Since"] = entry.last_modified
+        body = entry.value if isinstance(entry.value, str) else None
+        return headers, body
+
     def _get_text(self, url: str) -> str:
         if self.cache is not None:
             cached = self.cache.get(url)
             if cached is not None:
                 return str(cached)
+        headers, cached_body = self._validators(url)
         last_error = ""
         for attempt in range(3):
             self._wait()
-            response = self.client.get(url)
+            response = self.client.get(url, headers=headers)
+            if response.status_code == 304:
+                if cached_body is None:
+                    raise DataUnavailable(
+                        f"RSS request returned 304 without a cached body: {url}"
+                    )
+                # The bytes are still valid; only the freshness stamp moves.
+                if self.cache is not None:
+                    self.cache.touch(url)
+                return cached_body
             if response.status_code == 429 or 500 <= response.status_code < 600:
                 last_error = f"HTTP {response.status_code}"
                 time.sleep(0.5 * (2**attempt))
                 continue
+            if response.status_code in (404, 410):
+                if self.cache is not None:
+                    self.cache.delete(url)
+                raise DataUnavailable(f"RSS request failed: HTTP {response.status_code}")
             if response.status_code >= 400:
                 raise DataUnavailable(f"RSS request failed: HTTP {response.status_code}")
             text = response.text
             if self.cache is not None:
-                self.cache.set(url, text)
+                self.cache.set(
+                    url,
+                    text,
+                    etag=response.headers.get("etag"),
+                    last_modified=response.headers.get("last-modified"),
+                )
             return text
         raise DataUnavailable(f"RSS request failed after retries: {last_error}")

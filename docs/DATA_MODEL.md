@@ -414,6 +414,20 @@ SHA-256 hashes, lineage, and a content hash. `verify_snapshot` detects tampering
 or missing files before `import_snapshot` writes into a fresh store. The CLI
 exposes `janus archive export/verify/import`.
 
+`janus archive verify` answers **byte integrity**; it does not claim that the
+archive is point-in-time usable. A structurally valid archive whose manifest has
+no `as_of` prints `ok snapshot=<hash> as_of=missing (byte integrity only)` and
+still exits 0 — an archive that already carries one prints `as_of=<value>`.
+Point-in-time usability is a second question: `janus archive verify
+--require-as-of` (and `janus eval beliefbench --snapshot`) refuses the same
+archive with the one shared message `snapshot <path> has no as_of in its
+manifest: the bytes are intact, but point-in-time usability needs an as_of (a
+published score needs one)` and exits 1. Usage errors (for example `--json`
+without `--manifest`) are decided after the pack is loaded but before any
+archive is opened, and exit 2: a malformed pack stays a data error (1), while a
+corrupt snapshot can never mask the usage error. `snapshot_hash` is never recomputed for an
+as_of-less archive and the manifest format is unchanged.
+
 ## Retention and redaction
 
 `core/janus/memory/retention.py` applies source/kind retention windows and

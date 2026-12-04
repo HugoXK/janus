@@ -341,7 +341,9 @@ def test_json_without_a_manifest_is_refused() -> None:
         app, ["eval", "beliefbench", "--pack", str(PACK), "--json"]
     )
 
-    assert result.exit_code == 1
+    # #322 AC3: a missing required option is a *usage* error, so rc 2, not the
+    # rc 1 the data paths use.
+    assert result.exit_code == 2
     assert "--manifest" in result.stderr
     assert "reproducible" in result.stderr
 

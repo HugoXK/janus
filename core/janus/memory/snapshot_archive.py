@@ -19,6 +19,22 @@ ARCHIVE_FILES = frozenset(
 )
 
 
+# One message for the one refusal. ``archive verify`` (strict form),
+# ``eval beliefbench --snapshot`` and any later point-in-time reader print this
+# exact string, so two commands cannot answer "is this archive usable?" with
+# different words.
+AS_OF_MISSING_REASON = (
+    "has no as_of in its manifest: the bytes are intact, but point-in-time "
+    "usability needs an as_of (a published score needs one)"
+)
+
+
+def missing_as_of_error(target: Path) -> str:
+    """The shared point-in-time refusal, used by every caller that needs one."""
+
+    return f"snapshot {target} {AS_OF_MISSING_REASON}"
+
+
 @dataclass(frozen=True)
 class SnapshotVerification:
     ok: bool
@@ -26,8 +42,16 @@ class SnapshotVerification:
     snapshot_hash: str
     as_of: str = ""
 
+    @property
+    def as_of_present(self) -> bool:
+        return bool(self.as_of)
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        # Derived from ``as_of`` rather than stored, so the flag can never
+        # disagree with the value it describes.
+        payload["as_of_present"] = self.as_of_present
+        return payload
 
 
 def _digest(path: Path) -> str:
@@ -183,7 +207,9 @@ def export_snapshot(
     return manifest
 
 
-def verify_snapshot(in_dir: Path) -> SnapshotVerification:
+def verify_snapshot(
+    in_dir: Path, *, require_as_of: bool = False
+) -> SnapshotVerification:
     target = Path(in_dir)
     manifest_path = target / "manifest.json"
     if not manifest_path.exists():
@@ -242,11 +268,16 @@ def verify_snapshot(in_dir: Path) -> SnapshotVerification:
     ).hexdigest()
     if expected != manifest.get("snapshot_hash"):
         errors.append("snapshot hash mismatch")
+    as_of = str(manifest.get("as_of", ""))
+    # Strict callers get both answers from one command. The archive is still
+    # structurally valid, so the message says which question failed.
+    if require_as_of and not as_of:
+        errors.append(missing_as_of_error(target))
     return SnapshotVerification(
         ok=not errors,
         errors=tuple(errors),
         snapshot_hash=str(manifest.get("snapshot_hash", "")),
-        as_of=str(manifest.get("as_of", "")),
+        as_of=as_of,
     )
 
 

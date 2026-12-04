@@ -25,6 +25,29 @@ Release v0.2.0
 
 ### Added
 
+- Data: a GDELT GKG 2.1 adapter (`GDELTKGSource`) reads the surface that carries
+  actors, themes, locations and tone (`data.gdeltproject.org/gdeltv2/<stamp>.gkg.csv.zip`)
+  and rides the typed keys on the existing news observation id. Names resolve
+  through `EntityGraph`; unresolved names keep `entity_id: null`; absent,
+  truncated or non-numeric fields degrade one record at a time and are counted
+  in `skipped_reasons()` rather than aborting the batch (#70).
+- Data: RSS fetches revalidate with conditional GET. `HttpCache` stores
+  `ETag`/`Last-Modified` beside the body past the TTL, `RSSSource` sends
+  `If-None-Match`/`If-Modified-Since`, a `304` reuses the cached bytes and
+  refreshes only the timestamp, and `404`/`410` drop the entry (#72).
+- Data: `janus calendar session|sessions` answers venue-days from as-of
+  exception tables (`<MIC>/<retrieved-at>.json`): ordered resolution, holidays,
+  half-days, breaks, `--exchange` aliases, exit codes 0/2/3 and `unknown` never
+  collapsed into `closed`. Each `default_session.breaks` entry is validated as an
+  `[open, close]` pair that opens before it closes inside the session, so a typo
+  in an operator's file is a named usage error (exit 2) instead of an `IndexError`
+  or a silently continuous session (#116).
+- Archive: `janus archive verify` names an `as_of` gap instead of implying
+  there is none (`as_of=missing (byte integrity only)`, `as_of_present` in JSON,
+  `--require-as-of`), and `eval beliefbench` shares the one point-in-time
+  refusal message. A `--json`-without-`--manifest` usage error is decided before
+  any archive read and exits 2 (#322).
+
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
   writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
   `run_id`, `entity_id`, `as_of`, parent/child nesting and a duration;

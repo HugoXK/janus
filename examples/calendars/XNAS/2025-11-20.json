@@ -1,0 +1,40 @@
+{
+  "mic": "XNAS",
+  "name": "Nasdaq Stock Market",
+  "exchange_aliases": [
+    "NASDAQ",
+    "XNAS"
+  ],
+  "timezone": "America/New_York",
+  "retrieved_at": "2025-11-20T00:00:00Z",
+  "source_uri": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+  "covered_years": [
+    2026
+  ],
+  "default_session": {
+    "open": "09:30",
+    "close": "16:00",
+    "breaks": []
+  },
+  "holidays": [
+    {
+      "date": "2026-01-01",
+      "name": "New Year's Day"
+    },
+    {
+      "date": "2026-07-03",
+      "name": "Independence Day (observed)"
+    },
+    {
+      "date": "2026-12-25",
+      "name": "Christmas Day"
+    }
+  ],
+  "half_days": [
+    {
+      "date": "2026-11-27",
+      "close": "13:00",
+      "name": "Day after Thanksgiving"
+    }
+  ]
+}

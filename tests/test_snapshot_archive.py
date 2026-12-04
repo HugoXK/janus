@@ -225,3 +225,103 @@ def test_manifest_unknown_or_traversal_entry_is_rejected(tmp_path) -> None:
     result = verify_snapshot(target)
     assert result.ok is False
     assert any("unknown manifest entries" in error for error in result.errors)
+
+
+def _archive_without_as_of(tmp_path, name: str = "snap"):
+    store = _seed()
+    target = tmp_path / name
+    export_snapshot(
+        store, target, as_of=datetime(2026, 1, 3, tzinfo=timezone.utc), parquet=False
+    )
+    manifest = json.loads((target / "manifest.json").read_text())
+    manifest.pop("as_of", None)
+    _rewrite_manifest(target, manifest)
+    return target
+
+
+def test_verify_names_a_missing_as_of_instead_of_a_bare_ok(tmp_path) -> None:
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+    from janus.memory.snapshot_archive import missing_as_of_error
+
+    target = _archive_without_as_of(tmp_path)
+    result = verify_snapshot(target)
+    assert result.ok is True
+    assert result.as_of == ""
+    assert result.as_of_present is False
+    assert result.to_dict()["as_of_present"] is False
+
+    runner = CliRunner()
+    text = runner.invoke(app, ["archive", "verify", str(target)])
+    assert text.exit_code == 0, text.output
+    assert "as_of=missing (byte integrity only)" in text.output
+    assert text.output.strip().startswith("ok snapshot=")
+
+    strict = runner.invoke(app, ["archive", "verify", str(target), "--require-as-of"])
+    assert strict.exit_code == 1
+    assert missing_as_of_error(target) in strict.output
+
+    # The point-in-time refusal is one string: eval prints the same line. The
+    # default pack loads, so the next thing eval reads is the archive.
+    eval_run = runner.invoke(
+        app, ["eval", "beliefbench", "--snapshot", str(target)]
+    )
+    assert eval_run.exit_code == 1
+    strict_line = next(
+        line for line in strict.output.splitlines() if "has no as_of" in line
+    )
+    eval_line = next(
+        line for line in eval_run.output.splitlines() if "has no as_of" in line
+    )
+    assert strict_line == eval_line == missing_as_of_error(target)
+
+
+def test_verify_text_keeps_the_as_of_when_present(tmp_path) -> None:
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+
+    store = _seed()
+    target = tmp_path / "snap"
+    as_of = datetime(2026, 1, 3, tzinfo=timezone.utc)
+    manifest = export_snapshot(store, target, as_of=as_of, parquet=False)
+
+    result = verify_snapshot(target)
+    assert result.ok is True
+    assert result.as_of_present is True
+    assert result.to_dict()["as_of_present"] is True
+
+    text = CliRunner().invoke(app, ["archive", "verify", str(target)])
+    assert text.exit_code == 0, text.output
+    assert text.output.strip() == (
+        f"ok snapshot={manifest['snapshot_hash'][:12]} as_of={manifest['as_of']}"
+    )
+
+
+def test_json_usage_error_is_decided_before_the_snapshot_is_read(tmp_path) -> None:
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+
+    # A directory with no manifest: reading it would report a data error.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    run = CliRunner().invoke(
+        app, ["eval", "beliefbench", "--snapshot", str(broken), "--json"]
+    )
+    assert run.exit_code == 2, run.output
+    assert "--json requires --manifest" in run.output
+    assert "snapshot verification failed" not in run.output
+
+
+def test_docs_state_the_two_answers() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    data_model = (root / "docs" / "DATA_MODEL.md").read_text(encoding="utf-8")
+    assert "as_of=missing" in data_model
+    assert "--require-as-of" in data_model
+    assert "byte integrity" in data_model
+    bench = (root / "docs" / "BELIEFBENCH.md").read_text(encoding="utf-8")
+    assert "--require-as-of" in bench

@@ -115,3 +115,104 @@ def test_rss_1_0_rdf_is_supported() -> None:
     )
     assert [row.value["url"] for row in rows] == ["https://example.com/rdf"]
     assert rows[0].published_at == datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+
+
+def _conditional_handler(calls: list[httpx.Request], *, etag='"v1"', last_modified="Fri, 02 Jan 2026 12:00:00 GMT"):
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.headers.get("if-none-match") == etag:
+            return httpx.Response(304, headers={"ETag": etag})
+        return httpx.Response(
+            200,
+            text=RSS,
+            headers={"ETag": etag, "Last-Modified": last_modified},
+        )
+
+    return handler
+
+
+def _fetch(source: RSSSource):
+    return source.fetch(
+        "ACME",
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 3, tzinfo=timezone.utc),
+    )
+
+
+def test_conditional_get_sends_validators_and_reuses_a_304(tmp_path) -> None:
+    from janus.data.cache import HttpCache
+
+    calls: list[httpx.Request] = []
+    handler = _conditional_handler(calls)
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        cache=HttpCache(tmp_path / "cache", ttl_seconds=0),
+    )
+
+    first = _fetch(source)
+    assert len(calls) == 1
+    assert "if-none-match" not in calls[0].headers
+    assert first
+
+    second = _fetch(source)
+    assert len(calls) == 2
+    assert calls[1].headers["if-none-match"] == '"v1"'
+    assert calls[1].headers["if-modified-since"] == "Fri, 02 Jan 2026 12:00:00 GMT"
+    # The 304 carries an empty body; the cached bytes still parse to the same rows.
+    assert [(row.id, row.value) for row in second] == [(row.id, row.value) for row in first]
+
+
+def test_fresh_cache_hit_makes_no_request(tmp_path) -> None:
+    from janus.data.cache import HttpCache
+
+    calls: list[httpx.Request] = []
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(_conditional_handler(calls))),
+        cache=HttpCache(tmp_path / "cache", ttl_seconds=86400),
+    )
+
+    assert _fetch(source)
+    assert _fetch(source)
+    assert len(calls) == 1
+
+
+def test_404_drops_the_cached_entry(tmp_path) -> None:
+    import pytest
+
+    from janus.data.base import DataUnavailable
+    from janus.data.cache import HttpCache
+
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(200, text=RSS, headers={"ETag": '"v1"'})
+        return httpx.Response(404)
+
+    cache = HttpCache(tmp_path / "cache", ttl_seconds=0)
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        cache=cache,
+    )
+
+    assert _fetch(source)
+    with pytest.raises(DataUnavailable, match="HTTP 404"):
+        _fetch(source)
+    assert cache.entry("https://example.com/rss") is None
+
+
+def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
+    import pytest
+
+    from janus.data.base import DataUnavailable
+
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304))),
+    )
+    with pytest.raises(DataUnavailable, match="304 without a cached body"):
+        _fetch(source)
