@@ -14,8 +14,10 @@ from janus.data.licensing import (
     BUILTIN_POSTURES,
     LicenseConfigError,
     LicenseDecision,
+    LicenseExportDenied,
     LicenseRefusal,
     load_postures,
+    sources_for_as_of,
     sources_in_payload,
 )
 from janus.data.scheduler import IngestionScheduler
@@ -23,6 +25,7 @@ from janus.memory.audit import AuditChain
 from janus.memory.models import Observation, ObservationKind, utcnow
 from janus.memory.snapshot_archive import snapshot_sources
 from janus.memory.store import JanusStore
+from janus.share.service import ShareRequest, ShareService
 
 AS_OF = datetime(2026, 2, 1, tzinfo=timezone.utc)
 
@@ -77,6 +80,15 @@ def _run(source: DataSource, store: JanusStore, **kwargs) -> object:
         ["ACME"],
         AS_OF - timedelta(days=2),
         AS_OF,
+    )
+
+
+def _share(store: JanusStore, payload: dict[str, object]) -> ShareRequest:
+    return ShareService(store).request(
+        kind="thesis",
+        payload=payload,
+        as_of=AS_OF,
+        snapshot_hash="snap",
     )
 
 
@@ -196,6 +208,37 @@ def test_config_validation_names_the_offender(monkeypatch, tmp_path) -> None:
     assert "storage=allowed" in shown.output
     assert "retention_days=30d" in shown.output
     assert "operator override" in shown.output
+
+    checked = CliRunner().invoke(app, ["license", "check"])
+    assert checked.exit_code == 0, checked.output
+    assert "ok: 6 source postures valid" in checked.output
+
+    with pytest.raises(LicenseConfigError) as widened:
+        load_postures(Settings(data={"sources": {"tiingo": {"export": "allowed"}}}))
+    widen_message = str(widened.value)
+    assert "tiingo" in widen_message
+    assert "export" in widen_message
+    assert "denied" in widen_message
+    assert "allowed" in widen_message
+    assert "code change" in widen_message
+
+
+def test_override_may_only_narrow() -> None:
+    narrowing = load_postures(
+        Settings(data={"sources": {"sec_edgar": {"export": "denied"}}})
+    )["sec_edgar"]
+    assert narrowing.export is LicenseDecision.DENIED
+    assert narrowing.storage is LicenseDecision.ALLOWED
+    assert narrowing.share is LicenseDecision.ALLOWED
+
+    with pytest.raises(LicenseConfigError) as widened:
+        load_postures(Settings(data={"sources": {"rss": {"share": "allowed"}}}))
+
+    message = str(widened.value)
+    assert "rss" in message
+    assert "share" in message
+    assert "'denied'" in message
+    assert "'allowed'" in message
 
 
 def test_outbound_paths_refuse_denied_sources(monkeypatch, tmp_path) -> None:
@@ -344,6 +387,100 @@ def test_outbound_paths_refuse_denied_sources(monkeypatch, tmp_path) -> None:
     )
     assert archived.exit_code == 0, archived.output
     assert (allowed_archive / "manifest.json").exists()
+
+
+def test_share_gate_reads_store_provenance_when_payload_is_silent() -> None:
+    store = JanusStore(":memory:")
+    store.insert_observation(_obs("tiingo:ACME", source="tiingo"))
+    assert sources_for_as_of(store, AS_OF) == ("tiingo",)
+
+    with pytest.raises(LicenseExportDenied) as denied:
+        _share(store, {"thesis": "rates from tiingo"})
+
+    assert denied.value.source == "tiingo"
+    assert denied.value.reason == "denied_source"
+    assert "tiingo" in str(denied.value)
+    assert store.connection.execute("SELECT COUNT(*) FROM share_request").fetchone()[0] == 0
+    rows = store.connection.execute(
+        "SELECT payload FROM audit_entry WHERE kind = 'license_export_denied'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert json.loads(rows[0]["payload"])["reason"] == "denied_source"
+
+
+def test_payload_source_cannot_bypass_store_provenance() -> None:
+    store = JanusStore(":memory:")
+    store.insert_observation(_obs("tiingo:ACME", source="tiingo"))
+
+    with pytest.raises(LicenseExportDenied) as denied:
+        _share(store, {"thesis": "rates", "source": "tiingo"})
+
+    assert denied.value.source == "tiingo"
+    assert store.connection.execute("SELECT COUNT(*) FROM share_request").fetchone()[0] == 0
+    assert (
+        store.connection.execute(
+            "SELECT COUNT(*) FROM audit_entry WHERE kind = 'license_export_denied'"
+        ).fetchone()[0]
+        == 1
+    )
+
+
+def test_payload_denied_source_is_refused_without_a_store_row() -> None:
+    store = JanusStore(":memory:")
+    store.insert_observation(_obs("sec:ACME", source="sec_edgar"))
+
+    with pytest.raises(LicenseExportDenied) as denied:
+        _share(store, {"thesis": "rates", "source": "tiingo"})
+
+    assert denied.value.source == "tiingo"
+    assert store.connection.execute("SELECT COUNT(*) FROM share_request").fetchone()[0] == 0
+    assert (
+        store.connection.execute(
+            "SELECT COUNT(*) FROM audit_entry WHERE kind = 'license_export_denied'"
+        ).fetchone()[0]
+        == 1
+    )
+
+
+def test_allowed_store_provenance_allows_share() -> None:
+    store = JanusStore(":memory:")
+    store.insert_observation(_obs("sec:ACME", source="sec_edgar"))
+    assert sources_for_as_of(store, AS_OF) == ("sec_edgar",)
+
+    request = _share(store, {"thesis": "rates"})
+
+    assert request.status == "pending"
+    assert store.connection.execute("SELECT COUNT(*) FROM share_request").fetchone()[0] == 1
+    assert (
+        store.connection.execute(
+            "SELECT COUNT(*) FROM audit_entry WHERE kind = 'license_export_denied'"
+        ).fetchone()[0]
+        == 0
+    )
+
+
+def test_empty_provenance_is_refused_not_shared() -> None:
+    store = JanusStore(":memory:")
+
+    with pytest.raises(LicenseExportDenied) as denied:
+        _share(store, {"thesis": "rates"})
+
+    assert denied.value.reason == "unknown_provenance"
+    assert "unknown_provenance" in str(denied.value)
+    assert store.connection.execute("SELECT COUNT(*) FROM share_request").fetchone()[0] == 0
+    rows = store.connection.execute(
+        "SELECT payload FROM audit_entry WHERE kind = 'license_export_denied'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert json.loads(rows[0]["payload"])["reason"] == "unknown_provenance"
+
+
+def test_rss_default_posture_denies_redistribution() -> None:
+    posture = BUILTIN_POSTURES["rss"]
+    assert posture.storage is LicenseDecision.ALLOWED
+    assert posture.export is LicenseDecision.ALLOWED
+    assert posture.share is LicenseDecision.DENIED
+    assert posture.attribution == "Publisher of each feed item"
 
 
 def test_payload_source_scan_is_recursive_and_sorted() -> None:

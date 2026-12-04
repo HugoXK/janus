@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 from janus.share.service import ShareService
 from janus.share.signing import ShareSigner, payload_hash
@@ -11,6 +12,17 @@ from janus.share.signing import ShareSigner, payload_hash
 
 def _service() -> tuple[JanusStore, ShareService, ShareSigner]:
     store = JanusStore(":memory:")
+    store.insert_observation(
+        Observation(
+            id="sec:seed",
+            entity_id="ACME",
+            kind=ObservationKind.price,
+            source="sec_edgar",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+            value={"close": 100.0},
+            raw_hash="hash:sec:seed",
+        )
+    )
     signer = ShareSigner("test-secret", key_id="bot-social")
     return store, ShareService(store, signer), signer
 
@@ -66,7 +78,7 @@ def test_approval_signs_and_verifies() -> None:
 
 
 def test_approval_requires_a_signer() -> None:
-    store = JanusStore(":memory:")
+    store, _, _ = _service()
     service = ShareService(store)
     request = _request(service)
     with pytest.raises(ValueError, match="signer"):

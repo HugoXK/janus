@@ -28,7 +28,7 @@ row is a review event, not an adapter detail.
 | `sec_edgar` | allowed | allowed | allowed | none | U.S. Securities and Exchange Commission (EDGAR) | SEC public-domain filings and the [SEC developer access guidance](https://www.sec.gov/os/webmaster-faq#developers); no redistribution restriction on the filings themselves. |
 | `fred` | allowed | allowed | allowed | none | Federal Reserve Bank of St. Louis (FRED) | [FRED legal notices](https://fred.stlouisfed.org/legal/): series may be reproduced with attribution to the Federal Reserve Bank of St. Louis. |
 | `gdelt` | allowed | allowed | allowed | none | GDELT Project | [GDELT project description](https://www.gdeltproject.org/about.html): free and open event data, attribution requested. |
-| `rss` | allowed | allowed | allowed | none | Publisher of each feed item | Per-feed publisher terms; Janus stores only what the configured feed serves and does not relicense it. Attribution is the publisher's, not Janus's. |
+| `rss` | allowed | allowed | denied | none | Publisher of each feed item | Publisher terms apply per feed item and Janus cannot read them, so the aggregate `rss` source defaults to no redistribution. A feed whose terms permit sharing needs a reviewed code change to the table; an operator override cannot widen the decision. Attribution is the publisher's, not Janus's. |
 | `tiingo` | allowed | denied | denied | none | Tiingo | [Tiingo terms of service](https://www.tiingo.com/terms): free-tier data is rate-limited and not for redistribution; Janus keeps a local working copy but does not export or share it. |
 | `yfinance` | allowed | denied | denied | none | Yahoo Finance (via yfinance) | [Yahoo Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) and the yfinance unofficial client: personal, non-commercial use; delayed/unofficial data; no redistribution. |
 
@@ -40,7 +40,7 @@ usable without a posture row.
 
 ## Operator overrides
 
-A local operator can narrow or widen a row in `config.toml`:
+A local operator can narrow a row in `config.toml`:
 
 ```toml
 [data.sources.tiingo]
@@ -56,6 +56,12 @@ unknown field, a non-integer `retention_days`, or a value outside the closed
 set raises `LicenseConfigError` naming the source, the offending value, and
 the allowed set. A malformed override never silently falls back to the
 built-in row.
+
+An override may narrow a decision (`allowed` to `denied`) but not widen one
+(`denied` to `allowed`). Widening a built-in posture needs a reviewed code
+change to the table in `core/janus/data/licensing.py`, not a config line; an
+attempted widening raises `LicenseConfigError` naming the source, field, base
+decision, and attempted decision.
 
 `janus license list` prints the effective table; `janus license show
 <source>` prints one row including overrides; `janus license check` exits 1
@@ -73,12 +79,18 @@ naming every denied source, and leaves no output file or pending row.
 | Path | Capability | Sources checked |
 | --- | --- | --- |
 | `janus retention export` | `export` | `source` of every as-of observation selected for the entity. |
-| `janus share request` | `share` | every `source` / `sources` key found recursively in the JSON payload. |
+| `janus share request` | `share` | the union of the distinct observation sources the store holds at `as_of` and every `source` / `sources` key found recursively in the JSON payload. |
 | `janus archive export` | `export` | distinct `source` values in the as-of snapshot's observations. |
 
 `retention export` and `archive export` refuse before creating their output
 path; `share request` refuses before inserting the `share_request` row. A
 refusal leaves nothing a later command could mistake for an approved export.
+
+The share gate takes provenance from the data as well as the payload: a payload
+that never mentions a source cannot hide a stored observation. If both the
+store and the payload yield no source at all, the request is refused with
+reason `unknown_provenance` and one audit row. An empty provenance set means
+"Janus cannot say what this is", never a pass.
 
 ## Ingest refusals
 

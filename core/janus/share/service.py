@@ -7,7 +7,7 @@ from typing import Any, List, Optional
 from uuid import uuid4
 
 from ..config import Settings
-from ..data.licensing import guard_outbound, sources_in_payload
+from ..data.licensing import guard_outbound, sources_for_as_of, sources_in_payload
 from ..memory.audit import AuditChain
 from ..memory.models import utcnow
 from ..memory.store import JanusStore
@@ -111,15 +111,21 @@ class ShareService:
         if not snapshot_hash:
             raise ValueError("snapshot_hash must not be empty")
         as_of_stamp = _normalize_as_of(as_of)
-        sources = sources_in_payload(payload)
-        if sources:
-            guard_outbound(
-                chain=AuditChain(self.store),
-                sources=sources,
-                capability="share",
-                path="share request",
-                settings=self.settings,
+        as_of_value = datetime.fromisoformat(as_of_stamp)
+        sources = tuple(
+            sorted(
+                set(sources_for_as_of(self.store, as_of_value))
+                | set(sources_in_payload(payload))
             )
+        )
+        guard_outbound(
+            chain=AuditChain(self.store),
+            sources=sources,
+            capability="share",
+            path="share request",
+            settings=self.settings,
+            require_provenance=True,
+        )
         request_id = uuid4().hex
         created_at = utcnow().isoformat()
         row = {

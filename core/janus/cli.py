@@ -18,6 +18,7 @@ from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
 from .data.licensing import (
     LICENSE_AUDIT_KINDS,
+    SHIPPED_SOURCES,
     LicenseConfigError,
     LicenseExportDenied,
     format_posture,
@@ -1316,8 +1317,8 @@ def share_request(
     except (json.JSONDecodeError, TypeError, OSError) as exc:
         raise typer.BadParameter("payload must be valid JSON") from exc
     stamp = _stamp_option(as_of)
-    service = ShareService(_open_store(db))
     try:
+        service = ShareService(_open_store(db), settings=load_settings())
         request = service.request(
             kind=kind,
             payload=body,
@@ -5653,7 +5654,7 @@ def license_check(
         for offender in offenders:
             typer.echo(offender, err=True)
         if not offenders:
-            typer.echo(f"ok: {len(load_postures(settings))} source postures valid")
+            typer.echo(f"ok: {len(SHIPPED_SOURCES)} source postures valid")
     if offenders:
         raise typer.Exit(code=1)
 

@@ -29,6 +29,7 @@ from ..memory.models import utcnow
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..memory.audit import AuditEntry
+    from ..memory.store import JanusStore
 
 
 AUDIT_KIND_REFUSAL = "license_refusal"
@@ -38,6 +39,8 @@ LICENSE_AUDIT_KINDS = (AUDIT_KIND_REFUSAL, AUDIT_KIND_EXPORT_DENIED)
 REFUSAL_UNKNOWN = "license_posture_unknown"
 REFUSAL_STORAGE_DENIED = "license_storage_denied"
 DENIED_CODE = "license_export_denied"
+REASON_DENIED_SOURCE = "denied_source"
+REASON_UNKNOWN_PROVENANCE = "unknown_provenance"
 
 POSTURE_FIELDS = ("attribution", "export", "retention_days", "share", "storage")
 DECISION_FIELDS = ("storage", "export", "share")
@@ -83,16 +86,26 @@ class LicenseExportDenied(RuntimeError):
         capability: Literal["export", "share"],
         path: str,
         sources: Iterable[str] = (),
+        reason: str = REASON_DENIED_SOURCE,
     ) -> None:
         self.source = source
         self.capability = capability
         self.path = path
-        self.sources = tuple(sorted(set(sources) | {source}))
-        verb = "exported" if capability == "export" else "shared"
-        super().__init__(
-            f"source {source!r} may not be {verb} through {path!r}; "
-            f"denied sources: {', '.join(self.sources)}"
-        )
+        self.sources = tuple(sorted(set(sources) | {source})) if source else tuple(sorted(sources))
+        self.reason = reason
+        if reason == REASON_UNKNOWN_PROVENANCE:
+            action = "export" if capability == "export" else "share"
+            message = (
+                f"{REASON_UNKNOWN_PROVENANCE}: no source is attached to {path!r}; "
+                f"refusing to {action} data Janus cannot attribute"
+            )
+        else:
+            verb = "exported" if capability == "export" else "shared"
+            message = (
+                f"source {source!r} may not be {verb} through {path!r}; "
+                f"denied sources: {', '.join(self.sources)}"
+            )
+        super().__init__(message)
 
 
 def _config_error(
@@ -196,7 +209,7 @@ BUILTIN_POSTURES: dict[str, LicensePosture] = {
         source="rss",
         storage=LicenseDecision.ALLOWED,
         export=LicenseDecision.ALLOWED,
-        share=LicenseDecision.ALLOWED,
+        share=LicenseDecision.DENIED,
         attribution="Publisher of each feed item",
     ),
     "sec_edgar": LicensePosture(
@@ -291,8 +304,20 @@ def _override_posture(source: str, raw: object) -> LicensePosture:
 
     values: dict[str, Any] = {}
     for name in DECISION_FIELDS:
-        if name in raw:
-            values[name] = _coerce_decision(source, name, raw[name])
+        if name not in raw:
+            continue
+        attempted = _coerce_decision(source, name, raw[name])
+        base_value = getattr(base, name)
+        if base_value is LicenseDecision.DENIED and attempted is LicenseDecision.ALLOWED:
+            raise LicenseConfigError(
+                f"invalid license posture for source {source!r}: cannot widen "
+                f"{name} from {base_value.value!r} to {attempted.value!r}; "
+                "widening needs a code change to BUILTIN_POSTURES",
+                source=source,
+                value=attempted.value,
+                allowed=DECISION_ALLOWED,
+            )
+        values[name] = attempted
     if "retention_days" in raw:
         days = raw["retention_days"]
         if days is not None and (
@@ -416,6 +441,18 @@ def record_refusal(
     )
 
 
+def sources_for_as_of(store: JanusStore, as_of: datetime) -> tuple[str, ...]:
+    """Distinct observation sources the store holds at ``as_of``.
+
+    This deliberately delegates to the archive helper so the share gate and
+    the archive gate cannot drift apart on the point-in-time window rule.
+    """
+
+    from ..memory.snapshot_archive import snapshot_sources
+
+    return snapshot_sources(store, as_of)
+
+
 def sources_in_payload(payload: object) -> tuple[str, ...]:
     """Collect ``source`` / ``sources`` values from a share payload, recursively.
 
@@ -459,20 +496,46 @@ def guard_outbound(
     path: str,
     recorded_at: datetime | None = None,
     settings: Settings | None = None,
+    require_provenance: bool = False,
 ) -> None:
     """Refuse an outbound write when any source forbids that capability.
 
     One audit row is appended per attempt, carrying the path, the capability
     and every denied source.  The attempt nonce keeps retries from colliding
-    with the audit chain's duplicate-event guard.
+    with the audit chain's duplicate-event guard.  With ``require_provenance``
+    an empty source set is itself a refusal, not a pass.
     """
 
     if capability not in ("export", "share"):
         raise ValueError(f"unknown license capability: {capability}")
+    declared = tuple(sorted({str(item) for item in sources}))
+    if not declared and require_provenance:
+        payload = {
+            "capability": capability,
+            "path": path,
+            "sources": [],
+            "unknown": [],
+            "reason": REASON_UNKNOWN_PROVENANCE,
+            "attempt": uuid4().hex,
+        }
+        chain.append(
+            AUDIT_KIND_EXPORT_DENIED,
+            "unknown",
+            payload,
+            recorded_at=recorded_at or utcnow(),
+        )
+        raise LicenseExportDenied(
+            "",
+            capability=capability,
+            path=path,
+            sources=(),
+            reason=REASON_UNKNOWN_PROVENANCE,
+        )
+
     table = load_postures(settings)
     denied: list[str] = []
     unknown: list[str] = []
-    for source in sorted({str(item) for item in sources}):
+    for source in declared:
         posture = table.get(source)
         if posture is None:
             posture = table.get(source.split(":", 1)[0])
@@ -490,6 +553,7 @@ def guard_outbound(
         "path": path,
         "sources": list(ordered),
         "unknown": sorted(set(unknown)),
+        "reason": REASON_DENIED_SOURCE,
         "attempt": uuid4().hex,
     }
     chain.append(
@@ -503,6 +567,7 @@ def guard_outbound(
         capability=capability,
         path=path,
         sources=ordered,
+        reason=REASON_DENIED_SOURCE,
     )
 
 
