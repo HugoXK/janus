@@ -34,6 +34,37 @@ single-entity view.
   replay) and calls the same `JanusService.brief(entity, as_of)` function the
   `janus brief` CLI calls. No new renderer, no network.
 
+## Jobs
+
+`[brief] job` selects what one run renders; it is optional, defaults to `brief`,
+and a config written before jobs existed keeps its bytes and run-log lines.
+
+| `job` | Renders | Needs `entities` | Output file |
+| --- | --- | --- | --- |
+| `brief` (default) | one brief per entity | yes | `brief-<stamp>.json` |
+| `quality-report` | the per-source data-quality report | no | `quality-<stamp>.json` |
+
+Any other value is refused (exit 2 for `--job`) naming the file and both kinds —
+never a silent fallback to `brief`. `entities` is required by `brief` and refused
+by `quality-report` (`brief.entities is not used by job quality-report`): an
+ignored filter is worse than a refusal. `janus briefs run --job quality-report`
+overrides the declared job for one invocation, without editing the file and
+without re-running the unused-key check; `--json` adds `job` for a non-brief run.
+
+### `quality-report`
+
+The document has `as_of`, `job`, `sources` and `schedule`. `sources` is sorted by
+source id; each entry carries `source`, `checked`, `errors`, `warnings`, `status`
+(`ok`/`error`) and `issues` ordered by code then observation id. No observation
+at or before `as_of` gives `sources: []` plus `insufficient` — a result, exit 0.
+
+The boundary is SQL: the entity list is
+`SELECT DISTINCT entity_id ... WHERE published_at <= as_of` and rows come from
+`query_observations_as_of`, so a later row never reaches the checks. The checks
+are `check_observations`'s; this job adds none and does not gate the brief. It
+pins `as_of` to the run instant and reads no wall clock, so the same store at the
+same instant gives the same bytes.
+
 ## Retries
 
 A failed attempt (render or primary write) is retried up to `retries` times.
@@ -51,9 +82,11 @@ the message names the bound (`brief run failed after N attempt(s): <error>`).
 ## Output and run log
 
 One run writes one JSON document at
-`<output_dir>/brief-<YYYYMMDDTHHMMSSZ>.json` with the `as_of`, the schedule
-summary, and one `{entity_id, brief}` entry per entity. The file is written to a
-temporary path and renamed, so a partial document is never visible.
+`<output_dir>/<job prefix>-<YYYYMMDDTHHMMSSZ>.json` — `brief-` for `brief`,
+`quality-` for `quality-report`. A `brief` document
+carries the `as_of`, the schedule summary, and one `{entity_id, brief}` entry per
+entity. The file is written to a temporary path and renamed, so a partial
+document is never visible.
 
 Every attempt appends exactly one JSONL line to `log`:
 
@@ -61,13 +94,19 @@ Every attempt appends exactly one JSONL line to `log`:
 {"at": "2026-02-10T12:30:00Z", "status": "ok", "output": ".janus/briefs/brief-20260210T123000Z.json"}
 {"at": "2026-02-11T12:30:00Z", "attempt": 1, "status": "failed", "error": "store is locked"}
 {"at": "2026-02-11T12:30:00Z", "attempt": 2, "status": "ok", "output": ".janus/briefs/brief-20260211T123000Z.json"}
+{"at": "2026-02-11T12:30:00Z", "job": "quality-report", "sources": 3, "status": "ok", "output": ".janus/briefs/quality-20260211T123000Z.json"}
 ```
 
 The timestamp is always UTC and is the run instant, not the attempt time, so the
 lines of one run correlate. `attempt` appears only when the run can make more
 than one attempt, and `targets` only when targets are configured; a run with
-neither writes the same line bytes it wrote before retries existed. A renderer
-or write failure logs a `failed` line with the error text and exits non-zero. The
+neither writes the same line bytes it wrote before retries existed. `job` appears
+only for a non-`brief` job, which is also why a brief-only log stays readable by
+the same reader: an absent `job` means `brief`. A non-brief line carries its own
+counts instead of `entities` — `sources` for `quality-report`. A renderer or write failure
+logs a `failed` line with the error text and exits non-zero; the message names
+the job (`<job> run failed: <error>`, or
+`<job> run failed after N attempt(s): <error>` with retries). The
 log is bounded: after each append it is trimmed to the last `RUN_LOG_MAX_LINES`
 (1000) lines, so a long-lived timer cannot fill the disk. Secrets are not logged;
 error text is collapsed to a single line and capped at 500 characters.
@@ -111,6 +150,23 @@ janus briefs status --schedule config/brief.toml --json
 - `overdue` is true when there is no `last`, or when its `at` is earlier than
   `prev_run - grace_seconds`. `--grace-seconds` accepts an integer in `0..3600`;
   the output adds `missed_by_seconds` only when overdue.
+- `by_job` groups the same judgement per job kind — one key per kind seen in the
+  log plus the kind the schedule declares, so a job that has never run is visible
+  instead of absent:
+
+  ```
+  brief status as_of=2026-02-10T13:00:00Z
+  last: 2026-02-10T12:30:00Z status=ok .janus/briefs/brief-20260210T123000Z.json
+  next_run: 2026-02-11T12:30:00Z
+  overdue: false
+  job brief: last 2026-02-10T12:30:00Z status=ok .janus/briefs/brief-20260210T123000Z.json overdue=false
+  job quality-report: last never overdue=true
+  ```
+
+  In `--json`, `by_job` is a map from kind to `{last, overdue, missed_by_seconds}`
+  with the same shape as the top-level fields, and an absent `job` key on a log
+  line reads as `brief`. The top-level `last`/`overdue` stay the newest line
+  overall, so a log written before jobs existed reads exactly as it did.
 - A naive `--as-of` is a usage error (exit 2), like every other command.
 - A log line that is not a run record is an error, not a skip: the message names
   the log path and the 1-based line number, and the command exits 1.
@@ -123,3 +179,16 @@ Edit `at` and `timezone` in `config/brief.toml`; no code change is needed. The
 job reads the file on every invocation, and `next_run()` is a pure function of
 the schedule and the supplied clock, so tests do not sleep or read the wall
 clock.
+
+## Scheduling more than one job
+
+Each invocation runs one job, so a second schedule is a second call — no daemon:
+
+```sh
+janus briefs run --schedule config/brief.toml
+janus briefs run --schedule config/brief.toml --job quality-report
+```
+
+Both append to the same `log`, so `janus briefs status` answers per job; give the
+jobs separate config files (and `log` paths) if they should rotate alone. A file
+declaring `job = "quality-report"` must not carry `entities`.

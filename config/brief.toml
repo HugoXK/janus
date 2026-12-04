@@ -8,7 +8,13 @@
 at = "07:30"
 timezone = "America/New_York"
 
+# What one run renders: "brief" (default, needs `entities`) or "quality-report"
+# (per-source data quality). Unknown values are refused; leaving it out is the
+# same as "brief" and writes the same bytes.
+# job = "brief"
+
 # Entities are rendered in this order in config but sorted in the output.
+# Required for job = "brief"; refused by job = "quality-report".
 entities = ["ACME"]
 
 # One JSON document per run, written under this directory. Relative paths are
@@ -23,7 +29,13 @@ log = ".janus/briefs/run.log"
 # backoff_seconds = 1.0
 
 # Optional: copy the finished brief to other places, one table per target.
-# `kind` is only "file" today; path is created if its parent is missing.
+# `kind` is only "file" today; path is created if its parent is missing, and
+# every job kind is delivered, not only the brief.
 # [[brief.targets]]
 # kind = "file"
 # path = "/srv/briefs/today.json"
+
+# Example: a quality report on a second schedule; drop `entities` and give it a
+# separate file (or use the CLI override) so the brief keeps its own `at`:
+# job = "quality-report"
+# janus briefs run --schedule config/brief.toml --job quality-report
