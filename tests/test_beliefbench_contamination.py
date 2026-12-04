@@ -84,6 +84,18 @@ FAILING = {
     "post-as-of-import": [
         ("bb-contam-import", POST_AS_OF_IMPORT, "evidence[0].observed_at"),
     ],
+    "numeric-unequal-answer": [
+        (
+            "bb-num-window-a",
+            OVERLAPPING_CONFLICT,
+            "resolution_window:bb-num-window-b",
+        ),
+        (
+            "bb-num-window-b",
+            OVERLAPPING_CONFLICT,
+            "resolution_window:bb-num-window-a",
+        ),
+    ],
 }
 
 
@@ -348,3 +360,117 @@ def test_docs_state_the_conditions_in_the_same_words() -> None:
         assert condition in text, condition
     assert "pack_sha256" in text
     assert "--manifest" in text
+
+
+NUM_AS_OF = datetime(2026, 2, 1, tzinfo=timezone.utc)
+NUM_RESOLVED = datetime(2026, 3, 1, tzinfo=timezone.utc)
+
+
+def _num_scenario(
+    identifier: str, resolution: dict, *, evidence: tuple[str, ...] = ()
+) -> Scenario:
+    return Scenario(
+        id=identifier,
+        entity_id="ACME",
+        as_of=NUM_AS_OF,
+        resolved_at=NUM_RESOLVED,
+        question="Will Acme beat the index?",
+        resolution=resolution,
+        metric="return",
+        evidence=tuple(Evidence(text=text) for text in evidence),
+    )
+
+
+def _num_hits(*scenarios: Scenario) -> list[tuple[str, str, str]]:
+    return _triples(BeliefBench(pack_id="numeric", scenarios=list(scenarios)))
+
+
+def test_equivalent_numeric_answers_do_not_conflict() -> None:
+    """#309 AC1: ``0.5`` and ``0.50`` are the same answer, not a conflict."""
+
+    assert _num_hits(
+        _num_scenario("s1", {"outcome": 1, "answer": "0.5"}),
+        _num_scenario("s2", {"outcome": 1, "answer": "0.50"}),
+    ) == []
+
+
+def test_different_numeric_answers_still_conflict() -> None:
+    """#309 AC2: decimal normalization does not swallow a real conflict."""
+
+    assert _num_hits(
+        _num_scenario("s1", {"outcome": 1, "answer": "0.5"}),
+        _num_scenario("s2", {"outcome": 1, "answer": "0.51"}),
+    ) == [
+        ("s1", OVERLAPPING_CONFLICT, "resolution_window:s2"),
+        ("s2", OVERLAPPING_CONFLICT, "resolution_window:s1"),
+    ]
+
+
+def test_numeric_and_text_signatures_do_not_cross_compare() -> None:
+    """#309 AC3: a number and a word are never the same answer."""
+
+    assert _num_hits(
+        _num_scenario("s1", {"outcome": 1, "answer": "0.5"}),
+        _num_scenario("s2", {"outcome": 1, "answer": "half"}),
+    ) == [
+        ("s1", OVERLAPPING_CONFLICT, "resolution_window:s2"),
+        ("s2", OVERLAPPING_CONFLICT, "resolution_window:s1"),
+    ]
+
+
+def test_numeric_answer_in_evidence_matches_token_not_substring() -> None:
+    """#309 AC4: 42 is in "printed 42", not in "12.42"."""
+
+    hit = _num_hits(
+        _num_scenario(
+            "s1",
+            {"outcome": 1, "answer": 42},
+            evidence=("The release printed 42 on the tape.",),
+        )
+    )
+    miss = _num_hits(
+        _num_scenario(
+            "s1",
+            {"outcome": 1, "answer": 42},
+            evidence=("The release printed 12.42 on the tape.",),
+        )
+    )
+
+    assert hit == [("s1", ANSWER_IN_EVIDENCE, "evidence[0]")]
+    assert miss == []
+
+
+def test_boolean_answer_is_not_a_number() -> None:
+    """#309 AC5: ``true`` neither matches nor conflicts as a number."""
+
+    assert _num_hits(
+        _num_scenario(
+            "s1", {"outcome": 1, "answer": True}, evidence=("The release printed 1.",)
+        )
+    ) == []
+
+
+def test_number_equality_is_exact() -> None:
+    """#309 AC6: exact decimal equality, no float tolerance."""
+
+    assert _num_hits(
+        _num_scenario("s1", {"outcome": 1, "answer": 120.5}),
+        _num_scenario("s2", {"outcome": 1, "answer": 120.5000001}),
+    ) == [
+        ("s1", OVERLAPPING_CONFLICT, "resolution_window:s2"),
+        ("s2", OVERLAPPING_CONFLICT, "resolution_window:s1"),
+    ]
+
+
+def test_outcome_only_scenario_is_unchanged() -> None:
+    """#309 AC7: a bare outcome still never matches the word "update"."""
+
+    assert _num_hits(
+        _num_scenario("s1", {"outcome": 1}, evidence=("The update shipped.",))
+    ) == []
+
+
+def test_numeric_equal_answer_fixture_reports_nothing() -> None:
+    """The committed pass fixture loads clean through the fixture harness."""
+
+    assert _triples(_bench("numeric-equal-answer-pass")) == []

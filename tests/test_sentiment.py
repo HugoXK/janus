@@ -588,3 +588,74 @@ def test_subnormal_boundary_via_cli_half_life_flag(tmp_path: Path) -> None:
     payload = json.loads(result.output)
     assert payload["sentiment_score"] == 0.8
     assert payload["coverage"]["items_used"] == 1
+
+
+def test_boolean_score_is_rejected() -> None:
+    """#405 N3: ``true`` is not a score, by either input shape."""
+
+    item = SentimentItem(
+        source="wire-primary",
+        published_at=AS_OF - timedelta(hours=1),
+        score=True,
+        credibility="primary",
+    )
+    with pytest.raises(SentimentInputError) as from_item:
+        sentiment_features([item], as_of=AS_OF)
+    message = str(from_item.value)
+    assert "score" in message and "boolean" in message
+
+    mapping = {
+        "source": "wire-primary",
+        "published_at": AS_OF - timedelta(hours=1),
+        "score": True,
+        "credibility": "primary",
+    }
+    with pytest.raises(SentimentInputError) as from_mapping:
+        sentiment_features([mapping], as_of=AS_OF)
+    assert "boolean" in str(from_mapping.value)
+
+
+def test_cli_boolean_score_exits_2(tmp_path: Path) -> None:
+    """#405 N3: the CLI path refuses the same row with exit 2 and no traceback."""
+
+    path = tmp_path / "items.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "source": "wire-primary",
+                    "published_at": (AS_OF - timedelta(hours=1)).isoformat(),
+                    "score": True,
+                    "credibility": "primary",
+                }
+            ]
+        )
+    )
+    result = runner.invoke(
+        app,
+        ["sentiment", "features", "--as-of", AS_OF.isoformat(), "--input", str(path)],
+    )
+    assert result.exit_code == 2, result.output
+    assert "invalid sentiment input" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_payload_echoes_as_of() -> None:
+    """#405 N4: the artifact records the cut it was read at."""
+
+    items = load_sentiment_items(FIXTURE, as_of=AS_OF)
+    result = sentiment_features(items, as_of=AS_OF)
+
+    assert result["as_of"] == AS_OF.isoformat()
+    assert datetime.fromisoformat(result["as_of"]) == AS_OF
+
+
+def test_two_as_of_values_produce_different_payloads() -> None:
+    """#405 N4: the echo is the cut, not a constant."""
+
+    later = AS_OF + timedelta(hours=1)
+    early = sentiment_features(load_sentiment_items(FIXTURE, as_of=AS_OF), as_of=AS_OF)
+    late = sentiment_features(load_sentiment_items(FIXTURE, as_of=later), as_of=later)
+
+    assert early["as_of"] != late["as_of"]
+    assert datetime.fromisoformat(late["as_of"]) == later

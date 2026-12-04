@@ -446,9 +446,10 @@ even when tie-sharing rows are shuffled in the input.
 
 ### Coverage and limits
 
-- Output is `sentiment_score`, `sentiment_items`, `sentiment_half_life_hours`,
-  and `coverage` (`items_used`, `items_dropped_future`, `items_dropped_aged`,
-  `sources`).
+- Output is `as_of` (the cut the numbers were read at, echoed so a saved JSON
+  file is interpretable on its own), `sentiment_score`, `sentiment_items`,
+  `sentiment_half_life_hours`, and `coverage` (`items_used`,
+  `items_dropped_future`, `items_dropped_aged`, `sources`).
 - "No data" is `sentiment_score = null` with `items_used = 0`; a measured zero
   is `0.0` with `items_used = 1`. A missing source is never back-filled with a
   default value.
