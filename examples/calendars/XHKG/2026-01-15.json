@@ -1,0 +1,49 @@
+{
+  "mic": "XHKG",
+  "name": "Hong Kong Stock Exchange",
+  "exchange_aliases": [
+    "HKEX",
+    "XHKG",
+    "Hong Kong"
+  ],
+  "timezone": "Asia/Hong_Kong",
+  "source_uri": "https://www.hkex.com.hk/Market-Data/Trading-Calendar",
+  "covered_years": [
+    2026
+  ],
+  "default_session": {
+    "open": "09:30",
+    "close": "16:00",
+    "breaks": []
+  },
+  "holidays": [
+    {
+      "date": "2026-02-17",
+      "name": "Lunar New Year Day 1",
+      "source_uri": "https://www.hkex.com.hk/Market-Data/Trading-Calendar"
+    },
+    {
+      "date": "2026-02-18",
+      "name": "Lunar New Year Day 2",
+      "source_uri": "https://www.hkex.com.hk/Market-Data/Trading-Calendar"
+    },
+    {
+      "date": "2026-02-19",
+      "name": "Lunar New Year Day 3",
+      "source_uri": "https://www.hkex.com.hk/Market-Data/Trading-Calendar"
+    }
+  ],
+  "half_days": [
+    {
+      "date": "2026-02-16",
+      "close": "12:00",
+      "name": "Lunar New Year Eve"
+    },
+    {
+      "date": "2026-12-24",
+      "close": "12:00",
+      "name": "Christmas Eve"
+    }
+  ],
+  "retrieved_at": "2026-01-15T00:00:00Z"
+}

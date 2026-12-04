@@ -13,10 +13,37 @@ publication time.
 | `SECEdgarSource` | Filings and XBRL | Authoritative, as-filed facts |
 | `FREDSource` | Macro series | ALFRED vintages |
 | `GDELTSource` | Global news articles | Noisy; exact-URL + syndication dedup |
-| `RSSSource` | RSS 2.0 / Atom | TTL cache, canonical URL dedup |
+| `GDELTKGSource` | GDELT GKG 2.1 slices | Actors, themes, locations, tone; entity-linked |
+| `RSSSource` | RSS 2.0 / Atom | Conditional GET (`ETag` / `If-Modified-Since`), canonical URL dedup |
+
+`RSSSource` revalidates instead of re-downloading. `HttpCache` keeps an
+`ETag` / `Last-Modified` beside each body and returns them after the TTL lapses;
+the next fetch sends `If-None-Match` / `If-Modified-Since`, and a `304` reuses
+the cached bytes while refreshing only the freshness stamp. A fresh TTL hit
+makes no request, `200` replaces body and validators, and `404`/`410` drop the
+entry so a retracted feed is not served from cache. A `304` with no cached body
+is an explicit error, not an empty feed.
 
 Adapters return `Observation` objects. They never write to the store directly;
 the scheduler owns persistence.
+
+The DOC 2.0 `artlist` surface carries no actor, theme, location or tone
+columns, so `GDELTKGSource` reads the surface that does: GKG 2.1 CSV slices,
+exactly `https://data.gdeltproject.org/gdeltv2/<YYYYMMDDHHMMSS>.gkg.csv.zip`
+(listed by `masterfilelist.txt`). One slice record becomes one `Observation`
+with the same id as the DOC adapter would give the same URL
+(`gdelt:<entity>:<sha256(url)[:24]>`), and `Observation.value` gains
+`actors: [{name, kind, entity_id|null}]`, `themes: [code]`,
+`locations: [{name, country_code, lat, lon}]` and
+`tone: {raw, scale: "gdelt -100..100"}`; the DOC keys are not removed. Names are
+resolved through `EntityGraph`; an unresolved name keeps its raw string and
+`entity_id: null`, and only records that mention the entity (by a resolved
+person/organization, or by an exact normalized match when no graph is set) are
+kept. Missing extraction fields degrade one record at a time: absent
+`V2Persons` yields `actors: []`, a truncated `V2Tone` omits `tone` instead of
+storing `0.0`, a non-numeric coordinate drops that one location, and a record
+with an unusable URL or an undecodable slice payload is skipped and counted in
+`skipped_reasons()` rather than aborting the batch.
 
 GDELT runs two dedup layers before returning, both in
 `core/janus/data/gdelt_enrich.py` and both pure over the article list:

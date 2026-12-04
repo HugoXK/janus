@@ -188,9 +188,15 @@ scenario runs; the run then records the lineage of the data it named:
 | `as_of` | the archive's export timestamp |
 
 `snapshot_hash` and `as_of` come from the same verification read, so a run
-cannot record a hash from one manifest and a timestamp from another. Text output
-prints all three on one `snapshot … as_of=… hash=…` line, `--json` puts them
-under a `snapshot` object, and both agree.
+cannot record a hash from one manifest and a timestamp from another. The run
+refuses an archive without an `as_of` with the same one-line message as
+`janus archive verify --require-as-of`; verify itself answers byte integrity
+only and prints `as_of=missing (byte integrity only)` for such an archive.
+Usage errors (`--json` without `--manifest`) are decided after the pack is
+loaded but before the archive is read, and exit 2; a data error exits 1. A
+malformed pack is a data error about the input itself and still exits 1. Text
+output prints all three on one `snapshot … as_of=… hash=…` line, `--json` puts
+them under a `snapshot` object, and both agree.
 
 The same three values are written into the manifest: a `snapshot` object beside
 `pack_sha256`, and `--snapshot <archive-dir>` inside the recorded `command`.

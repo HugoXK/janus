@@ -168,7 +168,12 @@ from .memory.security_master import SecurityMaster
 from .memory.spans import SpanStore
 from .review.report import build_research_report
 from .thesis.lifecycle import LifecycleError
-from .memory.snapshot_archive import export_snapshot, import_snapshot, verify_snapshot
+from .memory.snapshot_archive import (
+    export_snapshot,
+    import_snapshot,
+    missing_as_of_error,
+    verify_snapshot,
+)
 from .release import DEFAULT_KEY_ENV, SIGNATURE_NAME, ReleaseError, read_signing_key, verify_dist
 from .release import write_manifest as write_release_manifest
 from .release import write_signature
@@ -239,7 +244,9 @@ app.add_typer(features_app, name="features")
 sources_app = typer.Typer(help="Inspect ingestion-source health.")
 app.add_typer(sources_app, name="sources")
 macro_app = typer.Typer(help="Point-in-time macro release calendar and vintage graph.")
+calendar_app = typer.Typer(help="Point-in-time trading calendars: sessions, holidays, half-days.")
 app.add_typer(macro_app, name="macro")
+app.add_typer(calendar_app, name="calendar")
 options_app = typer.Typer(
     help="Read options-implied features from stored chain snapshots."
 )
@@ -3356,14 +3363,25 @@ def archive_export(
 def archive_verify(
     directory: Path = typer.Argument(..., help="Archive directory"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+    require_as_of: bool = typer.Option(
+        False,
+        "--require-as-of",
+        help="Fail when the manifest has no as_of (strict point-in-time check)",
+    ),
 ) -> None:
-    """Verify an archive manifest and every referenced file."""
+    """Verify an archive's bytes, and name an as_of gap instead of hiding it."""
 
-    result = verify_snapshot(directory)
+    result = verify_snapshot(directory, require_as_of=require_as_of)
     if as_json:
         typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     elif result.ok:
-        typer.echo(f"ok snapshot={result.snapshot_hash[:12]}")
+        if result.as_of_present:
+            typer.echo(f"ok snapshot={result.snapshot_hash[:12]} as_of={result.as_of}")
+        else:
+            typer.echo(
+                f"ok snapshot={result.snapshot_hash[:12]} "
+                "as_of=missing (byte integrity only)"
+            )
     else:
         for error in result.errors:
             typer.echo(error, err=True)
@@ -3544,6 +3562,24 @@ def consensus_surprise(
         )
 
 
+def _require_manifest_for_json(as_json: bool, manifest: Optional[Path]) -> None:
+    """Decide a usage error before any store or archive is opened.
+
+    Kept as one block rather than a per-option check after I/O: every added
+    "option X requires Y" rule goes here, so a corrupt snapshot can never mask
+    the usage error it happened to be read before. Usage exits 2, distinct from
+    the data errors' 1.
+    """
+
+    if as_json and manifest is None:
+        typer.echo(
+            "--json requires --manifest: a published score must carry the record "
+            "that makes it reproducible",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
 def _snapshot_lineage(snapshot: Path) -> dict[str, str]:
     """Verify one archive and return the lineage the run must record.
 
@@ -3556,8 +3592,8 @@ def _snapshot_lineage(snapshot: Path) -> dict[str, str]:
         detail = result.errors[0] if result.errors else "unknown error"
         typer.echo(f"snapshot verification failed for {snapshot}: {detail}", err=True)
         raise typer.Exit(code=1)
-    if not result.as_of:
-        typer.echo(f"snapshot {snapshot} has no as_of in its manifest", err=True)
+    if not result.as_of_present:
+        typer.echo(missing_as_of_error(snapshot), err=True)
         raise typer.Exit(code=1)
     # One parse site for point-in-time values: a naive manifest timestamp is a
     # usage error here too, not a silently coerced UTC day.
@@ -3644,8 +3680,6 @@ def eval_beliefbench(
 ) -> None:
     """Run the baseline arms over a scenario pack and report its coverage."""
 
-    lineage = _snapshot_lineage(snapshot) if snapshot is not None else None
-
     try:
         bench = load_pack(
             pack,
@@ -3658,13 +3692,13 @@ def eval_beliefbench(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
 
-    if as_json and manifest is None:
-        typer.echo(
-            "--json requires --manifest: a published score must carry the record "
-            "that makes it reproducible",
-            err=True,
-        )
-        raise typer.Exit(code=1)
+    # A usage error wins over a *data* error, and is decided before any archive
+    # is read: with --json and no --manifest the run could never record
+    # anything, so a corrupt snapshot must not mask the usage error. The pack
+    # above is the exception: a malformed pack is a data error about the input
+    # itself and stays rc 1, as `test_cli_refuses_a_broken_pack_with_rc_1` pins.
+    _require_manifest_for_json(as_json, manifest)
+    lineage = _snapshot_lineage(snapshot) if snapshot is not None else None
 
     digest_verified = False
     dev_bench = None
@@ -5559,3 +5593,130 @@ def casefile_verify(
             typer.echo(f"error [casefile]: {error}", err=True)
     if not result.ok:
         raise typer.Exit(code=1)
+
+
+def _calendar_directory(explicit: Optional[Path]) -> Path:
+    if explicit is not None:
+        return explicit
+    from os import environ
+
+    return Path(environ.get("JANUS_CALENDAR_DIR") or "./calendars")
+
+
+def _calendar_store(explicit: Optional[Path]):
+    from .data.calendars import CalendarStore
+
+    return CalendarStore(_calendar_directory(explicit))
+
+
+def _render_calendar_session(session) -> str:
+    stamp = f"(retrieved {session.retrieved_at}, source {session.source_uri})"
+    if session.status == "unknown":
+        return f"{session.mic} {session.date.isoformat()} unknown \u2014 {session.reason}"
+    head = f"{session.mic} {session.date.isoformat()} {session.status}"
+    if session.status == "closed":
+        return f"{head} \u2014 {session.reason} {stamp}"
+    spans = session.spans()
+    half = " half-day" if session.half_day else ""
+    return f"{head} {spans}{half} {session.timezone} {stamp}"
+
+
+def _calendar_venue(mic: Optional[str], exchange: Optional[str], store):
+    from .data.calendars import CalendarError
+
+    if bool(mic) == bool(exchange):
+        raise CalendarError("pass exactly one of --mic or --exchange")
+    return store.resolve_mic(mic or exchange or "")
+
+
+@calendar_app.command("session")
+def calendar_session(
+    mic: Optional[str] = typer.Option(None, "--mic", help="Market identifier code"),
+    exchange: Optional[str] = typer.Option(
+        None, "--exchange", help="Venue alias from exchange_aliases (e.g. HKEX)"
+    ),
+    date: str = typer.Option(..., "--date", help="Calendar date, YYYY-MM-DD"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Knowledge time; the newest calendar at or before it wins"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+    calendar_dir: Optional[Path] = typer.Option(
+        None, "--calendar-dir", help="Default: $JANUS_CALENDAR_DIR or ./calendars"
+    ),
+) -> None:
+    """Answer one venue-day: session, closed (with the reason), or unknown."""
+
+    from .data.calendars import (
+        CalendarError,
+        CalendarSession,
+        CalendarUnavailable,
+        parse_date_option,
+    )
+
+    try:
+        day = parse_date_option(date, "--date")
+    except CalendarError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    stamp = _stamp_option(as_of) if as_of is not None else None
+    try:
+        store = _calendar_store(calendar_dir)
+        venue = _calendar_venue(mic, exchange, store)
+        row = store.session(venue, day, stamp)
+    except CalendarError as exc:
+        typer.echo(f"error [calendar]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except CalendarUnavailable as exc:
+        row = CalendarSession(
+            mic=(mic or exchange or "").upper(),
+            date=day,
+            status="unknown",
+            reason=str(exc),
+        )
+    if as_json:
+        _emit_json(row.to_dict())
+    else:
+        typer.echo(_render_calendar_session(row))
+    if row.status == "unknown":
+        raise typer.Exit(code=3)
+
+
+@calendar_app.command("sessions")
+def calendar_sessions(
+    mic: Optional[str] = typer.Option(None, "--mic", help="Market identifier code"),
+    exchange: Optional[str] = typer.Option(
+        None, "--exchange", help="Venue alias from exchange_aliases (e.g. HKEX)"
+    ),
+    start: str = typer.Option(..., "--from", help="First calendar date, YYYY-MM-DD"),
+    end: str = typer.Option(..., "--to", help="Last calendar date, YYYY-MM-DD"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Knowledge time; the newest calendar at or before it wins"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+    calendar_dir: Optional[Path] = typer.Option(
+        None, "--calendar-dir", help="Default: $JANUS_CALENDAR_DIR or ./calendars"
+    ),
+) -> None:
+    """Print one row per calendar date; unknown rows are printed, never skipped."""
+
+    from .data.calendars import CalendarError, parse_date_option
+
+    try:
+        first = parse_date_option(start, "--from")
+        last = parse_date_option(end, "--to")
+    except CalendarError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    stamp = _stamp_option(as_of) if as_of is not None else None
+    try:
+        store = _calendar_store(calendar_dir)
+        venue = _calendar_venue(mic, exchange, store)
+        rows = store.sessions(venue, first, last, stamp)
+    except CalendarError as exc:
+        typer.echo(f"error [calendar]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json([row.to_dict() for row in rows])
+    else:
+        for row in rows:
+            typer.echo(_render_calendar_session(row))
+    if any(row.status == "unknown" for row in rows):
+        raise typer.Exit(code=3)

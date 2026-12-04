@@ -556,6 +556,20 @@ the build on any direct `JanusStore(...)`.
 
 ---
 
+### JAN-108 — Global coverage and trading calendars
+
+`area:data` `type:feature` `priority:P1` `size:M` · **M1** · Delivered: the trading-calendar primitive
+
+**Context.** A "last close" or "as of yesterday" answer is wrong on a venue
+holiday unless something knows whether the venue was open. This entry delivers
+the clock the other JAN-108 asks (identifiers, multi-currency values,
+market-specific disclosure rules) stand on: see
+[`CALENDARS.md`](CALENDARS.md). `examples/calendars/` pins the file format and
+the as-of revision behaviour; curated exchange data is follow-up work, not part
+of this primitive.
+
+---
+
 ## M2 — Analysis and feature store
 
 ### JAN-022 — Indicator engine v1
