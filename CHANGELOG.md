@@ -9,8 +9,8 @@
   no longer creates a span file, and `otel` without the `[otel]` extra warns
   instead of raising out of the CLI. A failure after a span opened now ends that
   span before the null sink is installed, so a host SDK never sees a start
-  without an end. Every `as_of` shape (aware, naive, ISO string) is stamped in
-  one sortable UTC form. Docs enumerate the accepted forms and each refusal
+  without an end. An aware `as_of`, or an ISO-8601 string carrying an offset, is
+  stamped in one sortable UTC form; a naive value is refused, never coerced. Docs enumerate the accepted forms and each refusal
   (#400).
 
 ### Added
