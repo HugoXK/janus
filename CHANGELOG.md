@@ -28,7 +28,10 @@
 - Data: `janus calendar session|sessions` answers venue-days from as-of
   exception tables (`<MIC>/<retrieved-at>.json`): ordered resolution, holidays,
   half-days, breaks, `--exchange` aliases, exit codes 0/2/3 and `unknown` never
-  collapsed into `closed` (#116).
+  collapsed into `closed`. Each `default_session.breaks` entry is validated as an
+  `[open, close]` pair that opens before it closes inside the session, so a typo
+  in an operator's file is a named usage error (exit 2) instead of an `IndexError`
+  or a silently continuous session (#116).
 - Archive: `janus archive verify` names an `as_of` gap instead of implying
   there is none (`as_of=missing (byte integrity only)`, `as_of_present` in JSON,
   `--require-as-of`), and `eval beliefbench` shares the one point-in-time

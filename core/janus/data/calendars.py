@@ -151,6 +151,43 @@ def _day(value: Any, *, where: str) -> Date:
         raise CalendarError(f"{where}: {value!r} is not YYYY-MM-DD") from exc
 
 
+def _breaks(
+    path: Path, session: dict[str, Any], *, default_open: str, default_close: str
+) -> tuple[tuple[str, str], ...]:
+    """Validate ``default_session.breaks`` before anything indexes it.
+
+    A file is operator input, so every shape is named here with the path and
+    the pair that is wrong instead of leaking an ``IndexError`` out of the
+    loader. A break must be a two-element clock pair inside the session, and
+    it must open before it closes: ``spans()`` silently drops a nonsensical
+    pair, which would turn a typo into a continuous session.
+    """
+
+    raw = session.get("breaks", [])
+    if not isinstance(raw, list):
+        raise CalendarError(
+            f"{path}: default_session.breaks must be a list of [open, close] pairs"
+        )
+    pairs: list[tuple[str, str]] = []
+    for index, pair in enumerate(raw):
+        where = f"{path}: default_session.breaks[{index}]"
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise CalendarError(f"{where}: {pair!r} is not an [open, close] pair")
+        break_open = _clock(pair[0], where=f"{where}.open")
+        break_close = _clock(pair[1], where=f"{where}.close")
+        if break_open >= break_close:
+            raise CalendarError(
+                f"{where}: break {break_open}\u2013{break_close} must open before it closes"
+            )
+        if break_open < default_open or break_close > default_close:
+            raise CalendarError(
+                f"{where}: break {break_open}\u2013{break_close} falls outside "
+                f"the session {default_open}\u2013{default_close}"
+            )
+        pairs.append((break_open, break_close))
+    return tuple(pairs)
+
+
 def _load_file(path: Path) -> CalendarFile:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -168,13 +205,11 @@ def _load_file(path: Path) -> CalendarFile:
         session = payload["default_session"]
         default_open = _clock(session["open"], where=f"{path}: default_session.open")
         default_close = _clock(session["close"], where=f"{path}: default_session.close")
-        breaks = tuple(
-            (
-                _clock(pair[0], where=f"{path}: default_session.breaks"),
-                _clock(pair[1], where=f"{path}: default_session.breaks"),
-            )
-            for pair in session.get("breaks", [])
+        breaks = _breaks(
+            path, session, default_open=default_open, default_close=default_close
         )
+    except CalendarError:
+        raise
     except (KeyError, TypeError, ValueError) as exc:
         raise CalendarError(f"{path}: invalid calendar ({exc})") from exc
     if retrieved_at.tzinfo is None:

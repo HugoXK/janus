@@ -261,3 +261,41 @@ def test_example_files_are_loadable() -> None:
     assert store.mics() == ["XHKG", "XNAS"]
     assert "hkex" in store.aliases()
     assert store.resolve_mic("HKEX") == "XHKG"
+
+
+@pytest.mark.parametrize(
+    ("breaks", "message"),
+    [
+        ([["12:00"]], "is not an [open, close] pair"),
+        ([["12:00", "13:00", "14:00"]], "is not an [open, close] pair"),
+        (["11:30", "13:00"], "is not an [open, close] pair"),
+        ([["13:00", "12:00"]], "must open before it closes"),
+        ([["12:00", "12:00"]], "must open before it closes"),
+        ([["08:00", "09:00"]], "falls outside the session"),
+        ([["15:30", "16:30"]], "falls outside the session"),
+    ],
+)
+def test_malformed_break_pairs_are_named_calendar_errors(tmp_path, breaks, message) -> None:
+    path = _calendar(tmp_path, "XAAA", "2025-11-20T00:00:00Z", years=[2026], breaks=breaks)
+
+    with pytest.raises(CalendarError) as excinfo:
+        CalendarStore(tmp_path)
+
+    text = str(excinfo.value)
+    assert str(path) in text, text
+    assert "default_session.breaks" in text, text
+    assert message in text, text
+    assert "invalid calendar (" not in text, text
+
+
+def test_malformed_break_pair_is_a_usage_error_not_a_traceback(tmp_path) -> None:
+    _calendar(tmp_path, "XAAA", "2025-11-20T00:00:00Z", years=[2026], breaks=[["12:00"]])
+
+    run = _run(
+        "session", "--mic", "XAAA", "--date", "2026-02-13", "--calendar-dir", str(tmp_path)
+    )
+    assert run.exit_code == 2, run.output
+    assert "error [calendar]" in run.output, run.output
+    assert "default_session.breaks" in run.output, run.output
+    assert "IndexError" not in run.output, run.output
+    assert "invalid calendar (" not in run.output, run.output

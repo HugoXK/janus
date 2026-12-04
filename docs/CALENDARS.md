@@ -30,7 +30,11 @@ format, not authoritative market data.
 A venue-year is a handful of exception lines a human can check against the
 exchange notice, not 250 computed session rows. `mic` must equal the directory
 name; times are `HH:MM`; every date is `YYYY-MM-DD`; `retrieved_at` must carry a
-timezone. A malformed file is a usage error (exit 2) naming the file.
+timezone. `default_session.breaks` is a list of `[open, close]` pairs; each pair
+must open before it closes and must sit inside `open`–`close`, because a break
+outside the session would be silently dropped and render a continuous session.
+A malformed file is a usage error (exit 2) naming the file and the offending
+field, never a traceback.
 
 ## Resolution rule (ordered, deterministic)
 
