@@ -1,6 +1,6 @@
 [project]
 name = "janus-market"
-version = "0.1.0"
+version = "0.2.0"
 description = "Janus — a market agent with memory and foresight: look back to reason forward."
 readme = "README.md"
 requires-python = ">=3.11"
