@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
+import typer
 from typer.testing import CliRunner
 
-from janus.cli import app
+from janus.cli import _portfolio_forecasts, app
 
 runner = CliRunner()
 
@@ -146,9 +148,25 @@ def test_cli_refuses_a_probability_outside_the_open_unit_interval(tmp_path) -> N
             f"AAA={value}",
         )
         assert result.exit_code == 2, (value, result.output)
-        # The panel is rendered by rich and wraps at whatever width CI has, so
-        # the assertion reads the flattened output plus the exception message
-        # instead of depending on where a line break lands.
-        detail = f"{result.output}\n{result.exception}".replace("\n", " ")
-        assert "--forecast" in detail, (value, detail)
-        assert "AAA" in detail, (value, detail)
+
+
+@pytest.mark.parametrize("value", ["1.5", "nan", "inf", "-0.2", "0", "1"])
+def test_the_parser_refuses_a_probability_outside_the_open_unit_interval(
+    value: str,
+) -> None:
+    """The refusal names the option and the symbol, independent of rendering.
+
+    The CLI-level test above pins the exit code; this one pins the message.
+    Reading the message out of rich's rendered panel made the assertion depend
+    on the terminal width CI happens to have (a wrapped or elided panel is a
+    different string, not a different behaviour), so the message is asserted
+    where it is raised.
+    """
+
+    with pytest.raises(typer.BadParameter) as raised:
+        _portfolio_forecasts([f"AAA={value}"])
+
+    message = str(raised.value)
+    assert "--forecast" in message
+    assert "AAA" in message
+    assert "must be in (0, 1)" in message
