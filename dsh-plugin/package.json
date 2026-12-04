@@ -1,6 +1,6 @@
 {
   "name": "@hugoxk/janus-dsh",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "DSH plugin for Janus \u2014 memory and foresight for market beliefs.",

@@ -98,10 +98,15 @@ here; `--features` is a declared JSON object of `name -> value`):
 - `janus features materialize --entity-id ID --as-of ISO --features FILE
   [--version v1] [--source-hash H] [--allow-revision] [--json]` stores the
   vector and prints `features_hash`, `source_hash` and the normalized as-of
-  stamp. The same call twice is idempotent: same `features_hash`, no new rows.
-  Different values for the same `(entity_id, as_of, version)` exit `1` with the
-  `FeatureConflict` line naming the entity, as-of and version, and leave the
-  stored vector untouched; `--allow-revision` is the only way to overwrite, and
+  stamp. The same call twice with the same `--source-hash` is idempotent: same
+  `features_hash`, no new rows and no rewritten provenance. Different values —
+  or the same values under a different `--source-hash`, because a vector's
+  provenance is part of what it stores — for the same
+  `(entity_id, as_of, version)` exit `1` with the `FeatureConflict` line naming
+  the entity, as-of, version and both hashes, and leave the stored vector
+  untouched: a vector must not end up naming an input snapshot it was not
+  computed from. A vector rewritten before this rule existed has already lost
+  its old `source_hash`; nothing invents one back. `--allow-revision` is the only way to overwrite, and
   it is an explicit rewrite, never a silent one: a name the new payload does
   not carry is deleted, so the stored rows always match the `features_hash`
   and `source_hash` the vector reports.
@@ -112,8 +117,11 @@ here; `--features` is a declared JSON object of `name -> value`):
   an empty object is never printed as a success.
 - `janus features history --entity-id ID --name NAME --as-of ISO
   [--version v1] [--limit 100] [--json]` returns rows at or before the cut,
-  newest first (ties by name), each with its `features_hash` and `source_hash`;
-  two runs with the same flags print identical JSON. An empty cut exits `1`
+  newest first, each with its `features_hash` and `source_hash`. The order is
+  total, not "ties by name": `feature_value`'s primary key is
+  `(entity_id, as_of, name, version)` and this query pins entity, name and
+  version, so one `as_of` cannot appear twice and there is no tie to break.
+  Two runs with the same flags print identical JSON. An empty cut exits `1`
   with `not found: ...`.
 
 Exit codes: `0` success; `1` conflict, not found, or unknown version; `2` an

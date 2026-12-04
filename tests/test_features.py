@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timezone
 
 import numpy as np
@@ -80,6 +81,28 @@ def test_feature_store_rejects_rewriting_history() -> None:
     assert feature_store.get("ACME", as_of)["close"] == 101.0
 
 
+def test_feature_store_rejects_a_rewritten_source_hash() -> None:
+    """#402 N1: provenance is identity, so a new source hash is a conflict."""
+
+    store = JanusStore(":memory:")
+    feature_store = FeatureStore(store)
+    as_of = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    feature_store.materialize("ACME", as_of, {"close": 100.0}, source_hash="src-1")
+    with pytest.raises(FeatureConflict) as error:
+        feature_store.materialize("ACME", as_of, {"close": 100.0}, source_hash="src-2")
+
+    message = str(error.value)
+    assert "src-1" in message and "src-2" in message
+    assert "allow_revision" in message
+    assert feature_store.snapshot("ACME", as_of)["source_hash"] == "src-1"
+
+    feature_store.materialize(
+        "ACME", as_of, {"close": 100.0}, source_hash="src-2", allow_revision=True
+    )
+    assert feature_store.snapshot("ACME", as_of)["source_hash"] == "src-2"
+
+
 def test_features_hash_changes_with_values() -> None:
     first = {"close": 100.0, "rsi_14": 50.0}
     second = {"close": 101.0, "rsi_14": 50.0}
@@ -155,3 +178,43 @@ def test_allow_revision_replaces_a_disjoint_vector() -> None:
             ).fetchall()
         }
     assert names == {"b"}
+
+def test_history_order_is_total_because_as_of_is_unique() -> None:
+    """N5: one `as_of` per `(entity, name, version)`, so there is no tie to break.
+
+    `docs/DATA_MODEL.md` used to promise "newest first (ties by name)"; that
+    tie cannot happen, because the primary key pins `as_of` inside one name's
+    history. This test pins the order the code actually guarantees and the
+    primary key that makes it total.
+    """
+
+    store = JanusStore(":memory:")
+    feature_store = FeatureStore(store)
+    first = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    second = datetime(2026, 2, 1, tzinfo=timezone.utc)
+
+    feature_store.materialize("ACME", first, {"close": 100.0})
+    feature_store.materialize("ACME", second, {"close": 110.0})
+
+    stamps = [row["as_of"] for row in feature_store.history("ACME", "close")]
+    assert stamps == sorted(stamps, reverse=True)
+    assert len(stamps) == len(set(stamps)) == 2
+
+    # A second row at the same (entity, as_of, name, version) is not a tie the
+    # ordering could break; the schema refuses it outright.
+    with pytest.raises(sqlite3.IntegrityError):
+        store.connection.execute(
+            "INSERT INTO feature_value (entity_id, as_of, name, version, value,"
+            " features_hash, source_hash, computed_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "ACME",
+                first.isoformat(),
+                "close",
+                "v1",
+                "100.0",
+                features_hash({"close": 100.0}),
+                "",
+                first.isoformat(),
+            ),
+        )

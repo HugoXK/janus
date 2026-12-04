@@ -2,10 +2,43 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from janus.data.base import DataSource, DataUnavailable
+from janus.data.licensing import BUILTIN_POSTURES, LicenseDecision, LicensePosture
 from janus.data.scheduler import IngestionScheduler
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
+
+# Test doubles are not shipped adapters. Declare their posture here so the
+# production fail-closed table stays limited to the six real sources.
+_TEST_SOURCE_NAMES = (
+    "entity-failing",
+    "exploding",
+    "fail-once",
+    "fake",
+    "first",
+    "gated",
+    "gated-one",
+    "later-first",
+    "leaky",
+    "second",
+)
+
+
+@pytest.fixture(autouse=True)
+def _test_source_postures(monkeypatch) -> None:
+    for name in _TEST_SOURCE_NAMES:
+        monkeypatch.setitem(
+            BUILTIN_POSTURES,
+            name,
+            LicensePosture(
+                source=name,
+                storage=LicenseDecision.ALLOWED,
+                export=LicenseDecision.ALLOWED,
+                share=LicenseDecision.ALLOWED,
+            ),
+        )
 
 
 class FakeSource(DataSource):

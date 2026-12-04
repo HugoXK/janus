@@ -1,9 +1,19 @@
 # Changelog
 
+## [0.2.0]
+
+Release v0.2.0
+
 ## [Unreleased]
 
 ### Fixed
 
+- Feature history ordering is documented as what it is (#402 N5):
+  `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
+  key `(entity_id, as_of, name, version)` and the query's fixed entity/name/
+  version make `as_of` unique inside one history, so a tie cannot occur. The
+  dead `name ASC` tie-break is gone and a test pins the total order and the
+  primary key that guarantees it.
 - Observability: a misconfigured `JANUS_TRACES` warns once and degrades instead
   of becoming a file in the working directory — `banana` or a bare `spans.jsonl`
   no longer creates a span file, and `otel` without the `[otel]` extra warns

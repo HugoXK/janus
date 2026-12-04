@@ -34,6 +34,8 @@ AUDIT_KINDS = (
     "portfolio_event",
     "comment",
     "thread",
+    "license_refusal",
+    "license_export_denied",
 )
 
 

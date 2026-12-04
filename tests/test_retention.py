@@ -5,9 +5,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from janus.config import Settings
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.retention import (
     RetentionPolicy,
+    RetentionResult,
     RetentionRule,
     apply_retention,
     export_redacted,
@@ -315,3 +317,27 @@ def test_policy_rejects_non_integer_default_days(days) -> None:
     message = str(excinfo.value)
     assert "integer number of days" in message
     assert repr(days) in message
+
+
+def test_posture_retention_days_applies() -> None:
+    as_of = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    settings = Settings(data={"sources": {"rss": {"retention_days": 30}}})
+
+    def run_once() -> RetentionResult:
+        store = JanusStore(":memory:")
+        store.insert_observation(
+            _obs("expired", published_at=as_of - timedelta(days=30))
+        )
+        store.insert_observation(_obs("young", published_at=as_of - timedelta(days=29)))
+        store.insert_observation(
+            _obs("no-rule", source="gdelt", published_at=as_of - timedelta(days=400))
+        )
+        return apply_retention(store, as_of=as_of, settings=settings)
+
+    first = run_once()
+    second = run_once()
+    assert first.deleted_ids == ("expired",)
+    assert first.deleted_ids == second.deleted_ids
+    assert first.by_source == {"rss": 1}
+    assert first.kept == 2
+    assert second.deleted == first.deleted

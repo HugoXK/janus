@@ -42,20 +42,6 @@ class FeatureStore:
     ) -> str:
         stamp = _normalize_as_of(as_of)
         digest = features_hash(features)
-        with self.store.locked():
-            existing = self.store.connection.execute(
-                """
-                SELECT DISTINCT features_hash FROM feature_value
-                WHERE entity_id = ? AND as_of = ? AND version = ?
-                """,
-                (entity_id, stamp, version),
-            ).fetchall()
-        hashes = {row["features_hash"] for row in existing}
-        if hashes and hashes != {digest} and not allow_revision:
-            raise FeatureConflict(
-                f"features for {entity_id} at {stamp} ({version}) already exist "
-                "with a different hash; use a new version or allow_revision=True"
-            )
 
         computed_at = utcnow().isoformat()
         # ``feature_version`` is a label on the payload, not a stored feature, so
@@ -74,8 +60,34 @@ class FeatureStore:
             )
             for name in names
         ]
+        # One critical section: the check and the write must not be separated, or
+        # two writers of different vectors at the same key both pass a check that
+        # was already stale and the upsert silently keeps the last one (#402 N2).
         with self.store.locked():
             with self.store.connection:
+                existing = self.store.connection.execute(
+                    """
+                    SELECT DISTINCT features_hash, source_hash FROM feature_value
+                    WHERE entity_id = ? AND as_of = ? AND version = ?
+                    """,
+                    (entity_id, stamp, version),
+                ).fetchall()
+                # Provenance is part of the stored identity: the same values with a
+                # new ``source_hash`` name a different input snapshot, so they are a
+                # conflict rather than an update (#402 N1).
+                stored = {
+                    (row["features_hash"], row["source_hash"]) for row in existing
+                }
+                if stored and stored != {(digest, source_hash)} and not allow_revision:
+                    raise FeatureConflict(
+                        f"features for {entity_id} at {stamp} ({version}) already "
+                        f"exist with features_hash "
+                        f"{sorted({row[0] for row in stored})} and source_hash "
+                        f"{sorted({row[1] for row in stored})}; this call has "
+                        f"features_hash {digest!r} and source_hash {source_hash!r}. "
+                        "Pass a new version, the same source_hash, or "
+                        "allow_revision=True to rewrite provenance"
+                    )
                 if allow_revision:
                     # A revision is an overwrite of the whole vector, not a
                     # patch of the names that happen to be in the new payload.
@@ -199,6 +211,11 @@ class FeatureStore:
         ``as_of=None`` keeps the full history; a value returns only rows
         published at or before that instant, so a caller can render the same
         view it would have seen then.
+
+        ``as_of DESC`` is a total order: the primary key is
+        ``(entity_id, as_of, name, version)`` and the query pins entity, name
+        and version, so two returned rows never share an ``as_of`` and there is
+        no tie to break.
         """
 
         cut = _normalize_as_of(as_of) if as_of is not None else None
@@ -209,7 +226,7 @@ class FeatureStore:
                 FROM feature_value
                 WHERE entity_id = ? AND name = ? AND version = ?
                   AND (? IS NULL OR as_of <= ?)
-                ORDER BY as_of DESC, name ASC
+                ORDER BY as_of DESC
                 LIMIT ?
                 """,
                 (entity_id, name, version, cut, cut, limit),
