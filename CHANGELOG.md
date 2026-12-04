@@ -50,6 +50,8 @@ Release v0.2.0
   without an end. An aware `as_of`, or an ISO-8601 string carrying an offset, is
   stamped in one sortable UTC form; a naive value is refused, never coerced. Docs enumerate the accepted forms and each refusal
   (#400).
+- CLI: a bare `janus` prints its help and exits 2 again; the eager `--version`
+  callback had made a typo'd invocation exit 0 with no output.
 
 ### Added
 
@@ -186,6 +188,17 @@ Release v0.2.0
   carries all three instead of only `as_of`. The fill is additive: a caller's
   scope (the demo's) keeps its own `run_id`, so existing span and metric keys are
   byte-identical.
+- Release automation (#58): a `v*` tag publishes `ghcr.io/hugoxk/janus:<tag>`
+  for `linux/amd64` and `linux/arm64` (asserted with `docker buildx imagetools
+  inspect`), runs the image's `demo` and checks the golden `Janus demo` header,
+  publishes the wheel and sdist to PyPI from a distributions-only directory with
+  OIDC trusted publishing (no long-lived token), installs the wheel and the DSH
+  plugin tarball in clean containers, and records each artifact's sha256 in the release notes. A gate
+  job refuses a mismatched tag before anything is pushed, and PyPI runs before
+  GHCR so a failed upload leaves no image tag claiming the version
+  (`docs/RELEASE.md`).
+- CLI: `janus --version` prints the same line as `janus version`, so the release
+  install check needs no subcommand.
 
 ### Fixed
 

@@ -15,6 +15,9 @@ PYPROJECT_VERSION = re.compile(r'(?m)^version\s*=\s*"([^"]+)"')
 INIT_VERSION = re.compile(r'(?m)^__version__\s*=\s*"([^"]+)"')
 
 
+DISTRIBUTION_SUFFIXES = (".whl", ".tar.gz")
+
+
 @dataclass(frozen=True)
 class VersionHit:
     path: Path
@@ -118,6 +121,38 @@ def _update_changelog(path: Path, version: str, message: str) -> None:
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
+def stage_pypi(dist: Path, out: Path) -> list[Path]:
+    """Move the wheel and sdist into `out`, leaving every other file behind.
+
+    `pypa/gh-action-pypi-publish` runs `twine check` and `twine upload` over
+    every entry in `packages-dir`, so handing it a directory that also holds the
+    npm tarball, the SBOM or the manifest fails the release. The selection lives
+    here instead of a shell glob, and it refuses an `out` that would hold
+    anything which is not a distribution.
+    """
+
+    out.mkdir(parents=True, exist_ok=True)
+    unexpected = sorted(
+        path.name
+        for path in out.iterdir()
+        if not path.is_file() or not path.name.endswith(DISTRIBUTION_SUFFIXES)
+    )
+    if unexpected:
+        raise ValueError(
+            f"{out} holds files that are not distributions: {', '.join(unexpected)}"
+        )
+    distributions = sorted(
+        path
+        for path in dist.iterdir()
+        if path.is_file() and path.name.endswith(DISTRIBUTION_SUFFIXES)
+    )
+    if not distributions:
+        raise ValueError(f"no wheel or sdist in {dist}")
+    for path in distributions:
+        path.replace(out / path.name)
+    return sorted(out.iterdir())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("."))
@@ -129,8 +164,26 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Fail unless the package version matches this release tag",
     )
+    parser.add_argument(
+        "--stage-pypi",
+        type=Path,
+        metavar="DIR",
+        help="Move the wheel and sdist from dist/ into DIR for the PyPI upload",
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    # Staging only moves files, so it runs before the version check rather than
+    # depending on the version files being present.
+    if args.stage_pypi:
+        out = args.stage_pypi if args.stage_pypi.is_absolute() else root / args.stage_pypi
+        try:
+            staged = stage_pypi(root / "dist", out)
+        except (OSError, ValueError) as exc:
+            print(f"pypi staging failed: {exc}", file=sys.stderr)
+            return 1
+        for path in staged:
+            print(f"pypi: {path}")
+        return 0
     try:
         if args.bump:
             changes = bump_version(

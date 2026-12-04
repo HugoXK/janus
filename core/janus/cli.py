@@ -304,14 +304,34 @@ app.add_typer(sentiment_app, name="sentiment")
 app.add_typer(exec_app, name="exec")
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def _configure_cli(
+    ctx: typer.Context,
     log_format: str = typer.Option("text", "--log-format", help="Log format: text or json"),
     log_level: str = typer.Option(
         "INFO", "--log-level", help="DEBUG, INFO, WARNING, ERROR, CRITICAL"
     ),
+    show_version: bool = typer.Option(
+        False,
+        "--version",
+        is_eager=True,
+        help="Print the installed version and exit; same output as `janus version`.",
+    ),
 ) -> None:
     """Configure structured logging for every command."""
+
+    # Release install checks (`pip install dist/*.whl && janus --version`) need
+    # the version without a subcommand; keep the text identical to `janus version`.
+    if show_version:
+        typer.echo(f"janus {__version__} (schema {SCHEMA_VERSION})")
+        raise typer.Exit()
+
+    # A bare `janus` is a typo'd invocation, not a success: print the help and
+    # exit 2, the code Typer's own "Missing command" used to use. Silently
+    # exiting 0 would make `janus > run.log` look like a clean run.
+    if ctx.invoked_subcommand is None:
+        typer.echo(ctx.get_help())
+        raise typer.Exit(code=2)
 
     try:
         configure_logging(log_level, log_format)

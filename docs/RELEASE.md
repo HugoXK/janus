@@ -101,9 +101,97 @@ The checks are per file:
 (top-level names only — a nested `nested/MANIFEST.json` added later is reported as
 `undeclared`), symlinks are skipped rather than followed, and hidden files are
 ignored. The hidden-file rule matches the workflow: `uv build` leaves a one-byte
-`dist/.gitignore`, while the upload step's `files: dist/*` never ships dotfiles, so
+`dist/.gitignore`, while the release step lists its assets explicitly
+(`dist/python/*.whl`, `dist/python/*.tar.gz`, `dist/*.tgz`, `dist/SBOM.json`,
+`dist/MANIFEST.json`, `dist/MANIFEST.sig`) so a dotfile is never shipped, and
 declaring one would make a release built by this page fail its own install-side
 check. Every other file under `dist/` is an artifact.
+
+## Distribution: GHCR, PyPI and the npm tarball
+
+A tag release runs `.github/workflows/release.yml` in four ordered jobs, and the
+order is the failure containment:
+
+1. **`gate`** — `scripts/release.py --expect-tag "${GITHUB_REF_NAME#v}"` must
+   pass, and the same command with the deliberately wrong tag
+   `0.0.0-not-a-release` must fail. Nothing is pushed before this job is green,
+   so a mismatched tag cannot produce a partial release. The refusing run is a
+   dry-run proof kept in the workflow log, not a second release path.
+2. **`release`** — build, sign, verify, and install the artifacts in clean
+   containers (`python:3.12-slim` for the wheel, `node:22-slim` for the plugin
+   tarball). The container checks are the install-side promise: the bytes that
+   verify are the bytes that install. The step then stages the wheel and sdist
+   into `dist/python/` (`scripts/release.py --stage-pypi`), so PyPI is handed a
+   directory that contains distributions and nothing else.
+3. **`publish-pypi`** — publishes the wheel and sdist from `dist/python/` to
+   PyPI through **OIDC trusted publishing** (`pypa/gh-action-pypi-publish`,
+   `id-token: write`, `environment: pypi`). There is no PyPI password and no
+   long-lived upload token in the repository secrets. The action runs
+   `twine check` and `twine upload` over every entry in `packages-dir`, which is
+   why `dist/` itself — also holding the npm tarball, the SBOM and the
+   signed manifest — would fail the upload on the first tag.
+4. **`publish-image`** — buildx pushes `ghcr.io/hugoxk/janus:<tag>` for
+   `linux/amd64` and `linux/arm64`, then the workflow asserts the registry
+   manifest with `docker buildx imagetools inspect` and runs
+   `docker run --rm … demo`, checking the first line is `Janus demo`.
+5. **`publish-github`** — uploads the wheel, sdist, npm tarball, SBOM and signed
+   manifest as release assets and writes the release notes, which record the
+   sha256 of every artifact including the wheel.
+
+PyPI runs before GHCR on purpose: a failed PyPI upload stops the run before an
+image tag can claim the version. The npm tarball is **not** published
+automatically (non-goal of JAN-093); it is built, verified, and attached to the
+GitHub release, and `npm publish dsh-plugin/…tgz` stays a manual step.
+
+### Human prerequisites (once per repository)
+
+Two switches are outside this repository and must exist before the first tagged
+release:
+
+1. **GHCR** — the workflow authenticates with `GITHUB_TOKEN`; the package
+   `ghcr.io/hugoxk/janus` grants `write` to the repository through the
+   organization's package permissions. If the package is created private, the
+   owner sets visibility and the repository's package access explicitly; no
+   extra secret is created.
+2. **PyPI trusted publishing** — on PyPI, the project `janus` (or the name
+   claimed for this repository) is configured with a *pending publisher* for
+   GitHub Actions: owner `HugoXK`, repository `janus`, workflow
+   `release.yml`, environment `pypi`. After the first successful publish the
+   publisher becomes active. No password is added to secrets.
+
+The same human needs to create a `pypi` environment in the repository settings
+(the workflow names it, so a missing environment fails closed).
+
+### Release checklist
+
+1. The version agrees in `pyproject.toml`, `core/janus/__init__.py`,
+   `dsh-plugin/package.json` and `dsh-plugin/package-lock.json` — the `gate` job
+   refuses a tag that disagrees with any of them.
+2. `JANUS_RELEASE_KEY` exists in the release environment (the sign step exits
+   `2` without it).
+3. Push the annotated tag `v<version>` (or dispatch the workflow with
+   `--ref v<version>`); the weekly-release job does the dispatch.
+4. Watch the four jobs: `gate`, `release`, `publish-pypi`, `publish-image`,
+   `publish-github`. A red `publish-pypi` means nothing was published anywhere.
+5. Check the release page: the notes table lists the wheel digest, and
+   `docker run --rm ghcr.io/hugoxk/janus:<tag> demo` prints `Janus demo` for the
+   amd64 and arm64 manifests.
+6. In a clean shell, `pip install janus==<version>` and `janus --version` prints
+   the tag's version; install the attached plugin tarball with
+   `npm install /path/to/hugoxk-janus-dsh-<version>.tgz`.
+
+### Artifact checks
+
+| Check | Where | Fails when |
+| --- | --- | --- |
+| tag matches every version file | `gate` job | any of the four files disagrees |
+| the wrong tag is refused | `gate` job (dry run) | `release.py` accepts `0.0.0-not-a-release` |
+| manifest and signature verify | `release` job | one byte changed, or no key |
+| wheel installs and prints its version | `release` job, clean `python:3.12-slim` | import or console-script breakage |
+| plugin tarball installs | `release` job, clean `node:22-slim` | missing files in the npm tarball |
+| both platforms under the GHCR tag | `publish-image` job | one platform missing from the registry manifest |
+| the image runs the demo | `publish-image` job | non-zero exit or a changed golden header |
+| wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
 
 ## Compatibility matrix
 
