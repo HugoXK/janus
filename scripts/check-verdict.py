@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Check that a PASS verdict binds the current PR head (#413).
+
+The repo-local half of the merge gate: ``scripts/merge-pr.sh`` calls it before
+``gh pr merge``, so a verdict that is missing, short, stale or written by the
+wrong seat refuses the merge here instead of relying on the operator's memory.
+It prints one ``DO NOT MERGE: <reason>`` line per failure.
+
+It owns verdict binding (the newest review by the reviewer account, its
+``Verdict: PASS at <40-hex>``, the 800-character floor, and a ``Seat-token``
+that resolves through ``seat_token.verify()`` to the claim posted for this
+head) and the tier's seat count (``risk:T3`` two claimed seats, ``risk:T1`` and
+``risk:T2`` one). It does not re-implement the checks-green rollup or the
+security row: the row is delegated to
+``.github/scripts/merge_gate.py --veto-only --require-security-row``, and the
+``Verdict:``/claim parsers live in ``review_gate.py``/``seat_token.py``, so
+there is one source of truth per gate.
+
+Usage::
+
+    scripts/check-verdict.py <owner/repo> <pr> [--head <sha>] [--merge-gate PATH]
+
+Exit 0 on ``MERGE OK`` and 1 on any refusal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Optional
+
+ROOT = Path(__file__).resolve().parent.parent
+_SCRIPTS = ROOT / ".github" / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+import review_gate  # noqa: E402  (after the sys.path bootstrap)
+import seat_token  # noqa: E402
+
+#: The verdict is posted by the review account, never by the author.
+REVIEWER_ENV = "MERGE_VERDICT_REVIEWER"
+DEFAULT_REVIEWER = "HugoXK-bot"
+
+#: Declared seats per tier, from ``docs/REVIEW-CHECKLIST.md``: a ``risk:T3`` PR
+#: needs two distinct claimed seats, a ``risk:T1``/``risk:T2`` PR one.
+SEATS_BY_TIER = {"risk:t3": 2, "risk:t2": 1, "risk:t1": 1}
+
+MIN_VERDICT_CHARS = 800
+DEFAULT_MERGE_GATE = _SCRIPTS / "merge_gate.py"
+
+
+def reviewer_login() -> str:
+    """The reviewer account; overridable for a deployment with another seat."""
+
+    return (os.environ.get(REVIEWER_ENV) or DEFAULT_REVIEWER).strip()
+
+
+def declared_tier(labels: list[str]) -> Optional[str]:
+    """The highest ``risk:`` tier declared on the PR, or ``None``."""
+
+    dense = {label.casefold() for label in labels}
+    for tier in ("risk:t3", "risk:t2", "risk:t1"):
+        if tier in dense:
+            return tier
+    return None
+
+
+def seats_required(labels: list[str]) -> int:
+    """How many claimed seats the declared tier needs."""
+
+    tier = declared_tier(labels)
+    return SEATS_BY_TIER.get(tier, 0) if tier else 0
+
+
+def _login(row: dict[str, Any]) -> str:
+    return ((row.get("user") or {}).get("login") or "").strip()
+
+
+def claim_comments(comments: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """``(login, body)`` pairs: only a dispatcher comment can be a claim."""
+
+    return [(_login(comment), comment.get("body") or "") for comment in comments]
+
+
+def pass_seats(
+    reviews: list[dict[str, Any]],
+    comments: list[dict[str, Any]],
+    head: str,
+) -> list[str]:
+    """Distinct seat labels whose PASS at *head* carries a valid token.
+
+    ``commit_id`` is not trusted (GitHub retargets it when the head moves), and
+    neither is a bare ``Reviewer:`` label: a seat counts only when
+    ``seat_token.verify()`` matches the verdict's token to a claim the
+    dispatcher posted for *head*. That is the same parser the required
+    ``review-gate`` check uses, so a verdict cannot be honest for one and not
+    the other.
+    """
+
+    claims = claim_comments(comments)
+    seats: list[str] = []
+    for review in reviews:
+        if review.get("state") != "APPROVED":
+            continue
+        body = review.get("body") or ""
+        if review_gate.bound_verdict(body, head) != "PASS":
+            continue
+        seat, _detail = seat_token.verify(claims, body, head)
+        if seat is None:
+            continue
+        folded = seat.casefold()
+        if folded not in seats:
+            seats.append(folded)
+    return seats
+
+
+def verdict_failures(
+    reviews: list[dict[str, Any]],
+    comments: list[dict[str, Any]],
+    labels: list[str],
+    head: str,
+) -> list[str]:
+    """Refusals owned by the verdict binding; empty means bound."""
+
+    failures: list[str] = []
+    reviewer = reviewer_login()
+    mine = [review for review in reviews if _login(review) == reviewer]
+    if not mine:
+        failures.append(f"no review by {reviewer} on this PR")
+        return failures
+
+    newest = review_gate._newest(mine)[0]
+    state = newest.get("state")
+    if state != "APPROVED":
+        failures.append(f"newest review by {reviewer} is {state!r}, not APPROVED")
+        return failures
+
+    body = newest.get("body") or ""
+    if review_gate.bound_verdict(body, head) != "PASS":
+        failures.append(
+            f"newest review by {reviewer} has no 'Verdict: PASS at {head}' line "
+            "(the adjacent token must be the full head sha)"
+        )
+    if len(body) < MIN_VERDICT_CHARS:
+        failures.append(
+            f"verdict too short ({len(body)} chars < {MIN_VERDICT_CHARS})"
+        )
+
+    required = seats_required(labels)
+    if required:
+        seats = pass_seats(mine, comments, head)
+        if len(seats) < required:
+            shown = ", ".join(seats) or "none"
+            failures.append(
+                f"{declared_tier(labels)} needs {required} distinct claimed "
+                f"seat(s) at {head[:12]} (found {len(seats)}: {shown})"
+            )
+    return failures
+
+
+def security_row_failures(
+    repo: str,
+    pr: int,
+    merge_gate: Path = DEFAULT_MERGE_GATE,
+    *,
+    token: Optional[str] = None,
+) -> list[str]:
+    """Delegate the security row to the gate script; refuse on its non-zero.
+
+    The row is a release of a veto, so it is read by the same code that owns the
+    veto: a second parser here could disagree with the required ``merge-gate``
+    check. For ``risk:T2``/``risk:T3`` a missing row refuses too — absence is
+    not clearance.
+    """
+
+    token = (
+        token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    )
+    env = {**os.environ, "GH_REPO": repo, "GH_TOKEN": token}
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(merge_gate),
+                "--veto-only",
+                "--require-security-row",
+                "--pr",
+                str(pr),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:  # pragma: no cover - IO
+        return [f"cannot run {merge_gate}: {exc}"]
+    if result.returncode == 0:
+        return []
+    detail = (result.stdout or result.stderr or "").strip().splitlines()
+    reason = detail[-1] if detail else f"exit {result.returncode}"
+    return [f"security row: {reason}"]
+
+
+def evaluate(
+    pr: dict[str, Any],
+    reviews: list[dict[str, Any]],
+    comments: list[dict[str, Any]],
+    labels: list[str],
+    head: str,
+    row_failures: Optional[list[str]] = None,
+) -> list[str]:
+    """Return the refusal reasons for *head*; an empty list means mergeable."""
+
+    head = head.lower()
+    failures = verdict_failures(reviews, comments, labels, head)
+    if row_failures:
+        failures.extend(row_failures)
+    return failures
+
+
+def _api(repo: str, path: str) -> Any:
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise RuntimeError("GH_TOKEN is required")
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}{path}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "janus-check-verdict",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"GitHub API unreachable: {exc.reason}") from exc
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", help="owner/name")
+    parser.add_argument("pr", type=int, help="pull request number")
+    parser.add_argument(
+        "--head",
+        default=None,
+        help="sha that was gated (default: the PR's current headRefOid)",
+    )
+    parser.add_argument(
+        "--merge-gate",
+        default=str(DEFAULT_MERGE_GATE),
+        help="the merge_gate.py that owns the security row (default: the repo's)",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        pr = _api(args.repo, f"/pulls/{args.pr}")
+        reviews = _api(args.repo, f"/pulls/{args.pr}/reviews?per_page=100")
+        comments = _api(args.repo, f"/issues/{args.pr}/comments?per_page=100")
+    except RuntimeError as exc:
+        print(f"DO NOT MERGE: cannot read PR #{args.pr} in {args.repo}: {exc}")
+        return 1
+
+    head = (args.head or pr.get("head", {}).get("sha") or "").lower()
+    if len(head) < 7:
+        print("DO NOT MERGE: no head sha to bind the verdict to")
+        return 1
+
+    labels = [label.get("name", "") for label in pr.get("labels") or []]
+    row_failures = security_row_failures(args.repo, args.pr, Path(args.merge_gate))
+    failures = evaluate(pr, reviews, comments, labels, head, row_failures)
+
+    for failure in failures:
+        print(f"DO NOT MERGE: {failure}")
+    if failures:
+        return 1
+
+    print(f"MERGE OK: {args.repo} #{args.pr} at {head[:12]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
