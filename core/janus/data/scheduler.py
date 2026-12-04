@@ -8,11 +8,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
+from ..config import Settings
+from ..logging import correlation_scope, log_event, redact
+from ..memory.audit import AuditChain
 from ..memory.models import Observation, utcnow
 from ..memory.store import JanusStore
-from ..logging import correlation_scope, log_event, redact
 from ..telemetry import span
 from .base import DataSource
+from .licensing import LicenseRefusal, record_refusal, refusal_for
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,7 @@ class IngestionScheduler:
         retries: int = 3,
         backoff_seconds: float = 0.0,
         max_concurrency: int = 1,
+        settings: Settings | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError(f"max_concurrency must be >= 1, got {max_concurrency}")
@@ -68,6 +72,7 @@ class IngestionScheduler:
         self.retries = retries
         self.backoff_seconds = backoff_seconds
         self.max_concurrency = max_concurrency
+        self.settings = settings
 
     def run(
         self,
@@ -75,12 +80,47 @@ class IngestionScheduler:
         entities: list[str],
         start: datetime,
         end: datetime,
-    ) -> IngestionResult:
+    ) -> IngestionResult | LicenseRefusal:
         run_id = uuid4().hex
         with correlation_scope(run_id=run_id, as_of=end.isoformat()), span(
             "ingest", source=source.name, entities=len(entities)
         ):
+            refusal = refusal_for(source.name, run_id=run_id, settings=self.settings)
+            if refusal is not None:
+                return self._refuse(source, end, refusal)
             return self._run(source, entities, start, end, run_id)
+
+    def _refuse(
+        self,
+        source: DataSource,
+        end: datetime,
+        refusal: LicenseRefusal,
+    ) -> LicenseRefusal:
+        """Record a refusal without fetching or writing an observation."""
+
+        stamp = utcnow().isoformat()
+        counts = json.dumps(
+            {"refused": 1, "code": refusal.code}, separators=(",", ":")
+        )
+        self.store.connection.execute(
+            """
+            INSERT INTO ingestion_run
+            (id, source, started_at, finished_at, status, counts)
+            VALUES (?, ?, ?, ?, 'refused', ?)
+            """,
+            (refusal.run_id, source.name, stamp, stamp, counts),
+        )
+        self.store.connection.commit()
+        record_refusal(AuditChain(self.store), refusal)
+        log_event(
+            "ingestion.refused",
+            level=logging.WARNING,
+            run_id=refusal.run_id,
+            source=source.name,
+            code=refusal.code,
+            as_of=end.isoformat(),
+        )
+        return refusal
 
     def _run(
         self,
@@ -312,7 +352,14 @@ class IngestionScheduler:
         source: DataSource,
         start: datetime,
         end: datetime,
-    ) -> ReplayResult:
+    ) -> ReplayResult | LicenseRefusal:
+        refusal = refusal_for(
+            source.name,
+            run_id=f"replay-{uuid4().hex}",
+            settings=self.settings,
+        )
+        if refusal is not None:
+            return self._refuse(source, end, refusal)
         rows = self.store.connection.execute(
             """
             SELECT id, entity_id FROM ingestion_dead_letter

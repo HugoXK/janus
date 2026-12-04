@@ -16,6 +16,17 @@ from . import __version__
 from .config import load_settings
 from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
+from .data.licensing import (
+    LICENSE_AUDIT_KINDS,
+    SHIPPED_SOURCES,
+    LicenseConfigError,
+    LicenseExportDenied,
+    format_posture,
+    guard_outbound,
+    license_offenders,
+    load_postures,
+    resolve_posture,
+)
 from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
 from .analysis.factors import (
@@ -1306,8 +1317,8 @@ def share_request(
     except (json.JSONDecodeError, TypeError, OSError) as exc:
         raise typer.BadParameter("payload must be valid JSON") from exc
     stamp = _stamp_option(as_of)
-    service = ShareService(_open_store(db))
     try:
+        service = ShareService(_open_store(db), settings=load_settings())
         request = service.request(
             kind=kind,
             payload=body,
@@ -1315,6 +1326,9 @@ def share_request(
             snapshot_hash=snapshot_hash,
             requested_by=requested_by,
         )
+    except LicenseExportDenied as exc:
+        typer.echo(f"{exc.code}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     card = request.card().to_dict()
@@ -1696,15 +1710,18 @@ def retention_apply(
     """Delete observations whose retention window has expired."""
 
     stamp = _stamp_option(as_of)
-    policy = RetentionPolicy(
-        rules=tuple(_retention_rule(item) for item in (rule or [])),
-        default_max_age_days=default_days,
-    )
-    load_settings()
+    policy = None
+    if rule or default_days is not None:
+        policy = RetentionPolicy(
+            rules=tuple(_retention_rule(item) for item in (rule or [])),
+            default_max_age_days=default_days,
+        )
+    settings = load_settings()
     result = apply_retention(
         _open_store(db),
         as_of=stamp,
         policy=policy,
+        settings=settings,
         dry_run=dry_run,
     )
     if as_json:
@@ -1897,8 +1914,20 @@ def retention_export(
     """Export one entity's as-of observations with selected fields redacted."""
 
     stamp = _stamp_option(as_of)
-    load_settings()
-    rows = _open_store(db).query_observations_as_of(entity, stamp, mode="published")
+    settings = load_settings()
+    store = _open_store(db)
+    rows = store.query_observations_as_of(entity, stamp, mode="published")
+    try:
+        guard_outbound(
+            chain=AuditChain(store),
+            sources=(row.source for row in rows),
+            capability="export",
+            path="retention export",
+            settings=settings,
+        )
+    except LicenseExportDenied as exc:
+        typer.echo(f"{exc.code}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     target = export_redacted(rows, out, fields=field or [])
     typer.echo(f"wrote {len(rows)} redacted observation(s) to {target}")
 
@@ -3332,14 +3361,19 @@ def archive_export(
     """Write a hash-manifested as-of snapshot archive."""
 
     stamp = _stamp_option(as_of)
-    load_settings()
+    settings = load_settings()
+    store = _open_store(db)
     try:
         manifest = export_snapshot(
-            _open_store(db),
+            store,
             out,
             as_of=stamp,
             parquet=not no_parquet,
+            settings=settings,
         )
+    except LicenseExportDenied as exc:
+        typer.echo(f"{exc.code}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if as_json:
@@ -5559,3 +5593,110 @@ def casefile_verify(
             typer.echo(f"error [casefile]: {error}", err=True)
     if not result.ok:
         raise typer.Exit(code=1)
+
+
+license_app = typer.Typer(help="Inspect per-source licence postures and refusals.")
+
+
+@license_app.command("list")
+def license_list(
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List every source posture in stable source order."""
+
+    try:
+        postures = load_postures(load_settings())
+    except LicenseConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    ordered = [postures[source] for source in sorted(postures)]
+    if as_json:
+        typer.echo(
+            json.dumps([posture.as_dict() for posture in ordered], indent=2, sort_keys=True)
+        )
+        return
+    for posture in ordered:
+        typer.echo(format_posture(posture))
+
+
+@license_app.command("show")
+def license_show(
+    source: str = typer.Argument(..., help="Adapter source name"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show one source's effective posture, including config overrides."""
+
+    try:
+        posture = resolve_posture(source, load_settings())
+    except LicenseConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if posture is None:
+        typer.echo(f"{source}: license_posture_unknown", err=True)
+        raise typer.Exit(code=1)
+    if as_json:
+        typer.echo(json.dumps(posture.as_dict(), indent=2, sort_keys=True))
+    else:
+        typer.echo(format_posture(posture))
+
+
+@license_app.command("check")
+def license_check(
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Fail when a shipped adapter has no posture or an override is invalid."""
+
+    settings = load_settings()
+    offenders = license_offenders(settings)
+    if as_json:
+        typer.echo(json.dumps(list(offenders), indent=2, sort_keys=True))
+    else:
+        for offender in offenders:
+            typer.echo(offender, err=True)
+        if not offenders:
+            typer.echo(f"ok: {len(SHIPPED_SOURCES)} source postures valid")
+    if offenders:
+        raise typer.Exit(code=1)
+
+
+@license_app.command("audit")
+def license_audit(
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Only entries at or before this timestamp"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Read licence refusals from the append-only audit chain."""
+
+    stamp = _stamp_option(as_of) if as_of is not None else None
+    load_settings()
+    entries = [
+        entry
+        for entry in AuditChain(_open_store(db)).entries(as_of=stamp)
+        if entry.kind in LICENSE_AUDIT_KINDS
+    ]
+    payload = [
+        {
+            "seq": entry.seq,
+            "kind": entry.kind,
+            "ref_id": entry.ref_id,
+            "recorded_at": entry.recorded_at.isoformat(),
+            "payload": entry.payload,
+        }
+        for entry in entries
+    ]
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    if not entries:
+        typer.echo("no license audit entries")
+        return
+    for item in payload:
+        typer.echo(
+            f"{item['seq']} {item['recorded_at']} {item['kind']} {item['ref_id']} "
+            f"{json.dumps(item['payload'], sort_keys=True)}"
+        )
+
+
+app.add_typer(license_app, name="license")

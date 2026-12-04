@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .. import __version__
+from ..config import Settings
 from ..contracts import SCHEMA_VERSION
 from .models import Observation
 from .store import JanusStore
@@ -72,6 +73,13 @@ def _observation_rows(store: JanusStore, as_of: datetime) -> list[dict[str, Any]
     return sorted(rows, key=lambda item: (item["entity_id"], item["published_at"], item["id"]))
 
 
+def snapshot_sources(store: JanusStore, as_of: datetime) -> tuple[str, ...]:
+    """The distinct observation sources an archive at ``as_of`` would contain."""
+
+    rows = _observation_rows(store, as_of)
+    return tuple(sorted({str(row["source"]) for row in rows}))
+
+
 def _feature_rows(store: JanusStore, as_of: datetime) -> list[dict[str, Any]]:
     stamp = as_of.astimezone(timezone.utc).isoformat()
     rows = store.connection.execute(
@@ -117,12 +125,23 @@ def export_snapshot(
     *,
     as_of: datetime,
     parquet: bool = True,
+    settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Write a hash-manifested as-of snapshot archive."""
 
+    from ..data.licensing import guard_outbound
+    from .audit import AuditChain
+
+    observations = _observation_rows(store, as_of)
+    guard_outbound(
+        chain=AuditChain(store),
+        sources=(str(row["source"]) for row in observations),
+        capability="export",
+        path="archive export",
+        settings=settings,
+    )
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
-    observations = _observation_rows(store, as_of)
     features = _feature_rows(store, as_of)
     _write_json(target / "observations.json", observations)
     _write_json(target / "features.json", features)
