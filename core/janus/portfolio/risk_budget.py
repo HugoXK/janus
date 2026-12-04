@@ -247,6 +247,20 @@ def budget_payload(report: BudgetReport) -> dict[str, Any]:
     return payload
 
 
+def budget_digest(payload: Mapping[str, Any]) -> str:
+    """sha256 over the canonical form of a payload — the one verification rule.
+
+    The ledger slice (`#452`) publishes a payload with one extra top-level key,
+    and that key is inside the digest, so the rule cannot live only inside
+    `risk_budget`: a caller holding the printed payload must be able to recompute
+    the hash without knowing which keys were "module" keys.
+    """
+
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def risk_budget(
     forecasts: Mapping[str, float],
     prices: pd.DataFrame,
@@ -558,9 +572,5 @@ def risk_budget(
         shrinkage_applied=float(shrinkage),
         sector_weights=sector_weights,
     )
-    digest = hashlib.sha256(
-        json.dumps(budget_payload(report), sort_keys=True, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    ).hexdigest()
+    digest = budget_digest(budget_payload(report))
     return BudgetReport(**{**report.__dict__, "budget_hash": digest})

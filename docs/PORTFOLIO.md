@@ -105,7 +105,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio mark ACCOUNT SYMBOL --price P --source S --as-of T` | record an explicit valuation |
 | `janus portfolio show ACCOUNT --as-of T [--json]` | replay the book |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
-| `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE] [--json]` | spend one drawdown budget across the book |
+| `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE] [--json]` | spend one drawdown budget across the book |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--json]` | plan trades to target weights |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
@@ -245,6 +245,36 @@ hashing what it was handed, with no second rule to learn:
 janus portfolio budget ... --json | python -c 'import hashlib,json,sys; d=json.load(sys.stdin); h=d.pop("budget_hash"); print(h == hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",",":")).encode()).hexdigest())'
 ```
 
+### Reading the probabilities from the ledger
+
+`--from-ledger` replaces repeated `--forecast SYM=P` with a read of the forecast
+ledger, so every probability in the report is attributable to the prediction it
+came from. It is a **read**: nothing is written, settled or back-filled.
+
+- The instrument is `Thesis.entity_id` (joined through `Prediction.thesis_id`),
+  never `Prediction.target`. `target` says *what* is predicted — `direction`/`up`
+  is the repository's P(up) convention — and reading it as a ticker would build a
+  book of a company called DIRECTION.
+- Candidates are the open directional predictions at or before `--as-of` whose
+  horizon string equals `--ledger-horizon`. `--ledger-horizon` is the prediction
+  horizon (`5d`); `--horizon` is the drawdown proxy's session count. They are not
+  interchangeable and the CLI does not convert between them.
+- One probability per symbol: the newest `(created_at, id)` row wins for a single
+  model version, and a `created_at` tie is broken by `id` so a replay is
+  byte-identical. Two different `model_version`s at the same horizon are
+  **refused** with both versions named — averaging would publish a number no
+  model produced, and `budget_hash` would then cover it.
+- A prediction with `probability is None` is named under `ledger.excluded`; it is
+  never read as `0` and never silently dropped. A ledger symbol the price panel
+  does not carry is named under `ledger.unpriced` and kept out of the sizing.
+- `--from-ledger` and `--forecast` are exclusive, `--db` is required (the ledger
+  has to be named, not guessed), and a horizon with no open predictions exits `2`
+  rather than publishing an empty book.
+
+The `ledger` key is inside the digest, so the payload still verifies with the
+one-liner above — and the `budget_hash` of a ledger report differs from that of
+the equivalent typed book, because provenance is part of what was published.
+
 The defaults show up in `to_dict()` but not here: `shrinkage_applied` and
 `sector_weights` appear only when the caller used `--shrinkage` / `--sectors`,
 which is what keeps a default report hashing exactly as slice 1 did. The MCP tool
@@ -257,5 +287,5 @@ arithmetic is the same `risk_budget` call, not a copy.
 `tests/test_portfolio_sizing.py`, `tests/test_portfolio_ledger.py`,
 `tests/test_portfolio_rebalance.py`, `tests/test_portfolio_limits.py`,
 `tests/test_portfolio_cli.py`, `tests/test_risk_budget.py`,
-`tests/test_mcp_portfolio_budget.py`, and the
+`tests/test_mcp_portfolio_budget.py`, `tests/test_risk_budget_ledger.py`, and the
 `version=17` cases in `tests/test_migrations.py`.

@@ -5703,7 +5703,22 @@ def portfolio_budget(
     ),
     equity: float = typer.Option(..., "--equity", help="Book equity"),
     forecast: list[str] = typer.Option(
-        ..., "--forecast", help="SYM=P, repeatable; an input probability, not a return forecast"
+        None,
+        "--forecast",
+        help="SYM=P, repeatable; an input probability, not a return forecast",
+    ),
+    from_ledger: bool = typer.Option(
+        False,
+        "--from-ledger",
+        help="Read the probabilities from the forecast ledger instead of --forecast",
+    ),
+    ledger_horizon: Optional[str] = typer.Option(
+        None,
+        "--ledger-horizon",
+        help="Prediction horizon to read from the ledger, e.g. 5d (required with --from-ledger)",
+    ),
+    db: Optional[str] = typer.Option(
+        None, "--db", help="SQLite ledger path (required with --from-ledger)"
     ),
     drawdown_budget: float = typer.Option(
         0.15, "--drawdown-budget", help="Drawdown budget as a fraction of equity"
@@ -5730,6 +5745,11 @@ def portfolio_budget(
 ) -> None:
     """Spend one drawdown budget across the book: Kelly weights, covariance, scale.
 
+    ``--from-ledger`` takes each probability from the newest open directional
+    prediction for the symbol at ``--as-of``, so the report can be audited back to
+    a thesis; ``--ledger-horizon`` is the *prediction* horizon and is not
+    interchangeable with ``--horizon`` (the drawdown proxy's session count).
+
     ``dd = z(confidence) * sigma_p * sqrt(horizon)`` against ``--drawdown-budget``;
     an over-budget book has every weight multiplied by ``budget/dd`` and the
     scale is printed. ``--shrinkage`` pulls the covariance toward the
@@ -5738,19 +5758,61 @@ def portfolio_budget(
     and nothing here places an order.
     """
 
+    from .portfolio.ledger_book import LedgerBookError, ledger_book
     from .portfolio.risk_budget import (
         BudgetInputError,
         InsufficientHistory,
+        budget_digest,
+        budget_payload,
         risk_budget,
     )
     from .portfolio.sizing import SizingError
 
     stamp = _as_of_option(as_of)
-    forecasts = _portfolio_forecasts(forecast)
+    typed = list(forecast or [])
+    if from_ledger and typed:
+        raise typer.BadParameter(
+            "--forecast and --from-ledger are exclusive: type the book or read the ledger"
+        )
+    if from_ledger and not ledger_horizon:
+        raise typer.BadParameter("--from-ledger requires --ledger-horizon H, e.g. 5d")
+    if ledger_horizon and not from_ledger:
+        raise typer.BadParameter("--ledger-horizon only applies with --from-ledger")
+    if from_ledger and not db:
+        raise typer.BadParameter("--from-ledger requires --db: the ledger to read")
+    if not from_ledger and not typed:
+        raise typer.BadParameter("--forecast is required unless --from-ledger is given")
+    forecasts = _portfolio_forecasts(typed) if typed else {}
     try:
         panel, volumes = load_panel_csv(prices_path)
     except FactorInputError as exc:
         raise typer.BadParameter(f"--prices: {exc}") from exc
+
+    book = None
+    if from_ledger:
+        # `load_panel_csv` returns the wide panel: one column per symbol.
+        priced = {str(column) for column in panel.columns}
+        try:
+            book = ledger_book(
+                _open_store(db),
+                as_of=stamp,
+                horizon=str(ledger_horizon),
+                symbols=priced,
+            )
+        except LedgerBookError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        # A ledger row the panel cannot price is reported as `unpriced` and kept
+        # out of the book: the budget would otherwise be sized on a name whose
+        # volatility is unknown.
+        forecasts = {
+            symbol: probability
+            for symbol, probability in book.forecasts.items()
+            if symbol in priced
+        }
+        if not forecasts:
+            raise typer.BadParameter(
+                "the ledger holds no probability for a symbol in --prices"
+            )
     try:
         report = risk_budget(
             forecasts,
@@ -5776,13 +5838,27 @@ def portfolio_budget(
 
     if as_json:
         # The payload is the one the hash covers, so a reader verifies the report
-        # by hashing what it was handed; `to_dict()`'s default keys stay out.
-        from .portfolio.risk_budget import budget_payload
-
-        _emit_json({**budget_payload(report), "budget_hash": report.budget_hash})
+        # by hashing what it was handed; `to_dict()`'s default keys stay out. The
+        # ledger key is inside the digest, so a ledger report has its own hash.
+        payload = budget_payload(report)
+        if book is not None:
+            payload["ledger"] = book.payload()
+            payload["budget_hash"] = budget_digest(payload)
+            _emit_json(payload)
+        else:
+            _emit_json({**payload, "budget_hash": report.budget_hash})
         if report.status == "zero_edge":
             raise typer.Exit(code=3)
         return
+
+    if book is not None:
+        typer.echo(
+            f"ledger {book.predictions} predictions at {book.as_of} (horizon {book.horizon})"
+        )
+        for entry in book.excluded:
+            typer.echo(f"excluded: {entry['symbol']} ({entry['reason']})")
+        for unpriced_symbol in book.unpriced:
+            typer.echo(f"unpriced: {unpriced_symbol}")
 
     for name in report.names:
         typer.echo(
