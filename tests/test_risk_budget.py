@@ -13,6 +13,7 @@ import pytest
 from janus.portfolio.risk_budget import (
     BudgetInputError,
     InsufficientHistory,
+    _shrink_covariance,
     risk_budget,
 )
 
@@ -89,6 +90,12 @@ def test_the_same_call_twice_is_byte_identical_and_hash_is_recomputable() -> Non
     assert first.to_dict() == second.to_dict()
     payload = first.to_dict()
     digest = payload.pop("budget_hash")
+    # The rule the module documents: a key the caller did not exercise is not
+    # in the digest, so a default report keeps slice 1's bytes.
+    if not payload["shrinkage_applied"]:
+        payload.pop("shrinkage_applied")
+    if not payload["sector_weights"]:
+        payload.pop("sector_weights")
     recomputed = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -309,3 +316,223 @@ def test_a_name_dropped_after_scaling_carries_no_risk() -> None:
 def test_a_fractional_horizon_is_refused() -> None:
     with pytest.raises(BudgetInputError, match="whole number of sessions"):
         _book(horizon_days=1.5)
+
+
+# --- slice 2: shrinkage and the sector view ---------------------------------
+
+
+def _returns_frame(patterns: dict[str, list[float]], *, sessions: int = 80) -> pd.DataFrame:
+    closes = _panel(patterns, sessions=sessions)
+    return closes.pct_change().dropna()
+
+
+def _expected_shrunk_covariance(returns: pd.DataFrame, shrinkage: float) -> pd.DataFrame:
+    """The slice-2 formula, written out again on purpose, without the module."""
+
+    symbols = list(returns.columns)
+    n = len(symbols)
+    covariance = returns.cov().loc[symbols, symbols]
+    sigma = pd.Series({s: math.sqrt(covariance.at[s, s]) for s in symbols})
+    correlation = covariance.div(sigma, axis=0).div(sigma, axis=1)
+    if n == 1:
+        return covariance
+    total = math.fsum(float(correlation.at[i, j]) for i in symbols for j in symbols)
+    diagonal = math.fsum(float(correlation.at[s, s]) for s in symbols)
+    rho_bar = (total - diagonal) / (n * (n - 1))
+    shrunk = correlation.copy()
+    for i in symbols:
+        for j in symbols:
+            if i != j:
+                shrunk.at[i, j] = (1.0 - shrinkage) * correlation.at[i, j] + shrinkage * rho_bar
+    return shrunk.mul(sigma, axis=0).mul(sigma, axis=1)
+
+
+def test_shrinkage_zero_is_byte_identical_to_the_default_report() -> None:
+    default = _book()
+    explicit = _book(shrinkage=0.0)
+
+    assert explicit.to_dict() == default.to_dict()
+    assert explicit.budget_hash == default.budget_hash
+    assert explicit.shrinkage_applied == 0.0
+
+
+@pytest.mark.parametrize("shrinkage", [-0.1, 1.01, 2.0])
+def test_shrinkage_is_validated_into_the_unit_interval(shrinkage: float) -> None:
+    with pytest.raises(BudgetInputError, match="shrinkage must be in"):
+        _book(shrinkage=shrinkage)
+
+
+def test_full_shrinkage_replaces_every_correlation_with_the_average() -> None:
+    prices = _panel(
+        {
+            "AAA": A_PATTERN,
+            "BBB": B_PATTERN,
+            "CCC": [0.005, -0.002, 0.004, -0.001],
+        }
+    )
+    report = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60, "CCC": 0.65},
+        prices=prices,
+        shrinkage=1.0,
+    )
+
+    returns = prices.pct_change().dropna()
+    expected_covariance = _expected_shrunk_covariance(returns, 1.0)
+    weights = pd.Series({name.symbol: name.weight for name in report.names})
+    expected_sigma = math.sqrt(float(weights @ expected_covariance @ weights))
+
+    assert report.shrinkage_applied == 1.0
+    assert report.sigma_p == pytest.approx(expected_sigma, abs=1e-12)
+    assert report.scale == 1.0
+
+
+def test_full_shrinkage_moves_every_off_diagonal_and_leaves_the_diagonal_alone() -> None:
+    # ``sigma_p`` is one number: a wrong diagonal can cancel a wrong
+    # off-diagonal inside it. So the matrix is asserted entry by entry against
+    # ``F_ij = sigma_i sigma_j rho_bar``, with ``rho_bar`` recomputed by hand.
+    symbols = ["AAA", "BBB", "CCC"]
+    prices = _panel(
+        {
+            "AAA": A_PATTERN,
+            "BBB": B_PATTERN,
+            "CCC": [0.005, -0.002, 0.004, -0.001],
+        }
+    )
+    returns = prices.pct_change().dropna()
+    covariance = returns.cov().loc[symbols, symbols]
+    sigma = pd.Series({s: math.sqrt(float(covariance.at[s, s])) for s in symbols})
+    correlation = covariance.div(sigma, axis=0).div(sigma, axis=1)
+    n = len(symbols)
+    # The diagonal is exactly 1.0 by construction, so the off-diagonal sum is
+    # the total minus n.
+    rho_bar = (math.fsum(float(correlation.at[i, j]) for i in symbols for j in symbols) - n) / (
+        n * (n - 1)
+    )
+
+    shrunk = _shrink_covariance(covariance, shrinkage=1.0)
+
+    for i in symbols:
+        assert shrunk.at[i, i] == pytest.approx(sigma[i] ** 2, abs=1e-15)
+        for j in symbols:
+            if i != j:
+                assert shrunk.at[i, j] == pytest.approx(rho_bar * sigma[i] * sigma[j], abs=1e-15)
+
+
+def test_half_shrinkage_matches_the_hand_formula() -> None:
+    prices = _panel(
+        {
+            "AAA": A_PATTERN,
+            "DDD": [0.008, 0.001, -0.009, 0.001],
+        }
+    )
+    report = _book(
+        forecasts={"AAA": 0.70, "DDD": 0.60},
+        prices=prices,
+        shrinkage=0.5,
+    )
+
+    returns = prices.pct_change().dropna()
+    expected_covariance = _expected_shrunk_covariance(returns, 0.5)
+    weights = pd.Series({name.symbol: name.weight for name in report.names})
+    expected_sigma = math.sqrt(float(weights @ expected_covariance @ weights))
+
+    assert report.shrinkage_applied == 0.5
+    assert report.sigma_p == pytest.approx(expected_sigma, abs=1e-12)
+
+
+def test_sector_weights_sum_to_the_book_and_a_dominant_sector_flags_concentration() -> None:
+    report = _book(
+        forecasts={"AAA": 0.90, "BBB": 0.90},
+        sector_of={"AAA": "tech", "BBB": "tech"},
+    )
+
+    assert report.status == "concentration"
+    assert [item.sector for item in report.sector_weights] == ["tech"]
+    sector_total = math.fsum(item.weight for item in report.sector_weights)
+    book_total = math.fsum(name.weight for name in report.names)
+    assert sector_total == pytest.approx(book_total, abs=1e-12)
+    assert sector_total == pytest.approx(1.0 - report.cash_weight, abs=1e-12)
+
+
+def test_sector_weights_are_reported_when_the_book_is_split() -> None:
+    report = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60},
+        sector_of={"AAA": "tech", "BBB": "energy"},
+    )
+
+    assert [item.sector for item in report.sector_weights] == ["energy", "tech"]
+    by_sector = {item.sector: item.weight for item in report.sector_weights}
+    by_name = {name.symbol: name.weight for name in report.names}
+    assert by_sector["tech"] == pytest.approx(by_name["AAA"], abs=1e-12)
+    assert by_sector["energy"] == pytest.approx(by_name["BBB"], abs=1e-12)
+
+
+def test_a_sector_map_must_cover_the_book_and_name_nothing_else() -> None:
+    with pytest.raises(BudgetInputError, match="missing a sector for BBB"):
+        _book(sector_of={"AAA": "tech"})
+    with pytest.raises(BudgetInputError, match="not in the book: ZZZ"):
+        _book(sector_of={"AAA": "tech", "BBB": "energy", "ZZZ": "cash"})
+
+
+def test_the_default_report_still_hashes_exactly_as_slice_one_did() -> None:
+    # The literal below was produced by the slice-1 code at 6483e3c with this
+    # same fixture, printed before this PR existed. Comparing two runs of the
+    # new code would prove nothing about the bytes that are already stored.
+    report = _book()
+
+    assert report.budget_hash == (
+        "9622a7730ac7f3cb1b8817709f23b035712a5440e2169611e4190f31ae313164"
+    )
+
+
+def test_a_name_flat_over_the_aligned_window_reports_zero_variance_not_nan() -> None:
+    # BBB moves early and halts later; CCC only exists later, so the aligned
+    # window is the late one where BBB is flat. BBB's own history still has
+    # variance, so the per-name refusal never fires.
+    dates = pd.bdate_range(end="2026-02-27", periods=81, tz="UTC")
+    aaa = [100.0]
+    bbb = [100.0]
+    for index in range(80):
+        aaa.append(aaa[-1] * (1.0 + A_PATTERN[index % len(A_PATTERN)]))
+        step = 0.01 if index < 40 else 0.0
+        bbb.append(bbb[-1] * (1.0 + step))
+    ccc_closes = {}
+    ccc = 50.0
+    for index in range(80):
+        ccc = ccc * (1.0 + B_PATTERN[index % len(B_PATTERN)])
+        if index >= 40:  # CCC only trades from here on, so this is the overlap
+            ccc_closes[dates[index + 1]] = ccc
+    prices = pd.DataFrame(
+        {
+            "AAA": aaa,
+            "BBB": bbb,
+            "CCC": [ccc_closes.get(stamp) for stamp in dates],
+        },
+        index=dates,
+    )
+
+    shrunk = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60, "CCC": 0.65},
+        prices=prices,
+        shrinkage=0.5,
+        min_observations=30,
+    )
+    plain = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60, "CCC": 0.65},
+        prices=prices,
+        shrinkage=0.0,
+        min_observations=30,
+    )
+
+    assert math.isfinite(shrunk.sigma_p) and shrunk.sigma_p > 0.0
+    # λ moves the moving names' correlations, so the two numbers are not equal;
+    # what must hold is that neither is NaN and the flat name is named.
+    assert math.isfinite(plain.sigma_p) and plain.sigma_p > 0.0
+    assert shrunk.status == "zero_variance"
+    assert "nan" not in json.dumps(shrunk.to_dict())
+
+
+@pytest.mark.parametrize("shrinkage", [True, "0.5"])
+def test_shrinkage_refuses_a_value_that_is_not_a_number(shrinkage) -> None:
+    with pytest.raises(BudgetInputError, match="must be a number in"):
+        _book(shrinkage=shrinkage)

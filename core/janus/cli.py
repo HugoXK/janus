@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import math
 import os
@@ -5516,6 +5517,37 @@ def portfolio_size(
     )
 
 
+def _sector_map(path: Path) -> dict[str, str]:
+    """Parse ``--sectors`` CSV (symbol,sector), refusing a row it cannot place."""
+
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError as exc:
+        raise typer.BadParameter(f"--sectors: {exc}") from exc
+    if not rows:
+        raise typer.BadParameter(f"--sectors: {path} has no rows")
+    header = set(rows[0])
+    missing = {"symbol", "sector"} - header
+    if missing:
+        raise typer.BadParameter(
+            f"--sectors: {path} needs symbol,sector columns; missing "
+            + ", ".join(sorted(missing))
+        )
+    mapping: dict[str, str] = {}
+    for row in rows:
+        symbol = (row.get("symbol") or "").strip()
+        sector = (row.get("sector") or "").strip()
+        if not symbol or not sector:
+            raise typer.BadParameter(
+                f"--sectors: {path} has a row with an empty symbol or sector"
+            )
+        if symbol in mapping:
+            raise typer.BadParameter(f"--sectors: {symbol} appears more than once")
+        mapping[symbol] = sector
+    return mapping
+
+
 def _portfolio_forecasts(items: list[str]) -> dict[str, float]:
     """Parse repeated ``--forecast SYM=P`` options, naming the bad one."""
 
@@ -5572,12 +5604,20 @@ def portfolio_budget(
     participation: float = typer.Option(
         0.10, "--participation", help="Share of ADV a name may absorb"
     ),
+    shrinkage: float = typer.Option(
+        0.0, "--shrinkage", help="Shrink covariance toward the constant-correlation target, lambda in [0, 1]"
+    ),
+    sectors: Optional[Path] = typer.Option(
+        None, "--sectors", help="CSV of symbol,sector; enables the sector roll-up"
+    ),
 ) -> None:
     """Spend one drawdown budget across the book: Kelly weights, covariance, scale.
 
     ``dd = z(confidence) * sigma_p * sqrt(horizon)`` against ``--drawdown-budget``;
     an over-budget book has every weight multiplied by ``budget/dd`` and the
-    scale is printed. The probabilities are inputs, not a forecast of returns,
+    scale is printed. ``--shrinkage`` pulls the covariance toward the
+    constant-correlation target before any of that, and ``--sectors`` adds one
+    line per sector. The probabilities are inputs, not a forecast of returns,
     and nothing here places an order.
     """
 
@@ -5606,6 +5646,8 @@ def portfolio_budget(
             confidence=confidence,
             max_weight=max_weight,
             participation_rate=participation,
+            shrinkage=shrinkage,
+            sector_of=_sector_map(sectors) if sectors is not None else None,
         )
     except InsufficientHistory as exc:
         typer.echo(f"portfolio: {exc}", err=True)
@@ -5619,10 +5661,12 @@ def portfolio_budget(
         typer.echo(
             f"{name.symbol} {name.weight:.6f} {name.risk_contribution:.6f} {name.status}"
         )
+    for item in report.sector_weights:
+        typer.echo(f"sector {item.sector} {item.weight:.6f}")
     typer.echo(
         f"sigma_p={report.sigma_p:.6f} drawdown={report.drawdown_proxy:.6f} "
         f"scale={report.scale:.6f} cash={report.cash_weight:.6f} "
-        f"status={report.status}"
+        f"shrinkage={report.shrinkage_applied:.6f} status={report.status}"
     )
     typer.echo(f"budget_hash {report.budget_hash}")
     if report.status == "zero_edge":
