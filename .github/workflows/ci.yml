@@ -187,7 +187,7 @@ jobs:
   tests-ok:
     name: tests-ok
     if: always()
-    needs: [lint, test, coverage, schema, build, dsh, mcp, mcp_v1, identity, types, store_gate]
+    needs: [lint, test, coverage, schema, build, dsh, mcp, mcp_v1, identity, types, store_gate, backlog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -204,6 +204,7 @@ jobs:
           IDENTITY: ${{ needs.identity.result }}
           TYPES: ${{ needs.types.result }}
           STORE_GATE: ${{ needs.store_gate.result }}
+          BACKLOG: ${{ needs.backlog.result }}
         run: |
-          echo "lint=$LINT test=$TEST coverage=$COVERAGE schema=$SCHEMA build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES store_gate=$STORE_GATE"
-          [ "$LINT" = success ] && [ "$TEST" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ] && [ "$STORE_GATE" = success ]
+          echo "lint=$LINT test=$TEST coverage=$COVERAGE schema=$SCHEMA build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES store_gate=$STORE_GATE backlog=$BACKLOG"
+          [ "$LINT" = success ] && [ "$TEST" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ] && [ "$STORE_GATE" = success ] && [ "$BACKLOG" = success ]

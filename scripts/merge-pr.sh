@@ -15,7 +15,7 @@ gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" \
 # the gate, so re-read the veto now, immediately before the merge. Fail closed:
 # `set -e` aborts when this command cannot run or returns a veto.
 GH_REPO="$REPO" GH_TOKEN="${GH_TOKEN:-$(gh auth token)}" \
-  python3 "$ROOT/.github/scripts/merge_gate.py" --veto-only --pr "$PR"
+  python3 "$ROOT/.github/scripts/merge_gate.py" --veto-only --require-security-row --pr "$PR"
 
 # Pin the merge to the sha the gate above checked: if a new commit lands between
 # the gate and here, the merge is refused instead of merging an unverdicted head.

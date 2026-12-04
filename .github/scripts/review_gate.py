@@ -44,6 +44,106 @@ FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 HEAD_LEN = 40
 
 
+#: A verdict may cite ``path:line`` / ``path:line-line``; the line must exist at
+#: the sha the verdict binds. Only the body that decided the gate is resolved.
+REF_RE = re.compile(
+    r"(?<![\w./:-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.[A-Za-z]{1,5}):(\d+)(?:-(\d+))?"
+)
+REF_FAILURE_CAP = 10
+_TREES: dict[str, list[str]] = {}
+
+
+def _repo_path(path: str) -> bool:
+    """Repo-relative, no scheme, no leading slash, no `..` segment."""
+
+    return bool(path) and not path.startswith("/") and "://" not in path and ".." not in path.split("/")
+
+
+def _tree_paths(head: str) -> Optional[list[str]]:
+    """Every path at ``head``, once per process run; ``None`` when truncated."""
+
+    if head in _TREES:
+        return _TREES[head]
+    try:
+        payload = _api(f"/git/trees/{head}?recursive=1")
+    except RuntimeError:
+        return None
+    if payload.get("truncated"):
+        _TREES[head] = []
+        return None
+    paths = [row["path"] for row in payload.get("tree") or [] if row.get("type") == "blob"]
+    _TREES[head] = paths
+    return paths
+
+
+def _contents(path: str, head: str) -> Optional[dict[str, Any]]:
+    try:
+        return _api(f"/contents/{path}?ref={head}")
+    except RuntimeError as exc:
+        if "404" in str(exc):
+            return None
+        raise
+
+
+def _line_count(payload: dict[str, Any]) -> Optional[int]:
+    if payload.get("encoding") != "base64" or "content" not in payload:
+        return None
+    import base64
+
+    text = base64.b64decode(payload["content"]).decode("utf-8", "replace")
+    return len(text.splitlines())
+
+
+def _resolve(path: str, head: str) -> tuple[Optional[str], list[str]]:
+    """Exact path first, then one unique trailing-component match."""
+
+    if _contents(path, head) is not None:
+        return path, []
+    paths = _tree_paths(head)
+    if paths is None:
+        return None, []
+    matches = [candidate for candidate in paths if candidate.endswith("/" + path) or candidate == path]
+    if len(matches) == 1:
+        return matches[0], []
+    return None, matches
+
+
+def check_refs(body: str, head: str) -> tuple[list[str], list[str]]:
+    """Return (failures, notes) for every cited line that the sha cannot support."""
+
+    failures: list[str] = []
+    notes: list[str] = []
+    for match in REF_RE.finditer(strip_noise(body or "")):
+        path, start, end = match.group(1), int(match.group(2)), match.group(3)
+        if not _repo_path(path):
+            continue
+        resolved, candidates = _resolve(path, head)
+        cited = f"{path}:{start}" if end is None else f"{path}:{start}-{end}"
+        if resolved is None:
+            if candidates:
+                failures.append(
+                    f"ref {cited} -> ambiguous basename at {head}: "
+                    + ", ".join(sorted(candidates))
+                )
+            else:
+                failures.append(f"ref {cited} -> no such path at {head}")
+            continue
+        payload = _contents(resolved, head)
+        length = _line_count(payload or {})
+        if length is None:
+            notes.append(f"ref {cited} -> not checked (too large)")
+            continue
+        stop = int(end) if end is not None else start
+        if start < 1 or stop < start or stop > length:
+            failures.append(
+                f"ref {cited} -> {resolved} has {length} lines at {head}"
+            )
+    if len(failures) > REF_FAILURE_CAP:
+        extra = len(failures) - REF_FAILURE_CAP
+        failures = failures[:REF_FAILURE_CAP] + [f"(+{extra} more)"]
+    return failures, notes
+
+
 def _api(path: str) -> Any:
     repo = os.environ["GH_REPO"]
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -133,6 +233,15 @@ def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def _ref_failure(head: str, failures: list[str], notes: list[str]) -> str:
+    lines = [
+        f"verdict PASS at {head} cites a line that does not exist at that sha",
+        *failures,
+        *notes,
+    ]
+    return "\n".join(lines)
+
+
 def evaluate() -> tuple[bool, str]:
     # No security decision is made here. The one veto lives in `merge_gate.py`
     # (#193: structured block/clear statements, `SECURITY_LOGINS` clearance
@@ -153,6 +262,9 @@ def evaluate() -> tuple[bool, str]:
     for review in _newest([row for row in reviews if row["user"]["login"] == reviewer]):
         verdict = bound_verdict(review.get("body") or "", head)
         if verdict == "PASS":
+            bad, notes = check_refs(review.get("body") or "", head)
+            if bad:
+                return False, _ref_failure(head, bad, notes)
             return True, f"{reviewer} verdict PASS at {head[:7]} (review)"
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
@@ -162,6 +274,9 @@ def evaluate() -> tuple[bool, str]:
     ):
         verdict = bound_verdict(comment.get("body") or "", head)
         if verdict == "PASS":
+            bad, notes = check_refs(comment.get("body") or "", head)
+            if bad:
+                return False, _ref_failure(head, bad, notes)
             return True, f"{reviewer} verdict PASS at {head[:7]} (comment)"
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"

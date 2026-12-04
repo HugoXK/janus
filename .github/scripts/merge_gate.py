@@ -70,6 +70,14 @@ CLEAR_SENTENCE_RE = re.compile(r"^security:\s*no\s+blocker\s+at\b", re.IGNORECAS
 FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 # "Security-clear: not valid" is a denial, not a lift.
+# A T2/T3 clearance row: the line-anchored production sentence with the full
+# 40-character head. Only a first-class comment line counts, so a marker
+# (`<!-- security-clear -->`) or the header (`Security-clear:`) lifts a veto but
+# cannot satisfy the row: neither can name a head.
+SECURITY_ROW_RE = re.compile(r"^security:\s*no\s+blocker\s+at\s+([0-9A-Za-z]+)\b", re.IGNORECASE)
+ROW_HEAD_LEN = 40
+TIERED = frozenset({"risk:T2", "risk:T3"})
+
 NEGATED_AFTER_RE = re.compile(
     r"security-clear[^.;!?\n]{0,40}?\b(?:not|never|isn't|wasn't|doesn't|"
     r"won't|invalid|denied|pending|await\w*)\b",
@@ -290,6 +298,53 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
     return None
 
 
+def security_row(pr_number: str) -> tuple[bool, str]:
+    """Require a clearance row that names the live head for a T2/T3 PR.
+
+    Absence must not read as clearance: today ``security_veto()`` only refuses a
+    live block, so a ``risk:T2`` PR with no row at all merges through the
+    sanctioned path. The row is a comment line — ``Security: no blocker at
+    <40-hex>`` — from a login in ``SECURITY_LOGINS``, parsed with ``_lines`` so a
+    fenced or quoted copy never counts. A short sha is refused rather than
+    prefix-matched, and a row bound to an older head is stale, not clearance.
+    """
+
+    pull = _api(f"/pulls/{pr_number}")
+    head = pull["head"]["sha"]
+    labels = {label.get("name") for label in pull.get("labels") or []}
+    if not labels & TIERED:
+        return True, "security row: not required"
+
+    rows: list[tuple[str, Any, str]] = []
+    for comment in _comments(pr_number):
+        login = comment.get("user", {}).get("login")
+        if login not in SECURITY_LOGINS:
+            continue
+        for line in _lines(comment.get("body") or ""):
+            match = SECURITY_ROW_RE.match(line)
+            if match:
+                rows.append(
+                    (str(comment.get("created_at") or ""), comment.get("id"), match.group(1))
+                )
+
+    if not rows:
+        return False, (
+            f"security row: missing for head {head} — expected a first line "
+            f"`Security: no blocker at <40-hex>` from a login in SECURITY_LOGINS"
+        )
+
+    rows.sort(key=lambda row: row[0], reverse=True)
+    _stamp_value, comment_id, token = rows[0]
+    if len(token) != ROW_HEAD_LEN:
+        return False, (
+            f"security row: {token} is not a full 40-character sha (head {head}); "
+            "prefix matching is refused"
+        )
+    if token.lower() != head.lower():
+        return False, f"security row at {token}, head is {head}: stale clearance"
+    return True, f"security row: comment {comment_id} at {head}"
+
+
 def _tests_ok(head: str) -> bool:
     checks = _api(f"/commits/{head}/check-runs?per_page=100")
     runs = [
@@ -330,7 +385,9 @@ def _veto_only_pr(argv: list[str]) -> Optional[str]:
 
 
 def main() -> None:
-    veto_pr = _veto_only_pr(sys.argv[1:])
+    argv = sys.argv[1:]
+    veto_pr = _veto_only_pr(argv)
+    require_row = "--require-security-row" in argv
     if veto_pr is not None:
         try:
             pull = _api(f"/pulls/{veto_pr}")
@@ -341,6 +398,15 @@ def main() -> None:
         if veto is not None:
             print(veto)
             sys.exit(1)
+        if require_row:
+            try:
+                row_ok, row_detail = security_row(veto_pr)
+            except Exception as exc:  # noqa: BLE001 - the row must fail closed
+                print(f"security row: could not evaluate: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print(row_detail)
+            if not row_ok:
+                sys.exit(1)
         print("merge veto: clear")
         return
 
@@ -357,6 +423,12 @@ def main() -> None:
     if veto is not None:
         print(veto)
         sys.exit(1)
+
+    if require_row:
+        row_ok, row_detail = security_row(pr_number)
+        print(row_detail)
+        if not row_ok:
+            sys.exit(1)
 
     if not _tests_ok(head):
         print(f"tests-ok is not green on {head[:7]}")

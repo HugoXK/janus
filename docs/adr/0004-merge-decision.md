@@ -69,3 +69,22 @@ success even when the latest `tests-ok` run had failed.
   `review_gate.py` is the defect this ADR exists to prevent.
 - A direct `gh pr merge` can still bypass the script; the pre-push guard and the
   ADR make that an explicit process violation, not an accident.
+
+## Decision (2026-12-04): the T2/T3 clearance row is a gate, not a courtesy
+
+`security_veto()` refuses only a live block, so a `risk:T2` PR with **no** row
+merged through the sanctioned path three times on 2026-12-03: absence read as
+clearance, and the merge path could not tell "nothing to report" from "nobody
+wrote it". `merge_gate.py --require-security-row` now refuses a T2/T3 merge
+unless some comment's first line is `Security: no blocker at <40-hex>` with that
+full sha equal to the PR head, written by a login in `SECURITY_LOGINS`.
+`scripts/merge-pr.sh` passes the flag on its pre-merge re-read, so it is enforced
+where the merge actually happens rather than in a `pull_request` job that a
+comment never triggers.
+
+The row is read from issue comments, never from a review: a review's
+`commit_id` is re-attached when the branch advances (decision 3 above), so an
+old clearance would report the new head. A short sha is refused rather than
+prefix-matched for the same reason. A `<!-- security-clear -->` marker or a
+`Security-clear:` header still lifts a veto, but neither can satisfy the row
+because neither names a head.
