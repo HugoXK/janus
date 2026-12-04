@@ -174,6 +174,39 @@ def correlation_scope(**fields: Any) -> Iterator[dict[str, Any]]:
         _CORRELATION.reset(token)
 
 
+@contextmanager
+def inherit_correlation(**defaults: Any) -> Iterator[dict[str, Any]]:
+    """Fill correlation fields the ambient scope does not already carry.
+
+    An entry point that can be called outside any scope (a standalone
+    ``forecast`` or ``review``) needs ``run_id``/``entity_id``/``as_of`` on its
+    span.  ``correlation_scope`` lets an explicit value win, which would clobber
+    a caller's scope — the demo records its forecast under the demo's own
+    ``run_id`` and that must not change.  So only absent fields are filled here.
+    """
+
+    ambient = current_correlation()
+    missing = {
+        key: value
+        for key, value in defaults.items()
+        if value is not None and ambient.get(key) is None
+    }
+    with correlation_scope(**missing) as scope:
+        yield scope
+
+
+def correlation_stamp(value: datetime) -> str:
+    """Spell one instant one way: an aware value in UTC, a naive one as given.
+
+    The scope feeds a span that carries no ``as_of`` attribute of its own, and
+    the span file and the metric keys already write aware instants in UTC, so a
+    ``+08:00`` cut must not reach the scope in its original spelling.
+    """
+
+    aware = value.astimezone(timezone.utc) if value.tzinfo is not None else value
+    return aware.isoformat()
+
+
 class JsonFormatter(logging.Formatter):
     """One JSON object per line with stable keys and redacted fields."""
 

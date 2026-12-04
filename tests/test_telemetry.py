@@ -23,6 +23,7 @@ from janus import metrics
 from janus.cli import app
 from janus.demo import run_demo
 from janus.logging import correlation_scope, log_event
+from janus.memory.store import JanusStore
 from janus.telemetry import (
     close_traces,
     configure_traces,
@@ -489,3 +490,111 @@ def test_the_otel_sink_names_the_missing_extra(monkeypatch: pytest.MonkeyPatch) 
 def test_an_otel_collector_url_is_refused() -> None:
     with pytest.raises(ValueError, match="stays in-process"):
         configure_traces("otel://collector.example:4317")
+
+
+def _recorded_forecast(store, as_of: datetime):
+    from janus.forecast.ledger import PredictionLedger
+    from janus.thesis.tracker import ThesisTracker
+
+    thesis = ThesisTracker(store).create(
+        entity_id="ACME", statement="...", horizon="1M", as_of=as_of
+    )
+    ledger = PredictionLedger(store)
+    prediction = ledger.record(
+        thesis_id=thesis.id,
+        target="direction",
+        horizon="1M",
+        as_of=as_of,
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.7,
+    )
+    ledger.settle(
+        prediction.id,
+        realized_value={"direction": "up"},
+        source="test",
+        realized_at=as_of,
+        score=1.0,
+    )
+    return prediction
+
+
+def test_a_standalone_forecast_span_carries_run_id_and_entity_id(
+    tmp_path: Path,
+) -> None:
+    """#57 residual: the ledger opens the scope itself when nobody did."""
+
+    from janus.logging import current_correlation
+
+    assert current_correlation() == {}
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+
+    _recorded_forecast(JanusStore(":memory:"), as_of)
+    close_traces()
+
+    (record,) = read_spans(path)
+    assert record["name"] == "forecast"
+    assert record["as_of"] == "2026-01-15T00:00:00+00:00"
+    assert record["entity_id"] == "ACME"
+    assert record["run_id"]
+
+
+def test_a_standalone_review_span_carries_run_id_and_entity_id(
+    tmp_path: Path,
+) -> None:
+    """#57 residual: the debrief entry point opens the scope for its span."""
+
+    from janus.logging import current_correlation
+    from janus.review.debrief import debrief_prediction
+
+    assert current_correlation() == {}
+    path = tmp_path / "spans.jsonl"
+    configure_traces(f"file://{path}")
+    as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    store = JanusStore(":memory:")
+    prediction = _recorded_forecast(store, as_of)
+
+    debrief_prediction(
+        store,
+        prediction_id=prediction.id,
+        features={"rsi_14": 70.0, "trend": 0.2, "breadth": 0.7},
+        regime="risk-on",
+    )
+    close_traces()
+
+    by_name = {record["name"]: record for record in read_spans(path)}
+    review = by_name["review"]
+    assert review["as_of"] == "2026-01-15T00:00:00+00:00"
+    assert review["entity_id"] == "ACME"
+    assert review["run_id"]
+    # The forecast written just before it is a separate run, not the review's.
+    assert review["run_id"] != by_name["forecast"]["run_id"]
+
+
+def test_the_scope_spells_an_aware_cut_in_utc() -> None:
+    """The review span has no attribute of its own, so the scope must be UTC."""
+
+    from janus.logging import correlation_stamp
+
+    cut = datetime(2026, 1, 15, 8, tzinfo=timezone(timedelta(hours=8)))
+    assert correlation_stamp(cut) == "2026-01-15T00:00:00+00:00"
+
+
+def test_an_ambient_scope_wins_over_the_entry_point_defaults() -> None:
+    """A caller that already scoped the run keeps its run_id in the demo."""
+
+    from janus.logging import current_correlation, inherit_correlation
+
+    with correlation_scope(
+        run_id="run-1", entity_id="ACME", as_of="2026-01-15T00:00:00+00:00"
+    ):
+        with inherit_correlation(
+            run_id="run-2", entity_id="OTHER", as_of="2026-03-01T00:00:00+00:00"
+        ):
+            assert current_correlation() == {
+                "run_id": "run-1",
+                "entity_id": "ACME",
+                "as_of": "2026-01-15T00:00:00+00:00",
+            }

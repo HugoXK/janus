@@ -26,6 +26,13 @@ The file sink appends one JSON object per span: `trace_id`, `span_id`,
 pinned to are both readable from the file alone. A span is written when it
 closes, so children appear before their parent.
 
+Two entry points can be called with no surrounding scope, so they open it
+themselves and fill only the fields a caller did not: `PredictionLedger.record`
+(a `forecast` span; `entity_id` comes from the prediction's thesis) and
+`debrief_prediction` (a `review` span; `as_of` comes from the settled
+prediction). A caller's own scope wins, which is why the demo's span and metric
+keys are unchanged.
+
 `JANUS_TRACES=otel` hands the spans to an OpenTelemetry SDK the *host* has
 configured (optional extra: `pip install janus-market[otel]`). Janus never
 installs an exporter; an install without the extra refuses that sink by name.

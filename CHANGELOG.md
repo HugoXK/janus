@@ -59,6 +59,12 @@
   foresight page sharing that instant. Static assets are served before the
   bearer gate, the page sends a strict same-origin CSP, and unknown
   `/assets/*` paths answer 404 instead of the page (#54).
+- Observability residual (#57): `PredictionLedger.record` and
+  `debrief_prediction` now fill `run_id`/`entity_id`/`as_of` themselves when no
+  correlation scope surrounds them, so a standalone `forecast` or `review` span
+  carries all three instead of only `as_of`. The fill is additive: a caller's
+  scope (the demo's) keeps its own `run_id`, so existing span and metric keys are
+  byte-identical.
 
 ### Security
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Optional
 from uuid import uuid4
 
+from ..logging import correlation_stamp, inherit_correlation
 from ..memory.models import Review
 from ..memory.store import JanusStore
 from ..telemetry import span
@@ -116,11 +117,19 @@ def debrief_prediction(
         raise ValueError("prediction is not settled")
     if store.get_outcome(prediction.outcome_id) is None:
         raise ValueError("outcome is missing")
-    attribution = AttributionEngine().attribute(features, regime)
-    return debrief(
-        store,
-        prediction_id=prediction_id,
-        attribution=attribution,
-        calibration=calibration,
-        lessons=lessons,
-    )
+    thesis = store.get_thesis(prediction.thesis_id)
+    # The review span is this entry point's child, so the entry point owns the
+    # provenance: fill only what an outer scope did not already set.
+    with inherit_correlation(
+        run_id=uuid4().hex,
+        entity_id=thesis.entity_id if thesis is not None else None,
+        as_of=correlation_stamp(prediction.as_of),
+    ):
+        attribution = AttributionEngine().attribute(features, regime)
+        return debrief(
+            store,
+            prediction_id=prediction_id,
+            attribution=attribution,
+            calibration=calibration,
+            lessons=lessons,
+        )
