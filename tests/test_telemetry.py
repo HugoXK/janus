@@ -23,6 +23,7 @@ from janus import metrics
 from janus.cli import app
 from janus.demo import run_demo
 from janus.logging import correlation_scope, log_event
+from janus import telemetry
 from janus.memory.store import JanusStore
 from janus.telemetry import (
     close_traces,
@@ -118,12 +119,21 @@ def test_demo_output_is_byte_identical_with_tracing_off(
     run_demo()
     plain = capsys.readouterr().out
     golden = (Path(__file__).parent / "golden" / "demo.txt").read_text()
-    assert plain.strip() == golden.strip()
+    # Byte-identical, so the name is true: no strip() to hide whitespace drift.
+    assert plain == golden
 
 
-def test_a_network_sink_is_refused_by_name() -> None:
-    with pytest.raises(ValueError, match="does not push to a network endpoint"):
-        configure_traces("https://collector.example/v1/traces")
+def test_a_network_sink_is_refused_by_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Refused by name, but through the degrade path: telemetry never ends a run."""
+
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+    assert configure_traces("https://collector.example/v1/traces") is False
+    assert traces_enabled() is False
+    messages = [row.getMessage() for row in caplog.records]
+    assert len(messages) == 1
+    assert "does not push to a network endpoint" in messages[0]
 
 
 def test_metric_keys_carry_the_correlation(
@@ -480,16 +490,19 @@ def test_the_otel_sink_hands_spans_to_the_host_sdk(
     assert metrics.snapshot() == {}
 
 
-def test_the_otel_sink_names_the_missing_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_otel_sink_names_the_missing_extra(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#400 AC2: a missing extra degrades like a misconfiguration, not a crash."""
+
     monkeypatch.setitem(sys.modules, "opentelemetry", None)
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
 
-    with pytest.raises(ValueError, match=r"janus-market\[otel\]"):
-        configure_traces("otel")
-
-
-def test_an_otel_collector_url_is_refused() -> None:
-    with pytest.raises(ValueError, match="stays in-process"):
-        configure_traces("otel://collector.example:4317")
+    assert configure_traces("otel") is False
+    assert traces_enabled() is False
+    warnings = [row for row in caplog.records if "janus-market[otel]" in row.getMessage()]
+    assert len(warnings) == 1
+    assert "not installed" in warnings[0].getMessage()
 
 
 def _recorded_forecast(store, as_of: datetime):
@@ -598,3 +611,102 @@ def test_an_ambient_scope_wins_over_the_entry_point_defaults() -> None:
                 "entity_id": "ACME",
                 "as_of": "2026-01-15T00:00:00+00:00",
             }
+def test_an_otel_collector_url_is_refused(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+    assert configure_traces("otel://collector.example:4317") is False
+    assert traces_enabled() is False
+    assert "stays in-process" in caplog.records[-1].getMessage()
+
+
+def test_a_mistyped_sink_warns_once_and_opens_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#400 AC1: `JANUS_TRACES=banana` is a typo, not a filename."""
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JANUS_TRACES", "banana")
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+
+    assert traces_enabled() is False
+    assert list(tmp_path.iterdir()) == []
+    warnings = [row for row in caplog.records if "invalid JANUS_TRACES value" in row.getMessage()]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "banana" in message
+    assert "file://" in message and "otel" in message
+
+    run_demo()  # exits normally with tracing off
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_bare_path_is_not_a_sink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JANUS_TRACES", "spans.jsonl")
+
+    assert traces_enabled() is False
+    assert not (tmp_path / "spans.jsonl").exists()
+
+
+def test_the_cli_demo_survives_a_mistyped_sink(tmp_path: Path) -> None:
+    """AC1 exit code: the command keeps its normal rc with a bad value."""
+
+    env = {**os.environ, "JANUS_TRACES": "banana"}
+    result = subprocess.run(
+        [sys.executable, "-m", "janus", "demo"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "invalid JANUS_TRACES value" in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failed_otel_start_ends_the_span_it_opened(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#400 AC5/F4: the failure path must not leave a started span behind."""
+
+    class _ExplodingTracer(_FakeTracer):
+        def start_span(self, name, context=None, attributes=None):
+            if self.spans:
+                raise RuntimeError("host sdk exploded")
+            return super().start_span(name, context, attributes)
+
+    tracer = _ExplodingTracer()
+    _install_fake_otel(monkeypatch, tracer)
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+
+    configure_traces("otel")
+    with telemetry.span("outer"):
+        with telemetry.span("inner"):
+            pass
+
+    assert [span.name for span in tracer.spans] == ["outer"]
+    assert tracer.spans[0].ended is True
+    assert telemetry.traces_enabled() is False
+    assert any("disabled after an error" in row.getMessage() for row in caplog.records)
+
+
+def test_as_of_stamps_one_sortable_form_for_every_input_shape(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#400 AC8: aware, naive and str inputs of one instant serialise alike."""
+
+    path = tmp_path / "spans.jsonl"
+    monkeypatch.setenv("JANUS_TRACES", f"file://{path}")
+    telemetry.configure_traces()
+
+    aware = datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc)
+    plus_two = aware.astimezone(timezone(timedelta(hours=2)))
+    naive = datetime(2026, 1, 10, 0, 0)
+    for as_of in (plus_two, naive, "2026-01-10T00:00:00Z"):
+        with telemetry.span("stamp", as_of=as_of):
+            pass
+    telemetry.close_traces()
+
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    stamps = [row["as_of"] for row in rows]
+    assert len(set(stamps)) == 1, stamps
+    assert stamps[0] == "2026-01-10T00:00:00+00:00"
