@@ -15,3 +15,15 @@ entities = ["ACME"]
 # resolved against the invocation directory; `.janus/` is gitignored.
 output_dir = ".janus/briefs"
 log = ".janus/briefs/run.log"
+
+# Optional: retry a failed attempt this many times (0..5) and wait
+# backoff_seconds * 2**(attempt-1) seconds between attempts. Both default to 0,
+# which is one attempt and no wait — the behaviour of the first shipped version.
+# retries = 2
+# backoff_seconds = 1.0
+
+# Optional: copy the finished brief to other places, one table per target.
+# `kind` is only "file" today; path is created if its parent is missing.
+# [[brief.targets]]
+# kind = "file"
+# path = "/srv/briefs/today.json"
