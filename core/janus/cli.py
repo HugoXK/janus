@@ -828,16 +828,28 @@ def mcp_approvals(
 @mcp_app.command("audit")
 def mcp_audit(
     as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    decision: str = typer.Option(
+        "all", "--decision", help="Allowed, denied, or all (default: all)"
+    ),
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum rows"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Show the append-only MCP audit trail."""
+    """Show the append-only MCP audit trail.
 
+    ``--decision allowed`` selects successful reads (#424); ``denied`` selects
+    every row that is not an allowed read, a successful execution or an
+    approval, so a refusal cannot be filtered out of the record by accident.
+    Ordering stays ``(recorded_at, seq)`` and ``--as-of`` bounds it.
+    """
+
+    chosen = decision.strip().lower()
+    if chosen not in {"allowed", "denied", "all"}:
+        raise typer.BadParameter("--decision must be allowed, denied, or all")
     stamp = _stamp_option(as_of) if as_of else None
     store, authorizer = _scoped_authorizer(db)
     try:
-        rows = authorizer.audit(stamp, limit)
+        rows = authorizer.audit(stamp, limit, None if chosen == "all" else chosen)
     finally:
         store.close()
     if as_json:

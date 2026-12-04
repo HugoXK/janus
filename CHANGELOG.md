@@ -6,6 +6,34 @@ Release v0.2.0
 
 ## [Unreleased]
 
+### Security
+
+- MCP: bound tool inputs and outputs (#422). List results default to one page of
+  200 rows, a `limit` above 1000 (or a negative one) is refused with
+  `limit_out_of_range` naming the ceiling instead of being clamped silently, and
+  file tools (`janus_bundle_verify`, both scenario loaders) `stat` before they
+  open so an input above 8 MiB is refused with `payload_too_large` without being
+  read. `JANUS_MCP_DEFAULT_LIMIT`, `JANUS_MCP_MAX_LIMIT` and
+  `JANUS_MCP_MAX_TOOL_FILE_BYTES` raise the bounds; each is validated at load
+  and a bad value raises `LimitsConfigError` naming the variable. The bound is
+  enforced in `JanusService`, so bypassing the MCP wrapper is not a way around
+  it. `janus_as_of_query` now reports the page it applied
+  (`{"rows", "limit", "offset", "returned", "has_more"}`).
+- MCP: error payloads no longer carry absolute local paths (#423). Every
+  non-authorization failure becomes `{"error": {"code", "message",
+  "correlation_id"}}` with the configured roots and any remaining absolute path
+  token (Unix or Windows) replaced by `<path>`; the full text with the real path
+  is logged at `DEBUG` under the same correlation id. Codes are stable per
+  exception class (`bundle_input_invalid`, `path_missing`, `path_invalid`,
+  `path_denied`, `key_missing`, `internal_error`). A verifier's "not intact"
+  answer stays a verdict.
+- MCP: successful reads are audited (#424). An allowed read appends one
+  `mcp_audit` row with `decision="allowed"`, so the trail can answer "did caller
+  X read `janus://theses`" and not only "who was refused". `JANUS_MCP_AUDIT_READS`
+  (`on` by default) suppresses allowed rows only — a denial is always recorded —
+  and `janus mcp audit --decision allowed|denied|all` filters presentation while
+  keeping `--as-of` and `(recorded_at, seq)` ordering.
+
 ### Fixed
 
 - Feature history ordering is documented as what it is (#402 N5):

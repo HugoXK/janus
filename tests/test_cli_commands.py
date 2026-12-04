@@ -271,3 +271,75 @@ def test_the_list_answers_with_the_status_visible_at_the_cut(
     assert [row["status"] for row in json.loads(later.output)] == ["closed"]
     now = runner.invoke(app, ["thesis", "list", "--json"])
     assert [row["status"] for row in json.loads(now.output)] == ["closed"]
+
+
+def test_mcp_audit_filter_and_as_of(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#424: `janus mcp audit --decision` filters presentation, and `--as-of` is stable.
+
+    The card names ``tests/test_cli.py``; this repo keeps its CLI suite here, so
+    the test lives with the other CLI entry points.
+    """
+
+    from datetime import timedelta
+
+    from janus.mcp.auth import AuditLedger
+
+    path = tmp_path / "janus.db"
+    store = JanusStore(path)
+    ledger = AuditLedger(store)
+    ledger.append(
+        recorded_at=T0,
+        caller_id="reader",
+        tool="janus_version",
+        decision="allowed",
+    )
+    ledger.append(
+        recorded_at=T0 + timedelta(minutes=5),
+        caller_id="reader",
+        tool="janus_thesis_create",
+        decision="denied",
+        code="scope_denied",
+    )
+    ledger.append(
+        recorded_at=T0 + timedelta(minutes=6),
+        caller_id="reader",
+        tool="janus_theses",
+        decision="allowed",
+    )
+    store.close()
+
+    monkeypatch.setenv("JANUS_DB", str(path))
+    command = [
+        "mcp",
+        "audit",
+        "--decision",
+        "allowed",
+        "--as-of",
+        (T0 + timedelta(minutes=10)).isoformat(),
+        "--json",
+    ]
+    first = runner.invoke(app, command)
+    assert first.exit_code == 0, first.output
+    allowed = json.loads(first.output)
+    assert [row["tool"] for row in allowed] == ["janus_version", "janus_theses"]
+    assert {row["decision"] for row in allowed} == {"allowed"}
+    assert [row["seq"] for row in allowed] == sorted(row["seq"] for row in allowed)
+
+    second = runner.invoke(app, command)
+    assert second.output == first.output  # deterministic across runs
+
+    denied = runner.invoke(
+        app, ["mcp", "audit", "--decision", "denied", "--json"]
+    )
+    assert denied.exit_code == 0, denied.output
+    assert [row["tool"] for row in json.loads(denied.output)] == ["janus_thesis_create"]
+
+    everything = runner.invoke(app, ["mcp", "audit", "--json"])
+    assert everything.exit_code == 0, everything.output
+    assert [row["tool"] for row in json.loads(everything.output)] == [
+        "janus_version",
+        "janus_thesis_create",
+        "janus_theses",
+    ]

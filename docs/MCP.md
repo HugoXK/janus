@@ -98,6 +98,10 @@ declaration is missing.
 | `JANUS_MCP_TOKEN` | Raw token the server process presents (one caller per stdio process). |
 | `JANUS_MCP_WRITE_APPROVALS` | `1`/`true`/`yes`/`on` enables the approval path. Writes are disabled otherwise. |
 | `JANUS_MCP_APPROVAL_TTL_SECONDS` | Approval lifetime; default `900`. |
+| `JANUS_MCP_AUDIT_READS` | `on` (default) records one `mcp_audit` row per **allowed** read; `off` suppresses allowed rows only — a denial is always recorded. |
+| `JANUS_MCP_DEFAULT_LIMIT` | Rows a list-shaped tool returns when the caller omits `limit`; default `200`. |
+| `JANUS_MCP_MAX_LIMIT` | Largest `limit` a caller may ask for; default `1000`, hard ceiling `10000`. |
+| `JANUS_MCP_MAX_TOOL_FILE_BYTES` | Largest file input a file tool will open; default `8388608` (8 MiB), hard ceiling `67108864` (64 MiB). |
 
 Tokens are hashed with SHA-256 on load and never appear in errors, audit rows,
 or tool responses. A missing or bad token fails closed with `token_invalid`; an
@@ -130,11 +134,93 @@ JANUS_MCP_TOKEN=operator-token uv run janus mcp approve apv-...
 JANUS_MCP_TOKEN=operator-token uv run janus mcp audit --as-of 2026-01-02T03:04:05Z
 ```
 
-**Audit.** Denials, approval decisions, executions, and failed executions append
-to `mcp_audit` (time, caller, tool, decision, code, argument hash, approval id;
-no secrets). SQLite triggers reject `UPDATE` and `DELETE`, so the trail is
-append-only. `janus mcp audit` and `janus mcp approvals` accept `--as-of` for
-point-in-time queries and return rows in `(recorded_at, seq)` order.
+**Audit.** Denials, approval decisions, executions, failed executions, and —
+since #424 — **allowed reads** append to `mcp_audit` (time, caller, tool,
+decision, code, argument hash, approval id; no secrets). A successful read is
+one `decision="allowed"` row naming the tool or resource, written through the
+same `AuditLedger.append`, so the append-only triggers and the `(recorded_at,
+seq)` ordering apply unchanged. `JANUS_MCP_AUDIT_READS=off` suppresses the
+allowed rows only: turning off read noise must never turn off the evidence of a
+refused call. Read volume is one row per call, so the table grows with traffic;
+`retention` owns age-based deletion, not this surface.
+
+```bash
+janus mcp audit --decision allowed --as-of 2026-01-02T03:04:05Z --json
+janus mcp audit --decision denied   # refusals, approvals, failed executions
+```
+
+`--decision` takes `allowed`, `denied`, or `all` (the default). `denied` is the
+complement of the two success shapes — every row that is not an allowed read, a
+successful execution, or an approval — so a refusal cannot be filtered out by
+accident. Ordering stays `(recorded_at, seq)` and the JSON output is stable
+across runs.
+
+SQLite triggers reject `UPDATE` and `DELETE`, so the trail is append-only.
+`janus mcp audit` and `janus mcp approvals` accept `--as-of` for point-in-time
+queries and return rows in `(recorded_at, seq)` order.
+
+## Bounds on tool inputs and outputs
+
+A token holder is not the only thing a malformed call can affect: the process
+that serves the tool is the process that holds the research record, so every
+unbounded input is a way to exhaust it. Bounds live in
+`core/janus/mcp/limits.py` and are enforced in `core/janus/mcp/service.py`, so
+calling `JanusService` directly hits the same gate as the FastMCP wrapper.
+
+| Bound | Default | Override | Refusal |
+| --- | --- | --- | --- |
+| Rows per call, omitted `limit` | `200` | `JANUS_MCP_DEFAULT_LIMIT` | — |
+| Largest `limit` | `1000` | `JANUS_MCP_MAX_LIMIT` | `limit_out_of_range` |
+| Largest file input | `8388608` bytes | `JANUS_MCP_MAX_TOOL_FILE_BYTES` | `payload_too_large` |
+
+An out-of-range value is **refused, never clamped**: a caller that asked for
+10,000 rows gets `{"error": {"code": "limit_out_of_range", "limit": 10000,
+"max": 1000, "message": "…"}}` and can retry with a valid page. A negative
+`offset` is `offset_out_of_range`. File tools (`janus_bundle_verify` and both
+scenario loaders) `stat` before they open, so an oversized file costs one
+syscall and never reaches the parser; `payload_too_large` names the purpose and
+the byte ceiling. Every override is validated at load: a non-integer, a value
+below 1, or one above the hard ceiling raises `LimitsConfigError` **naming the
+variable**, so a typo in the environment is a startup failure, not a silent
+default.
+
+`janus_as_of_query` reports the page it applied:
+
+```json
+{"rows": [], "limit": 200, "offset": 0, "returned": 0, "has_more": false}
+```
+
+so a caller can tell "200 of 5,000" (`has_more: true`) from "all 200". The
+default bound is a page, not a loss: pass `offset=DEFAULT_LIMIT` for the next
+one.
+
+## Error payloads
+
+Every failure that reaches a caller is reshaped by `core/janus/mcp/errors.py`
+into `{"error": {"code": …, "message": …, "correlation_id": …}}`. The message
+carries **no absolute path**: the configured roots (home, store directory,
+scenarios root) and any remaining absolute token — Unix or Windows — are
+replaced with `<path>`. The full text, with the real path, is logged at `DEBUG`
+on the `janus.mcp.errors` logger under the same `correlation_id`, so the
+operator keeps the diagnostic and the caller does not learn the machine's
+layout. `AuthorizationError.to_dict()` is returned verbatim (it already carries
+no path), and success payloads never pass through the sanitizer.
+
+| Exception | `code` |
+| --- | --- |
+| `InvalidBundleInput` | `bundle_input_invalid` |
+| `FileNotFoundError` | `path_missing` |
+| `IsADirectoryError` | `path_invalid` |
+| `PermissionError` | `path_denied` |
+| `KeyError` | `key_missing` |
+| `InputBoundsError` | its own code (`limit_out_of_range`, `payload_too_large`, …) |
+| anything else | `internal_error` |
+
+A caller branches on `code`; the message is for a human reading chat, and the
+`correlation_id` is what an operator greps the server log for. A verifier's
+"this bundle is not intact" stays a **verdict** (`{"ok": false, "errors": […]}`,
+relative names only) rather than becoming an error: "there is nothing here" is
+a valid answer to "is this intact?".
 
 **Not included.** OAuth/OIDC, multi-tenant identity, transport encryption,
 remote listeners, an approval notification UI, and a general policy engine. The

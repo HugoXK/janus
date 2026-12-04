@@ -283,17 +283,41 @@ class AuditLedger:
             )
             self.store.connection.commit()
 
+    #: ``--decision`` values and the rows each one selects. ``denied`` is the
+    #: complement of the two success shapes, so a refusal can never be filtered
+    #: out by accident: it is everything that is not an allowed read, a
+    #: successful write execution, or an approval.
+    DECISION_FILTERS = {
+        "allowed": ("decision = ?", ["allowed"]),
+        "denied": (
+            "decision NOT IN (?, ?, ?)",
+            ["allowed", "executed", "approved"],
+        ),
+    }
+
     def query(
-        self, as_of: Optional[datetime] = None, limit: Optional[int] = None
+        self,
+        as_of: Optional[datetime] = None,
+        limit: Optional[int] = None,
+        decision: Optional[str] = None,
     ) -> list[dict[str, Any]]:
+        if decision not in (None, "all") and decision not in self.DECISION_FILTERS:
+            raise ValueError("decision must be allowed, denied, or all")
         sql = (
             "SELECT seq, recorded_at, caller_id, tool, decision, code, "
             "argument_hash, approval_id, detail FROM mcp_audit"
         )
         params: list[Any] = []
+        clauses: list[str] = []
         if as_of is not None:
-            sql += " WHERE recorded_at <= ?"
+            clauses.append("recorded_at <= ?")
             params.append(_iso(as_of))
+        if decision in self.DECISION_FILTERS:
+            clause, values = self.DECISION_FILTERS[decision]
+            clauses.append(clause)
+            params.extend(values)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY recorded_at ASC, seq ASC"
         if limit is not None:
             sql += " LIMIT ?"
@@ -440,6 +464,7 @@ class Authorizer:
         write_approvals_enabled: bool = False,
         approval_ttl_seconds: int = 900,
         clock: Optional[Callable[[], datetime]] = None,
+        audit_reads: bool = True,
     ) -> None:
         if approval_ttl_seconds <= 0:
             raise ValueError("approval_ttl_seconds must be > 0")
@@ -447,6 +472,7 @@ class Authorizer:
         self.tokens = tokens
         self._caller_token = caller_token
         self.write_approvals_enabled = write_approvals_enabled
+        self.audit_reads = audit_reads
         self.approval_ttl_seconds = approval_ttl_seconds
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._audit = AuditLedger(store)
@@ -524,6 +550,16 @@ class Authorizer:
         )
 
     # -- read side ------------------------------------------------------
+    def _record_allowed_read(self, caller: Caller, name: str) -> None:
+        """One row per allowed read (#424).
+
+        Off through ``JANUS_MCP_AUDIT_READS=off`` suppresses this row only: a
+        denial is recorded on the refusal path and can never be suppressed.
+        """
+
+        if self.audit_reads:
+            self._record(caller_id=caller.id, tool=name, decision="allowed")
+
     def require_read(self, tool: str) -> Caller:
         return self.require_tool(tool, READ)
 
@@ -551,6 +587,8 @@ class Authorizer:
                 code="scope_denied",
                 message=f"caller {caller.id} lacks the {declared} scope for {tool}",
             )
+        if required == READ or declared == READ:
+            self._record_allowed_read(caller, tool)
         return caller
 
     def require_resource(self, uri: str) -> Caller:
@@ -569,6 +607,7 @@ class Authorizer:
                 code="scope_denied",
                 message=f"caller {caller.id} lacks the read scope for {uri}",
             )
+        self._record_allowed_read(caller, uri)
         return caller
 
     # -- write side -----------------------------------------------------
@@ -764,8 +803,13 @@ class Authorizer:
         )
         return approval.to_dict()
 
-    def audit(self, as_of: Optional[datetime] = None, limit: Optional[int] = None) -> list[dict[str, Any]]:
-        return self._audit.query(as_of=as_of, limit=limit)
+    def audit(
+        self,
+        as_of: Optional[datetime] = None,
+        limit: Optional[int] = None,
+        decision: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        return self._audit.query(as_of=as_of, limit=limit, decision=decision)
 
 
 def authorizer_from_env(
@@ -786,6 +830,12 @@ def authorizer_from_env(
         "yes",
         "on",
     }
+    audit_reads = source.get("JANUS_MCP_AUDIT_READS", "on").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     raw_ttl = source.get("JANUS_MCP_APPROVAL_TTL_SECONDS", "900").strip() or "900"
     try:
         ttl = int(raw_ttl)
@@ -798,4 +848,5 @@ def authorizer_from_env(
         write_approvals_enabled=enabled,
         approval_ttl_seconds=ttl,
         clock=clock,
+        audit_reads=audit_reads,
     )
