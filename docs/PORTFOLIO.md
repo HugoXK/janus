@@ -126,6 +126,54 @@ concentration:
 }
 ```
 
+## Risk budget
+
+Per-name sizing (`## Sizing`) spends each name's own slice of the budget and
+never looks at how the names move together. `janus portfolio budget` spends the
+drawdown budget as one scarce resource across the whole book:
+
+```
+w_i   = min(max_weight, budget_weight, 1/2 * kelly_i, participation * adv_i / equity)
+Σ     = sample covariance of daily returns over the trailing window (252 sessions, min 60)
+σ_p   = sqrt(w' Σ w)
+dd    = z(confidence) * σ_p * sqrt(horizon)        z(0.95) = 1.6449
+scale = min(1, drawdown_budget / dd)               every weight is multiplied by it
+risk_contribution_i = w_i (Σ w)_i / (w' Σ w)       sums to 1
+```
+
+`cash = 1 - sum(w)`, and the report writes `scale`, `sigma_p`, `dd` and
+`budget_hash` so the whole thing can be recomputed from its own inputs. An
+input probability is **not a return forecast**: it is a caller-supplied belief,
+and the report is a research output, not advice and not an order.
+
+`status` on the report (one field, one order, so a real failure cannot hide
+behind a benign one):
+
+| status | meaning |
+|---|---|
+| `zero_edge` | every name is flat (probability at or below 0.5, or under `min_notional`); `cli` exits 3 |
+| `drawdown_scaled` | `dd` exceeded the budget; every weight was multiplied by `scale < 1` |
+| `concentration` | one name carries more than half of the risk; warns, never cuts — cutting is a strategy decision |
+| `capacity_capped` | at least one name sits exactly at `participation * adv / equity` |
+| `ok` | none of the above |
+
+`sized` per name can also be `below_min_notional` (weight 0 with that reason,
+never silently dropped), and a thin or flat history raises
+`insufficient_history` naming the symbol and the observation count instead of
+returning a zero-volatility book.
+
+Four limitations, stated because they change what the number means:
+
+1. **The drawdown is parametric, not a path.** `dd` is a normal-quantile proxy
+   over the horizon; it is not a historical drawdown, not a Monte Carlo path,
+   and not a worst case.
+2. **One window, one covariance.** `Σ` comes from the same trailing window for
+   every name; no shrinkage, no regime weighting, no robustness (slice 2).
+3. **No optimiser.** Weights come from Kelly plus caps, then one common scale;
+   this is not mean-variance, risk parity or a cvxpy solve.
+4. **No sector or roll-up view.** Concentration is per name only; sector
+   aggregation and `--json`/MCP surfaces belong to slice 2.
+
 ## Three limits of the model
 
 1. **No broker and no execution.** There is no broker, no order routing, no
@@ -137,12 +185,14 @@ concentration:
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.
 
-Not in scope: mean-variance or risk-parity optimisation, covariance estimation,
-portfolio attribution, NAV time-series export, and MCP tools.
+Not in scope: mean-variance or risk-parity optimisation, covariance shrinkage
+and robust estimation, sector roll-up, portfolio attribution, NAV time-series
+export, and MCP tools. The covariance used by `## Risk budget` is the plain
+sample estimator over one trailing window, and the doc says so above.
 
 ## Tests
 
 `tests/test_portfolio_sizing.py`, `tests/test_portfolio_ledger.py`,
 `tests/test_portfolio_rebalance.py`, `tests/test_portfolio_limits.py`,
-`tests/test_portfolio_cli.py`, and the `version=17` cases in
-`tests/test_migrations.py`.
+`tests/test_portfolio_cli.py`, `tests/test_risk_budget.py`, and the
+`version=17` cases in `tests/test_migrations.py`.
