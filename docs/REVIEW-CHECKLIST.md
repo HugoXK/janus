@@ -40,10 +40,11 @@ drift apart.
 2. **Write the verdict against the current tip SHA.** The verdict names the full
    40-character SHA it reviewed; a later commit voids it. One head, one verdict
    — do not re-post a PASS on the same head.
-3. **Claim a seat first.** `risk:T2` and `risk:T3` — including a `risk:T1` PR
-   whose changed paths raise the floor to T2 — need two declared seats on the
-   same SHA; the claim comment is `claim: <seat> at <sha>` before any review and
-   carries that seat's `Seat-token-sha256:` (see [docs/REVIEW.md](REVIEW.md)).
+3. **Claim a seat first.** `risk:T3` needs two distinct declared seats bound to
+   the same SHA; `risk:T1` and `risk:T2` need one compliant PASS (a `risk:T1` PR
+   whose changed paths raise the floor inherits the higher tier's requirement).
+   The claim comment is `claim: <seat> at <sha>` before any review and carries
+   that seat's `Seat-token-sha256:` (see [docs/REVIEW.md](REVIEW.md)).
    A verdict whose `Seat-token:` does not bind to a claim at the live head is
    refused, and `Written-by:` is a human label, not an authorization.
 4. **Re-run, do not trust.** Run the five gates yourself on the reviewed tip and

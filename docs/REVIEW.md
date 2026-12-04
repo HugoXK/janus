@@ -98,8 +98,8 @@ the verdict's own line, and it never shadows the real one either.
 `merge_gate.py` (and therefore by the `merge-gate` workflow) — refuses a PASS
 unless the token binds to a claim at the live head. `merge_gate.py` imports the
 same `evaluate()`; `.github/scripts/seat_token.py` is the one parser for both,
-and the operator's `check-verdict.sh` calls the same parser rather than keeping
-a second implementation.
+and the operator's `check-verdict.sh` must call the same parser rather than keep
+a second implementation (adding that call is an operator step, not repo code).
 
 Named refusals, all of them red:
 

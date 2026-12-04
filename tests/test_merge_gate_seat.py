@@ -24,6 +24,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".github" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -344,6 +346,35 @@ def test_a_claim_seat_must_be_a_reviewer_label(monkeypatch) -> None:
 
     assert claim is None
     assert error is not None and "not a reviewer seat label" in error
+
+
+@pytest.mark.parametrize("label", ["hugoxk", "HugoXK", "hugoxk-bot"])
+def test_a_claim_seat_cannot_be_an_account_login(label: str) -> None:
+    # docs/REVIEW.md:53 promises this refusal by name: an account is not a seat.
+    # Without the guard, `claim: hugoxk-bot at <head>` from the dispatcher is a
+    # green PASS whose verified seat is the review account — #393 at the label
+    # level.
+    claim, error = seat_token.parse_claim(
+        f"claim: {label} at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+        author=DISPATCHER,
+    )
+
+    assert claim is None
+    assert error is not None and "account login" in error
+    assert label in error
+
+
+def test_an_account_label_claim_does_not_bind_a_pass(monkeypatch) -> None:
+    claim = {
+        "user": {"login": DISPATCHER},
+        "body": f"claim: HugoXK-bot at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+    }
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[claim]
+    )
+
+    assert ok is False, detail
+    assert "account login" in detail
 
 
 def test_the_review_account_cannot_dispatch_its_own_seat(monkeypatch) -> None:

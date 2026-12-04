@@ -209,6 +209,11 @@ def parse_claim(
     seat = claim_match.group("seat").strip()
     if not SEAT_LABEL_RE.match(seat):
         return None, f"seat: {seat!r} is not a reviewer seat label"
+    if seat.casefold() in ACCOUNT_LOGINS:
+        # `#393` at the label level: an account that signs verdicts must not
+        # also name the seat, or the label is a second way to be the #393
+        # writer with a green gate.
+        return None, f"seat: {seat!r} is an account login, not a seat"
     return (
         Claim(
             seat=seat,
