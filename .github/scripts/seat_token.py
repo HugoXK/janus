@@ -15,19 +15,27 @@ Verdict body, exactly one bare line::
 
     Seat-token: <32 hex>
 
-The raw token is delivered to the seat out of band and never appears in a public
-comment; only its sha256 is public. One token per (seat, head): it is void when
+The raw token travels out of band (the dispatcher's chat with the seat). The
+verdict body is public, so the token is public from the moment the seat posts
+it, and the guarantee is deliberately narrower than secrecy: the token is bound
+to one head, so a copy replayed at this head adds a second PASS for the same
+seat, which seat counting already treats as one seat, and a copy replayed at a
+moved head is void. What the public digest buys is that a reader cannot mint a
+verdict line that was never issued. One token per (seat, head): it is void when
 the head moves, and a second token for the same seat and head is refused rather
 than accepted. Fenced and quoted copies are stripped before parsing, so a
 verdict that quotes an example still matches its own bare line and a quoted
 example never counts as the line.
 
-Only a claim written by the dispatcher counts. The seat dispatcher is the
-review-side account this repo already uses to post claims (``DISPATCHER_LOGINS``);
-a comment from any other account is never evidence and never a veto, because a
-public repository lets any account post ``claim: <anything> at <head>`` and a
-gate that reads it would be refusable from outside the team. Two kinds of
-dispatcher comment are deliberately ignored rather than refused:
+Only a claim written by the dispatcher counts, and the dispatcher is the main
+account (``DISPATCHER_LOGINS``), never the review account that signs verdicts. If
+the two sets overlapped, the credential that produces a forged PASS could also
+publish the claim the gate checks it against, and the token would attest nothing
+about the ``#393`` writer. Claims are posted by the Lead with the main credential,
+not by the seat. A comment from any other account is never evidence and never a
+veto, because a public repository lets any account post ``claim: <anything> at
+<head>`` and a gate that reads it would be refusable from outside the team. Two
+kinds of dispatcher comment are deliberately ignored rather than refused:
 
 * a pre-protocol claim (a ``claim:`` line with no ``Seat-token-sha256:`` line at
   all) — it is an old comment that cannot be deleted and cannot authorize
@@ -75,11 +83,14 @@ HASH_HEX_LEN = 64
 # one of them is the #393 failure mode: an account is not a seat.
 ACCOUNT_LOGINS = frozenset({"hugoxk", "hugoxk-bot"})
 
-# Who may publish a seat claim. Claims and verdicts are both posted by the
-# review-side account (`#410`'s claim `7403703902`, this repo's seat dispatches),
-# so the dispatcher set is the review-side account set; a claim-shaped comment
-# from any other login is ignored, not refused.
-DISPATCHER_LOGINS = ACCOUNT_LOGINS
+# Who may publish a seat claim: the main account the Lead already posts handoff
+# comments from. It must stay disjoint from the account that signs verdicts
+# (`review_gate.REVIEWER_LOGIN`, `hugoxk-bot`). If a seat could claim its own
+# head, the credential behind a forged PASS could publish the claim the gate
+# checks it against, and the token would prove nothing about the #393 writer —
+# the exact failure this module exists to close. A claim-shaped comment from any
+# other login is ignored, not refused.
+DISPATCHER_LOGINS = frozenset({"hugoxk"})
 
 TOKEN_MISSING = (
     "seat: verdict has no bare `Seat-token:` line — a PASS needs "
@@ -153,9 +164,11 @@ def parse_claim(
 
     ``author`` is the comment's login. When it is given and is not a dispatcher
     login, the comment is not a claim: it is someone else's text on a public PR
-    and it must neither authorize a PASS nor refuse one. When it is ``None`` the
-    caller supplied the body without an author (the operator CLI), and the body
-    is treated as dispatcher-authored.
+    and it must neither authorize a PASS nor refuse one. That includes the
+    review-side account, which signs verdicts and must not also be able to issue
+    the claim they are checked against. When it is ``None`` the caller supplied
+    the body without an author (the operator CLI), and the body is treated as
+    dispatcher-authored.
 
     A dispatcher comment that is claim-shaped but carries no hash line is a
     pre-protocol claim and is ignored (see :func:`is_legacy_claim`). A

@@ -58,7 +58,7 @@ def _install(
         if route.startswith("/issues/15/comments"):
             return [
                 {
-                    "user": {"login": "HugoXK-bot"},
+                    "user": {"login": "HugoXK"},
                     "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
                 }
             ]

@@ -21,8 +21,11 @@ SEAT_HASH = hashlib.sha256(SEAT_TOKEN.encode()).hexdigest()
 
 
 def _claim(head: str = HEAD) -> dict:
+    # Claims come from the main account; the review account signs verdicts. The
+    # sets must stay disjoint (Security block at f75928c), so this fixture cannot
+    # use `HugoXK-bot`.
     return {
-        "user": {"login": "HugoXK-bot"},
+        "user": {"login": "HugoXK"},
         "body": f"claim: Reviewer 1 at {head}\nSeat-token-sha256: {SEAT_HASH}\n",
         "created_at": "2026-11-28T23:00:00Z",
     }

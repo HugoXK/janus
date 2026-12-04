@@ -39,11 +39,21 @@ OTHER_TOKEN = bytes(range(16, 32)).hex()
 OTHER_HASH = hashlib.sha256(OTHER_TOKEN.encode()).hexdigest()
 
 
+DISPATCHER = "HugoXK"
+# The account that signs verdicts. Deliberately not a dispatcher: a seat that
+# could mint its own claim would make the token prove nothing.
+REVIEW_ACCOUNT = "HugoXK-bot"
+
+
 def _claim(
-    *, head: str = HEAD, seat: str = "Reviewer 1", token_hash: str = SEAT_HASH
+    *,
+    head: str = HEAD,
+    seat: str = "Reviewer 1",
+    token_hash: str = SEAT_HASH,
+    login: str = DISPATCHER,
 ) -> dict:
     return {
-        "user": {"login": "HugoXK-bot"},
+        "user": {"login": login},
         "body": (
             f"claim: {seat} at {head}\n"
             f"Seat-token-sha256: {token_hash}\n"
@@ -239,7 +249,7 @@ def test_a_token_only_inside_a_fence_is_not_evidence(monkeypatch) -> None:
 # --- the claim side -------------------------------------------------------
 
 
-def _legacy_claim(*, login: str = "HugoXK-bot", seat: str = "Reviewer 1") -> dict:
+def _legacy_claim(*, login: str = DISPATCHER, seat: str = "Reviewer 1") -> dict:
     """A pre-protocol claim: `claim:` line, no `Seat-token-sha256:` line."""
 
     return {
@@ -301,7 +311,7 @@ def test_a_stranger_cannot_claim_a_seat_even_with_a_hash(monkeypatch) -> None:
 
 def test_a_dispatcher_claim_with_a_malformed_hash_is_refused(monkeypatch) -> None:
     claim = {
-        "user": {"login": "HugoXK-bot"},
+        "user": {"login": DISPATCHER},
         "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH[:-1]}\n",
     }
 
@@ -315,7 +325,7 @@ def test_a_dispatcher_claim_with_a_malformed_hash_is_refused(monkeypatch) -> Non
 
 def test_a_hash_without_a_leading_claim_line_is_refused(monkeypatch) -> None:
     claim = {
-        "user": {"login": "HugoXK-bot"},
+        "user": {"login": DISPATCHER},
         "body": f"Seat-token-sha256: {SEAT_HASH}\n",
     }
 
@@ -334,6 +344,40 @@ def test_a_claim_seat_must_be_a_reviewer_label(monkeypatch) -> None:
 
     assert claim is None
     assert error is not None and "not a reviewer seat label" in error
+
+
+def test_the_review_account_cannot_dispatch_its_own_seat(monkeypatch) -> None:
+    # Security block at `f75928c`: with the review account in the dispatcher set,
+    # the credential behind a forged PASS also publishes the claim the gate checks
+    # it against, so the token attests nothing about the #393 writer. A claim and
+    # a verdict both authored by the review account must not be green.
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(login=REVIEW_ACCOUNT)],
+    )
+
+    assert ok is False, detail
+    assert "no claim comment for head" in detail
+
+
+def test_a_main_account_claim_binds_a_review_account_verdict(monkeypatch) -> None:
+    # The positive direction of the same invariant: Lead posts the claim with the
+    # main credential, the seat signs the verdict, the two sets are disjoint.
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(login=DISPATCHER)],
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Reviewer 1" in detail
+
+
+def test_the_dispatcher_set_is_disjoint_from_the_review_account() -> None:
+    assert "hugoxk" in seat_token.DISPATCHER_LOGINS
+    assert REVIEW_ACCOUNT.casefold() not in seat_token.DISPATCHER_LOGINS
+    assert not seat_token.DISPATCHER_LOGINS & seat_token.ACCOUNT_LOGINS - {"hugoxk"}
 
 
 # --- the merge gate enforces the same invariant ---------------------------

@@ -31,9 +31,13 @@ Claims are read from the PR over the API, never from a local file, so
 
 ### Which comments count
 
-Only a claim comment written by the **seat dispatcher** counts: the review-side
-accounts this repo posts claims from (`HugoXK`, `HugoXK-bot`). Every other
-comment on the PR is invisible to the gate, whatever it says:
+Only a claim comment written by the **seat dispatcher** counts, and the
+dispatcher is the main account (`HugoXK`) — the one the Lead already posts
+handoff comments from. **Claims are posted by the Lead, never by the seat.** The
+two credentials are kept disjoint on purpose: `HugoXK-bot` signs verdicts, and if
+it could also publish claims, the account behind a forged PASS could mint the
+claim the gate checks it against, which is the `#393` failure `#399` exists to
+close. Every other comment on the PR is invisible to the gate, whatever it says:
 
 - A claim-shaped comment from any other login (`claim: some passer-by at <head>`)
   is **ignored**. On a public repository any account can write one, and a gate
@@ -53,8 +57,17 @@ comment on the PR is invisible to the gate, whatever it says:
 ## The raw token
 
 The dispatcher delivers the raw 32-hex token to the seat out of band (its own
-chat), never in a public comment. The PR therefore contains only its hash; a
-reader cannot mint the verdict line from public text.
+chat). The PR carries the claim's hash before the verdict, and the verdict itself
+is public, so the token is readable from the moment the seat posts it. The
+guarantee is head-binding, not secrecy:
+
+- a copy replayed **at the same head** is a second PASS for the same seat, which
+  seat counting already counts once;
+- a copy replayed **at a moved head** is void, because the claim's digest is bound
+  to the old head and a new head needs a new claim.
+
+What the published digest buys is that nobody can mint a verdict line that was
+never issued. If you need more than that, the token has to leave the PR body.
 
 **One token per (seat, head sha).** The token is void when the head moves: a
 verdict at a new head needs a new claim and a new token. A second token for the
