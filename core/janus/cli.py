@@ -5317,6 +5317,119 @@ def portfolio_size(
     )
 
 
+def _portfolio_forecasts(items: list[str]) -> dict[str, float]:
+    """Parse repeated ``--forecast SYM=P`` options, naming the bad one."""
+
+    parsed: dict[str, float] = {}
+    for item in items:
+        symbol, _, value = item.partition("=")
+        symbol = symbol.strip()
+        if not symbol or not value.strip():
+            raise typer.BadParameter(f"--forecast: expected SYM=P, got {item!r}")
+        try:
+            probability = float(value)
+        except ValueError as exc:
+            raise typer.BadParameter(
+                f"--forecast: {item!r} has a non-numeric probability"
+            ) from exc
+        # `float()` accepts "nan" and "inf", and neither compares, so the range
+        # is checked here rather than left to `size_position`: a probability
+        # outside (0, 1) is a caller mistake and exits 2 with the name, not a
+        # traceback out of the sizing layer.
+        if not 0.0 < probability < 1.0:
+            raise typer.BadParameter(
+                f"--forecast: {symbol}={value} must be in (0, 1)"
+            )
+        if symbol in parsed:
+            raise typer.BadParameter(f"--forecast: {symbol} given twice")
+        parsed[symbol] = probability
+    return parsed
+
+
+@portfolio_app.command("budget")
+def portfolio_budget(
+    prices_path: Path = typer.Option(
+        ..., "--prices", help="Long panel CSV (date,symbol,close,volume)"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp (required, no default)"
+    ),
+    equity: float = typer.Option(..., "--equity", help="Book equity"),
+    forecast: list[str] = typer.Option(
+        ..., "--forecast", help="SYM=P, repeatable; an input probability, not a return forecast"
+    ),
+    drawdown_budget: float = typer.Option(
+        0.15, "--drawdown-budget", help="Drawdown budget as a fraction of equity"
+    ),
+    horizon: int = typer.Option(
+        20, "--horizon", help="Sessions in the parametric drawdown proxy"
+    ),
+    confidence: float = typer.Option(
+        0.95, "--confidence", help="Confidence for the parametric drawdown"
+    ),
+    max_weight: float = typer.Option(
+        0.10, "--max-weight", help="Per-name weight cap before the book scale"
+    ),
+    participation: float = typer.Option(
+        0.10, "--participation", help="Share of ADV a name may absorb"
+    ),
+) -> None:
+    """Spend one drawdown budget across the book: Kelly weights, covariance, scale.
+
+    ``dd = z(confidence) * sigma_p * sqrt(horizon)`` against ``--drawdown-budget``;
+    an over-budget book has every weight multiplied by ``budget/dd`` and the
+    scale is printed. The probabilities are inputs, not a forecast of returns,
+    and nothing here places an order.
+    """
+
+    from .portfolio.risk_budget import (
+        BudgetInputError,
+        InsufficientHistory,
+        risk_budget,
+    )
+    from .portfolio.sizing import SizingError
+
+    stamp = _as_of_option(as_of)
+    forecasts = _portfolio_forecasts(forecast)
+    try:
+        panel, volumes = load_panel_csv(prices_path)
+    except FactorInputError as exc:
+        raise typer.BadParameter(f"--prices: {exc}") from exc
+    try:
+        report = risk_budget(
+            forecasts,
+            panel,
+            volumes=volumes,
+            as_of=stamp,
+            equity=equity,
+            drawdown_budget=drawdown_budget,
+            horizon_days=horizon,
+            confidence=confidence,
+            max_weight=max_weight,
+            participation_rate=participation,
+        )
+    except InsufficientHistory as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except BudgetInputError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    except SizingError as exc:  # a second line of defence behind the range check
+        raise typer.BadParameter(f"--forecast: {exc}") from exc
+
+    for name in report.names:
+        typer.echo(
+            f"{name.symbol} {name.weight:.6f} {name.risk_contribution:.6f} {name.status}"
+        )
+    typer.echo(
+        f"sigma_p={report.sigma_p:.6f} drawdown={report.drawdown_proxy:.6f} "
+        f"scale={report.scale:.6f} cash={report.cash_weight:.6f} "
+        f"status={report.status}"
+    )
+    typer.echo(f"budget_hash {report.budget_hash}")
+    if report.status == "zero_edge":
+        raise typer.Exit(code=3)
+
+
 @portfolio_app.command("rebalance")
 def portfolio_rebalance(
     account: str = typer.Argument(..., help="Account id"),

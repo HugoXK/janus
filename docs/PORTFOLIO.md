@@ -126,6 +126,66 @@ concentration:
 }
 ```
 
+## Risk budget
+
+Per-name sizing (`## Sizing`) spends each name's own slice of the budget and
+never looks at how the names move together. `janus portfolio budget` spends the
+drawdown budget as one scarce resource across the whole book:
+
+```
+w_i   = min(max_weight, budget_weight, 1/2 * kelly_i, participation * adv_i / equity)
+Σ     = sample covariance of daily returns over the trailing window (252 sessions, min 60)
+g     = max(1, Σ_i w_i)                            the gross clamp, applied first
+h     = w / g                                      the book that is actually held
+σ_p   = sqrt(h' Σ h)                               measured on h, never on w
+dd    = z(confidence) * σ_p * sqrt(horizon)        z(0.95) = 1.6449
+scale = min(1/g, drawdown_budget / dd)             every weight is multiplied by it
+risk_contribution_i = w_i (Σ w)_i / (w' Σ w)       sums to 1 over the names held
+```
+
+`σ_p` and `dd` describe the gross-scaled book `h`, not the pre-clamp `w`: `σ_p`
+is not scale-invariant, so measuring it on `w` would publish the volatility of
+a portfolio the report does not return, and `dd` would inherit the gross factor
+that was removed. They stay on `h` so `dd` remains the budget arithmetic that
+chose `scale`; `scale` maps `h` to the book the report returns. Risk
+contributions are recomputed on the final kept book after the post-scale
+`min_notional` drop, because scale-invariance does not survive a name leaving
+the book.
+
+`cash = 1 - sum(w)`, and the report writes `scale`, `sigma_p`, `dd` and
+`budget_hash` so the whole thing can be recomputed from its own inputs. An
+input probability is **not a return forecast**: it is a caller-supplied belief,
+and the report is a research output, not advice and not an order.
+
+`status` on the report (one field, one order, so a real failure cannot hide
+behind a benign one):
+
+| status | meaning |
+|---|---|
+| `zero_edge` | every name is flat (probability at or below 0.5, or under `min_notional`); `cli` exits 3 |
+| `gross_scaled` | the capped weights summed past 100%; the book was scaled to full investment first, and `1/g` bound at or below the drawdown ratio, so `scale = 1/g` |
+| `drawdown_scaled` | `dd` exceeded the budget; every weight was multiplied by `scale < 1` |
+| `concentration` | one name carries more than half of the risk; warns, never cuts — cutting is a strategy decision |
+| `capacity_capped` | at least one name sits exactly at `participation * adv / equity` |
+| `ok` | none of the above |
+
+`sized` per name can also be `below_min_notional` (weight 0 with that reason,
+never silently dropped), and a thin or flat history raises
+`insufficient_history` naming the symbol and the observation count instead of
+returning a zero-volatility book.
+
+Four limitations, stated because they change what the number means:
+
+1. **The drawdown is parametric, not a path.** `dd` is a normal-quantile proxy
+   over the horizon; it is not a historical drawdown, not a Monte Carlo path,
+   and not a worst case.
+2. **One window, one covariance.** `Σ` comes from the same trailing window for
+   every name; no shrinkage, no regime weighting, no robustness (slice 2).
+3. **No optimiser.** Weights come from Kelly plus caps, then one common scale;
+   this is not mean-variance, risk parity or a cvxpy solve.
+4. **No sector or roll-up view.** Concentration is per name only; sector
+   aggregation belongs to slice 2. There is no MCP tool for it.
+
 ## Three limits of the model
 
 1. **No broker and no execution.** There is no broker, no order routing, no
@@ -137,12 +197,14 @@ concentration:
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.
 
-Not in scope: mean-variance or risk-parity optimisation, covariance estimation,
-portfolio attribution, NAV time-series export, and MCP tools.
+Not in scope: mean-variance or risk-parity optimisation, covariance shrinkage
+and robust estimation, sector roll-up, portfolio attribution, NAV time-series
+export, and MCP tools. The covariance used by `## Risk budget` is the plain
+sample estimator over one trailing window, and the doc says so above.
 
 ## Tests
 
 `tests/test_portfolio_sizing.py`, `tests/test_portfolio_ledger.py`,
 `tests/test_portfolio_rebalance.py`, `tests/test_portfolio_limits.py`,
-`tests/test_portfolio_cli.py`, and the `version=17` cases in
-`tests/test_migrations.py`.
+`tests/test_portfolio_cli.py`, `tests/test_risk_budget.py`, and the
+`version=17` cases in `tests/test_migrations.py`.
