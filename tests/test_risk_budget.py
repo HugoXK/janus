@@ -309,3 +309,127 @@ def test_a_name_dropped_after_scaling_carries_no_risk() -> None:
 def test_a_fractional_horizon_is_refused() -> None:
     with pytest.raises(BudgetInputError, match="whole number of sessions"):
         _book(horizon_days=1.5)
+
+
+# --- slice 2: shrinkage and the sector view ---------------------------------
+
+
+def _returns_frame(patterns: dict[str, list[float]], *, sessions: int = 80) -> pd.DataFrame:
+    closes = _panel(patterns, sessions=sessions)
+    return closes.pct_change().dropna()
+
+
+def _expected_shrunk_covariance(returns: pd.DataFrame, shrinkage: float) -> pd.DataFrame:
+    """The slice-2 formula, written out again on purpose, without the module."""
+
+    symbols = list(returns.columns)
+    n = len(symbols)
+    covariance = returns.cov().loc[symbols, symbols]
+    sigma = pd.Series({s: math.sqrt(covariance.at[s, s]) for s in symbols})
+    correlation = covariance.div(sigma, axis=0).div(sigma, axis=1)
+    if n == 1:
+        return covariance
+    total = math.fsum(float(correlation.at[i, j]) for i in symbols for j in symbols)
+    diagonal = math.fsum(float(correlation.at[s, s]) for s in symbols)
+    rho_bar = (total - diagonal) / (n * (n - 1))
+    shrunk = correlation.copy()
+    for i in symbols:
+        for j in symbols:
+            if i != j:
+                shrunk.at[i, j] = (1.0 - shrinkage) * correlation.at[i, j] + shrinkage * rho_bar
+    return shrunk.mul(sigma, axis=0).mul(sigma, axis=1)
+
+
+def test_shrinkage_zero_is_byte_identical_to_the_default_report() -> None:
+    default = _book()
+    explicit = _book(shrinkage=0.0)
+
+    assert explicit.to_dict() == default.to_dict()
+    assert explicit.budget_hash == default.budget_hash
+    assert explicit.shrinkage_applied == 0.0
+
+
+@pytest.mark.parametrize("shrinkage", [-0.1, 1.01, 2.0])
+def test_shrinkage_is_validated_into_the_unit_interval(shrinkage: float) -> None:
+    with pytest.raises(BudgetInputError, match="shrinkage must be in"):
+        _book(shrinkage=shrinkage)
+
+
+def test_full_shrinkage_replaces_every_correlation_with_the_average() -> None:
+    prices = _panel(
+        {
+            "AAA": A_PATTERN,
+            "BBB": B_PATTERN,
+            "CCC": [0.005, -0.002, 0.004, -0.001],
+        }
+    )
+    report = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60, "CCC": 0.65},
+        prices=prices,
+        shrinkage=1.0,
+    )
+
+    returns = prices.pct_change().dropna()
+    expected_covariance = _expected_shrunk_covariance(returns, 1.0)
+    weights = pd.Series({name.symbol: name.weight for name in report.names})
+    expected_sigma = math.sqrt(float(weights @ expected_covariance @ weights))
+
+    assert report.shrinkage_applied == 1.0
+    assert report.sigma_p == pytest.approx(expected_sigma, abs=1e-12)
+    assert report.scale == 1.0
+
+
+def test_half_shrinkage_matches_the_hand_formula() -> None:
+    prices = _panel(
+        {
+            "AAA": A_PATTERN,
+            "DDD": [0.008, 0.001, -0.009, 0.001],
+        }
+    )
+    report = _book(
+        forecasts={"AAA": 0.70, "DDD": 0.60},
+        prices=prices,
+        shrinkage=0.5,
+    )
+
+    returns = prices.pct_change().dropna()
+    expected_covariance = _expected_shrunk_covariance(returns, 0.5)
+    weights = pd.Series({name.symbol: name.weight for name in report.names})
+    expected_sigma = math.sqrt(float(weights @ expected_covariance @ weights))
+
+    assert report.shrinkage_applied == 0.5
+    assert report.sigma_p == pytest.approx(expected_sigma, abs=1e-12)
+
+
+def test_sector_weights_sum_to_the_book_and_a_dominant_sector_flags_concentration() -> None:
+    report = _book(
+        forecasts={"AAA": 0.90, "BBB": 0.90},
+        sector_of={"AAA": "tech", "BBB": "tech"},
+    )
+
+    assert report.status == "concentration"
+    assert [item.sector for item in report.sector_weights] == ["tech"]
+    sector_total = math.fsum(item.weight for item in report.sector_weights)
+    book_total = math.fsum(name.weight for name in report.names)
+    assert sector_total == pytest.approx(book_total, abs=1e-12)
+    assert sector_total == pytest.approx(1.0 - report.cash_weight, abs=1e-12)
+
+
+def test_sector_weights_are_reported_when_the_book_is_split() -> None:
+    report = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60},
+        sector_of={"AAA": "tech", "BBB": "energy"},
+    )
+
+    assert [item.sector for item in report.sector_weights] == ["energy", "tech"]
+    by_sector = {item.sector: item.weight for item in report.sector_weights}
+    by_name = {name.symbol: name.weight for name in report.names}
+    assert by_sector["tech"] == pytest.approx(by_name["AAA"], abs=1e-12)
+    assert by_sector["energy"] == pytest.approx(by_name["BBB"], abs=1e-12)
+
+
+def test_a_sector_map_must_cover_the_book_and_name_nothing_else() -> None:
+    with pytest.raises(BudgetInputError, match="missing a sector for BBB"):
+        _book(sector_of={"AAA": "tech"})
+    with pytest.raises(BudgetInputError, match="not in the book: ZZZ"):
+        _book(sector_of={"AAA": "tech", "BBB": "energy", "ZZZ": "cash"})

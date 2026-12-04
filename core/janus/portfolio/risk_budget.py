@@ -71,6 +71,17 @@ class NameBudget:
 
 
 @dataclass(frozen=True)
+class SectorWeight:
+    """One sector's share of the returned book."""
+
+    sector: str
+    weight: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"sector": self.sector, "weight": self.weight}
+
+
+@dataclass(frozen=True)
 class BudgetReport:
     """The whole book's budget: weights, risk, and why the scale is what it is."""
 
@@ -90,6 +101,8 @@ class BudgetReport:
     status: str
     names: tuple[NameBudget, ...]
     budget_hash: str = ""
+    shrinkage_applied: float = 0.0
+    sector_weights: tuple[SectorWeight, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -109,6 +122,8 @@ class BudgetReport:
             "status": self.status,
             "names": [name.to_dict() for name in self.names],
             "budget_hash": self.budget_hash,
+            "shrinkage_applied": self.shrinkage_applied,
+            "sector_weights": [item.to_dict() for item in self.sector_weights],
         }
 
 
@@ -163,6 +178,37 @@ def _adv(close: pd.Series, volume: pd.Series, *, window: int = ADV_WINDOW) -> Op
     return float(dollar.tail(window).mean())
 
 
+def _shrink_covariance(covariance: pd.DataFrame, *, shrinkage: float) -> pd.DataFrame:
+    """Pull the covariance toward the constant-correlation matrix.
+
+    ``Σ̂ = (1-λ)Σ + λF`` with ``F_ij = σ_i σ_j ρ̄`` and ``F_ii = σ_i²``, where
+    ``ρ̄`` is the mean off-diagonal sample correlation. ``λ = 0`` returns the
+    input unchanged (the caller's numbers must not move), ``λ = 1`` replaces
+    every off-diagonal correlation with the average one.
+    """
+
+    if shrinkage == 0.0:
+        return covariance
+
+    symbols = list(covariance.index)
+    n = len(symbols)
+    if n < 2:  # a one-name book has no correlation to shrink toward
+        return covariance
+
+    sigma = pd.Series(
+        {symbol: math.sqrt(max(float(covariance.at[symbol, symbol]), 0.0)) for symbol in symbols}
+    )
+    correlation = covariance.div(sigma, axis=0).div(sigma, axis=1)
+    diagonal = math.fsum(float(correlation.at[symbol, symbol]) for symbol in symbols)
+    rho_bar = (float(correlation.to_numpy().sum()) - diagonal) / (n * (n - 1))
+
+    target = pd.DataFrame(rho_bar, index=symbols, columns=symbols, dtype="float64")
+    for symbol in symbols:
+        target.at[symbol, symbol] = 1.0
+    shrunk = (1.0 - shrinkage) * correlation + shrinkage * target
+    return shrunk.mul(sigma, axis=0).mul(sigma, axis=1)
+
+
 def risk_budget(
     forecasts: Mapping[str, float],
     prices: pd.DataFrame,
@@ -179,6 +225,8 @@ def risk_budget(
     volumes: Optional[pd.DataFrame] = None,
     window: int = TRADING_DAYS,
     min_observations: int = 60,
+    shrinkage: float = 0.0,
+    sector_of: Optional[Mapping[str, str]] = None,
 ) -> BudgetReport:
     """Spend one drawdown budget across a whole book of names.
 
@@ -217,6 +265,8 @@ def risk_budget(
         raise BudgetInputError("min_notional must not be negative")
     if window < min_observations or min_observations < 2:
         raise BudgetInputError("window must be at least min_observations >= 2")
+    if not 0.0 <= shrinkage <= 1.0:
+        raise BudgetInputError(f"shrinkage must be in [0, 1], got {shrinkage!r}")
 
     close, volume = _prepare(prices, volumes)
     # The panel is the caller's; `as_of` is the only clock. A bar after it is
@@ -237,6 +287,20 @@ def risk_budget(
         raise BudgetInputError(
             "prices is missing symbol(s): " + ", ".join(sorted(missing))
         )
+    if sector_of is not None:
+        if not isinstance(sector_of, Mapping):
+            raise BudgetInputError("sector_of must be a mapping")
+        absent = [symbol for symbol in symbols if symbol not in sector_of]
+        if absent:
+            raise BudgetInputError(
+                "sector_of is missing a sector for " + ", ".join(sorted(absent))
+            )
+        extra = [symbol for symbol in sector_of if symbol not in symbols]
+        if extra:
+            raise BudgetInputError(
+                "sector_of names symbol(s) not in the book: "
+                + ", ".join(sorted(extra))
+            )
 
     returns: dict[str, pd.Series] = {}
     prices_at: dict[str, float] = {}
@@ -271,6 +335,7 @@ def risk_budget(
             f"{min_observations} sessions (aligned observations: {observations})"
         )
     covariance = aligned.cov()
+    covariance = _shrink_covariance(covariance, shrinkage=shrinkage)
 
     raw_weights: dict[str, float] = {}
     name_status: dict[str, str] = {}
@@ -397,6 +462,18 @@ def risk_budget(
     ]
 
     total_weight = math.fsum(kept)
+    if sector_of is None:
+        sector_weights: tuple[SectorWeight, ...] = ()
+        max_sector = 0.0
+    else:
+        buckets: dict[str, list[float]] = {}
+        for symbol, weight in zip(symbols, kept):
+            buckets.setdefault(sector_of[symbol], []).append(weight)
+        sector_weights = tuple(
+            SectorWeight(sector=sector, weight=math.fsum(values))
+            for sector, values in sorted(buckets.items())
+        )
+        max_sector = max((item.weight for item in sector_weights), default=0.0)
     max_contribution = max((name.risk_contribution for name in names), default=0.0)
     statuses = {name.status for name in names}
     if total_weight == 0.0:
@@ -405,7 +482,7 @@ def risk_budget(
         status = "gross_scaled"
     elif scale < 1.0:
         status = "drawdown_scaled"
-    elif max_contribution > 0.5:
+    elif max_contribution > 0.5 or max_sector > 0.5:
         status = "concentration"
     elif "capacity_capped" in statuses:
         status = "capacity_capped"
@@ -428,6 +505,8 @@ def risk_budget(
         max_contribution=max_contribution,
         status=status,
         names=tuple(names),
+        shrinkage_applied=float(shrinkage),
+        sector_weights=sector_weights,
     )
     payload = report.to_dict()
     payload.pop("budget_hash")
