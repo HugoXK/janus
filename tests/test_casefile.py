@@ -19,10 +19,11 @@ from typer.testing import CliRunner
 from janus.cli import app
 from janus.eval.bundle import _canonical
 from janus.forecast.ledger import PredictionLedger
-from janus.memory.models import Observation, ObservationKind, Review
+from janus.memory.models import Observation, ObservationKind, Outcome, Review
 from janus.memory.spans import SourceSpan, SpanStore
 from janus.memory.store import JanusStore, open_store
 from janus.review.casefile import (
+    HASH_EXCLUDED,
     InvalidCasefileInput,
     UnknownCasefileEntity,
     build_casefile,
@@ -125,13 +126,65 @@ def _export(tmp_path: Path) -> Path:
     return out
 
 
+def test_a_post_cut_settlement_moves_nothing_but_the_drop_count() -> None:
+    """#394: a settlement written after the cut may not rewrite the archive."""
+
+    store = _store()
+    before = build_casefile(store, ["ACME"], as_of=AS_OF)
+    entry = before.entities[0]
+    forecast = entry["report"]["forecasts"][0]
+    assert forecast["outcome_id"] is None
+    assert entry["report"]["calibration"]["n"] == 0
+
+    store.insert_outcome(
+        Outcome(
+            id="oc-late",
+            prediction_id=forecast["id"],
+            realized_value={"direction": "up"},
+            realized_at=AS_OF + timedelta(days=5),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(forecast["id"], "oc-late")
+
+    after = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert after.entities[0]["report"]["forecasts"][0]["outcome_id"] is None
+    assert after.entities[0]["report"]["calibration"]["n"] == 0
+    assert after.bundle_hash() == before.bundle_hash()
+    assert after.excluded_after_as_of["settlements"] == 1
+
+
+def test_a_settlement_at_the_cut_is_part_of_the_archive() -> None:
+    """The counter is a cut, not a blanket ban: `realized_at == as_of` is in view."""
+
+    store = _store()
+    forecast = build_casefile(store, ["ACME"], as_of=AS_OF).entities[0]["report"]["forecasts"][0]
+    store.insert_outcome(
+        Outcome(
+            id="oc-now",
+            prediction_id=forecast["id"],
+            realized_value={"direction": "up"},
+            realized_at=AS_OF,
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(forecast["id"], "oc-now")
+
+    after = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert after.entities[0]["report"]["forecasts"][0]["outcome_id"] == "oc-now"
+    assert after.entities[0]["report"]["calibration"]["n"] == 1
+    assert after.excluded_after_as_of["settlements"] == 0
+
+
 def test_casefile_is_byte_stable_and_bundle_hash_recomputes() -> None:
     store = _store()
     first = build_casefile(store, ["BETA", "ACME"], as_of=AS_OF)
     assert first.to_json() == build_casefile(store, ["ACME", "BETA"], as_of=AS_OF).to_json()
     content = {
         key: value for key, value in json.loads(first.to_json()).items()
-        if key != "bundle_hash"
+        if key not in HASH_EXCLUDED
     }
     assert hashlib.sha256(_canonical(content)).hexdigest() == first.to_dict()["bundle_hash"]
 
@@ -212,7 +265,7 @@ def test_structure_order_and_citation_shape() -> None:
         "casefile_version", "as_of", "entities", "debriefs", "citations",
         "snapshot_refs", "counts", "excluded_after_as_of", "disclaimer", "bundle_hash",
     }
-    assert payload["casefile_version"] == 1
+    assert payload["casefile_version"] == 2
     assert [item["entity_id"] for item in payload["entities"]] == ["ACME", "BETA"]
     assert set(payload["debriefs"]) == {"items", "orphan_debriefs", "skipped"}
     assert [item["id"] for item in payload["debriefs"]["items"]] == ["rv-1"]
@@ -358,3 +411,198 @@ def test_verify_rejects_an_empty_directory(tmp_path: Path) -> None:
     empty.mkdir()
     result = verify_casefile(empty)
     assert not result.ok and "casefile.json" in result.errors[0]
+
+
+def test_a_version_1_archive_is_unsupported_not_tampered(tmp_path: Path) -> None:
+    """#394 security: a format migration must not read as tampering."""
+
+    out = _export(tmp_path)
+    manifest = out / "casefile.json"
+    payload = json.loads(manifest.read_text())
+    payload["casefile_version"] = 1
+    # Recompute a v1 hash: version 1 hashed the audit counters too.
+    v1_content = {
+        key: value for key, value in payload.items() if key != "bundle_hash"
+    }
+    payload["bundle_hash"] = hashlib.sha256(_canonical(v1_content)).hexdigest()
+    manifest.write_text(json.dumps(payload, sort_keys=True, indent=2, default=str) + "\n")
+
+    result = verify_casefile(out)
+    assert result.ok is False
+    assert result.errors == ("unsupported casefile_version: 1",)
+
+
+def test_the_audit_counters_are_advisory_not_authenticated(tmp_path: Path) -> None:
+    """The doc says the counters are a hint; this pins that promise."""
+
+    out = _export(tmp_path)
+    manifest = out / "casefile.json"
+    payload = json.loads(manifest.read_text())
+    payload["excluded_after_as_of"] = {
+        key: 0 for key in payload["excluded_after_as_of"]
+    }
+    manifest.write_text(json.dumps(payload, sort_keys=True, indent=2, default=str) + "\n")
+
+    result = verify_casefile(out)
+    assert result.ok is True, result.errors
+
+
+def test_calibration_sees_a_settlement_the_prediction_row_has_not_absorbed() -> None:
+    """#394: the cut reads settlement rows, not the mutable `outcome_id`."""
+
+    store = _store()
+    forecast = build_casefile(store, ["ACME"], as_of=AS_OF).entities[0]["report"][
+        "forecasts"
+    ][0]
+    store.insert_outcome(
+        Outcome(
+            id="oc-cut",
+            prediction_id=forecast["id"],
+            realized_value={"direction": "up"},
+            realized_at=AS_OF - timedelta(days=1),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    # The settlement row is at the cut, but the prediction has not absorbed its
+    # id yet: the archive must already see it.
+    dangling = json.loads(build_casefile(store, ["ACME"], as_of=AS_OF).to_json())
+    store.attach_outcome(forecast["id"], "oc-cut")
+    attached = json.loads(build_casefile(store, ["ACME"], as_of=AS_OF).to_json())
+
+    assert dangling["entities"][0]["report"]["calibration"]["n"] == 1
+    assert attached["entities"][0]["report"]["calibration"]["n"] == 1
+    assert _body(dangling) == _body(attached)
+    assert dangling["bundle_hash"] == attached["bundle_hash"]
+
+
+def test_a_late_debrief_on_an_unselected_entity_is_absorbed_by_the_cut() -> None:
+    """The `created_at` cut runs before entity selection, so the row is counted."""
+
+    store = _store()
+    thesis = ThesisTracker(store).create(
+        entity_id="BETA",
+        statement="BETA margin",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=2),
+        falsifiers=["margin below 10%"],
+    )
+    prediction = PredictionLedger(store).record(
+        thesis_id=thesis.id,
+        target="direction",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=2),
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.4,
+    )
+    store.insert_review(
+        Review(
+            id="rv-beta-early",
+            prediction_id=prediction.id,
+            attribution={"technical": 0.5, "luck": 0.5},
+            calibration=0.5,
+            lessons="early",
+            created_at=AS_OF - timedelta(days=1),
+        )
+    )
+    before = build_casefile(store, ["ACME"], as_of=AS_OF)
+    store.insert_review(
+        Review(
+            id="rv-beta-late",
+            prediction_id=prediction.id,
+            attribution={"technical": 0.5, "luck": 0.5},
+            calibration=0.5,
+            lessons="late",
+            created_at=AS_OF + timedelta(days=1),
+        )
+    )
+    after = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert (
+        after.excluded_after_as_of["debriefs"]
+        == before.excluded_after_as_of["debriefs"] + 1
+    )
+    assert after.bundle_hash() == before.bundle_hash()
+    assert after.to_markdown() == before.to_markdown()
+
+
+def test_the_rendered_limitation_is_cut_scoped(tmp_path: Path) -> None:
+    out = _export(tmp_path)
+    markdown = (out / "casefile.md").read_text()
+    assert "store-wide" not in markdown
+    assert "every entity and every time" not in markdown
+
+
+def test_a_tampered_manifest_is_named_once(tmp_path: Path) -> None:
+    out = _export(tmp_path)
+    manifest = out / "casefile.json"
+    payload = json.loads(manifest.read_text())
+    payload["as_of"] = "2027-01-01T00:00:00+00:00"
+    manifest.write_text(json.dumps(payload, sort_keys=True, indent=2, default=str) + "\n")
+
+    result = verify_casefile(out)
+    assert result.ok is False
+    assert result.errors.count("mismatch: casefile.json") == 1
+
+
+def test_a_settlement_of_a_post_cut_prediction_is_counted_once() -> None:
+    """One dropped row, one bucket: the prediction already names it."""
+
+    store = _store()
+    thesis_id = build_casefile(store, ["ACME"], as_of=AS_OF).entities[0]["report"][
+        "theses"
+    ][0]["id"]
+    late = PredictionLedger(store).record(
+        thesis_id=thesis_id,
+        target="direction",
+        horizon="1M",
+        as_of=AS_OF + timedelta(days=3),
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.6,
+    )
+    store.insert_outcome(
+        Outcome(
+            id="oc-after-cut",
+            prediction_id=late.id,
+            realized_value={"direction": "up"},
+            realized_at=AS_OF + timedelta(days=5),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(late.id, "oc-after-cut")
+
+    case = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert case.excluded_after_as_of["predictions"] == 1
+    assert case.excluded_after_as_of["settlements"] == 0
+
+
+def test_a_late_settlement_with_no_thesis_link_is_counted_not_lost() -> None:
+    """A settlement whose thesis cannot be resolved still leaves a trace."""
+
+    store = _store()
+    orphan = PredictionLedger(store).record(
+        thesis_id="thesis-missing",
+        target="direction",
+        horizon="1M",
+        as_of=AS_OF - timedelta(days=1),
+        model_version="logit-v1",
+        features_hash="features",
+        probability=0.5,
+    )
+    store.insert_outcome(
+        Outcome(
+            id="oc-orphan",
+            prediction_id=orphan.id,
+            realized_value={"direction": "up"},
+            realized_at=AS_OF + timedelta(days=2),
+            source="settlement",
+            score=1.0,
+        )
+    )
+    store.attach_outcome(orphan.id, "oc-orphan")
+
+    case = build_casefile(store, ["ACME"], as_of=AS_OF)
+    assert case.excluded_after_as_of["settlements"] == 0
+    assert case.counts["orphan_settlements"] == 1

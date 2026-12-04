@@ -188,12 +188,39 @@ class CalibrationService:
         cls,
         store: Any,
         *,
+        as_of: Optional[Any] = None,
         regime_resolver: Optional[Callable[[Any], Optional[str]]] = None,
     ) -> CalibrationReport:
+        """Settled predictions, optionally only those visible at ``as_of``.
+
+        With ``as_of`` set, a prediction counts only if it was written at or
+        before the cut and its settlement was realized at or before it, so a
+        later settlement cannot move the numbers (#394). The settlement rows are
+        read directly and joined through ``prediction_id``; the mutable
+        ``prediction.outcome_id`` is not trusted at a cut.
+        """
         probabilities: list[float] = []
         outcomes: list[float] = []
         metadata: list[dict[str, Any]] = []
-        for prediction, outcome in store.settled_predictions():
+        if as_of is None:
+            pairs: list[tuple[Any, Any]] = list(store.settled_predictions())
+        else:
+            # `prediction.outcome_id` is mutable: a settlement can be inserted
+            # before an export and attached after it. At a cut the settlement
+            # rows are the evidence, joined back through `prediction_id`, so
+            # the count cannot depend on when the attach happened (#394).
+            chosen: dict[str, tuple[Any, Any]] = {}
+            for outcome in store.list_outcomes():  # realized_at DESC
+                if outcome.realized_at > as_of:
+                    continue
+                prediction = store.get_prediction(outcome.prediction_id)
+                if prediction is None or prediction.as_of > as_of:
+                    continue
+                chosen.setdefault(prediction.id, (prediction, outcome))
+            pairs = sorted(
+                chosen.values(), key=lambda pair: pair[0].as_of, reverse=True
+            )
+        for prediction, outcome in pairs:
             if prediction.probability is None or outcome.score is None:
                 continue
             probabilities.append(float(prediction.probability))

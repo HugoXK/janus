@@ -76,7 +76,9 @@ def test_report_is_deterministic_and_as_of_bounded() -> None:
 
     assert first.to_dict() == second.to_dict()
     assert [item["id"] for item in first.evidence] == ["news-1"]
-    assert first.calibration["n"] == 1
+    # The seeded settlement is realized 30 days after the cut, so it is not in
+    # the calibration at `as_of` (#394).
+    assert first.calibration["n"] == 0
     assert first.forecasts[0]["id"] == prediction_id
     assert len(first.snapshot_hash) == 64
     assert first.quality["errors"] == []
@@ -198,7 +200,7 @@ def test_markdown_escapes_table_cells_and_labels_global_calibration() -> None:
 
     markdown = build_research_report(store, "ACME", as_of).to_markdown()
     assert "rss\\|feed" in markdown
-    assert "store-wide (all entities, all times)" in markdown
+    assert "settled at or before the cut (all entities)" in markdown
 
 
 def test_cli_report_opens_encrypted_store_with_env_key(tmp_path, monkeypatch) -> None:
