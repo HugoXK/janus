@@ -7,7 +7,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from janus.cli import _portfolio_forecasts, app
+from janus.cli import _portfolio_forecasts, _sector_map, app
 
 runner = CliRunner()
 
@@ -255,5 +255,7 @@ def test_cli_refuses_a_sector_file_without_the_columns(tmp_path) -> None:
     result = _invoke(*_book_args(tmp_path), "--sectors", str(sectors))
 
     assert result.exit_code == 2
-    detail = f"{result.output}\n{result.exception}"
-    assert "--sectors" in detail and "needs symbol,sector columns" in detail
+    # Assert the exception, not the rendered panel: rich elides the message at
+    # CI's terminal width and a truncated panel is not a different refusal.
+    with pytest.raises(typer.BadParameter, match="needs symbol,sector columns"):
+        _sector_map(sectors)

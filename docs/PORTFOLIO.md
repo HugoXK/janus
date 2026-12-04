@@ -166,7 +166,10 @@ sample matrix:
 so `F` is the constant-correlation matrix and `λ = 1` gives every pair the same
 correlation. The λ actually used is printed and recorded in the report
 (`shrinkage_applied`), and `λ = 0` reproduces the unshrunk report byte for byte:
-the budget hash is identical, which is a test, not a promise.
+`shrinkage_applied` and `sector_weights` are left out of the digested payload
+until the caller actually uses them, so a default report keeps slice 1's
+`budget_hash` — pinned by a literal golden hash in the test file, taken from the
+code at `6483e3c`.
 
 `--sectors FILE` takes a two-column CSV, `symbol,sector`. It must name every
 symbol in the book and nothing else — a missing sector or an unknown symbol is
@@ -187,6 +190,7 @@ behind a benign one):
 | `zero_edge` | every name is flat (probability at or below 0.5, or under `min_notional`); `cli` exits 3 |
 | `gross_scaled` | the capped weights summed past 100%; the book was scaled to full investment first, and `1/g` bound at or below the drawdown ratio, so `scale = 1/g` |
 | `drawdown_scaled` | `dd` exceeded the budget; every weight was multiplied by `scale < 1` |
+| `zero_variance` | at least one name is flat over the aligned window; the book volatility is measured on the names that move, and that name carries no risk and no correlation |
 | `concentration` | one name carries more than half of the risk, or `--sectors` puts more than half the book in one sector; warns, never cuts — cutting is a strategy decision |
 | `capacity_capped` | at least one name sits exactly at `participation * adv / equity` |
 | `ok` | none of the above |

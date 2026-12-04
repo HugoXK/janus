@@ -185,26 +185,44 @@ def _shrink_covariance(covariance: pd.DataFrame, *, shrinkage: float) -> pd.Data
     ``ρ̄`` is the mean off-diagonal sample correlation. ``λ = 0`` returns the
     input unchanged (the caller's numbers must not move), ``λ = 1`` replaces
     every off-diagonal correlation with the average one.
+
+    A name that is flat over the *aligned* window has no measurable
+    correlation. Dividing by its zero volatility would put NaN in every entry
+    of ``Σ̂`` — and ``sigma_p = nan`` with ``status=ok`` is a report that lies —
+    so its row and column are defined to be zero and ``ρ̄`` is taken over the
+    names that actually move.
     """
 
     if shrinkage == 0.0:
         return covariance
 
     symbols = list(covariance.index)
-    n = len(symbols)
-    if n < 2:  # a one-name book has no correlation to shrink toward
+    if len(symbols) < 2:  # a one-name book has no correlation to shrink toward
         return covariance
 
     sigma = pd.Series(
-        {symbol: math.sqrt(max(float(covariance.at[symbol, symbol]), 0.0)) for symbol in symbols}
+        {
+            symbol: math.sqrt(max(float(covariance.at[symbol, symbol]), 0.0))
+            for symbol in symbols
+        }
     )
-    correlation = covariance.div(sigma, axis=0).div(sigma, axis=1)
-    diagonal = math.fsum(float(correlation.at[symbol, symbol]) for symbol in symbols)
-    rho_bar = (float(correlation.to_numpy().sum()) - diagonal) / (n * (n - 1))
+    moving = [symbol for symbol in symbols if sigma.at[symbol] > 0.0]
+
+    correlation = pd.DataFrame(0.0, index=symbols, columns=symbols, dtype="float64")
+    for symbol in moving:
+        correlation.at[symbol, symbol] = 1.0
+    rho_bar = 0.0
+    if len(moving) >= 2:
+        block = covariance.loc[moving, moving]
+        sub = block.div(sigma[moving], axis=0).div(sigma[moving], axis=1)
+        correlation.loc[moving, moving] = sub
+        count = len(moving)
+        diagonal = math.fsum(float(sub.at[symbol, symbol]) for symbol in moving)
+        rho_bar = (float(sub.to_numpy().sum()) - diagonal) / (count * (count - 1))
 
     target = pd.DataFrame(rho_bar, index=symbols, columns=symbols, dtype="float64")
     for symbol in symbols:
-        target.at[symbol, symbol] = 1.0
+        target.at[symbol, symbol] = 1.0 if symbol in moving else 0.0
     shrunk = (1.0 - shrinkage) * correlation + shrinkage * target
     return shrunk.mul(sigma, axis=0).mul(sigma, axis=1)
 
@@ -265,6 +283,10 @@ def risk_budget(
         raise BudgetInputError("min_notional must not be negative")
     if window < min_observations or min_observations < 2:
         raise BudgetInputError("window must be at least min_observations >= 2")
+    if isinstance(shrinkage, bool) or not isinstance(shrinkage, (int, float)):
+        raise BudgetInputError(
+            f"shrinkage must be a number in [0, 1], got {shrinkage!r}"
+        )
     if not 0.0 <= shrinkage <= 1.0:
         raise BudgetInputError(f"shrinkage must be in [0, 1], got {shrinkage!r}")
 
@@ -336,6 +358,9 @@ def risk_budget(
         )
     covariance = aligned.cov()
     covariance = _shrink_covariance(covariance, shrinkage=shrinkage)
+    flat_names = [
+        symbol for symbol in symbols if float(covariance.at[symbol, symbol]) == 0.0
+    ]
 
     raw_weights: dict[str, float] = {}
     name_status: dict[str, str] = {}
@@ -482,6 +507,11 @@ def risk_budget(
         status = "gross_scaled"
     elif scale < 1.0:
         status = "drawdown_scaled"
+    elif flat_names:
+        # A name that is flat over the measured window contributes no risk and
+        # no correlation: any volatility published for the book is measured on
+        # the names that move, and saying so beats reporting `ok`.
+        status = "zero_variance"
     elif max_contribution > 0.5 or max_sector > 0.5:
         status = "concentration"
     elif "capacity_capped" in statuses:
@@ -510,6 +540,13 @@ def risk_budget(
     )
     payload = report.to_dict()
     payload.pop("budget_hash")
+    # The new keys are dropped when the caller did not use them, so a report
+    # with the defaults hashes exactly as slice 1 did: the compatibility claim
+    # in docs/PORTFOLIO.md is then a property of the bytes, not of the code.
+    if not report.shrinkage_applied:
+        payload.pop("shrinkage_applied")
+    if not report.sector_weights:
+        payload.pop("sector_weights")
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()

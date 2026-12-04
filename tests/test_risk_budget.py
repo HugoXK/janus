@@ -89,6 +89,12 @@ def test_the_same_call_twice_is_byte_identical_and_hash_is_recomputable() -> Non
     assert first.to_dict() == second.to_dict()
     payload = first.to_dict()
     digest = payload.pop("budget_hash")
+    # The rule the module documents: a key the caller did not exercise is not
+    # in the digest, so a default report keeps slice 1's bytes.
+    if not payload["shrinkage_applied"]:
+        payload.pop("shrinkage_applied")
+    if not payload["sector_weights"]:
+        payload.pop("sector_weights")
     recomputed = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -433,3 +439,67 @@ def test_a_sector_map_must_cover_the_book_and_name_nothing_else() -> None:
         _book(sector_of={"AAA": "tech"})
     with pytest.raises(BudgetInputError, match="not in the book: ZZZ"):
         _book(sector_of={"AAA": "tech", "BBB": "energy", "ZZZ": "cash"})
+
+
+def test_the_default_report_still_hashes_exactly_as_slice_one_did() -> None:
+    # The literal below was produced by the slice-1 code at 6483e3c with this
+    # same fixture, printed before this PR existed. Comparing two runs of the
+    # new code would prove nothing about the bytes that are already stored.
+    report = _book()
+
+    assert report.budget_hash == (
+        "9622a7730ac7f3cb1b8817709f23b035712a5440e2169611e4190f31ae313164"
+    )
+
+
+def test_a_name_flat_over_the_aligned_window_reports_zero_variance_not_nan() -> None:
+    # BBB moves early and halts later; CCC only exists later, so the aligned
+    # window is the late one where BBB is flat. BBB's own history still has
+    # variance, so the per-name refusal never fires.
+    dates = pd.bdate_range(end="2026-02-27", periods=81, tz="UTC")
+    aaa = [100.0]
+    bbb = [100.0]
+    for index in range(80):
+        aaa.append(aaa[-1] * (1.0 + A_PATTERN[index % len(A_PATTERN)]))
+        step = 0.01 if index < 40 else 0.0
+        bbb.append(bbb[-1] * (1.0 + step))
+    ccc_closes = {}
+    ccc = 50.0
+    for index in range(80):
+        ccc = ccc * (1.0 + B_PATTERN[index % len(B_PATTERN)])
+        if index >= 40:  # CCC only trades from here on, so this is the overlap
+            ccc_closes[dates[index + 1]] = ccc
+    prices = pd.DataFrame(
+        {
+            "AAA": aaa,
+            "BBB": bbb,
+            "CCC": [ccc_closes.get(stamp) for stamp in dates],
+        },
+        index=dates,
+    )
+
+    shrunk = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60, "CCC": 0.65},
+        prices=prices,
+        shrinkage=0.5,
+        min_observations=30,
+    )
+    plain = _book(
+        forecasts={"AAA": 0.70, "BBB": 0.60, "CCC": 0.65},
+        prices=prices,
+        shrinkage=0.0,
+        min_observations=30,
+    )
+
+    assert math.isfinite(shrunk.sigma_p) and shrunk.sigma_p > 0.0
+    # λ moves the moving names' correlations, so the two numbers are not equal;
+    # what must hold is that neither is NaN and the flat name is named.
+    assert math.isfinite(plain.sigma_p) and plain.sigma_p > 0.0
+    assert shrunk.status == "zero_variance"
+    assert "nan" not in json.dumps(shrunk.to_dict())
+
+
+@pytest.mark.parametrize("shrinkage", [True, "0.5"])
+def test_shrinkage_refuses_a_value_that_is_not_a_number(shrinkage) -> None:
+    with pytest.raises(BudgetInputError, match="must be a number in"):
+        _book(shrinkage=shrinkage)
