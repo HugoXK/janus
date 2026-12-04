@@ -248,9 +248,9 @@ def _disable(exc: Exception) -> None:
 def _stamp_as_of(value: Any) -> Any:
     """One sortable spelling for every `as_of` shape (#400 AC8).
 
-    Aware datetimes move to UTC, naive ones are read as UTC, and an ISO-8601
-    string is parsed and normalised the same way, so three spans for one instant
-    never sort apart because of how they were written.
+    An aware datetime, or an ISO-8601 string that carries an offset, is stamped
+    in UTC so spans for one instant never sort apart. A naive value is refused
+    rather than coerced: guessing the zone would invent an instant.
     """
 
     if value is None:
@@ -265,8 +265,11 @@ def _stamp_as_of(value: Any) -> Any:
             return value
         return _stamp_as_of(parsed)
     if isinstance(value, datetime):
-        aware = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-        return aware.astimezone(timezone.utc).isoformat()
+        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+            # Never invent an instant: a naive `as_of` is a caller bug, and every
+            # other boundary in the tree refuses it (Lead ruling on #400/#408).
+            raise ValueError("as_of must be timezone-aware")
+        return value.astimezone(timezone.utc).isoformat()
     return value
 
 

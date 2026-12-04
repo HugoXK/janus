@@ -22,9 +22,10 @@ JANUS_TRACES=file:///tmp/spans.jsonl janus demo
 The file sink appends one JSON object per span: `trace_id`, `span_id`,
 `parent_span_id`, `name`, `run_id`, `entity_id`, `as_of`, `started_at`,
 `ended_at`, `duration_ms`, `status` and `attributes`. `as_of` is stamped in one
-sortable form — UTC, always with an offset — whatever shape the caller passed
-(an aware datetime, a naive one read as UTC, or an ISO-8601 string), so spans for
-the same instant never sort apart. Each stage opens one span
+sortable form — UTC, always with an offset — from an aware datetime or an
+ISO-8601 string that carries an offset, so spans for the same instant never sort
+apart. A naive datetime or an offset-less string is refused (`as_of must be
+timezone-aware`): guessing a zone would invent an instant. Each stage opens one span
 (`demo` → `ingest`, `forecast`, `review`), so nesting and the cut an answer was
 pinned to are both readable from the file alone. A span is written when it
 closes, so children appear before their parent.

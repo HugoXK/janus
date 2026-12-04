@@ -700,8 +700,7 @@ def test_as_of_stamps_one_sortable_form_for_every_input_shape(
 
     aware = datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc)
     plus_two = aware.astimezone(timezone(timedelta(hours=2)))
-    naive = datetime(2026, 1, 10, 0, 0)
-    for as_of in (plus_two, naive, "2026-01-10T00:00:00Z"):
+    for as_of in (plus_two, "2026-01-10T00:00:00Z"):
         with telemetry.span("stamp", as_of=as_of):
             pass
     telemetry.close_traces()
@@ -710,3 +709,12 @@ def test_as_of_stamps_one_sortable_form_for_every_input_shape(
     stamps = [row["as_of"] for row in rows]
     assert len(set(stamps)) == 1, stamps
     assert stamps[0] == "2026-01-10T00:00:00+00:00"
+
+
+def test_a_naive_as_of_is_refused_not_coerced() -> None:
+    """#400/#408: guessing a zone would invent an instant."""
+
+    for as_of in (datetime(2026, 1, 10, 0, 0), "2026-01-10T00:00:00"):
+        with pytest.raises(ValueError, match="timezone-aware"):
+            with telemetry.span("stamp", as_of=as_of):
+                pass
