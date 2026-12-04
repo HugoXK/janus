@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.0]
+
+Release v0.2.0
+
 ## [Unreleased]
 
 ### Fixed
