@@ -10,6 +10,59 @@ from .store import JanusStore
 
 _NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")
 
+#: The one form an entity id can take, and the form ``janus://stock/{entity}``
+#: reads: a leading ASCII letter or digit, then up to 63 more from a closed set.
+#: The colon is here for ``panel:market``/``panel:sector``; whitespace, quotes
+#: and shell metacharacters are out by construction. The write side and the read
+#: side must accept exactly this set, or an id can be stored and never read back
+#: (#445).
+ENTITY_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+
+_ENTITY_ID_RE = re.compile(ENTITY_ID_PATTERN)
+
+#: How much of an offending value a refusal echoes. A caller can hand in a
+#: thousand-character id, and neither a terminal nor a log line should take it.
+_ECHO_LIMIT = 80
+
+
+class EntityIdError(ValueError):
+    """Raised when an entity id is outside the one addressable form."""
+
+
+def check_entity_id(value: Any, *, label: str = "entity id") -> str:
+    """Refuse an entity id that would be stored but never readable.
+
+    Returns the value unchanged on success: there is no trimming, case folding,
+    or ``/``-to-``-`` rewrite, because a silent rewrite would split one security
+    into two ids. The refusal names the pattern and echoes a bounded ``repr``.
+    """
+
+    if isinstance(value, str) and _ENTITY_ID_RE.fullmatch(value):
+        return value
+    raise EntityIdError(_entity_id_message(value, label=label))
+
+
+def _entity_id_message(value: Any, *, label: str) -> str:
+    shown = repr(value)
+    if len(shown) > _ECHO_LIMIT:
+        shown = shown[: _ECHO_LIMIT - 1] + "\u2026"
+    message = f"{label} must match {ENTITY_ID_PATTERN}, got {shown}"
+    if not isinstance(value, str):
+        return message
+    if value.startswith("^"):
+        return message + (
+            "; an index is not a stock entity - read the market panel's indices"
+            " (panel:market) instead"
+        )
+    candidate = value.replace("/", "-")
+    if candidate != value and _ENTITY_ID_RE.fullmatch(candidate):
+        return message + (
+            f"; use the data-source form {candidate!r} for a share class"
+            " (the symbol column may keep the exchange spelling)"
+        )
+    return message
+
+
 
 def normalize_text(text: str) -> str:
     """The one canonical projection for alias and headline matching.
@@ -74,6 +127,7 @@ class EntityGraph:
         self.store = store
 
     def upsert(self, entity: Entity) -> None:
+        check_entity_id(entity.id)
         self.store.connection.execute(
             """
             INSERT INTO entity (id, name, ticker, cik, sector, industry)
@@ -97,6 +151,7 @@ class EntityGraph:
         self.store.connection.commit()
 
     def add_alias(self, alias: str, entity_id: str, source: str = "manual") -> None:
+        check_entity_id(entity_id)
         normalized = normalize_alias(alias)
         if not normalized:
             raise ValueError("alias must not be empty")
