@@ -42,7 +42,11 @@ def _csv(tmp_path, *, volume: float = 1.0e6):
 
 
 def _invoke(*args):
-    return runner.invoke(app, list(args))
+    # Pin the width: rich wraps and elides panels to the terminal, and the
+    # help assertions are about the sentences, not about where CI breaks a
+    # line. A wrapped or truncated panel is a different string, not a
+    # different behaviour.
+    return runner.invoke(app, list(args), env={"COLUMNS": "200"})
 
 
 def test_cli_reports_one_line_per_name(tmp_path) -> None:
@@ -122,7 +126,9 @@ def test_cli_exits_three_when_nothing_is_sizeable(tmp_path) -> None:
 def test_cli_help_states_the_sentence(tmp_path) -> None:
     result = _invoke("portfolio", "budget", "--help")
     assert result.exit_code == 0
-    assert "not a return forecast" in result.output
+    # rich wraps the panel at the terminal width, so the sentence is compared
+    # with its newlines collapsed; CI's width is not the local width.
+    assert "not a return forecast" in " ".join(result.output.split())
 
 
 def test_cli_refuses_a_probability_outside_the_open_unit_interval(tmp_path) -> None:
@@ -140,5 +146,9 @@ def test_cli_refuses_a_probability_outside_the_open_unit_interval(tmp_path) -> N
             f"AAA={value}",
         )
         assert result.exit_code == 2, (value, result.output)
-        assert "--forecast" in result.output
-        assert "AAA" in result.output
+        # The panel is rendered by rich and wraps at whatever width CI has, so
+        # the assertion reads the flattened output plus the exception message
+        # instead of depending on where a line break lands.
+        detail = f"{result.output}\n{result.exception}".replace("\n", " ")
+        assert "--forecast" in detail, (value, detail)
+        assert "AAA" in detail, (value, detail)
