@@ -255,7 +255,10 @@ def _as_comments(
 
     ``review_gate`` passes ``(login, body)`` pairs straight from the issue-comments
     API, so a stranger's comment keeps its author. A bare body has no author: it
-    comes from the operator CLI, which reads bodies it selected itself.
+    comes from the operator CLI, which reads bodies it selected itself. An API
+    row whose login is missing or empty stays ``""`` rather than becoming ``None``:
+    ``None`` is the trusted operator path, and a comment nobody is attributed to
+    must not inherit it. ``""`` is not a dispatcher login, so it is not a claim.
     """
 
     comments: list[tuple[Optional[str], str]] = []
@@ -263,12 +266,13 @@ def _as_comments(
         if isinstance(entry, str):
             comments.append((None, entry))
         elif isinstance(entry, dict):
+            login = entry.get("login")
             comments.append(
-                (str(entry.get("login") or "") or None, str(entry.get("body") or ""))
+                ("" if login is None else str(login), str(entry.get("body") or ""))
             )
         else:
             login, body = entry  # a (login, body) pair
-            comments.append((str(login) or None, str(body or "")))
+            comments.append(("" if login is None else str(login), str(body or "")))
     return comments
 
 

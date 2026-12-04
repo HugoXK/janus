@@ -240,6 +240,64 @@ def test_single_pass_comment_at_head_is_still_green(monkeypatch) -> None:
     assert "comment" in detail
 
 
+# --- the claim may sit past page one ---------------------------------------
+#
+# A claim the gate cannot see reads as "no seat" and refuses a real PASS. The
+# old single-page read did exactly that once a PR had 100 comments, so the loop
+# is pinned in both directions: found on page 2, and the named refusal when the
+# claim is genuinely absent.
+
+
+def _install_pages(monkeypatch, pages: dict[int, list[dict]], seen: list[str]) -> None:
+    monkeypatch.setenv("GH_REPO", "HugoXK/janus")
+    monkeypatch.setenv("PR", "15")
+    monkeypatch.setenv("REVIEWER_LOGIN", "HugoXK-bot")
+
+    def fake_api(path: str):
+        if path == "/pulls/15":
+            return {"user": {"login": "HugoXK"}, "head": {"sha": HEAD}}
+        if path.startswith("/pulls/15/reviews"):
+            return [_review(f"Verdict: PASS at {HEAD}")]
+        if path.startswith("/issues/15/comments"):
+            seen.append(path)
+            return pages.get(int(path.rsplit("page=", 1)[1]), [])
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(review_gate, "_api", fake_api)
+
+
+def _chatter(count: int) -> list[dict]:
+    return [
+        {
+            "user": {"login": "HugoXK"},
+            "body": f"chatter {n}",
+            "created_at": "2026-11-28T22:00:00Z",
+        }
+        for n in range(count)
+    ]
+
+
+def test_a_claim_on_page_two_of_the_comments_is_found(monkeypatch) -> None:
+    seen: list[str] = []
+    _install_pages(monkeypatch, {1: _chatter(100), 2: [_claim()]}, seen)
+
+    ok, detail = review_gate.evaluate()
+
+    assert ok is True, detail
+    assert any("per_page=100&page=2" in path for path in seen), seen
+
+
+def test_no_claim_anywhere_is_the_named_refusal_after_paging(monkeypatch) -> None:
+    seen: list[str] = []
+    _install_pages(monkeypatch, {1: _chatter(100), 2: []}, seen)
+
+    ok, detail = review_gate.evaluate()
+
+    assert ok is False
+    assert "no claim comment for head" in detail
+    assert any("per_page=100&page=2" in path for path in seen), seen
+
+
 # --- no second security door ----------------------------------------------
 #
 # The one veto lives in `.github/scripts/merge_gate.py` (#193): structured

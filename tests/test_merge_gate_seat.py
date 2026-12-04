@@ -374,6 +374,22 @@ def test_a_main_account_claim_binds_a_review_account_verdict(monkeypatch) -> Non
     assert "seat: PASS bound to Reviewer 1" in detail
 
 
+def test_a_comment_without_an_author_is_not_a_dispatcher_claim(monkeypatch) -> None:
+    # `review_gate` always has a login; a row without one is an API anomaly.
+    # Treating it as the operator CLI path (`author is None`) would let an
+    # author-less comment authorize a seat, so the empty login must read as
+    # "no claim" and refuse the PASS by name.
+    comment = {
+        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+    }
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[comment]
+    )
+
+    assert ok is False, detail
+    assert "no claim comment for head" in detail
+
+
 def test_the_dispatcher_set_is_disjoint_from_the_review_account() -> None:
     assert "hugoxk" in seat_token.DISPATCHER_LOGINS
     assert REVIEW_ACCOUNT.casefold() not in seat_token.DISPATCHER_LOGINS
