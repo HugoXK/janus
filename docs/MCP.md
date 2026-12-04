@@ -70,9 +70,34 @@ The default store is the configured SQLite database. Tests inject
 | `janus://calibration` | Calibration report |
 | `janus://entities` | Entity graph catalog |
 | `janus://provenance` | Citation catalog for known observations |
-| `janus://market` | Market dashboard placeholder (`not_materialized`) |
-| `janus://sector` | Sector dashboard placeholder (`not_materialized`) |
-| `janus://stock` | Stock dashboard placeholder (`not_materialized`) |
+| `janus://market` | Market dashboard, or an explicit `not_materialized` payload |
+| `janus://sector` | Sector dashboard with every sector row |
+| `janus://sector/{name}` | Sector dashboard with the named sector row |
+| `janus://stock` | Says which template answers a stock read |
+| `janus://stock/{entity}` | Stock dashboard for one entity |
+
+The three dashboard resources are **reads over materialized features**, not
+live computations: the vector is written by
+`janus features materialize --entity-id <id> --as-of <iso8601> --features
+<file.json>` and the resource validates it against the dashboard contract in
+`core/janus/analysis/dashboards.py`.
+
+| Resource | Materialized entity id | Required features |
+| --- | --- | --- |
+| `janus://market` | `panel:market` | `regime`, `breadth`, `volatility`, `indices`; optional `regime_probabilities`, `regime_stability`, `regime_model`, `drift` |
+| `janus://sector`, `janus://sector/{name}` | `panel:sector` | `benchmark`, `sectors` (one object per sector with `sector`, `relative_return_63d`, `rs_ratio`, `rs_momentum`, `quadrant`, `breadth`) |
+| `janus://stock/{entity}` | the entity id itself | whatever the stock dashboard carries, e.g. `close` |
+
+Each payload echoes the instant its inputs were computed (`as_of` from the
+feature vector), so the same read returns the same bytes. A missing vector, an
+unknown sector and an entity with no materialization answer
+`{"status": "not_materialized", "panel": ..., "entity_id": ..., "hint":
+"janus features materialize ..."}` — never a blank payload. A bad argument (an
+empty sector or entity name) and a malformed vector (a missing feature, a
+non-numeric grid value, a duplicate sector row) raise a named `ValueError`
+instead of rendering a zeroed dashboard; the message names the feature, row and
+field. The bare `janus://stock` form cannot answer without an entity, so it
+names the `janus://stock/{entity}` template rather than inventing a default.
 
 ## Scoped auth and write approvals
 

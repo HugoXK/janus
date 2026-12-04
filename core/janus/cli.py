@@ -3856,6 +3856,49 @@ def eval_beliefbench(
         )
 
 
+@eval_app.command("leaderboard")
+def eval_leaderboard(
+    pack: Path = typer.Option(..., "--pack", help="Scenario pack JSON"),
+    manifest: Path = typer.Option(
+        ...,
+        "--manifest",
+        help="Reproducibility manifest for this pack (written by `eval beliefbench`)",
+    ),
+    out: Path = typer.Option(
+        ..., "--out", "-o", help="Markdown file to write the artefact to"
+    ),
+) -> None:
+    """Write a static, deterministic leaderboard for one scenario pack.
+
+    The manifest is required: a published number without the record that makes
+    it reproducible is the defect this family of cards exists to prevent. The
+    artefact carries the pack sha256, the scenario count, the subset rule, the
+    four structural caveats and an explicit not-advice line.
+    """
+
+    from .eval.beliefbench import BeliefBenchPackError, load_pack
+    from .eval.leaderboard import LeaderboardError, load_manifest, write_leaderboard
+
+    try:
+        bench = load_pack(pack)
+        recorded = load_manifest(manifest)
+        write_leaderboard(
+            out,
+            bench,
+            recorded,
+            pack_path=pack,
+            manifest_path=manifest,
+        )
+    except (BeliefBenchPackError, LeaderboardError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"leaderboard {out} pack={bench.pack_id} scenarios={len(bench)} "
+        f"pack_sha256={recorded['pack_sha256']}"
+    )
+
+
 # `janus beliefbench` is the same command as `janus eval beliefbench`: the CLI
 # UX card lists it among the six top-level groups, and a second implementation
 # would be a second set of baselines.

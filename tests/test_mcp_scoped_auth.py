@@ -681,3 +681,24 @@ def test_no_double_row_per_call() -> None:
     assert len(rows) == 1
     assert rows[0]["decision"] == "denied"
     assert rows[0]["tool"] == "janus_thesis_list"
+def test_dashboard_templates_are_declared_once_as_read_scopes() -> None:
+    """#52: a template URI is a first-class resource, declared exactly once."""
+
+    from janus.mcp.server import RESOURCES
+
+    templates = ("janus://sector/{name}", "janus://stock/{entity}")
+    for uri in templates:
+        assert RESOURCES.count(uri) == 1, uri
+        assert RESOURCE_SCOPES[uri] == "read", uri
+
+    store = JanusStore(":memory:")
+    blind = _blind_service(store)
+    for uri in templates:
+        _expect("scope_denied", blind.require_resource, uri)
+
+    reader_store = JanusStore(":memory:")
+    reader = JanusService(
+        reader_store, authorizer=_authorizer(reader_store, "reader-token")
+    )
+    for uri in templates:
+        reader.require_resource(uri)

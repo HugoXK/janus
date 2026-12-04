@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,7 +10,11 @@ from typing import Any, Callable, Optional
 
 import pandas as pd
 
-from ..analysis.dashboards import build_stock_dashboard
+from ..analysis.dashboards import (
+    build_market_dashboard,
+    build_sector_dashboard,
+    build_stock_dashboard,
+)
 from ..analysis.feature_store import FeatureStore
 from ..eval.baselines import ConstantBaseline, RandomBaseline
 from ..eval.beliefbench import BeliefBench, Scenario, ScenarioResult
@@ -118,6 +123,77 @@ def _parse_time(value: datetime | str) -> datetime:
     if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
         stamp = stamp.replace(tzinfo=timezone.utc)
     return stamp
+
+
+#: Feature-store entities that carry the dashboard inputs (#52).
+#:
+#: A dashboard resource is a read over one materialized feature vector, not a
+#: live computation: ``janus features materialize`` writes the inputs at an
+#: ``as_of`` and this module only validates them and shapes the contract. The
+#: ids live here so the resource handler and the ``not_materialized`` hint
+#: cannot drift apart.
+MARKET_PANEL_ENTITY = "panel:market"
+SECTOR_PANEL_ENTITY = "panel:sector"
+
+_MARKET_PANEL_REQUIRED = ("regime", "breadth", "volatility", "indices")
+_SECTOR_ROW_FIELDS = (
+    "sector",
+    "relative_return_63d",
+    "rs_ratio",
+    "rs_momentum",
+    "quadrant",
+    "breadth",
+)
+_SECTOR_ROW_NUMBERS = ("relative_return_63d", "rs_ratio", "rs_momentum", "breadth")
+
+
+def materialize_hint(entity_id: str) -> str:
+    """The command that writes the missing panel vector, with its id filled in."""
+
+    return (
+        "janus features materialize --entity-id "
+        f"{entity_id} --as-of <iso8601> --features <file.json>"
+    )
+
+
+def _not_materialized(
+    panel: str, *, entity_id: str, as_of: datetime, **extra: Any
+) -> dict[str, Any]:
+    """An explicit missing-data answer, never a blank payload."""
+
+    return {
+        "status": "not_materialized",
+        "panel": panel,
+        "entity_id": entity_id,
+        "as_of": as_of.isoformat(),
+        "hint": materialize_hint(entity_id),
+        **extra,
+    }
+
+
+def _panel_number(panel: str, field: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"{panel} panel feature {field!r} must be a finite number, "
+            f"got {type(value).__name__}"
+        )
+    number = float(value)
+    if math.isnan(number) or math.isinf(number):
+        raise ValueError(f"{panel} panel feature {field!r} must be finite")
+    return number
+
+
+def _panel_numbers(panel: str, name: str, value: Any) -> dict[str, float]:
+    """Validate one dashboard grid: an object of finite numbers, not blanks."""
+
+    if not isinstance(value, dict) or not value:
+        raise ValueError(
+            f"{panel} panel feature {name!r} must be a non-empty object of numbers"
+        )
+    return {
+        str(key): _panel_number(panel, f"{name}.{key}", entry)
+        for key, entry in value.items()
+    }
 
 
 def _strict_time(value: datetime | str) -> datetime:
@@ -1480,6 +1556,182 @@ class JanusService:
             features_hash=snapshot["features_hash"],
         )
         return _dump(dashboard)
+
+    def market_panel(self, as_of: str | datetime) -> dict[str, Any]:
+        """Read the market dashboard from its materialized feature vector.
+
+        The vector is written by ``janus features materialize --entity-id
+        panel:market``; this method validates it and shapes the contract, and a
+        missing vector is an explicit ``not_materialized`` payload naming the
+        command that writes it. The payload echoes the vector's own ``as_of``
+        (the instant the inputs were computed), so the same read returns the
+        same bytes.
+        """
+
+        self.require_resource("janus://market")
+        stamp = _parse_time(as_of)
+        snapshot = FeatureStore(self.store).snapshot(MARKET_PANEL_ENTITY, stamp)
+        if snapshot is None:
+            return _not_materialized(
+                "market", entity_id=MARKET_PANEL_ENTITY, as_of=stamp
+            )
+        features = snapshot["features"]
+        missing = [name for name in _MARKET_PANEL_REQUIRED if name not in features]
+        if missing:
+            raise ValueError(
+                f"market panel {MARKET_PANEL_ENTITY!r} at {snapshot['as_of']} is "
+                f"missing required feature(s): {', '.join(missing)}"
+            )
+        regime = features["regime"]
+        if not isinstance(regime, str) or not regime.strip():
+            raise ValueError(
+                "market panel feature 'regime' must be a non-empty string"
+            )
+        extra: dict[str, Any] = {}
+        probabilities = features.get("regime_probabilities")
+        if probabilities is not None:
+            extra["regime_probabilities"] = _panel_numbers(
+                "market", "regime_probabilities", probabilities
+            )
+        stability = features.get("regime_stability")
+        if stability is not None:
+            extra["regime_stability"] = _panel_number(
+                "market", "regime_stability", stability
+            )
+        model = features.get("regime_model")
+        if model is not None:
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError(
+                    "market panel feature 'regime_model' must be a non-empty string"
+                )
+            extra["regime_model"] = model
+        drift = features.get("drift")
+        if drift is not None:
+            if not isinstance(drift, dict):
+                raise ValueError("market panel feature 'drift' must be an object")
+            extra["drift"] = drift
+        dashboard = build_market_dashboard(
+            as_of=datetime.fromisoformat(snapshot["as_of"]),
+            regime=regime,
+            breadth=_panel_numbers("market", "breadth", features["breadth"]),
+            volatility=_panel_numbers("market", "volatility", features["volatility"]),
+            indices=_panel_numbers("market", "indices", features["indices"]),
+            features_hash=snapshot["features_hash"],
+            **extra,
+        )
+        return _dump(dashboard)
+
+    def sector_panel(
+        self, as_of: str | datetime, *, name: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Read one sector (or every sector) from the materialized sector vector.
+
+        ``janus features materialize --entity-id panel:sector`` writes the
+        ``benchmark`` and one row per sector; this method validates the rows
+        against the dashboard contract and refuses a blank, duplicated or
+        non-numeric row instead of rendering a zeroed table. A sector that the
+        vector does not carry is ``not_materialized`` and names the sector.
+        """
+
+        self.require_resource(
+            "janus://sector" if name is None else "janus://sector/{name}"
+        )
+        if name is not None and (not isinstance(name, str) or not name.strip()):
+            raise ValueError("sector name must be a non-empty string")
+        stamp = _parse_time(as_of)
+        snapshot = FeatureStore(self.store).snapshot(SECTOR_PANEL_ENTITY, stamp)
+        if snapshot is None:
+            return _not_materialized(
+                "sector",
+                entity_id=SECTOR_PANEL_ENTITY,
+                as_of=stamp,
+                **({"sector": name} if name is not None else {}),
+            )
+        features = snapshot["features"]
+        benchmark = features.get("benchmark")
+        if not isinstance(benchmark, str) or not benchmark.strip():
+            raise ValueError(
+                "sector panel feature 'benchmark' must be a non-empty string"
+            )
+        rows = features.get("sectors")
+        if not isinstance(rows, list):
+            raise ValueError("sector panel feature 'sectors' must be a list of objects")
+        if not rows:
+            raise ValueError(
+                f"sector panel {SECTOR_PANEL_ENTITY!r} at {snapshot['as_of']} "
+                "has no sector rows"
+            )
+        validated: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise ValueError(f"sector row {index} must be an object")
+            sector_name = row.get("sector")
+            if not isinstance(sector_name, str) or not sector_name.strip():
+                raise ValueError(
+                    f"sector row {index} field 'sector' must be a non-empty string"
+                )
+            if sector_name in seen:
+                raise ValueError(
+                    f"duplicate sector {sector_name!r} in sector panel "
+                    f"{SECTOR_PANEL_ENTITY!r}"
+                )
+            seen.add(sector_name)
+            missing = [field for field in _SECTOR_ROW_FIELDS if field not in row]
+            if missing:
+                raise ValueError(
+                    f"sector {sector_name!r} is missing field(s): "
+                    f"{', '.join(missing)}"
+                )
+            quadrant = row["quadrant"]
+            if not isinstance(quadrant, str) or not quadrant.strip():
+                raise ValueError(
+                    f"sector {sector_name!r} field 'quadrant' must be a "
+                    "non-empty string"
+                )
+            clean = dict(row)
+            for field in _SECTOR_ROW_NUMBERS:
+                clean[field] = _panel_number(
+                    "sector", f"{sector_name!r} field {field!r}", row[field]
+                )
+            validated.append(clean)
+        if name is not None:
+            selected = [row for row in validated if row["sector"] == name]
+            if not selected:
+                return _not_materialized(
+                    "sector",
+                    entity_id=SECTOR_PANEL_ENTITY,
+                    as_of=datetime.fromisoformat(snapshot["as_of"]),
+                    sector=name,
+                )
+            validated = selected
+        frame = pd.DataFrame(validated).set_index("sector")
+        dashboard = build_sector_dashboard(
+            as_of=datetime.fromisoformat(snapshot["as_of"]),
+            benchmark=benchmark,
+            sectors=frame,
+            features_hash=snapshot["features_hash"],
+        )
+        return _dump(dashboard)
+
+    def stock_panel(self, entity_id: str, as_of: str | datetime) -> dict[str, Any]:
+        """Read one entity's stock dashboard, or say why it is missing.
+
+        ``janus://stock/{entity}`` has no meaningful bare form, so the transport
+        composes the URI from the entity it was asked for; a missing
+        materialization names the entity and the command that writes it.
+        """
+
+        self.require_resource("janus://stock/{entity}")
+        if not isinstance(entity_id, str) or not entity_id.strip():
+            raise ValueError("entity id must be a non-empty string")
+        stamp = _parse_time(as_of)
+        dashboard = self.stock_dashboard(entity_id, stamp)
+        if dashboard is None:
+            return _not_materialized(
+                "stock", entity_id=entity_id, as_of=stamp
+            )
+        return dashboard
 
     def beliefbench(
         self, scenarios_path: str, baseline: str = "always_up"

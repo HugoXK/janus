@@ -88,6 +88,23 @@ Release v0.2.0
   (`skipped_no_citation`, `skipped_incomplete_window`, `skipped_no_session`)
   and citations back to the row that named the event; results are ordered by
   `(event_date, entity_id, event_id)` and carry a `report_hash` (#131).
+- MCP dashboard resources (#52): `janus://market`, `janus://sector`,
+  `janus://sector/{name}` and `janus://stock/{entity}` now read dashboard
+  vectors from the feature store (`panel:market`, `panel:sector`, or the entity
+  itself) instead of answering a placeholder. Each payload validates against the
+  dashboard contract and echoes the instant its inputs were computed; a missing
+  vector, an unknown sector or an unmaterialized entity is an explicit
+  `not_materialized` payload naming the entity and the `janus features
+  materialize` command, and a blank name, a missing feature or a non-numeric
+  grid value raises a named `ValueError` instead of a zeroed dashboard
+  (`docs/MCP.md`).
+- Static leaderboard artefact (#222): `janus eval leaderboard --pack <pack>
+  --manifest <m.json> --out <file.md>` writes one row per baseline, the pack
+  sha256 and scenario count, the subset rule, the four #221 contamination
+  conditions as caveats and an explicit not-advice / no-return-promise line. The
+  manifest is required and must describe the exact pack (sha256, scenario count,
+  schema), two runs are byte-identical, and the command writes only `--out` —
+  no `docs/` file is added or modified.
 
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
   writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
