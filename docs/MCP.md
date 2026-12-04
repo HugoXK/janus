@@ -88,9 +88,11 @@ live computations: the vector is written by
 | `janus://sector`, `janus://sector/{name}` | `panel:sector` | `benchmark`, `sectors` (one object per sector with `sector`, `relative_return_63d`, `rs_ratio`, `rs_momentum`, `quadrant`, `breadth`) |
 | `janus://stock/{entity}` | the entity id itself | whatever the stock dashboard carries, e.g. `close` |
 
-Each payload echoes the instant its inputs were computed (`as_of` from the
-feature vector), so the same read returns the same bytes. A missing vector, an
-unknown sector and an entity with no materialization answer
+A materialized payload echoes the instant its inputs were computed (`as_of` from
+the feature vector), so the same read returns the same bytes. A `not_materialized`
+payload has no vector to echo and carries the instant of the read instead, so two
+reads of a missing vector are not byte-identical and are not meant to be. A
+missing vector, an unknown sector and an entity with no materialization answer
 `{"status": "not_materialized", "panel": ..., "entity_id": ..., "hint":
 "janus features materialize ..."}` — never a blank payload. A bad argument (an
 empty sector or entity name) and a malformed vector (a missing feature, a
@@ -98,6 +100,15 @@ non-numeric grid value, a duplicate sector row) raise a named `ValueError`
 instead of rendering a zeroed dashboard; the message names the feature, row and
 field. The bare `janus://stock` form cannot answer without an entity, so it
 names the `janus://stock/{entity}` template rather than inventing a default.
+
+**Panel identity charsets.** An entity id (`janus://stock/{entity}`) and the
+entity ids a hint names must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,63}` — a closed
+set, because a URI is caller-chosen and the hint is a command line. A sector name
+(`janus://sector/{name}`) is a label compared against the rows the vector
+publishes, so it may also contain space, `&`, `_`, `.`, `:` and `-`:
+`[A-Za-z0-9][A-Za-z0-9 ._:&-]{0,63}`, with no leading, trailing or repeated
+space. A client that percent-encodes the space (`janus://sector/Health%20Care`)
+addresses the same row as the bare name.
 
 ## Scoped auth and write approvals
 

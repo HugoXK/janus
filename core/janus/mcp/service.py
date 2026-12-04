@@ -155,6 +155,13 @@ _SECTOR_ROW_NUMBERS = ("relative_return_63d", "rs_ratio", "rs_momentum", "breadt
 #: here for ``panel:market`` and nothing else.
 _PANEL_ENTITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
+#: A sector *name* is not an id: it is a display label compared against the
+#: rows the feature vector publishes, and real sector taxonomies use spaces
+#: ("Health Care"). It never reaches a shell command line — the hint names
+#: ``panel:sector`` — so the space is allowed; a control character, a quote, a
+#: double space, or a leading/trailing space is not (#437 B2).
+_PANEL_SECTOR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:&-]{0,63}")
+
 
 def _panel_entity(value: str, *, label: str) -> str:
     """Refuse an identifier that would have to be quoted to be safe.
@@ -168,6 +175,27 @@ def _panel_entity(value: str, *, label: str) -> str:
     if not isinstance(value, str) or not _PANEL_ENTITY.fullmatch(value):
         raise ValueError(
             f"{label} must match [A-Za-z0-9][A-Za-z0-9._:-]{{0,63}}, got {value!r}"
+        )
+    return value
+
+
+def _panel_sector_name(value: str, *, label: str) -> str:
+    """Refuse a sector name that is not a printable label, and return it.
+
+    The same shape as :func:`_panel_entity` so both refusals read the same way;
+    the difference is the space, which the rows the vector publishes really do
+    contain.
+    """
+
+    if (
+        not isinstance(value, str)
+        or not _PANEL_SECTOR_NAME.fullmatch(value)
+        or value != value.strip()
+        or "  " in value
+    ):
+        raise ValueError(
+            f"{label} must match [A-Za-z0-9][A-Za-z0-9 ._:&-]{{0,63}} with no "
+            f"leading, trailing or repeated space, got {value!r}"
         )
     return value
 
@@ -1593,9 +1621,11 @@ class JanusService:
         The vector is written by ``janus features materialize --entity-id
         panel:market``; this method validates it and shapes the contract, and a
         missing vector is an explicit ``not_materialized`` payload naming the
-        command that writes it. The payload echoes the vector's own ``as_of``
-        (the instant the inputs were computed), so the same read returns the
-        same bytes.
+        command that writes it. A materialized payload echoes the vector's own
+        ``as_of`` (the instant the inputs were computed), so the same read
+        returns the same bytes; a ``not_materialized`` payload has no vector to
+        echo and carries the request instant instead, which is why the two
+        differ in ``as_of`` alone (#437 N1).
         """
 
         self.require_resource("janus://market")
@@ -1667,7 +1697,7 @@ class JanusService:
             "janus://sector" if name is None else "janus://sector/{name}"
         )
         if name is not None:
-            name = _panel_entity(name, label="sector name")
+            name = _panel_sector_name(name, label="sector name")
         stamp = _parse_time(as_of)
         snapshot = FeatureStore(self.store).snapshot(SECTOR_PANEL_ENTITY, stamp)
         if snapshot is None:

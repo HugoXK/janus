@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -14,10 +15,16 @@ from janus.eval.beliefbench import (
     OVERLAPPING_CONFLICT,
     POST_AS_OF_IMPORT,
     SUBSET_RULE,
+    build_manifest,
     load_pack,
     pack_sha256,
+    write_manifest,
 )
-from janus.eval.leaderboard import render_leaderboard
+from janus.eval.leaderboard import (
+    LeaderboardError,
+    render_leaderboard,
+    write_leaderboard,
+)
 
 runner = CliRunner()
 
@@ -211,3 +218,69 @@ def test_rendering_does_not_embed_local_paths(
     assert str(tmp_path) not in rendered[0]
     assert str(PACK) not in rendered[0]
     assert "`manifest.json`" in rendered[0]
+
+
+CONTAMINATED = (
+    ROOT
+    / "tests"
+    / "fixtures"
+    / "beliefbench_contamination"
+    / "answer-in-evidence-fail.json"
+)
+
+
+def test_a_contaminated_pack_is_refused_before_it_is_scored(
+    tmp_path: Path,
+) -> None:
+    # #437 B1: the artefact prints "a pack with any hit is refused before a
+    # score is produced". That sentence has to be true for the public, pure
+    # entry point too — not only for the CLI, whose load_pack happens to
+    # enforce contamination by default.
+    pack = tmp_path / "contaminated.json"
+    pack.write_bytes(CONTAMINATED.read_bytes())
+    bench = load_pack(pack, enforce_coverage=False, enforce_contamination=False)
+    recorded = build_manifest(pack, bench, command="pytest contaminated leaderboard")
+    manifest_path = tmp_path / "manifest.json"
+    write_manifest(manifest_path, recorded)
+
+    with pytest.raises(LeaderboardError) as error:
+        render_leaderboard(
+            bench,
+            json.loads(manifest_path.read_text(encoding="utf-8")),
+            pack_path=pack,
+            manifest_path=manifest_path,
+        )
+
+    message = str(error.value)
+    assert "1 structural contamination hit(s)" in message
+    assert ANSWER_IN_EVIDENCE in message
+    assert "refused before a score is produced" in message
+    assert "| baseline |" not in message
+
+
+def test_a_failed_write_keeps_the_previous_artefact(
+    tmp_path: Path, manifest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A publication-shaped file is replaced atomically: a failing write leaves
+    # the previous artefact, never a truncated one, and no temporary behind.
+    out = tmp_path / "leaderboard.md"
+    out.write_text("previous\n", encoding="utf-8")
+    bench = load_pack(PACK)
+    recorded = json.loads(manifest.read_text(encoding="utf-8"))
+
+    def refuse(source: object, target: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", refuse)
+
+    with pytest.raises(LeaderboardError, match="disk full"):
+        write_leaderboard(
+            out,
+            bench,
+            recorded,
+            pack_path=PACK,
+            manifest_path=manifest,
+        )
+
+    assert out.read_text(encoding="utf-8") == "previous\n"
+    assert [path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []

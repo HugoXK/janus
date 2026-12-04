@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import unquote
 
 from ..config import load_settings
 from ..memory.store import JanusStore, open_store
@@ -13,6 +14,19 @@ from .errors import public_error
 from .limits import check_limit, check_offset
 from .registry import load_registry
 from .service import JanusService, materialize_hint
+
+
+def _resource_parameter(value: str) -> str:
+    """A templated URI parameter as text, with percent-escapes decoded.
+
+    ``janus://sector/Health%20Care`` is how a standards-conforming client writes
+    a space, and it has to address the same sector as the bare name. ``unquote``
+    leaves an invalid escape untouched, so a literal ``%`` needs no special case
+    (#437 B2).
+    """
+
+    return unquote(value)
+
 
 def _server_class() -> Any:
     try:
@@ -615,7 +629,9 @@ def build_server(
     def sector_named_resource(name: str) -> str:
         service.require_resource("janus://sector/{name}")
         return service.dump_json(
-            service.sector_panel(datetime.now(timezone.utc), name=name)
+            service.sector_panel(
+                datetime.now(timezone.utc), name=_resource_parameter(name)
+            )
         )
 
     @server.resource("janus://stock")

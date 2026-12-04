@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -158,9 +159,24 @@ def render_leaderboard(
     """Render the artefact as Markdown. Pure: no writes, no clock, no network."""
 
     verify_manifest(pack_path, bench, manifest, manifest_path=manifest_path)
+    # The artefact prints "a pack with any hit is refused before a score is
+    # produced", so the refusal belongs here and not only in load_pack: this
+    # function is public and pure, and a caller that loaded the pack with
+    # enforce_contamination=False would otherwise get a table under a sentence
+    # claiming the pack was refused (#437 B1).
+    hits = contamination_report(bench)
+    if hits:
+        shown = "; ".join(
+            f"{hit.condition} on {hit.scenario_id} at {hit.field}" for hit in hits[:3]
+        )
+        remainder = "" if len(hits) <= 3 else f" (+{len(hits) - 3} more)"
+        raise LeaderboardError(
+            f"pack {bench.pack_id} has {len(hits)} structural contamination "
+            f"hit(s): {shown}{remainder}; a pack with any hit is refused before "
+            "a score is produced"
+        )
     reports = run_baselines(bench)
     manifest_digest = hashlib.sha256(Path(manifest_path).read_bytes()).hexdigest()
-    hits = contamination_report(bench)
     harness = manifest.get("harness") or {}
     harness_parts = [
         f"cli `{harness.get('cli_version', 'unknown')}`",
@@ -235,5 +251,17 @@ def write_leaderboard(
         manifest_path=manifest_path,
     )
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
+    # A hidden temporary next to the target plus os.replace: a failing write
+    # leaves the previous artefact (or none), never a truncated publication —
+    # the same guarantee the render half already gives for bad inputs.
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, target)
+    except OSError as exc:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise LeaderboardError(f"could not write {target}: {exc}") from exc
     return target

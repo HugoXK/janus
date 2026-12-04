@@ -297,3 +297,47 @@ def test_stock_panel_refuses_a_non_numeric_close(close: object) -> None:
 
     with pytest.raises(ValueError, match="stock panel feature 'close'"):
         JanusService(store).stock_panel("NVDA", AS_OF)
+
+
+# --- a sector name is a label, not an id (#437 B2) --------------------------
+
+
+def _service_with_sector(sector: str) -> JanusService:
+    """One store whose first sector row carries ``sector``."""
+
+    fixture = json.loads(json.dumps(FIXTURE["sector"]))
+    fixture["sectors"][0]["sector"] = sector
+    store = JanusStore(":memory:")
+    FeatureStore(store).materialize(SECTOR_PANEL_ENTITY, AS_OF, fixture)
+    return JanusService(store)
+
+
+def test_sector_panel_addresses_a_name_the_vector_publishes_with_a_space() -> None:
+    # The vector publishes "Health Care"; a caller with that name in hand must
+    # have an address for it, or the template's promise is empty for the names
+    # real taxonomies use.
+    payload = _service_with_sector("Health Care").sector_panel(
+        AS_OF, name="Health Care"
+    )
+
+    assert [row["sector"] for row in payload["sectors"]] == ["Health Care"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [" Health Care", "Health Care ", "Health  Care", "Health\tCare", "Health\nCare"],
+)
+def test_sector_panel_refuses_a_padded_or_control_name(name: str) -> None:
+    with pytest.raises(ValueError, match="sector name must match"):
+        _service().sector_panel(AS_OF, name=name)
+
+
+def test_the_named_sector_template_decodes_a_percent_encoded_space() -> None:
+    # A standards-conforming client writes the space as %20; both spellings must
+    # reach the same row. An invalid escape is left as written, so a name with a
+    # literal '%' needs no special case.
+    from janus.mcp.server import _resource_parameter
+
+    assert _resource_parameter("Health%20Care") == "Health Care"
+    assert _resource_parameter("Health Care") == "Health Care"
+    assert _resource_parameter("50% Growth") == "50% Growth"
