@@ -117,8 +117,11 @@ here; `--features` is a declared JSON object of `name -> value`):
   an empty object is never printed as a success.
 - `janus features history --entity-id ID --name NAME --as-of ISO
   [--version v1] [--limit 100] [--json]` returns rows at or before the cut,
-  newest first (ties by name), each with its `features_hash` and `source_hash`;
-  two runs with the same flags print identical JSON. An empty cut exits `1`
+  newest first, each with its `features_hash` and `source_hash`. The order is
+  total, not "ties by name": `feature_value`'s primary key is
+  `(entity_id, as_of, name, version)` and this query pins entity, name and
+  version, so one `as_of` cannot appear twice and there is no tie to break.
+  Two runs with the same flags print identical JSON. An empty cut exits `1`
   with `not found: ...`.
 
 Exit codes: `0` success; `1` conflict, not found, or unknown version; `2` an
