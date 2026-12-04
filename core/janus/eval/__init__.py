@@ -20,6 +20,12 @@ from .beliefbench import (
     write_manifest,
 )
 from .backtest import walk_forward
+from .leaderboard import (
+    LeaderboardError,
+    load_manifest,
+    render_leaderboard,
+    write_leaderboard,
+)
 from .multiple_testing import (
     BhResult,
     DeflatedSharpe,
@@ -39,6 +45,7 @@ __all__ = [
     "DeflatedSharpe",
     "HOLDOUT_DIGEST_FILENAME",
     "HOLDOUT_OVERLAP",
+    "LeaderboardError",
     "RandomBaseline",
     "SPLITS",
     "Scenario",
@@ -48,6 +55,8 @@ __all__ = [
     "contamination_report",
     "deflated_sharpe",
     "holdout_overlap",
+    "load_manifest",
+    "render_leaderboard",
     "run_baselines",
     "trial_count",
     "load_pack",
@@ -55,5 +64,6 @@ __all__ = [
     "pinned_holdout_digest",
     "verify_holdout_digest",
     "walk_forward",
+    "write_leaderboard",
     "write_manifest",
 ]

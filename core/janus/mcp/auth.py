@@ -51,7 +51,9 @@ RESOURCE_SCOPES: dict[str, str] = {
     "janus://entities": READ,
     "janus://market": READ,
     "janus://sector": READ,
+    "janus://sector/{name}": READ,
     "janus://stock": READ,
+    "janus://stock/{entity}": READ,
     "janus://provenance": READ,
 }
 

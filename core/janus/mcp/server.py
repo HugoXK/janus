@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import functools
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import unquote
 
 from ..config import load_settings
 from ..memory.store import JanusStore, open_store
@@ -11,7 +13,20 @@ from .auth import AuthorizationError, Authorizer, authorizer_from_env
 from .errors import public_error
 from .limits import check_limit, check_offset
 from .registry import load_registry
-from .service import JanusService
+from .service import JanusService, materialize_hint
+
+
+def _resource_parameter(value: str) -> str:
+    """A templated URI parameter as text, with percent-escapes decoded.
+
+    ``janus://sector/Health%20Care`` is how a standards-conforming client writes
+    a space, and it has to address the same sector as the bare name. ``unquote``
+    leaves an invalid escape untouched, so a literal ``%`` needs no special case
+    (#437 B2).
+    """
+
+    return unquote(value)
+
 
 def _server_class() -> Any:
     try:
@@ -37,7 +52,9 @@ RESOURCES = [
     "janus://entities",
     "janus://market",
     "janus://sector",
+    "janus://sector/{name}",
     "janus://stock",
+    "janus://stock/{entity}",
     "janus://provenance",
 ]
 
@@ -636,36 +653,47 @@ def build_server(
     @_guarded_json
     def market_resource() -> str:
         service.require_resource("janus://market")
-        return json.dumps(
-            {
-                "status": "not_materialized",
-                "panel": "market",
-                "hint": "materialize features and build the market dashboard",
-            }
-        )
+        return service.dump_json(service.market_panel(datetime.now(timezone.utc)))
 
     @server.resource("janus://sector")
     @_guarded_json
     def sector_resource() -> str:
         service.require_resource("janus://sector")
-        return json.dumps(
-            {
-                "status": "not_materialized",
-                "panel": "sector",
-                "hint": "materialize sector features and build the sector dashboard",
-            }
+        return service.dump_json(service.sector_panel(datetime.now(timezone.utc)))
+
+    @server.resource("janus://sector/{name}")
+    @_guarded_json
+    def sector_named_resource(name: str) -> str:
+        service.require_resource("janus://sector/{name}")
+        return service.dump_json(
+            service.sector_panel(
+                datetime.now(timezone.utc), name=_resource_parameter(name)
+            )
         )
 
     @server.resource("janus://stock")
     @_guarded_json
     def stock_resource() -> str:
+        # The bare form cannot answer: a stock dashboard is one entity's vector.
+        # Say which template does, instead of returning a blank payload.
         service.require_resource("janus://stock")
-        return json.dumps(
+        return service.dump_json(
             {
                 "status": "not_materialized",
                 "panel": "stock",
-                "hint": "materialize stock features and build the stock dashboard",
+                "template": "janus://stock/{entity}",
+                "hint": "read janus://stock/{entity} for one entity, e.g. "
+                "janus://stock/NVDA; the vector is written by "
+                + materialize_hint("NVDA"),
             }
+        )
+
+    @server.resource("janus://stock/{entity}")
+    @_guarded_json
+    def stock_named_resource(entity: str) -> str:
+        service.require_resource("janus://stock/{entity}")
+        return service.dump_json(
+            service.stock_panel(entity, datetime.now(timezone.utc))
         )
 
     return server
