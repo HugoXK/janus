@@ -182,3 +182,32 @@ def test_a_missing_manifest_file_is_named(
     assert result.exit_code == 1
     assert "absent.json" in (result.output + result.stderr)
     assert not out.exists()
+
+
+def test_rendering_does_not_embed_local_paths(
+    tmp_path: Path, manifest: Path
+) -> None:
+    # The artefact must be a function of the pack and the manifest content, not
+    # of where the operator keeps them: two identical manifests in two
+    # directories must render byte-identical text, and neither the manifest's
+    # directory nor the pack's checkout path may appear in it.
+    bench = load_pack(PACK)
+    rendered = []
+    for name in ("one", "two"):
+        directory = tmp_path / name
+        directory.mkdir()
+        copy = directory / "manifest.json"
+        copy.write_bytes(manifest.read_bytes())
+        rendered.append(
+            render_leaderboard(
+                bench,
+                json.loads(copy.read_text(encoding="utf-8")),
+                pack_path=PACK,
+                manifest_path=copy,
+            )
+        )
+
+    assert rendered[0] == rendered[1]
+    assert str(tmp_path) not in rendered[0]
+    assert str(PACK) not in rendered[0]
+    assert "`manifest.json`" in rendered[0]

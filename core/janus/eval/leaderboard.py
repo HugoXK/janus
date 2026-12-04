@@ -176,13 +176,12 @@ def render_leaderboard(
         "",
         "## Inputs",
         "",
-        f"- pack: `{manifest.get('pack', str(pack_path))}`",
         f"- pack id: `{bench.pack_id}` version `{bench.version}` split "
         f"`{bench.split}`",
         f"- pack sha256: `{manifest['pack_sha256']}`",
         f"- scenarios: {len(bench)}",
         f"- subset rule: {manifest.get('subset_rule', 'unrecorded')}",
-        f"- manifest: `{manifest_path}` sha256 `{manifest_digest}`",
+        f"- manifest: `{Path(manifest_path).name}` sha256 `{manifest_digest}`",
         f"- harness: {', '.join(harness_parts)}",
         f"- structural contamination scan: {len(hits)} hit(s); a pack with any "
         "hit is refused before a score is produced",

@@ -230,3 +230,22 @@ def test_empty_sector_rows_are_refused_not_rendered_as_a_blank_payload() -> None
 
     with pytest.raises(ValueError, match="no sector rows"):
         JanusService(store).sector_panel(AS_OF)
+
+
+def test_stock_panel_refuses_a_vector_without_close() -> None:
+    # A materialized vector that lacks `close` is a missing input, not a price
+    # of zero: the market panel refuses the same way for a missing feature.
+    store = JanusStore(":memory:")
+    FeatureStore(store).materialize("NVDA", AS_OF, {"regime": "up"})
+
+    with pytest.raises(ValueError, match="stock.*close"):
+        JanusService(store).stock_panel("NVDA", AS_OF)
+
+
+@pytest.mark.parametrize("close", [True, "232.5", None])
+def test_stock_panel_refuses_a_non_numeric_close(close: object) -> None:
+    store = JanusStore(":memory:")
+    FeatureStore(store).materialize("NVDA", AS_OF, {"close": close})
+
+    with pytest.raises(ValueError, match="stock panel feature 'close'"):
+        JanusService(store).stock_panel("NVDA", AS_OF)

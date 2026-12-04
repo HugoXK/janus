@@ -1548,10 +1548,15 @@ class JanusService:
         if snapshot is None:
             return None
         features = snapshot["features"]
+        if "close" not in features:
+            raise ValueError(
+                f"stock panel {entity_id!r} at {snapshot['as_of']} is missing "
+                "required feature(s): close"
+            )
         dashboard = build_stock_dashboard(
             as_of=datetime.fromisoformat(snapshot["as_of"]),
             entity_id=entity_id,
-            close=float(features.get("close", 0.0)),
+            close=_panel_number("stock", "close", features["close"]),
             features=features,
             features_hash=snapshot["features_hash"],
         )
