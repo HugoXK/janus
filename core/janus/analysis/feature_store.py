@@ -211,6 +211,11 @@ class FeatureStore:
         ``as_of=None`` keeps the full history; a value returns only rows
         published at or before that instant, so a caller can render the same
         view it would have seen then.
+
+        ``as_of DESC`` is a total order: the primary key is
+        ``(entity_id, as_of, name, version)`` and the query pins entity, name
+        and version, so two returned rows never share an ``as_of`` and there is
+        no tie to break.
         """
 
         cut = _normalize_as_of(as_of) if as_of is not None else None
@@ -221,7 +226,7 @@ class FeatureStore:
                 FROM feature_value
                 WHERE entity_id = ? AND name = ? AND version = ?
                   AND (? IS NULL OR as_of <= ?)
-                ORDER BY as_of DESC, name ASC
+                ORDER BY as_of DESC
                 LIMIT ?
                 """,
                 (entity_id, name, version, cut, cut, limit),
