@@ -541,13 +541,23 @@ def _number_in(text: str, number: str) -> bool:
 
 
 def _answer_in_evidence(scenario: Scenario) -> Optional[str]:
+    # A number is an answer too: ``docs/BELIEFBENCH.md`` calls the field "the
+    # optional normalized answer text or number", so a non-string answer is
+    # matched as a whole number token (42 is not in 12.42). A string answer
+    # keeps the historical normalized-substring rule.
+    raw = scenario.resolution.get("answer")
+    number = None if isinstance(raw, str) else _number_text(raw)
     answer = _explicit_answer_text(scenario)
-    if answer is None:
+    if answer is None and number is None:
         # A binary outcome is not an answer string; deriving "up"/"down" and
         # substring-matching it against prose would flag the word "update".
         return None
     for index, entry in enumerate(scenario.evidence):
-        if answer in _normalized(entry.text):
+        text = _normalized(entry.text)
+        if number is not None:
+            if _number_in(text, number):
+                return f"evidence[{index}]"
+        elif answer is not None and answer in text:
             return f"evidence[{index}]"
     return None
 
@@ -576,8 +586,17 @@ def _metric(scenario: Scenario) -> Optional[str]:
 
 
 def _answer_signature(scenario: Scenario) -> Optional[str]:
+    # Numeric answers are compared as exact decimal text ("0.5" == "0.50"),
+    # because a number and its padded spelling are the same answer; everything
+    # else stays a normalized string, so a word never equals a number. The
+    # prefixes keep a number and the text of that number from cross-comparing.
+    number = _numeric_answer(scenario)
+    if number is not None:
+        return f"num:{number}"
     answer = _explicit_answer_text(scenario)
-    return answer if answer is not None else _answer_word(scenario)
+    if answer is not None:
+        return f"text:{answer}"
+    return _answer_word(scenario)
 
 
 def _overlapping_conflicts(bench: BeliefBench) -> list[ContaminationHit]:

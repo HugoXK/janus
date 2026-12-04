@@ -126,6 +126,13 @@ def _coerce_item(raw: SentimentItem | Mapping[str, Any]) -> SentimentItem:
         # Membership alone would raise TypeError for an unhashable value such as
         # ["primary"]; the tier check stays typed for every wrong shape.
         raise UnknownCredibilityTier(item.credibility)
+    if isinstance(item.score, bool):
+        # JSON ``true`` is a Python ``True`` and ``float(True)`` is ``1.0``: a
+        # boolean would silently become the strongest possible score. It is not
+        # a number here, so it is refused by field like every other bad score.
+        raise SentimentInputError(
+            f"score must be a number, got a boolean ({item.score!r})"
+        )
     try:
         score = float(item.score)
     except (TypeError, ValueError) as exc:
@@ -306,6 +313,9 @@ def sentiment_features(
         score = None
 
     return {
+        # The cut travels with the numbers: a saved payload is otherwise only
+        # interpretable next to the command line that produced it.
+        "as_of": as_of.isoformat(),
         "sentiment_score": score,
         "sentiment_items": len(scored),
         "sentiment_half_life_hours": half_life,

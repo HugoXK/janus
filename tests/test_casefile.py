@@ -358,3 +358,86 @@ def test_verify_rejects_an_empty_directory(tmp_path: Path) -> None:
     empty.mkdir()
     result = verify_casefile(empty)
     assert not result.ok and "casefile.json" in result.errors[0]
+
+
+def _unreadable(path: Path, mode: int = 0o000):
+    """Make ``path`` unreadable for the duration of a ``with`` block."""
+
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 file, so the refusal cannot be shown")
+    return _chmod_for_block(path)
+
+
+class _chmod_for_block:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.original = path.stat().st_mode
+
+    def __enter__(self) -> Path:
+        self.path.chmod(0o000)
+        return self.path
+
+    def __exit__(self, *_exc) -> None:
+        self.path.chmod(self.original)
+
+
+def test_verify_reports_an_unreadable_page_and_keeps_checking(tmp_path: Path) -> None:
+    """#407 AC1: an unreadable page is a named failure, not a traceback."""
+
+    out = _export(tmp_path)
+    pages = sorted((out / "entities").glob("*.md"))
+    assert len(pages) == 2
+    unreadable, tampered = pages
+    tampered.write_bytes(tampered.read_bytes() + b"\ntampered\n")
+    unreadable_name = unreadable.relative_to(out).as_posix()
+    tampered_name = tampered.relative_to(out).as_posix()
+
+    with _unreadable(unreadable):
+        result = verify_casefile(out)
+
+    assert not result.ok
+    assert result.files == 4
+    assert any(
+        entry.startswith(f"unreadable: {unreadable_name}: ")
+        and "Permission denied" in entry
+        for entry in result.errors
+    )
+    assert f"mismatch: {tampered_name}" in result.errors
+
+
+def test_verify_emits_json_when_a_page_is_unreadable(tmp_path: Path) -> None:
+    """#407 AC2: ``--json`` still emits, exit 1, and no traceback."""
+
+    out = _export(tmp_path)
+    page = sorted((out / "entities").glob("*.md"))[0]
+
+    with _unreadable(page):
+        result = runner.invoke(app, ["casefile", "verify", str(out), "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    assert payload["files"] == 4
+    assert any(entry.startswith("unreadable: ") for entry in payload["errors"])
+    assert "Traceback" not in result.output
+
+
+def test_verify_reports_an_unreadable_directory_and_still_sweeps(tmp_path: Path) -> None:
+    """#407 AC3: a walk error is named, and an undeclared file is still reported."""
+
+    out = _export(tmp_path)
+    blocked = out / "junk"
+    blocked.mkdir()
+    (out / "stray.txt").write_text("hello")
+
+    with _unreadable(blocked):
+        result = verify_casefile(out)
+
+    assert not result.ok
+    assert any(
+        entry.startswith("unreadable: junk: ") and "Permission denied" in entry
+        for entry in result.errors
+    )
+    assert "undeclared file: stray.txt" in result.errors

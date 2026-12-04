@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -460,9 +461,41 @@ def verify_casefile(path: Path) -> CasefileVerification:
         candidate = target / name
         if not candidate.is_file():
             errors.append(f"missing: {name}")
-        elif _digest(candidate) != hashlib.sha256(expected[name]).hexdigest():
+            continue
+        try:
+            digest = _digest(candidate)
+        except OSError as exc:
+            # An unreadable page is a verification failure with a reason, exactly
+            # as ``missing:`` and ``mismatch:`` are: the crash was the mechanism,
+            # the silence was the symptom.
+            errors.append(f"unreadable: {name}: {exc.strerror or exc}")
+            continue
+        if digest != hashlib.sha256(expected[name]).hexdigest():
             errors.append(f"mismatch: {name}")
-    for child in sorted(target.rglob("*")):
-        if child.is_file() and child.relative_to(target).as_posix() not in expected:
-            errors.append(f"undeclared file: {child.relative_to(target).as_posix()}")
+
+    undeclared: list[str] = []
+    walk_errors: list[str] = []
+
+    def _on_walk_error(exc: OSError) -> None:
+        name = "."
+        if exc.filename:
+            try:
+                name = Path(exc.filename).relative_to(target).as_posix()
+            except ValueError:
+                name = "."
+        walk_errors.append(f"unreadable: {name}: {exc.strerror or exc}")
+
+    for root, dirnames, filenames in os.walk(target, onerror=_on_walk_error):
+        dirnames.sort()
+        relative_root = Path(root).relative_to(target)
+        for filename in sorted(filenames):
+            name = (
+                filename
+                if relative_root == Path(".")
+                else f"{relative_root.as_posix()}/{filename}"
+            )
+            if name not in expected:
+                undeclared.append(f"undeclared file: {name}")
+    errors.extend(sorted(walk_errors))
+    errors.extend(sorted(undeclared))
     return CasefileVerification(not errors, tuple(errors), files=len(expected))

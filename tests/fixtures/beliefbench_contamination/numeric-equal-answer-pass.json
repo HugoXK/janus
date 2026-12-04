@@ -1,0 +1,44 @@
+{
+  "pack_id": "numeric-equal-answer-pass",
+  "version": "1.0.0",
+  "provenance": {
+    "authored": "in-repo",
+    "note": "Minimal contamination fixture; authored here, no third-party text."
+  },
+  "scenarios": [
+    {
+      "id": "bb-num-window-a",
+      "entity_id": "ACME",
+      "as_of": "2024-01-01T00:00:00+00:00",
+      "resolved_at": "2024-03-01T00:00:00+00:00",
+      "question": "Will Acme beat the index?",
+      "resolution": {
+        "outcome": 1,
+        "answer": "0.5"
+      },
+      "horizon": "1M",
+      "tags": [
+        "tech"
+      ],
+      "regime": "mixed",
+      "metric": "return"
+    },
+    {
+      "id": "bb-num-window-b",
+      "entity_id": "ACME",
+      "as_of": "2024-02-01T00:00:00+00:00",
+      "resolved_at": "2024-04-01T00:00:00+00:00",
+      "question": "Will Acme beat the index?",
+      "resolution": {
+        "outcome": 1,
+        "answer": "0.50"
+      },
+      "horizon": "1M",
+      "tags": [
+        "tech"
+      ],
+      "regime": "mixed",
+      "metric": "return"
+    }
+  ]
+}
