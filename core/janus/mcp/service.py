@@ -33,7 +33,7 @@ from ..forecast.calibration_service import CalibrationService
 from ..forecast.ledger import PredictionLedger
 from ..forecast.quantile_coverage import validate_quantiles
 from ..forecast.settlement import DirectionOutcomeResolver, SettlementService
-from ..memory.models import ObservationKind
+from ..memory.models import Observation, ObservationKind
 from ..memory.store import JanusStore
 from ..review.debrief import debrief_prediction
 from ..thesis.tracker import ThesisTracker
@@ -331,6 +331,19 @@ def _strict_time(value: datetime | str) -> datetime:
     if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
         raise ValueError("as_of must be timezone-aware")
     return stamp.astimezone(timezone.utc)
+
+
+class TemporalVisibilityError(ValueError):
+    """A read named a cut before the evidence it would hand back.
+
+    Carries a stable ``code`` so the MCP error payload says which rule refused
+    (``observation_not_visible_at_cut`` for spans, ``evidence_published_after_cut``
+    for citations) instead of a generic ``internal_error`` (#532/#533).
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _dump(model: Any) -> dict[str, Any]:
@@ -1657,10 +1670,40 @@ class JanusService:
             security_id, raw_price, _parse_time(as_of)
         )
 
-    def source_spans(self, observation_id: str) -> list[dict[str, Any]]:
+    def _refuse_evidence_after_cut(
+        self, observation: Observation, as_of: datetime, *, code: str
+    ) -> None:
+        """Refuse evidence whose ``published_at`` is later than the cut.
+
+        ``published_at`` is when the world could know the observation;
+        ``observed_at`` is when Janus ingested it and is not the rule (#532).
+        The boundary is ``<=``: an observation published exactly at the cut is
+        visible, the same boundary #524 gives the CLI.
+        """
+
+        if observation.published_at > as_of:
+            raise TemporalVisibilityError(
+                code,
+                f"observation {observation.id} was published at "
+                f"{observation.published_at.isoformat()}, after as_of "
+                f"{as_of.isoformat()}",
+            )
+
+    def source_spans(
+        self, observation_id: str, as_of: str | datetime | None = None
+    ) -> list[dict[str, Any]]:
         self.require_read("janus_source_spans")
         from ..memory.spans import SpanStore
 
+        if as_of is not None:
+            stamp = _strict_time(as_of)
+            observation = self.store.get_observation(observation_id)
+            # An unknown id keeps today's answer (an empty list) instead of
+            # becoming a new error just because a cut was passed (#532 AC5).
+            if observation is not None:
+                self._refuse_evidence_after_cut(
+                    observation, stamp, code="observation_not_visible_at_cut"
+                )
         return [span.to_dict() for span in SpanStore(self.store).list(observation_id)]
 
     def source_citation(

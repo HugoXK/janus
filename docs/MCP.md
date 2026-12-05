@@ -46,7 +46,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_provenance_trace` | `none` | Resolve an observation to its citation and raw source |
 | `janus_corporate_actions` | `optional` | List corporate actions, bounded by security and as-of |
 | `janus_adjust_price` | `required` | Split-adjusted price with an explicit basis |
-| `janus_source_spans` | `none` | Source spans attached to one observation |
+| `janus_source_spans` | `optional` | Source spans attached to one observation |
 | `janus_source_citation` | `none` | Citation with span, locator, and excerpt |
 | `janus_mcp_approval_list` | `optional` | List write approvals, as of a point in time (admin scope) |
 | `janus_mcp_approval_decide` | `none` | Approve or deny a pending write (admin scope) |
@@ -67,6 +67,8 @@ timezone) and, when it is omitted, answers as of now. The current instant is
 not reproducible, so a caller that needs to replay a decision must pass the cut
 it is replaying; `janus_thesis_list` filters the theses visible at that cut
 before it pages, and echoes `requested_as_of` when a cut was given.
+`janus_source_spans` refuses the spans of an observation published after
+`as_of`: evidence the cut could not see is not handed back even as an excerpt.
 ## Resources
 
 | URI | Payload |

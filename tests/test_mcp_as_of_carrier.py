@@ -26,6 +26,7 @@ from janus.mcp.server import build_server
 from janus.mcp.service import JanusService
 from janus.memory.entities import Entity, EntityGraph
 from janus.memory.models import Observation, ObservationKind, Prediction, Thesis
+from janus.memory.spans import SourceSpan, SpanStore
 from janus.memory.store import JanusStore
 
 #: One fixed instant: nothing here may depend on the wall clock.
@@ -60,6 +61,10 @@ def _call(server, name: str, **arguments):
     result = asyncio.run(server.call_tool(name, arguments))
     assert not result.is_error, result
     payload = result.structured_content
+    if payload is None:
+        # A tool declared ``-> Any`` has no output schema, so FastMCP hands the
+        # JSON back as text rather than structured content.
+        return json.loads(result.content[0].text)
     return payload["result"] if set(payload) == {"result"} else payload
 
 
@@ -420,3 +425,113 @@ def test_docs_mark_the_entity_list_optional_and_the_resource_templated() -> None
 
     assert "| `janus_entity_list` | `optional` |" in docs
     assert "`janus://entities{?as_of}`" in docs[docs.index("## Resources") :]
+
+
+# --- #532: a source span may not surface evidence the cut could not see ------
+
+
+def _observation_with_span(
+    store: JanusStore,
+    observation_id: str = "news-1",
+    *,
+    published_at: datetime = T,
+) -> None:
+    observation = Observation(
+        id=observation_id,
+        entity_id="ACME",
+        kind=ObservationKind.news,
+        source="rss",
+        published_at=published_at,
+        value={"headline": "ACME wins"},
+        raw_hash=f"hash-{observation_id}",
+        raw_uri=f"https://example.com/{observation_id}",
+    )
+    store.insert_observation(observation)
+    SpanStore(store).add(
+        SourceSpan(
+            id=f"span-{observation_id}",
+            observation_id=observation_id,
+            blob_hash=observation.raw_hash,
+            locator="p1",
+            excerpt="ACME wins",
+        )
+    )
+
+
+def test_a_span_is_readable_at_or_after_its_publication() -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store, published_at=T)
+    server = _server(store)
+
+    at_cut = _call(server, "janus_source_spans", observation_id="news-1", as_of=_iso(T))
+    later = _call(
+        server, "janus_source_spans", observation_id="news-1", as_of=_iso(T + HOUR)
+    )
+
+    assert at_cut["requested_as_of"] == _iso(T)
+    assert [span["id"] for span in at_cut["spans"]] == ["span-news-1"]
+    assert [span["id"] for span in later["spans"]] == ["span-news-1"]
+
+
+def test_a_span_of_a_later_observation_is_refused_at_an_earlier_cut() -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store, published_at=T)
+    payload = _call(
+        _server(store),
+        "janus_source_spans",
+        observation_id="news-1",
+        as_of=_iso(T - MINUTE),
+    )
+
+    assert payload["error"]["code"] == "observation_not_visible_at_cut"
+    message = payload["error"]["message"]
+    assert "news-1" in message
+    assert "published" in message
+    assert "as_of" in message
+
+
+def test_the_default_spans_read_is_still_the_plain_list() -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store)
+    server = _server(store)
+
+    payload = _call(server, "janus_source_spans", observation_id="news-1")
+
+    assert isinstance(payload, list)
+    assert [span["id"] for span in payload] == ["span-news-1"]
+
+
+def test_an_unknown_observation_is_still_an_empty_read() -> None:
+    """The anchor already moved: today an unknown id returns no spans, not an error.
+
+    With a cut the answer is the same empty read, wrapped so it can name the
+    cut; the card's "not-found error" premise was never true of this tool.
+    """
+
+    payload = _call(
+        _server(JanusStore(":memory:")),
+        "janus_source_spans",
+        observation_id="missing",
+        as_of=_iso(T),
+    )
+
+    assert "error" not in payload
+    assert payload["spans"] == []
+    assert payload["requested_as_of"] == _iso(T)
+
+
+@pytest.mark.parametrize("bad", ["2026-06-01T12:00:00", "yesterday"])
+def test_a_bad_spans_cut_is_refused_by_name(bad: str) -> None:
+    store = JanusStore(":memory:")
+    payload = _call(
+        _server(store), "janus_source_spans", observation_id="news-1", as_of=bad
+    )
+
+    assert "as_of" in payload["error"]["message"]
+
+
+def test_docs_mark_source_spans_optional() -> None:
+    docs = (Path("docs") / "MCP.md").read_text(encoding="utf-8")
+
+    assert "| `janus_source_spans` | `optional` |" in docs
+    assert "spans of an observation published after" in docs

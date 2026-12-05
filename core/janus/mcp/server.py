@@ -607,9 +607,24 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_source_spans(observation_id: str) -> list[dict[str, Any]]:
-        """List exact source spans attached to one observation."""
-        return service.source_spans(observation_id)
+    def janus_source_spans(
+        observation_id: str, as_of: Optional[str] = None
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        """List exact source spans attached to one observation, optionally at a cut.
+
+        With ``as_of`` the observation must have been published at or before the
+        cut; the answer names the cut as ``requested_as_of`` rather than a bare
+        list, because a list has nowhere to report it (#532).
+        """
+        rows = service.source_spans(observation_id, as_of=as_of)
+        if as_of is None:
+            return rows
+        stamp = _strict_time(as_of)
+        return {
+            "observation_id": observation_id,
+            "spans": rows,
+            "requested_as_of": stamp.isoformat(),
+        }
 
     @server.tool()
     @_guarded
