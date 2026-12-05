@@ -198,7 +198,7 @@ def load_sentiment_items(
 
     _require_aware(as_of, "as_of")
     try:
-        payload = json.loads(Path(path).read_text())
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise SentimentInputError(f"sentiment fixture is not valid JSON: {exc}") from exc
     except UnicodeDecodeError as exc:
