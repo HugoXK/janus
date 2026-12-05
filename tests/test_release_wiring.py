@@ -76,6 +76,27 @@ def test_release_workflow_signs_and_verifies_before_uploading() -> None:
     assert "JANUS_RELEASE_KEY:" in env_block
 
 
+def test_the_manifest_is_built_after_the_distributions_are_staged_for_pypi() -> None:
+    """#453: the signed manifest must declare the paths the sign job verifies.
+
+    ``scripts/release.py --stage-pypi`` *moves* the wheel and the sdist into
+    ``dist/python/``. A manifest built before that move declares them at their
+    old paths, so the sign job reports two ``missing`` and two ``undeclared``
+    rows and every tag release stops one job after the key is used. The test
+    above only sees that a manifest step exists; this one pins the order.
+    """
+
+    blocks = job_blocks(read(".github/workflows/release.yml"))
+    release = blocks["release"]
+
+    staged = release.index("--stage-pypi dist/python")
+    manifest = release.index("release manifest --dist dist --out dist/MANIFEST.json")
+    assert staged < manifest, (
+        "the manifest is built before the distributions move into dist/python/, "
+        "so `sign` verifies paths that no longer exist"
+    )
+
+
 def test_the_signing_job_runs_no_package_manager_and_no_dependency_code() -> None:
     """#453 AC3: the key-holding job runs stdlib-only code and no installs."""
 

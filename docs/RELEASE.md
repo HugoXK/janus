@@ -123,12 +123,16 @@ order is the failure containment:
    `0.0.0-not-a-release` must fail. Nothing is pushed before this job is green,
    so a mismatched tag cannot produce a partial release. The refusing run is a
    dry-run proof kept in the workflow log, not a second release path.
-2. **`release`** — build the artifacts, the SBOM and the manifest, and install
-   them in clean containers (`python:3.12-slim` for the wheel, `node:22-slim`
-   for the plugin tarball). The container checks are the install-side promise:
-   the bytes that verify are the bytes that install. The step then stages the
-   wheel and sdist into `dist/python/` (`scripts/release.py --stage-pypi`), so
-   PyPI is handed a directory that contains distributions and nothing else. It
+2. **`release`** — build the artifacts and the SBOM, install them in clean
+   containers (`python:3.12-slim` for the wheel, `node:22-slim` for the plugin
+   tarball), stage the wheel and sdist into `dist/python/`, and only then write
+   the manifest. The container checks are the install-side promise: the bytes
+   that verify are the bytes that install. Staging first is what makes the
+   manifest declare the paths the `sign` job will see: `scripts/release.py
+   --stage-pypi` *moves* the two distributions, so a manifest built before the
+   move names files that no longer exist there and `sign` stops the release on
+   two `missing` and two `undeclared` rows. The staged directory holds
+   distributions and nothing else, so PyPI can be handed it directly. This job
    holds only `contents: read`, and its checkout sets `persist-credentials:
    false`: the job runs `npm ci` and `uv build`, so a compromised dependency
    there must not find a repository-write token in `.git/config`.

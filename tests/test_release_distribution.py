@@ -8,6 +8,7 @@ the same second the workflow changes. The CLI assertion runs the real command.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -138,6 +139,41 @@ def test_pypi_receives_a_distributions_only_directory() -> None:
     assert release.index("--stage-pypi dist/python") < release.index(
         "actions/upload-artifact@"
     )
+
+
+def test_a_manifest_built_after_staging_verifies_that_tree(tmp_path: Path) -> None:
+    """#453 regression: the sign job verifies ``dist/`` *after* the move.
+
+    Staging happens before the artifact is uploaded and the signing job verifies
+    the artifact it downloads, so the manifest has to be built on the same tree.
+    Built after ``--stage-pypi``, it declares ``python/…`` and verifies clean;
+    built before, the sign job's four ``missing``/``undeclared`` rows stop every
+    tag release.
+    """
+
+    from janus.release import verify_dist, write_manifest
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "janus_market-0.2.0-py3-none-any.whl").write_bytes(b"PK\x03\x04wheel-bytes")
+    (dist / "janus_market-0.2.0.tar.gz").write_bytes(b"\x1f\x8b sdist bytes")
+    (dist / "janus-dsh-0.2.0.tgz").write_bytes(b"\x1f\x8b plugin bytes")
+    (dist / "SBOM.json").write_text(
+        '{"bomFormat": "CycloneDX", "specVersion": "1.5"}\n', encoding="utf-8"
+    )
+
+    stage_pypi(dist, dist / "python")
+    write_manifest(dist, dist / "MANIFEST.json", root=ROOT)
+
+    manifest = json.loads((dist / "MANIFEST.json").read_text(encoding="utf-8"))
+    declared = [artifact["path"] for artifact in manifest["artifacts"]]
+    assert "python/janus_market-0.2.0-py3-none-any.whl" in declared
+    assert "python/janus_market-0.2.0.tar.gz" in declared
+    assert "janus_market-0.2.0-py3-none-any.whl" not in declared
+
+    report = verify_dist(dist, dist / "MANIFEST.json")
+
+    assert report["ok"] is True, report
 
 
 def test_staging_for_pypi_keeps_only_distributions(tmp_path: Path) -> None:

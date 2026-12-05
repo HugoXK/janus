@@ -71,12 +71,6 @@ jobs:
       - run: npm ci && npm pack --pack-destination ../dist
         working-directory: dsh-plugin
       - run: uv run python scripts/generate_sbom.py --output dist/SBOM.json
-      # The manifest is built here, where the dependency tree is already
-      # installed, and signed in the next job. This job never sees the key: it
-      # runs `npm ci` and `uv build`, so a compromised dependency could read any
-      # secret in this environment (#453).
-      - name: build the manifest to sign
-        run: uv run janus release manifest --dist dist --out dist/MANIFEST.json
       # The wheel and the npm tarball must install from the same bytes that are
       # about to be published, in containers that share nothing with the runner.
       - name: install the wheel in a clean container
@@ -96,6 +90,16 @@ jobs:
       # release.
       - name: give PyPI a distributions-only directory
         run: python3 scripts/release.py --stage-pypi dist/python
+      # The manifest is built after the move, not before it: it declares every
+      # file under dist/ by relative path, and `sign` verifies the tree it
+      # downloads — where the distributions live in dist/python/. Building it
+      # earlier made the sign job report two `missing` and two `undeclared`
+      # rows and stopped every tag release (#453). It stays in this job, where
+      # the dependency tree is already installed; this job never sees the key:
+      # it runs `npm ci` and `uv build`, so a compromised dependency could read
+      # any secret in this environment.
+      - name: build the manifest to sign
+        run: uv run janus release manifest --dist dist --out dist/MANIFEST.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: dist
