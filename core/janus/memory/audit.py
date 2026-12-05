@@ -676,10 +676,20 @@ class AuditChain:
         *,
         checkpoint: Optional[AuditCheckpoint] = None,
         require_complete: bool = False,
+        as_of: Optional[datetime] = None,
     ) -> AuditReport:
+        """Recompute the chain, or the contiguous prefix recorded by ``as_of``.
+
+        On a prefix the verdict and the reported ``head_*`` fields describe
+        that prefix, never the global head — a later tamper cannot change an
+        earlier conclusion and the head cannot claim entries the cut hid
+        (#523). ``checkpoint``/``require_complete`` are the caller's business
+        on a prefix; the CLI refuses to mix them.
+        """
+
         with self.store.locked():
             self._require_supported_chain()
-            entries = self.entries()
+            entries = self.entries(as_of=as_of)
             expected_seq = 1
             prev_hash = self.GENESIS
             for entry in entries:

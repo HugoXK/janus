@@ -42,8 +42,16 @@ janus audit verify --db ~/.janus/janus.db --checkpoint audit-2026-11-28.json
 
 `verify` recomputes every hash, checks sequence continuity, and compares each
 chained source row with the payload that was audited. `--require-complete` also
-scans `prediction` and `outcome` for rows that have no audit entry. Failures are typed
-exceptions, not a boolean:
+scans `prediction` and `outcome` for rows that have no audit entry.
+
+`--as-of <T>` verifies only the contiguous prefix recorded at or before `T`, and
+the reported `count`, `head_seq` and `head_hash` are that prefix's head, not the
+global one — a row appended (or tampered with) after the cut cannot change what
+the record said on the day. The two stronger modes are refused with it rather
+than quietly reinterpreted: `--checkpoint` commits a head and comparing it with
+a prefix head is meaningless, and "complete" has no defined meaning on a prefix.
+Both combinations exit 2 naming both flags. Failures are typed exceptions, not
+a boolean:
 
 | Error | Meaning |
 | --- | --- |

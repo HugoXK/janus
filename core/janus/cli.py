@@ -1053,6 +1053,17 @@ def _as_of_option(value: str) -> datetime:
     return _stamp_option(value, "--as-of")
 
 
+def _utc_stamp(stamp: datetime) -> str:
+    """Render one instant as ISO-8601 UTC ending in ``Z``.
+
+    The point-in-time commands echo the cut they answered at; one spelling
+    keeps the echo comparable across commands and keeps the JSON key stable
+    while the store may hand back naive or offset-carrying values.
+    """
+
+    return stamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def _grace_seconds_option(value: object) -> int:
     """Reject an out-of-range or boolean grace window before any file is read."""
 
@@ -1235,15 +1246,38 @@ def audit_verify(
         "--require-complete",
         help="Also fail when a prediction/outcome has no audit entry",
     ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Verify only the prefix recorded at or before this instant"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Recompute the audit chain and check live rows against it."""
+    """Recompute the audit chain and check live rows against it.
 
+    With ``--as-of`` the verdict is about a prefix, so the reported head and
+    count are the prefix's, not the chain's global ones (#523). ``--checkpoint``
+    and ``--require-complete`` are refused rather than silently reinterpreted:
+    a checkpoint commits a head, and "complete" has no defined meaning on a
+    prefix.
+    """
+
+    if as_of is not None and require_complete:
+        raise typer.BadParameter(
+            "--as-of and --require-complete cannot be combined: "
+            "completeness on a prefix is not defined"
+        )
+    if as_of is not None and checkpoint is not None:
+        raise typer.BadParameter(
+            "--as-of and --checkpoint cannot be combined: "
+            "a checkpoint commits a head, not a prefix"
+        )
+    stamp = _as_of_option(as_of) if as_of else None
     load_settings()
     chain = AuditChain(_open_store(db))
     try:
         expected = AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
-        report = chain.verify(checkpoint=expected, require_complete=require_complete)
+        report = chain.verify(
+            checkpoint=expected, require_complete=require_complete, as_of=stamp
+        )
     except (AuditError, EncryptionError) as exc:
         # A sealed payload that no longer decrypts is a chain failure, not a
         # crash: the entry is unreadable, which is exactly what INVALID means.
@@ -1261,10 +1295,16 @@ def audit_verify(
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     else:
         marker = " (backfilled)" if report.backfilled else ""
-        typer.echo(
-            f"audit chain OK: {report.count} entries, "
-            f"head {report.head_hash[:12]}{marker}"
-        )
+        if stamp is not None:
+            typer.echo(
+                f"audit chain OK: {report.count} entries as of "
+                f"{_utc_stamp(stamp)}, head {report.head_hash[:12]}{marker}"
+            )
+        else:
+            typer.echo(
+                f"audit chain OK: {report.count} entries, "
+                f"head {report.head_hash[:12]}{marker}"
+            )
 
 
 def _audit_watchlist(raw: Optional[str]) -> tuple[str, ...]:
@@ -3195,14 +3235,23 @@ def exec_simulate(
 def provenance(
     observation_id: str = typer.Argument(..., help="Observation id"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Refuse evidence published after this instant"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Resolve an observation id to its citation and source span."""
+    """Resolve an observation id to its citation and source span.
 
+    ``--as-of`` refuses evidence the world could not have cited at that
+    instant: an observation published after the cut is not a citation yet
+    (#524). ``<=`` is visible, the same rule the audit prefix uses.
+    """
+
+    stamp = _as_of_option(as_of) if as_of else None
     load_settings()
     tracer = ProvenanceTracer(_open_store(db))
     try:
-        traced = tracer.require(observation_id)
+        traced = tracer.require(observation_id, as_of=stamp)
     except ProvenanceError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
