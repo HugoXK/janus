@@ -244,7 +244,7 @@ deadletter_app = typer.Typer(
     help="Scrub credentials from dead-letter rows written before the write-path fix."
 )
 mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
-audit_app = typer.Typer(
+mcp_audit_app = typer.Typer(
     help="Show the append-only MCP audit trail and its retention counters."
 )
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
@@ -293,7 +293,7 @@ app.add_typer(spans_app, name="spans")
 app.add_typer(retention_app, name="retention")
 app.add_typer(deadletter_app, name="dead-letter")
 app.add_typer(mcp_app, name="mcp")
-mcp_app.add_typer(audit_app, name="audit")
+mcp_app.add_typer(mcp_audit_app, name="audit")
 app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
@@ -995,7 +995,7 @@ def mcp_approvals(
             )
 
 
-@audit_app.callback(invoke_without_command=True)
+@mcp_audit_app.callback(invoke_without_command=True)
 def mcp_audit(
     ctx: typer.Context,
     as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
@@ -1036,7 +1036,7 @@ def mcp_audit(
             )
 
 
-@audit_app.command("stats")
+@mcp_audit_app.command("stats")
 def mcp_audit_stats(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
