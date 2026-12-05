@@ -38,11 +38,51 @@ def _subcommands(cmd: Any) -> dict[str, Any]:
     return commands if isinstance(commands, dict) else {}
 
 
-def _option_names(cmd: Any) -> set[str]:
+class UnparseableCommand(Exception):
+    """A node the checker cannot read as a Click command object."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"{path!r}: cannot be parsed as a command object (no 'params')")
+        self.path = path
+
+
+def _params(cmd: Any, path: str) -> tuple[Any, ...]:
+    """The node's declared parameters, or a named failure.
+
+    An object without ``params`` is not a command we understand, and treating it
+    as "declares no options" would silently pass a `time_free` entry for
+    something the checker never inspected — the opposite of what this gate is
+    for (AC8).
+    """
+
+    params = getattr(cmd, "params", None)
+    if params is None:
+        raise UnparseableCommand(path)
+    return tuple(params)
+
+
+def _option_names(cmd: Any, path: str = "") -> set[str]:
     names: set[str] = set()
-    for param in getattr(cmd, "params", ()) or ():
+    for param in _params(cmd, path):
         names.update(getattr(param, "opts", ()) or ())
     return names
+
+
+def _records_its_own_invocation(cmd: Any) -> bool:
+    """A group whose callback runs as a command is also a command.
+
+    ``features`` and ``calibration`` are groups *and* commands: Typer's
+    ``invoke_without_command`` callback takes ``--as-of`` and is what
+    ``docs/CLI.md`` invokes as ``janus features --json``. A walk that stops at
+    the first node with children would lose them, so a group that declares at
+    least one option of its own gets an entry under its own path. A group with
+    only arguments or nothing declares no ``--as-of``, and an entry for it would
+    be noise.
+    """
+
+    if not getattr(cmd, "invoke_without_command", False):
+        return False
+    return any(name.startswith("-") for name in _option_names(cmd, "<group>"))
 
 
 def command_tree(root: Any) -> dict[str, Any]:
@@ -51,12 +91,15 @@ def command_tree(root: Any) -> dict[str, Any]:
     tree: dict[str, Any] = {}
 
     def walk(cmd: Any, prefix: tuple[str, ...]) -> None:
+        path = " ".join(prefix)
         children = _subcommands(cmd)
         if children:
+            if prefix and _records_its_own_invocation(cmd):
+                tree[path] = cmd
             for name, child in children.items():
                 walk(child, prefix + (name,))
             return
-        tree[" ".join(prefix)] = cmd
+        tree[path] = cmd
 
     walk(root, ())
     return tree
@@ -109,11 +152,13 @@ def check(tree: dict[str, Any], manifest: dict[str, dict[str, str]]) -> list[str
     for path in sorted(set(tree) & set(manifest)):
         entry = manifest[path]
         problems.extend(_entry_problems(path, entry))
-        if problems and not isinstance(entry, dict):
-            continue
         if not isinstance(entry, dict):
             continue
-        options = _option_names(tree[path])
+        try:
+            options = _option_names(tree[path], path)
+        except UnparseableCommand as exc:
+            problems.append(str(exc))
+            continue
         if "as_of" in entry and AS_OF_OPTION not in options:
             problems.append(
                 f"{path!r}: manifest says 'as_of' but the command has no {AS_OF_OPTION} option"

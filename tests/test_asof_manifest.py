@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import typer
 import typer.main
 from typer.core import TyperGroup
@@ -109,11 +110,18 @@ def test_claiming_time_free_while_taking_the_option_is_reported() -> None:
     assert any("does take " + AS_OF_OPTION in problem for problem in problems)
 
 
-def test_a_short_or_placeholder_reason_is_reported() -> None:
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "too short",
+        "n/a but padded to be long enough to pass",
+        "TODO: explain why this command has no cut",
+        "FIXME write a real reason for this command",
+    ],
+)
+def test_a_short_or_placeholder_reason_is_reported(reason: str) -> None:
     tree = {"cut": _command("cut", with_as_of=False)}
-    for reason in ("too short", "n/a but padded to be long enough to pass"):
-        problems = check(tree, {"cut": {"time_free": reason}})
-        assert problems, reason
+    assert check(tree, {"cut": {"time_free": reason}}), reason
 
 
 def test_a_group_is_walked_to_its_leaves_and_paths_are_space_joined() -> None:
@@ -129,6 +137,14 @@ def test_the_check_is_cheap() -> None:
     started = time.monotonic()
     check_app(app)
     assert time.monotonic() - started < 2.0
+
+
+def test_the_generator_reproduces_the_checked_in_manifest() -> None:
+    """The reasons are generated from the tree, so the file cannot drift."""
+
+    from scripts.gen_asof_manifest import build
+
+    assert build() == load_manifest(MANIFEST_PATH)
 
 
 def test_the_docs_name_the_manifest() -> None:
