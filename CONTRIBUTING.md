@@ -62,6 +62,16 @@ immediately before merging, it re-runs the security veto
 after the last gate run still stops the merge. Do not use `gh pr merge`
 directly.
 
+For a `risk:T2`/`risk:T3` PR, the clearance row
+(`Security: no blocker at <40-hex>` from a login in `SECURITY_LOGINS`) and any
+open `security-block` are merge-blocking **by construction**, not by operator
+diligence: the `merge-gate` required check evaluates both on its no-argument
+path. Posting a row does not create a check of its own — a comment fires no
+`pull_request` event, so the gate re-runs the `pull_request` run already
+attached to the head, which keeps the original `GITHUB_SHA` and `base.sha`. A
+green `merge-gate` therefore means green on the commit and base that run was
+created with; only a new commit re-evaluates against a newer `main`.
+
 ## Pull requests
 
 - Never push directly to `main`; every change goes through a PR.

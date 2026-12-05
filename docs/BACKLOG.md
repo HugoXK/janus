@@ -31,6 +31,7 @@ summary further down stays as history.
 | JAN-903 | core | P1 | example | Ids sort numerically, JAN-9 before JAN-10 |
 | JAN-904 | interface | P2 | shipped | Panel resources take as_of; a % label is refused by name |
 | JAN-905 | data | P2 | shipped | Calendar samples declare themselves; RSS honours Retry-After |
+| JAN-906 | security | P1 | shipped | The merge gate evaluates the security row on the required check, and a row re-runs it |
 <!-- backlog:end -->
 
 ## How to read this
