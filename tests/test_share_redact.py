@@ -90,6 +90,31 @@ def test_a_nested_key_names_its_path() -> None:
     assert find_credentials(payload) == ("rows[0].api_key",)
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["clientSecret", "accessToken", "privateKey", "secretKey", "awsSecretAccessKey", "apiKey"],
+)
+def test_a_camel_case_credential_name_is_refused(key: str) -> None:
+    """F1: casing alone must not defeat the name rule; a camelCase producer emits these."""
+
+    assert find_credentials({key: "irrelevant"}) == (key,)
+
+
+@pytest.mark.parametrize("key", ["client-secret", "client.secret", "Client.Secret", "aws-secret-access-key"])
+def test_separators_do_not_defeat_the_name_rule(key: str) -> None:
+    """F1: `_`, `-` and `.` are the same boundary, so any spelling of a known name is refused."""
+
+    assert find_credentials({key: "irrelevant"}) == (key,)
+
+
+def test_a_nested_camel_case_field_names_its_path() -> None:
+    """F1: the nested shape from Test's probe — the field is named, so the path is enough."""
+
+    payload = {"rows": [{"clientSecret": "topsecretvalue123"}]}
+
+    assert find_credentials(payload) == ("rows[0].clientSecret",)
+
+
 # --- rule 2: configured-value ----------------------------------------------
 
 
@@ -143,6 +168,26 @@ def test_a_shape_is_found_inside_prose_not_only_at_the_start(value: str) -> None
 
 def test_a_short_lookalike_is_not_a_shape() -> None:
     assert find_credentials({"note": "sk-short"}) == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz",
+        "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123",
+        "Authorization: Bearer sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz",
+    ],
+)
+def test_a_hyphenated_openai_key_is_refused(value: str) -> None:
+    """F2/B3: `sk-[A-Za-z0-9]{20,}` stopped at the first hyphen, so today's keys passed."""
+
+    assert find_credentials({"note": value}) == ("note",)
+
+
+def test_a_risk_phrase_is_not_an_openai_key() -> None:
+    """The greedy `sk-[A-Za-z0-9_-]{20,}` fires on prose; only a 20+ character tail counts."""
+
+    assert find_credentials({"note": "risk-adjusted-returns-of-the-model"}) == ()
 
 
 # --- the message ------------------------------------------------------------

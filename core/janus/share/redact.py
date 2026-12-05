@@ -44,12 +44,31 @@ KEY_NAMES = frozenset(
         "x_api_key",
     }
 )
-KEY_SUFFIX = "_api_key"
+KEY_SUFFIXES = ("apikey", "secret", "token", "password", "privatekey")
+
+# One boundary class for `_`, `-`, `.` and whitespace: `client_secret`,
+# `clientSecret`, `Client-Secret` and `client.secret` are the same name. Without
+# this a payload from a JS/Go producer (camelCase) or a hyphenated HTTP header
+# name (`X-Api-Key`) walks past a snake_case-only set.
+_BOUNDARY = re.compile(r"[-_.\s]+")
+
+
+def _normalized_name(key: str) -> str:
+    """The key with casing and `_`/`-`/`.`/space boundaries removed."""
+
+    return _BOUNDARY.sub("", key.strip().lower())
+
+
+KEY_NAMES_NORMALIZED = frozenset(_normalized_name(name) for name in KEY_NAMES)
 
 SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("shape:github", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
     ("shape:github", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
-    ("shape:openai", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
+    # `sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}`, not `sk-[A-Za-z0-9_-]{20,}`:
+    # `sk-proj-…` and `sk-ant-api03-…` carry hyphens, but allowing a hyphen in the
+    # random tail makes `risk-adjusted-returns-of-the-model` a match. Only a 20+
+    # character final segment counts.
+    ("shape:openai", re.compile(r"sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}")),
     ("shape:aws", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("shape:slack", re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}")),
     ("shape:private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -69,8 +88,8 @@ class SharePayloadRefused(ValueError):
 
 
 def _name_is_credential(key: str) -> bool:
-    lowered = key.strip().lower()
-    return lowered in KEY_NAMES or lowered.endswith(KEY_SUFFIX)
+    normalized = _normalized_name(key)
+    return normalized in KEY_NAMES_NORMALIZED or normalized.endswith(KEY_SUFFIXES)
 
 
 def _configured_values(settings: Optional[Settings]) -> tuple[str, ...]:
