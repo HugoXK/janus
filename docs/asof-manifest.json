@@ -1,0 +1,431 @@
+{
+  "actions adjust": {
+    "as_of": "--as-of"
+  },
+  "actions list": {
+    "as_of": "--as-of"
+  },
+  "archive export": {
+    "as_of": "--as-of"
+  },
+  "archive import": {
+    "time_free": "Import a verified archive into a store \u2014 archive maintenance moves or verifies rows and bytes as an administrative act"
+  },
+  "archive verify": {
+    "time_free": "Verify an archive's bytes, and name an as_of gap instead of hiding it \u2014 archive maintenance moves or verifies rows and bytes as an administrative act"
+  },
+  "asof": {
+    "time_free": "Query observations published at or before a point in time \u2014 its instant is the required `when` argument, so no default view is selected"
+  },
+  "audit backfill": {
+    "time_free": "Chain prediction/outcome rows written before the audit migration \u2014 the audit ledger is chained and checked as a whole; a cut would break the chain"
+  },
+  "audit citations": {
+    "as_of": "--as-of"
+  },
+  "audit export": {
+    "as_of": "--as-of"
+  },
+  "audit verify": {
+    "as_of": "--as-of"
+  },
+  "beliefbench": {
+    "time_free": "Run the baseline arms over a scenario pack and report its coverage \u2014 it runs a benchmark pack the caller names"
+  },
+  "blob gc": {
+    "time_free": "Delete blobs that no observation references \u2014 content-addressed storage is addressed by hash, not by instant"
+  },
+  "blob metrics": {
+    "time_free": "Show blob count and bytes on disk \u2014 content-addressed storage is addressed by hash, not by instant"
+  },
+  "brief": {
+    "as_of": "--as-of"
+  },
+  "briefs run": {
+    "as_of": "--as-of"
+  },
+  "briefs status": {
+    "as_of": "--as-of"
+  },
+  "bundle create": {
+    "as_of": "--as-of"
+  },
+  "bundle verify": {
+    "time_free": "Recompute every hash and check the embedded snapshot \u2014 bundles are content-addressed packs, not a time-sliced view"
+  },
+  "calendar session": {
+    "as_of": "--as-of"
+  },
+  "calendar sessions": {
+    "as_of": "--as-of"
+  },
+  "calibration": {
+    "as_of": "--as-of"
+  },
+  "calibration recalibrate": {
+    "as_of": "--as-of"
+  },
+  "casefile export": {
+    "as_of": "--as-of"
+  },
+  "casefile verify": {
+    "time_free": "Recompute every file digest and the bundle hash; no database needed \u2014 case files are sealed bundles assembled from given ids, not a store view"
+  },
+  "citation": {
+    "time_free": "Print a citation backed by an exact source span \u2014 it resolves one citation by id rather than selecting a view"
+  },
+  "config doctor": {
+    "time_free": "Check paths, timezone, clock, and provider keys \u2014 it reads and writes configuration, not store rows"
+  },
+  "config show": {
+    "time_free": "Show the effective settings with secrets masked \u2014 it reads and writes configuration, not store rows"
+  },
+  "conformal": {
+    "as_of": "--as-of"
+  },
+  "consensus import": {
+    "time_free": "Import one published consensus/guidance snapshot \u2014 consensus snapshots are imported as published records rather than selected as a view"
+  },
+  "consensus revision": {
+    "as_of": "--as-of"
+  },
+  "consensus show": {
+    "as_of": "--as-of"
+  },
+  "consensus surprise": {
+    "as_of": "--as-of"
+  },
+  "counterfactual": {
+    "time_free": "Replay a decision with swapped evidence or persona \u2014 it records or replays one counterfactual by id rather than selecting a view"
+  },
+  "db backup": {
+    "time_free": "Write a consistent SQLite backup \u2014 it maintains the database files themselves"
+  },
+  "db check": {
+    "time_free": "Run SQLite integrity and foreign-key checks on a possibly corrupt file \u2014 it maintains the database files themselves"
+  },
+  "db stats": {
+    "time_free": "Show row counts, file size, and schema version \u2014 it maintains the database files themselves"
+  },
+  "db vacuum": {
+    "time_free": "Reclaim unused SQLite space \u2014 it maintains the database files themselves"
+  },
+  "dead-letter drill": {
+    "time_free": "Exercise seed -> scrub -> restore on a scratch store, never a real one \u2014 the dead-letter queue is present-state work, not a time-sliced view"
+  },
+  "dead-letter scrub": {
+    "time_free": "Report or rewrite credentials persisted in pre-fix dead-letter rows \u2014 the dead-letter queue is present-state work, not a time-sliced view"
+  },
+  "demo": {
+    "time_free": "Run the offline end-to-end demonstration \u2014 it runs on a fixture store it creates and discards"
+  },
+  "entity list": {
+    "time_free": "List entities in the graph \u2014 the entity registry is current state rather than a time series"
+  },
+  "entity resolve": {
+    "time_free": "Resolve an alias to one entity \u2014 the entity registry is current state rather than a time series"
+  },
+  "entity show": {
+    "time_free": "Show an entity and its aliases \u2014 the entity registry is current state rather than a time series"
+  },
+  "eval beliefbench": {
+    "time_free": "Run the baseline arms over a scenario pack and report its coverage \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval financebench": {
+    "time_free": "Score an operator-supplied FinanceBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval finben": {
+    "time_free": "Score an operator-supplied FinBen file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval investorbench": {
+    "time_free": "Score an operator-supplied InvestorBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval leaderboard": {
+    "time_free": "Write a static, deterministic leaderboard for one scenario pack \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval leakage": {
+    "as_of": "--as-of"
+  },
+  "eval stockbench": {
+    "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "events apply": {
+    "time_free": "Read one template cell; a missing or thin cell exits 3 instead of guessing \u2014 it resolves supplied identifiers against stored records rather than selecting a view"
+  },
+  "events template": {
+    "as_of": "--as-of"
+  },
+  "exec simulate": {
+    "as_of": "--as-of"
+  },
+  "factors exposure": {
+    "as_of": "--as-of"
+  },
+  "features": {
+    "as_of": "--as-of"
+  },
+  "features catalog": {
+    "as_of": "--as-of"
+  },
+  "features entry": {
+    "as_of": "--as-of"
+  },
+  "features history": {
+    "as_of": "--as-of"
+  },
+  "features materialize": {
+    "as_of": "--as-of"
+  },
+  "features show": {
+    "as_of": "--as-of"
+  },
+  "features slo": {
+    "as_of": "--as-of"
+  },
+  "forecast combine": {
+    "as_of": "--as-of"
+  },
+  "forecast coverage": {
+    "as_of": "--as-of"
+  },
+  "forecast create": {
+    "as_of": "--as-of"
+  },
+  "forecast hierarchical fit": {
+    "as_of": "--as-of"
+  },
+  "forecast hierarchical predict": {
+    "time_free": "Print the posterior median and the 90% interval for each probe \u2014 it fits, predicts, or settles from explicit inputs rather than selecting one store view"
+  },
+  "forecast hierarchical walk-forward": {
+    "time_free": "Refit at each date and write one JSONL line per (as_of, probe) pair \u2014 it fits, predicts, or settles from explicit inputs rather than selecting one store view"
+  },
+  "forecast list": {
+    "as_of": "--as-of"
+  },
+  "forecast settle": {
+    "time_free": "Settle a P(up) forecast against a price pair \u2014 it fits, predicts, or settles from explicit inputs rather than selecting one store view"
+  },
+  "fundamentals quality": {
+    "as_of": "--as-of"
+  },
+  "keys init": {
+    "time_free": "Create the first data key for a plaintext store (needs a master key) \u2014 the keyring is administrative state, not a store view"
+  },
+  "keys migrate": {
+    "time_free": "Encrypt legacy plaintext rows and blobs with an automatic backup \u2014 the keyring is administrative state, not a store view"
+  },
+  "keys retire": {
+    "time_free": "Delete a retired key once no row or blob references it \u2014 the keyring is administrative state, not a store view"
+  },
+  "keys rotate": {
+    "time_free": "Generate a new key id and re-encrypt rows in resumable batches \u2014 the keyring is administrative state, not a store view"
+  },
+  "keys status": {
+    "time_free": "Report key ids, per-table key distribution, and pending work \u2014 the keyring is administrative state, not a store view"
+  },
+  "license audit": {
+    "as_of": "--as-of"
+  },
+  "license check": {
+    "time_free": "Fail when a shipped adapter has no posture or an override is invalid \u2014 it reports package metadata rather than store rows"
+  },
+  "license list": {
+    "time_free": "List every source posture in stable source order \u2014 it reports package metadata rather than store rows"
+  },
+  "license show": {
+    "time_free": "Show one source's effective posture, including config overrides \u2014 it reports package metadata rather than store rows"
+  },
+  "liquidity": {
+    "as_of": "--as-of"
+  },
+  "macro betas": {
+    "as_of": "--as-of"
+  },
+  "macro calendar": {
+    "as_of": "--as-of"
+  },
+  "macro vintages": {
+    "as_of": "--as-of"
+  },
+  "mcp approvals": {
+    "as_of": "--as-of"
+  },
+  "mcp approve": {
+    "time_free": "Approve one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+  },
+  "mcp audit": {
+    "as_of": "--as-of"
+  },
+  "mcp deny": {
+    "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+  },
+  "migrate": {
+    "time_free": "Apply pending schema migrations \u2014 it migrates the database files themselves"
+  },
+  "model list": {
+    "as_of": "--as-of"
+  },
+  "model show": {
+    "time_free": "Show one stored model artifact \u2014 the model registry is current registrations with no as-of column"
+  },
+  "options implied": {
+    "as_of": "--as-of"
+  },
+  "persona list": {
+    "time_free": "List stored personas and their weights \u2014 personas carry no as-of column, so no view exists to select"
+  },
+  "persona tournament": {
+    "time_free": "Compare every stored persona on the same fixed scenario set \u2014 personas carry no as-of column, so no view exists to select"
+  },
+  "portfolio budget": {
+    "as_of": "--as-of"
+  },
+  "portfolio check": {
+    "as_of": "--as-of"
+  },
+  "portfolio fill": {
+    "as_of": "--as-of"
+  },
+  "portfolio init": {
+    "as_of": "--as-of"
+  },
+  "portfolio mark": {
+    "as_of": "--as-of"
+  },
+  "portfolio rebalance": {
+    "as_of": "--as-of"
+  },
+  "portfolio show": {
+    "as_of": "--as-of"
+  },
+  "portfolio size": {
+    "time_free": "Size one position. Pure: no store, no clock \u2014 it operates on supplied holdings rather than on a view"
+  },
+  "provenance": {
+    "as_of": "--as-of"
+  },
+  "quality": {
+    "as_of": "--as-of"
+  },
+  "release manifest": {
+    "time_free": "Write a deterministic manifest for the artifacts in --dist \u2014 it signs, packs, or verifies release artifacts and reads no market store"
+  },
+  "release verify": {
+    "time_free": "Verify --dist against its manifest; one changed byte fails \u2014 it signs, packs, or verifies release artifacts and reads no market store"
+  },
+  "report": {
+    "as_of": "--as-of"
+  },
+  "retention apply": {
+    "as_of": "--as-of"
+  },
+  "retention export": {
+    "as_of": "--as-of"
+  },
+  "retention run": {
+    "as_of": "--as-of"
+  },
+  "review audit": {
+    "as_of": "--as-of"
+  },
+  "review calibration": {
+    "as_of": "--as-of"
+  },
+  "review debrief": {
+    "time_free": "Record a debrief for a settled prediction \u2014 review reads or records settled rows that carry their own stamps; there is no separate view to cut"
+  },
+  "risk approve": {
+    "as_of": "--as-of"
+  },
+  "risk verify": {
+    "time_free": "Check a stored card and its approval chain, naming a broken entry \u2014 risk cards are current attestations; it validates or verifies a card rather than selecting a view"
+  },
+  "risk write": {
+    "time_free": "Validate and persist a model risk card without a silent overwrite \u2014 risk cards are current attestations; it validates or verifies a card rather than selecting a view"
+  },
+  "schema check": {
+    "time_free": "Fail if the checked-in schema differs from the models \u2014 it validates static metadata, which has no rows to cut"
+  },
+  "schema export": {
+    "time_free": "Write the current domain contract schema \u2014 it validates static metadata, which has no rows to cut"
+  },
+  "security history": {
+    "as_of": "--as-of"
+  },
+  "security resolve": {
+    "as_of": "--as-of"
+  },
+  "sentiment features": {
+    "as_of": "--as-of"
+  },
+  "serve": {
+    "time_free": "Serve the local JSON API used by the DSH plugin \u2014 the request that reaches it carries its own as_of"
+  },
+  "share accept": {
+    "time_free": "Accept a signed envelope once: record its nonce, refuse a replay \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share approve": {
+    "time_free": "Approve and sign a pending share request \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share gate accept": {
+    "time_free": "Verify a bundle, record one accepted line, refuse a replay \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share gate approve": {
+    "time_free": "Approve one pending request \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share gate reject": {
+    "time_free": "Reject one pending request; no bundle is written \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share gate request": {
+    "as_of": "--as-of"
+  },
+  "share gate sign": {
+    "time_free": "Sign an approved, unexpired request with the local Ed25519 identity \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share list": {
+    "time_free": "List share requests \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share reject": {
+    "time_free": "Reject a pending share request without signing \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "share request": {
+    "as_of": "--as-of"
+  },
+  "share verify": {
+    "time_free": "Verify a signed share envelope against the request it claims to approve \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
+  },
+  "snapshot": {
+    "as_of": "--as-of"
+  },
+  "sources health": {
+    "as_of": "--as-of"
+  },
+  "spans list": {
+    "time_free": "List exact source spans for one observation \u2014 span bookkeeping reads the ledger whole, not at one instant"
+  },
+  "thesis list": {
+    "as_of": "--as-of"
+  },
+  "thesis status": {
+    "as_of": "--as-of"
+  },
+  "thesis transition": {
+    "as_of": "--as-of"
+  },
+  "thesis verify": {
+    "time_free": "Recompute a lifecycle chain and its evidence against the store \u2014 it recomputes the thesis lifecycle chain as a whole rather than selecting a view"
+  },
+  "transcript import": {
+    "time_free": "Import one point-in-time earnings-call transcript \u2014 transcripts are append-only records addressed by id"
+  },
+  "transcript turns": {
+    "as_of": "--as-of"
+  },
+  "universe members": {
+    "as_of": "--as-of"
+  },
+  "version": {
+    "time_free": "Print the Janus version and domain schema version \u2014 it prints the installed version and reads no store at all"
+  }
+}

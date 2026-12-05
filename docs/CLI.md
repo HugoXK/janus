@@ -47,6 +47,21 @@ and selects the store's point-in-time view at that instant; two spellings of one
 instant (`2026-02-09T20:00:00-08:00` and `2026-02-10T04:00:00+00:00`) select the
 same rows. A timezone-free stamp is a usage error, never "assume UTC".
 
+The rule is executable: `docs/asof-manifest.json` lists every command path and
+says either `{"as_of": "--as-of"}` or `{"time_free": "<why>"}`, and
+`tests/test_asof_manifest.py` fails when the manifest and the real Click tree
+disagree in either direction — a new command with no entry, an entry whose
+command was renamed away, a claim of `--as-of` on a command that has no such
+option, a `time_free` reason that is a placeholder, or a node the checker cannot
+read as a command at all. A group whose callback is itself invocable (Typer's
+`invoke_without_command`, as with `janus features --json`) is listed under its
+own path, so removing `--as-of` from such a callback reddens the check.
+
+The manifest is generated, not typed: `python scripts/gen_asof_manifest.py`
+rewrites it from the live tree, and `--check` reports a stale file. Each
+`time_free` reason starts with the command's own help line, so a reason cannot
+describe a different command than the one it sits under.
+
 Omitting `--as-of` uses `now`, and the output says so:
 
 - JSON objects carry the clock they were read at (`"as_of"`), e.g.
