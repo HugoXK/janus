@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check that a PASS verdict binds the current PR head (#413).
 
-The repo-local half of the merge gate: ``scripts/merge-pr.sh`` calls it before
-``gh pr merge``, so a verdict that is missing, short, stale or written by the
-wrong seat refuses the merge here instead of relying on the operator's memory.
-It prints one ``DO NOT MERGE: <reason>`` line per failure.
+The repo-local half of the merge gate: run it by hand — or from the merge
+wiring that lands separately — before ``gh pr merge``, so a verdict that is
+missing, short, stale or written by the wrong seat refuses the merge here
+instead of relying on the operator's memory. It prints one
+``DO NOT MERGE: <reason>`` line per failure.
 
 It owns verdict binding (the newest review by the reviewer account, its
 ``Verdict: PASS at <40-hex>``, the 800-character floor, and a ``Seat-token``
@@ -113,31 +114,6 @@ def seat_verdicts(
     return results
 
 
-def pass_seats(
-    reviews: list[dict[str, Any]],
-    comments: list[dict[str, Any]],
-    head: str,
-) -> list[str]:
-    """Distinct seat labels whose PASS at *head* carries a valid token.
-
-    ``commit_id`` is not trusted (GitHub retargets it when the head moves), and
-    neither is a bare ``Reviewer:`` label: a seat counts only when
-    ``seat_token.verify()`` matches the verdict's token to a claim the
-    dispatcher posted for *head*. That is the same parser the required
-    ``review-gate`` check uses, so a verdict cannot be honest for one and not
-    the other.
-    """
-
-    seats: list[str] = []
-    for seat, _detail in seat_verdicts(reviews, comments, head):
-        if seat is None:
-            continue
-        folded = seat.casefold()
-        if folded not in seats:
-            seats.append(folded)
-    return seats
-
-
 def verdict_failures(
     reviews: list[dict[str, Any]],
     comments: list[dict[str, Any]],
@@ -237,8 +213,12 @@ def security_row_failures(
     if result.returncode == 0:
         return []
     detail = (result.stdout or result.stderr or "").strip().splitlines()
-    reason = detail[-1] if detail else f"exit {result.returncode}"
-    return [f"security row: {reason}"]
+    if not detail:
+        return [f"security row: exit {result.returncode}"]
+    # The gate owns the wording: its row refusals already begin with
+    # ``security row:`` (or ``security row at …``), and prefixing again reads
+    # as two separate complaints.
+    return [detail[-1]]
 
 
 def evaluate(
@@ -295,6 +275,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="the merge_gate.py that owns the security row (default: the repo's)",
     )
     args = parser.parse_args(argv)
+
+    # ``GH_REPO`` decides which repository the reused gate readers
+    # (``merge_gate._reviews``, ``review_gate._issue_comments``) talk to, so the
+    # positional argument has to win by assignment: a leftover value in the
+    # environment would otherwise make the checker silently read another repo,
+    # and a missing one raised ``KeyError`` instead of a refusal line.
+    os.environ["GH_REPO"] = args.repo
 
     try:
         pr = _api(args.repo, f"/pulls/{args.pr}")

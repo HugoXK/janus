@@ -9,7 +9,10 @@ implementation.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import subprocess
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -252,12 +255,14 @@ def test_the_security_row_is_delegated_to_merge_gate(monkeypatch: pytest.MonkeyP
 
 
 def test_a_refused_row_is_reported_by_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate's own wording is used as-is: no second ``security row:`` label."""
+
     def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
         return _completed(1, "security row at e62f4eff, head is 2ee56576: stale clearance\n")
 
     monkeypatch.setattr(_checker.subprocess, "run", fake_run)
     reasons = security_row_failures("owner/repo", 12)
-    assert reasons == ["security row: security row at e62f4eff, head is 2ee56576: stale clearance"]
+    assert reasons == ["security row at e62f4eff, head is 2ee56576: stale clearance"]
 
 
 def test_an_unrunnable_gate_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -346,6 +351,87 @@ def test_a_claim_and_verdict_on_page_two_still_bind(
 
     assert _checker.main(["owner/repo", "1"]) == 0, capsys.readouterr().out
     assert "MERGE OK" in capsys.readouterr().out
+
+
+class _FakeResponse:
+    """The one method ``_api`` uses: ``read()`` inside a ``with`` block."""
+
+    def __init__(self, payload: Any) -> None:
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+
+def _serve_over_http(seen: list[str]) -> Any:
+    """A ``urlopen`` stand-in that records the repo the real ``_api`` asked for.
+
+    The three ``_api`` functions stay real, so this exercises the ``GH_REPO``
+    read inside ``merge_gate._reviews``/``review_gate._issue_comments`` — the
+    part the other ``main()`` test stubs away.
+    """
+
+    def urlopen(request: Any, timeout: Any = None) -> _FakeResponse:
+        url = request.full_url
+        seen.append(url)
+        assert url.startswith("https://api.github.com/repos/owner/repo/"), url
+        path = url.split("/repos/owner/repo", 1)[1]
+        if path == "/pulls/1":
+            return _FakeResponse(_pr())
+        if "/reviews" in path or "/comments" in path:
+            return _FakeResponse([])
+        raise AssertionError(f"unexpected API url: {url}")
+
+    return urlopen
+
+
+def test_main_sets_gh_repo_before_reading_anything(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The documented hand run works in a clean environment (#413 B1).
+
+    ``merge_gate._reviews`` and ``review_gate._issue_comments`` read ``GH_REPO``
+    from the environment, so ``check-verdict.py owner/repo 1`` used to raise
+    ``KeyError: 'GH_REPO'`` instead of a ``DO NOT MERGE`` line.
+    """
+
+    seen: list[str] = []
+    monkeypatch.delenv("GH_REPO", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setattr(urllib.request, "urlopen", _serve_over_http(seen))
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    out = capsys.readouterr().out
+    assert "DO NOT MERGE: no review by HugoXK-bot on this PR" in out, out
+    assert os.environ["GH_REPO"] == "owner/repo"
+    assert len(seen) == 3, seen  # the PR, then one empty page per collection
+
+
+def test_main_overrides_a_stale_gh_repo_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A leftover ``GH_REPO`` must not decide which repo is read (#413 B1).
+
+    ``setdefault`` would keep a wrong value and silently check another
+    repository's PR, so the argument has to win by assignment.
+    """
+
+    seen: list[str] = []
+    monkeypatch.setenv("GH_REPO", "someone/else")
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setattr(urllib.request, "urlopen", _serve_over_http(seen))
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    assert os.environ["GH_REPO"] == "owner/repo"
+    assert seen and all("/repos/owner/repo/" in url for url in seen), seen
 
 
 def test_a_token_that_matches_no_claim_quotes_the_reason() -> None:
