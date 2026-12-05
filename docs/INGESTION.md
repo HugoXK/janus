@@ -24,6 +24,14 @@ makes no request, `200` replaces body and validators, and `404`/`410` drop the
 entry so a retracted feed is not served from cache. A `304` with no cached body
 is an explicit error, not an empty feed.
 
+On `429` and `5xx`, an integer `Retry-After` (delta-seconds) replaces the local
+`0.5 * 2**attempt` pause, capped at 60 seconds. Known limits: only the
+delta-seconds form is read — an HTTP-date `Retry-After` needs the client clock
+to interpret, so it is treated as missing and falls back to the exponential
+pause; a value above the cap, a negative number or a non-integer is treated the
+same way, so a hostile header cannot park a CLI for a day; and the header changes
+the wait only, never the three-attempt limit.
+
 Adapters return `Observation` objects. They never write to the store directly;
 the scheduler owns persistence.
 
@@ -166,7 +174,8 @@ print(result.fetched, result.stored, result.failed, result.dead_letters)
 - Persistence still commits row by row on one connection, so a higher limit
   shortens wall time only as far as fetching is the bottleneck. It is a bound on
   in-flight provider calls, not a throughput promise.
-- Retries use exponential backoff, and an entity's attempts stay sequential
+- Retries use exponential backoff unless a response carries an integer
+  `Retry-After` (capped at 60s), and an entity's attempts stay sequential
   even when other entities fetch in parallel.
 - Exhausted entities go to `ingestion_dead_letter`; `replay` retries them and
   stamps `replayed_at`.

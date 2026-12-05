@@ -11,6 +11,8 @@ from janus.cli import app
 from janus.data.calendars import CalendarError, CalendarStore, CalendarUnavailable
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "calendars"
+ROOT = Path(__file__).resolve().parents[1]
+_UNSET = object()
 
 
 def _run(*args: str):
@@ -28,6 +30,7 @@ def _calendar(
     aliases: list[str] | None = None,
     holidays: list[dict] | None = None,
     half_days: list[dict] | None = None,
+    authoritative: object = _UNSET,
 ) -> Path:
     directory = root / mic
     directory.mkdir(parents=True, exist_ok=True)
@@ -47,6 +50,8 @@ def _calendar(
         "holidays": holidays or [],
         "half_days": half_days or [],
     }
+    if authoritative is not _UNSET:
+        payload["authoritative"] = authoritative
     path = directory / f"{retrieved_at[:10]}.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
@@ -299,3 +304,170 @@ def test_malformed_break_pair_is_a_usage_error_not_a_traceback(tmp_path) -> None
     assert "default_session.breaks" in run.output, run.output
     assert "IndexError" not in run.output, run.output
     assert "invalid calendar (" not in run.output, run.output
+
+
+def _sample_line(*args: str) -> str:
+    run = _run(*args)
+    assert run.exit_code == 0, run.output
+    return run.output
+
+
+def _session_payload(*args: str) -> dict:
+    run = _run(*args, "--json")
+    assert run.exit_code == 0, run.output
+    return json.loads(run.output)
+
+
+def test_example_calendars_are_samples_and_the_flag_is_opt_in(tmp_path) -> None:
+    """AC1: examples are samples; a declared true is honoured; a missing key is false."""
+
+    store = CalendarStore(EXAMPLES)
+    assert len(store.files) == 3
+    at = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    for calendar in store.files:
+        row = store.session(calendar.mic, date(2026, 3, 2), at)
+        assert row.authoritative is False, calendar.path
+        assert "authoritative" not in calendar.path.read_text(encoding="utf-8")
+
+    _calendar(tmp_path, "XAAA", "2025-11-20T00:00:00Z", years=[2026], authoritative=True)
+    _calendar(tmp_path, "XBBB", "2025-11-20T00:00:00Z", years=[2026])
+    declared = CalendarStore(tmp_path)
+    assert declared.session("XAAA", date(2026, 3, 2), at).authoritative is True
+    # The key stays optional: an older file that never heard of it still parses.
+    assert declared.session("XBBB", date(2026, 3, 2), at).authoritative is False
+
+
+def test_sample_rows_say_sample_and_keep_every_existing_json_key() -> None:
+    """AC2: the human line says `sample`; --json only gains `authoritative`."""
+
+    line = _sample_line(
+        "session", "--mic", "XNAS", "--date", "2026-01-20", "--calendar-dir", str(EXAMPLES)
+    )
+    assert "sample" in line
+    assert (
+        "source https://www.nasdaq.com/market-activity/stock-market-holiday-schedule" in line
+    )
+
+    payload = _session_payload(
+        "session", "--mic", "XNAS", "--date", "2026-01-20", "--calendar-dir", str(EXAMPLES)
+    )
+    assert payload["authoritative"] is False
+    assert payload == {
+        "mic": "XNAS",
+        "date": "2026-01-20",
+        "status": "session",
+        "reason": "",
+        "open": "09:30",
+        "close": "16:00",
+        "breaks": [],
+        "timezone": "America/New_York",
+        "retrieved_at": "2025-11-20",
+        "source_uri": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+        "authoritative": False,
+    }
+
+
+def test_authoritative_rows_lose_the_sample_word_but_keep_the_source(tmp_path) -> None:
+    """AC3: a declared-authoritative file is not labelled a sample."""
+
+    _calendar(
+        tmp_path, "XAAA", "2025-11-20T00:00:00Z", years=[2026], authoritative=True
+    )
+    line = _sample_line(
+        "session", "--mic", "XAAA", "--date", "2026-02-13", "--calendar-dir", str(tmp_path)
+    )
+    assert "sample" not in line.casefold()
+    assert "source https://example.com/XAAA" in line
+
+    payload = _session_payload(
+        "session", "--mic", "XAAA", "--date", "2026-02-13", "--calendar-dir", str(tmp_path)
+    )
+    assert payload["authoritative"] is True
+    assert payload["source_uri"] == "https://example.com/XAAA"
+
+
+@pytest.mark.parametrize("value", ["true", 1, 0, None])
+def test_authoritative_must_be_a_json_boolean(tmp_path, value) -> None:
+    """AC4: only JSON `true`/`false`; anything else names the field and exits 2."""
+
+    path = _calendar(tmp_path, "XAAA", "2025-11-20T00:00:00Z", years=[2026])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["authoritative"] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    run = _run(
+        "session", "--mic", "XAAA", "--date", "2026-02-13", "--calendar-dir", str(tmp_path)
+    )
+    assert run.exit_code == 2, run.output
+    assert f"{path}: authoritative must be a boolean" in run.output, run.output
+    assert "Traceback" not in run.output, run.output
+
+
+def test_xhkg_sample_carries_the_lunch_break() -> None:
+    """AC5: the sample matches the documented shape and renders both spans."""
+
+    raw = json.loads((EXAMPLES / "XHKG" / "2026-01-15.json").read_text(encoding="utf-8"))
+    assert raw["default_session"]["breaks"] == [["12:00", "13:00"]]
+
+    line = _sample_line(
+        "session", "--mic", "XHKG", "--date", "2026-03-02",
+        "--as-of", "2026-02-01T00:00:00+00:00", "--calendar-dir", str(EXAMPLES),
+    )
+    assert "session 09:30\u201312:00, 13:00\u201316:00" in line, line
+
+    payload = _session_payload(
+        "session", "--mic", "XHKG", "--date", "2026-03-02",
+        "--as-of", "2026-02-01T00:00:00+00:00", "--calendar-dir", str(EXAMPLES),
+    )
+    assert payload["breaks"] == [["12:00", "13:00"]]
+    assert (payload["open"], payload["close"]) == ("09:30", "16:00")
+
+
+def test_a_future_stamp_is_unknown_for_an_earlier_as_of(tmp_path) -> None:
+    """AC7: revisions still resolve by knowledge time; a future stamp is not an error."""
+
+    _calendar(tmp_path, "XAAA", "2025-11-20T00:00:00Z", years=[2026], close="16:00")
+    _calendar(tmp_path, "XAAA", "2026-01-15T00:00:00Z", years=[2026], close="15:00")
+    store = CalendarStore(tmp_path)
+
+    old = store.session("XAAA", date(2026, 3, 2), datetime(2025, 12, 1, tzinfo=timezone.utc))
+    new = store.session("XAAA", date(2026, 3, 2), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    assert (old.close, new.close) == ("16:00", "15:00")
+
+    future = tmp_path / "future"
+    _calendar(future, "XAAA", "2030-01-01T00:00:00Z", years=[2030])
+    future_store = CalendarStore(future)
+
+    with pytest.raises(CalendarUnavailable, match="insufficient data") as excinfo:
+        future_store.session(
+            "XAAA", date(2030, 3, 1), datetime(2029, 12, 1, tzinfo=timezone.utc)
+        )
+    assert "2030-01-01" in str(excinfo.value), str(excinfo.value)
+
+    # The stamp is the file's claim, not compared with the reader's clock: a
+    # 2030 file is readable for an as_of after it even though the wall clock
+    # is years earlier. No clock monkeypatch: the explicit as_of is the input.
+    readable = future_store.session(
+        "XAAA", date(2030, 3, 1), datetime(2030, 6, 1, tzinfo=timezone.utc)
+    )
+    assert readable.close == "16:00"
+    assert readable.authoritative is False
+
+
+def test_calendars_docs_describe_samples_and_future_stamps() -> None:
+    """AC6 and AC8: the docs carry the sample marker and the knowledge-time rule."""
+
+    text = (ROOT / "docs" / "CALENDARS.md").read_text(encoding="utf-8")
+    flat = " ".join(text.split())
+    assert '"authoritative": true' in text
+    assert "sample" in text
+    assert "not checked against the reader's clock" in flat
+
+
+def test_ingestion_docs_record_the_retry_after_limits() -> None:
+    """AC10: HTTP-date and the 60s cap are written down, not implied."""
+
+    text = (ROOT / "docs" / "INGESTION.md").read_text(encoding="utf-8")
+    flat = " ".join(text.split())
+    assert "Retry-After" in text
+    assert "HTTP-date" in flat

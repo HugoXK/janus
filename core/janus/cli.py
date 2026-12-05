@@ -6160,7 +6160,11 @@ def _calendar_store(explicit: Optional[Path]):
 
 
 def _render_calendar_session(session) -> str:
-    stamp = f"(retrieved {session.retrieved_at}, source {session.source_uri})"
+    # A file that does not declare itself authoritative pins the format only,
+    # so the answer says ``sample`` next to the source it cites instead of
+    # reading as if the cited notice had been transcribed.
+    marker = "" if session.authoritative else ", sample"
+    stamp = f"(retrieved {session.retrieved_at}{marker}, source {session.source_uri})"
     if session.status == "unknown":
         where = " ".join(
             part
