@@ -164,10 +164,21 @@ class SecurityMaster:
         ).fetchall()
         return [self._row_to_security(row) for row in rows]
 
-    def members(self, universe: str, as_of: datetime) -> list[Security]:
+    def members(
+        self,
+        universe: str,
+        as_of: datetime,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[Security]:
+        """Point-in-time members, one page when ``limit`` is given (#492).
+
+        The ``, security.id`` tiebreaker makes ``symbol, valid_from`` a total
+        order, so a page boundary cannot drop or repeat a row that shares both.
+        """
+
         stamp = _stamp(as_of, "as_of")
-        rows = self.store.connection.execute(
-            """
+        sql = """
             SELECT security.* FROM universe_membership
             JOIN security ON security.id = universe_membership.security_id
             WHERE universe_membership.universe = ?
@@ -175,10 +186,13 @@ class SecurityMaster:
               AND (universe_membership.valid_to IS NULL OR universe_membership.valid_to > ?)
               AND security.valid_from <= ?
               AND (security.valid_to IS NULL OR security.valid_to > ?)
-            ORDER BY security.symbol, security.valid_from
-            """,
-            (universe, stamp, stamp, stamp, stamp),
-        ).fetchall()
+            ORDER BY security.symbol, security.valid_from, security.id
+            """
+        params: list[object] = [universe, stamp, stamp, stamp, stamp]
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        rows = self.store.connection.execute(sql, params).fetchall()
         return [self._row_to_security(row) for row in rows]
 
     def membership_history(

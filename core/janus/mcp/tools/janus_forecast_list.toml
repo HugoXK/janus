@@ -1,4 +1,4 @@
 name = "janus_forecast_list"
 scope = "read"
-description = "List forecasts"
+description = "List forecasts; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 7

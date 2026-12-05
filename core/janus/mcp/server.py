@@ -267,9 +267,23 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_thesis_list() -> list[dict[str, Any]]:
-        """List theses."""
-        return service.list_theses()
+    def janus_thesis_list(
+        limit: Optional[int] = None, offset: int = 0
+    ) -> dict[str, Any]:
+        """List theses as one bounded page (#422/#492).
+
+        ``limit`` defaults to ``DEFAULT_LIMIT``; asking for more than
+        ``MAX_LIMIT`` is refused rather than clamped, and the payload reports
+        the bounds it applied, how many rows ``returned``, and whether
+        ``has_more`` pages exist.
+        """
+        # The service validates the bound itself; this call also orders the
+        # refusal behind the scope check, and re-derives the values for the
+        # envelope once the service has accepted them.
+        rows = service.list_theses(limit=limit, offset=offset)
+        page = check_limit(limit)
+        start = check_offset(offset)
+        return page_payload(rows, page, start)
 
     @server.tool()
     @_guarded
@@ -332,10 +346,18 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_forecast_list(
-        thesis_id: Optional[str] = None, as_of: Optional[str] = None
-    ) -> list[dict[str, Any]]:
-        """List forecasts, optionally for one thesis at one instant."""
-        return service.list_forecasts(thesis_id=thesis_id, as_of=as_of)
+        thesis_id: Optional[str] = None,
+        as_of: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """List forecasts, optionally for one thesis at one instant, as a page."""
+        rows = service.list_forecasts(
+            thesis_id=thesis_id, as_of=as_of, limit=limit, offset=offset
+        )
+        page = check_limit(limit)
+        start = check_offset(offset)
+        return page_payload(rows, page, start)
 
     @server.tool()
     @_guarded
@@ -415,15 +437,25 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_entity_list(limit: int = 200) -> list[dict[str, Any]]:
-        """List entities in the graph."""
-        return service.list_entities(limit)
+    def janus_entity_list(
+        limit: Optional[int] = None, offset: int = 0
+    ) -> dict[str, Any]:
+        """List entities in the graph as one bounded page (#492)."""
+        rows = service.list_entities(limit=limit, offset=offset)
+        page = check_limit(limit)
+        start = check_offset(offset)
+        return page_payload(rows, page, start)
 
     @server.tool()
     @_guarded
-    def janus_persona_list() -> list[dict[str, Any]]:
-        """List stored personas and their weights."""
-        return service.list_personas()
+    def janus_persona_list(
+        limit: Optional[int] = None, offset: int = 0
+    ) -> dict[str, Any]:
+        """List stored personas and their weights as one bounded page (#492)."""
+        rows = service.list_personas(limit=limit, offset=offset)
+        page = check_limit(limit)
+        start = check_offset(offset)
+        return page_payload(rows, page, start)
 
     @server.tool()
     @_guarded
@@ -517,9 +549,16 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_universe_members(universe: str, as_of: str) -> list[dict[str, Any]]:
-        """Return the point-in-time members of a universe."""
-        return service.universe_members(universe, as_of)
+    def janus_universe_members(
+        universe: str, as_of: str, limit: Optional[int] = None, offset: int = 0
+    ) -> dict[str, Any]:
+        """Return the point-in-time members of a universe as one bounded page."""
+        rows = service.universe_members(
+            universe, as_of, limit=limit, offset=offset
+        )
+        page = check_limit(limit)
+        start = check_offset(offset)
+        return page_payload(rows, page, start)
 
     @server.tool()
     @_guarded

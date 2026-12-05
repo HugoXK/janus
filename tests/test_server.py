@@ -371,7 +371,9 @@ def test_a_filesystem_error_does_not_leak_its_path(monkeypatch) -> None:
         def boom() -> list:
             raise OSError("/tmp/private/ledger.db: unable to open database file")
 
-        monkeypatch.setattr(service, "list_theses", boom)
+        # The panel route keeps its full read by asking the store (#492), so the
+        # failure is planted there; the redaction path is what this pins.
+        monkeypatch.setattr(service.store, "list_theses", boom)
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             _get(f"{url}/api/theses")
         error = excinfo.value

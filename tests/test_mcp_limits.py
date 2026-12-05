@@ -198,3 +198,39 @@ def test_entity_list_refuses_an_out_of_range_limit() -> None:
     assert excinfo.value.max == MAX_LIMIT
 
     assert service.list_entities() == []  # the default page still answers
+
+
+MIGRATED_LIST_CALLS = [
+    ("theses", lambda service, **bounds: service.list_theses(**bounds)),
+    ("forecasts", lambda service, **bounds: service.list_forecasts(**bounds)),
+    ("personas", lambda service, **bounds: service.list_personas(**bounds)),
+    (
+        "universe",
+        lambda service, **bounds: service.universe_members("SP500", AS_OF, **bounds),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "call"), MIGRATED_LIST_CALLS, ids=[row[0] for row in MIGRATED_LIST_CALLS]
+)
+def test_the_migrated_list_tools_refuse_an_out_of_range_limit(name, call) -> None:
+    """#492: the four migrated row-list tools join the same refusal table."""
+
+    service = _crowded_service()
+
+    with pytest.raises(InputBoundsError) as excinfo:
+        call(service, limit=MAX_LIMIT + 1)
+    assert excinfo.value.code == "limit_out_of_range"
+    assert excinfo.value.max == MAX_LIMIT
+
+
+@pytest.mark.parametrize(
+    ("name", "call"), MIGRATED_LIST_CALLS, ids=[row[0] for row in MIGRATED_LIST_CALLS]
+)
+def test_the_migrated_list_tools_refuse_a_negative_offset(name, call) -> None:
+    service = _crowded_service()
+
+    with pytest.raises(InputBoundsError) as excinfo:
+        call(service, offset=-1)
+    assert excinfo.value.code == "offset_out_of_range"

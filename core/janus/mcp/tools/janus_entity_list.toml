@@ -1,4 +1,4 @@
 name = "janus_entity_list"
 scope = "read"
-description = "List entities in the graph"
+description = "List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 14

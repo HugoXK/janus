@@ -412,14 +412,30 @@ class JanusStore:
         )
         self._conn.commit()
 
-    def list_theses(self, status: Optional[ThesisStatus] = None) -> list[Thesis]:
-        if status is None:
-            rows = self._conn.execute("SELECT * FROM thesis ORDER BY created_at DESC").fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM thesis WHERE status = ? ORDER BY created_at DESC",
-                (status.value,),
-            ).fetchall()
+    def list_theses(
+        self,
+        status: Optional[ThesisStatus] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[Thesis]:
+        """Read theses newest first.
+
+        ``limit``/``offset`` are applied by SQLite, not by slicing a fully read
+        table (#492): the MCP boundary pages a 5,000-row store, and a page must
+        not cost the whole table. The ``, id`` tiebreaker makes the order total,
+        so two theses written in the same millisecond cannot swap between pages.
+        """
+
+        sql = "SELECT * FROM thesis"
+        params: list[object] = []
+        if status is not None:
+            sql += " WHERE status = ?"
+            params.append(status.value)
+        sql += " ORDER BY created_at DESC, id"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_thesis(row) for row in rows]
 
     def _row_to_thesis(self, row: sqlite3.Row) -> Thesis:
@@ -483,8 +499,22 @@ class JanusStore:
         return self._row_to_prediction(row) if row else None
 
     def list_predictions(
-        self, thesis_id: Optional[str] = None, open_only: bool = False
+        self,
+        thesis_id: Optional[str] = None,
+        open_only: bool = False,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        *,
+        as_of: Optional[datetime] = None,
     ) -> list[Prediction]:
+        """Read predictions newest first, optionally as-of and as one page.
+
+        ``as_of`` is applied in SQL rather than after the read: a caller that
+        pages cannot filter a page after the fact without losing rows that fell
+        on a later page (#492). ``limit``/``offset`` page in the store, and the
+        ``, id`` tiebreaker keeps the order total across equal timestamps.
+        """
+
         sql = "SELECT * FROM prediction"
         clauses: list[str] = []
         params: list[object] = []
@@ -493,9 +523,18 @@ class JanusStore:
             params.append(thesis_id)
         if open_only:
             clauses.append("outcome_id IS NULL")
+        if as_of is not None:
+            clauses.append("as_of <= ?")
+            # Stored ``as_of`` text is UTC. A caller's own offset has to be
+            # normalized first: ``+08:00`` compared as text sorts after a later
+            # UTC instant, so a future row reads as past (#492 review B1).
+            params.append(as_of_stamp(as_of))
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC"
+        sql += " ORDER BY created_at DESC, id"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_prediction(row) for row in rows]
 
@@ -657,10 +696,17 @@ class JanusStore:
         row = self._conn.execute("SELECT * FROM persona WHERE id = ?", (persona_id,)).fetchone()
         return self._row_to_persona(row) if row else None
 
-    def list_personas(self) -> list[Persona]:
-        rows = self._conn.execute(
-            "SELECT * FROM persona ORDER BY created_at DESC"
-        ).fetchall()
+    def list_personas(
+        self, limit: Optional[int] = None, offset: int = 0
+    ) -> list[Persona]:
+        """Read personas newest first, one page at a time when asked (#492)."""
+
+        sql = "SELECT * FROM persona ORDER BY created_at DESC, id"
+        params: list[object] = []
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_persona(row) for row in rows]
 
     def insert_review(self, review: Review) -> None:
