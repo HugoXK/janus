@@ -11,6 +11,7 @@ from janus.cli import app
 from janus.release import (
     MANIFEST_NAME,
     ReleaseError,
+    _safe_target,
     build_manifest,
     verify_dist,
     write_manifest,
@@ -431,11 +432,13 @@ def test_verify_refuses_artifact_reached_through_a_symlinked_directory(
 
 
 def test_verify_reports_symlink_loop_as_an_input_error(tmp_path: Path) -> None:
-    """A self-referential link makes ``resolve()`` raise; that is bad input.
+    """A self-referential link is bad input on every supported Python.
 
-    On Python 3.11/3.12 the loop raises ``RuntimeError`` and on newer versions
-    ``OSError``; either way the verifier must report the entry and keep going
-    rather than die with a traceback.
+    ``pathlib`` does not make the loop an error everywhere: on 3.11/3.12
+    ``resolve()`` raises ``RuntimeError``, on 3.13+ it can instead return a path
+    that still contains the loop, so the verifier cannot rely on the exception
+    alone. However that surfaces, the entry is ``unsafe path:`` and exit ``2``,
+    never a traceback and never a plain ``missing:``.
     """
 
     root, dist = build(tmp_path)
@@ -450,6 +453,7 @@ def test_verify_reports_symlink_loop_as_an_input_error(tmp_path: Path) -> None:
     assert report["ok"] is False
     assert any(error.startswith("unsafe path:") for error in report["errors"])
     assert report["input_errors"]
+    assert not any(error.startswith("missing: loop") for error in report["errors"])
 
     checked = runner.invoke(
         app, ["release", "verify", "--dist", str(dist), "--manifest", str(out), "--json"]
@@ -457,6 +461,99 @@ def test_verify_reports_symlink_loop_as_an_input_error(tmp_path: Path) -> None:
     assert checked.exit_code == 2, checked.output
     assert "Traceback" not in checked.output
     assert "symlink loop" not in checked.output.lower()
+    assert json.loads(checked.stdout)["ok"] is False
+
+
+def test_verify_reports_a_two_hop_cycle_as_an_input_error(tmp_path: Path) -> None:
+    """A cycle through two links is the same bad input as a direct self-loop.
+
+    ``a -> b`` and ``b -> a`` never reach a file either; a resolver that only
+    catches the single-link case (or only some Python versions) would report the
+    entry as merely ``missing:`` and exit ``1``.
+    """
+
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    (dist / "ping").symlink_to("pong")
+    (dist / "pong").symlink_to("ping")
+    payload = _manifest_payload(dist, out)
+    payload["artifacts"].append({"path": "ping", "sha256": "0" * 64, "bytes": 0})
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    assert _safe_target(dist, "ping") is None
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert any(error.startswith("unsafe path:") for error in report["errors"])
+    assert report["input_errors"]
+
+    checked = runner.invoke(
+        app, ["release", "verify", "--dist", str(dist), "--manifest", str(out), "--json"]
+    )
+    assert checked.exit_code == 2, checked.output
+    assert "Traceback" not in checked.output
+
+
+def test_verify_reports_a_cycle_behind_a_symlinked_directory(tmp_path: Path) -> None:
+    """The link is not the last component: the loop sits behind a symlinked dir.
+
+    ``linkdir`` points outside ``dist/`` and the cycle lives in its target, so
+    the escape check and the loop check both have to hold; neither may raise.
+    """
+
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "loop").symlink_to("loop")
+    (dist / "linkdir").symlink_to(outside, target_is_directory=True)
+    payload = _manifest_payload(dist, out)
+    payload["artifacts"].append({"path": "linkdir/loop", "sha256": "0" * 64, "bytes": 0})
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    assert _safe_target(dist, "linkdir/loop") is None
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert any(error.startswith("unsafe path:") for error in report["errors"])
+    assert report["input_errors"]
+
+    checked = runner.invoke(
+        app, ["release", "verify", "--dist", str(dist), "--manifest", str(out), "--json"]
+    )
+    assert checked.exit_code == 2, checked.output
+    assert "Traceback" not in checked.output
+
+
+def test_verify_keeps_a_symlink_to_an_inside_file_as_missing(tmp_path: Path) -> None:
+    """AC3: a link that reaches a file inside ``dist/`` is still ``missing:``.
+
+    ``release_files`` skips symlinks, so such an entry was never in a manifest a
+    build wrote. Verification keeps reporting it as a verdict (exit ``1``, no
+    ``input_errors``) and ``_safe_target`` returns the unresolved path.
+    """
+
+    root, dist = build(tmp_path)
+    out = dist / MANIFEST_NAME
+    write_manifest(dist, out, root=root)
+    (dist / "alias.whl").symlink_to("janus-0.2.0-py3-none-any.whl")
+    payload = _manifest_payload(dist, out)
+    payload["artifacts"].append({"path": "alias.whl", "sha256": "0" * 64, "bytes": 0})
+    out.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    target = _safe_target(dist, "alias.whl")
+    assert target == dist / "alias.whl"
+    assert target is not None and target.is_symlink()
+
+    report = verify_dist(dist, out)
+    assert report["ok"] is False
+    assert any(error.startswith("missing: alias.whl") for error in report["errors"])
+    assert report["input_errors"] == []
+
+    checked = runner.invoke(
+        app, ["release", "verify", "--dist", str(dist), "--manifest", str(out), "--json"]
+    )
+    assert checked.exit_code == 1, checked.output
     assert json.loads(checked.stdout)["ok"] is False
 
 

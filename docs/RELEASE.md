@@ -81,9 +81,15 @@ escapes `--dist`). `--json` emits
 A manifest path that is absolute, contains a `..` component, or resolves outside
 `--dist` (a symlinked parent counts) is never opened: it is reported as
 `unsafe path: … (escapes --dist)` and the remaining entries are still checked, so
-one crafted entry cannot hide the rest of the report. A file that exists but
-cannot be read becomes `unreadable: … (<reason>)`, a verdict line rather than a
-traceback.
+one crafted entry cannot hide the rest of the report. A symlink cycle — a link to
+itself, a pair of links to each other, or a loop behind a symlinked directory —
+is the same bad input: `pathlib` stops raising on some Python versions (3.13+ can
+return a path through the cycle), so the verifier also checks the entry with
+`stat(2)` and treats `ELOOP` as `unsafe path:` on every supported interpreter. A
+link that merely points at a file inside `dist/` is not bad input: it is reported
+as `missing:` (a build never declares a symlink), exit `1`. A file that exists
+but cannot be read becomes `unreadable: … (<reason>)`, a verdict line rather than
+a traceback.
 
 The checks are per file:
 
