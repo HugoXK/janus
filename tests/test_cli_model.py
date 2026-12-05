@@ -60,7 +60,11 @@ def test_list_text_mode_on_an_empty_store_exits_zero(home: Path) -> None:
     result = runner.invoke(app, ["model", "list"])
 
     assert result.exit_code == 0, result.output
-    assert result.output.strip() == ""
+    # The empty view still names the clock it was read at (#522 AC5); the list
+    # itself stays empty, so the echo is the only line.
+    lines = result.output.strip().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("as_of=")
 
 
 def test_list_text_mode_prints_id_version_timestamp_and_hash(home: Path) -> None:

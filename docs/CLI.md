@@ -30,12 +30,22 @@ sub-step of `eval`.
 ## `--as-of`, and what "now" means
 
 In these six groups, every command that selects a point-in-time view takes
-`--as-of`; the exceptions are `janus review calibration` (a store-wide
-aggregate, not one cut) and `janus persona list` (personas carry no as-of
-column). The stamp is timezone-aware and
-selects the store's point-in-time view at that instant; two spellings of one
+`--as-of`; the only exception left is `janus persona list` (personas carry no
+as-of column). `janus review calibration`, `janus security history`,
+`janus model list`, `janus audit verify` and `janus provenance` each name their
+cut too (#520–#524): a calibration number cannot move when a later settlement
+lands, `security history` answers which row a symbol had at the cut (half-open:
+a row starting at the cut is in, one ending at it is out), `model list` answers
+which artifacts already existed, `audit verify` reports the prefix's head and
+count rather than the global ones, and `provenance` refuses evidence published
+after the cut (`published_at <= cut` is visible).
+
+`janus audit verify --as-of` verifies a prefix, so `--checkpoint` and
+`--require-complete` are refused together with it: a checkpoint commits a head
+and "complete" has no defined meaning on a prefix. The stamp is timezone-aware
+and selects the store's point-in-time view at that instant; two spellings of one
 instant (`2026-02-09T20:00:00-08:00` and `2026-02-10T04:00:00+00:00`) select the
-same rows.
+same rows. A timezone-free stamp is a usage error, never "assume UTC".
 
 Omitting `--as-of` uses `now`, and the output says so:
 
@@ -54,6 +64,9 @@ surface, so its shape is stable and pinned by tests rather than by memory:
 - `janus thesis list --json` — an array of thesis rows, newest first;
 - `janus features --json` — `{"as_of": …, "features": [...], "hidden": n,
   "catalog_hash": …}`;
+- `janus review calibration --json` — the calibration report plus a top-level
+  `"as_of"` naming the cut (an ISO-8601 UTC stamp ending in `Z`); every other
+  key is unchanged from the uncut report;
 - `janus review audit --json` — one bundle with six components and digests
   (`docs/DATA_MODEL.md`).
 

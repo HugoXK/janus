@@ -1053,6 +1053,44 @@ def _as_of_option(value: str) -> datetime:
     return _stamp_option(value, "--as-of")
 
 
+def _as_of_callback(value: Optional[str]) -> Optional[str]:
+    """Validate ``--as-of`` while the option is parsed, not in the body.
+
+    Click formats a callback's :class:`BadParameter` as ``Invalid value for
+    '--as-of': ...`` and exits 2 before the command body can open a store. The
+    raw string is returned so the body keeps its ``_as_of_option`` call and the
+    type stays unchanged; a value that reaches the body has already parsed.
+    """
+
+    if value is not None:
+        _as_of_option(value)
+    return value
+
+
+def _audit_as_of_callback(ctx: typer.Context, value: Optional[str]) -> Optional[str]:
+    """Refuse a prefix cut combined with whole-store flags during parsing.
+
+    ``--checkpoint`` and ``--require-complete`` are eager, so their values are
+    already in ``ctx.params`` when this runs. Raising here keeps the refusal in
+    Click's usage-error path (exit 2) instead of a body exception whose message
+    can be reflowed away from the option names.
+    """
+
+    value = _as_of_callback(value)
+    if value is not None:
+        if ctx.params.get("require_complete"):
+            raise typer.BadParameter(
+                "--as-of and --require-complete cannot be combined: "
+                "completeness on a prefix is not defined"
+            )
+        if ctx.params.get("checkpoint") is not None:
+            raise typer.BadParameter(
+                "--as-of and --checkpoint cannot be combined: "
+                "a checkpoint commits a head, not a prefix"
+            )
+    return value
+
+
 def _utc_stamp(stamp: datetime) -> str:
     """Render one instant as ISO-8601 UTC ending in ``Z``.
 
@@ -1116,12 +1154,39 @@ def security_resolve(
 def security_history(
     symbol: str = typer.Argument(..., help="Ticker or symbol"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Point-in-time timestamp (default: now)",
+        callback=_as_of_callback,
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Show every security-master row for a symbol."""
+    """Show every security-master row for a symbol, optionally at a cut.
 
+    The window is half-open like ``universe members``: a row starting exactly
+    at the cut is in, one ending exactly at it is out. Two different empties
+    stay distinguishable — a symbol never seen is an error, a symbol with no
+    row valid at the cut is a successful empty view (#521).
+    """
+
+    # Parse before anything opens the store (tests/test_cli_timestamps.py): a
+    # naive value must be the typed usage error, not an unrelated store failure.
+    stamp = _as_of_option(as_of) if as_of else None
     load_settings()
-    rows = SecurityMaster(_open_store(db)).history(symbol)
+    # Without the flag the view stays unbounded exactly as before (#521 AC5);
+    # the echoed instant is then the read clock, not a filter.
+    echoed = stamp if stamp is not None else datetime.now(timezone.utc)
+    master = SecurityMaster(_open_store(db))
+    rows = master.history(symbol, as_of=stamp)
+    if not rows:
+        if not master.history(symbol):
+            typer.echo(f"security not found: {symbol}", err=True)
+            raise typer.Exit(code=1)
+        message = f"no security rows valid at {_utc_stamp(echoed)} for {symbol}"
+        typer.echo(message, err=as_json)
+        if not as_json:
+            return
     payload = [row.to_dict() for row in rows]
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
@@ -1130,6 +1195,7 @@ def security_history(
             typer.echo(
                 f"{row['id']} {row['symbol']} {row['valid_from']} -> {row['valid_to'] or 'open'}"
             )
+        typer.echo(f"as_of={_utc_stamp(echoed)}")
 
 
 @universe_app.command("members")
@@ -1239,15 +1305,22 @@ def citation(
 def audit_verify(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     checkpoint: Optional[str] = typer.Option(
-        None, "--checkpoint", help="Exported audit JSON to compare against"
+        None,
+        "--checkpoint",
+        help="Exported audit JSON to compare against",
+        is_eager=True,
     ),
     require_complete: bool = typer.Option(
         False,
         "--require-complete",
         help="Also fail when a prediction/outcome has no audit entry",
+        is_eager=True,
     ),
     as_of: Optional[str] = typer.Option(
-        None, "--as-of", help="Verify only the prefix recorded at or before this instant"
+        None,
+        "--as-of",
+        help="Verify only the prefix recorded at or before this instant",
+        callback=_audit_as_of_callback,
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -1260,16 +1333,6 @@ def audit_verify(
     prefix.
     """
 
-    if as_of is not None and require_complete:
-        raise typer.BadParameter(
-            "--as-of and --require-complete cannot be combined: "
-            "completeness on a prefix is not defined"
-        )
-    if as_of is not None and checkpoint is not None:
-        raise typer.BadParameter(
-            "--as-of and --checkpoint cannot be combined: "
-            "a checkpoint commits a head, not a prefix"
-        )
     stamp = _as_of_option(as_of) if as_of else None
     load_settings()
     chain = AuditChain(_open_store(db))
@@ -2499,11 +2562,24 @@ def review_debrief(
 @review_app.command("calibration")
 def review_calibration(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Point-in-time timestamp (default: now)",
+        callback=_as_of_callback,
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Show the calibration report over settled predictions."""
+    """Show the calibration report over settled predictions.
 
-    payload = _service(db).calibrate()
+    The trust number always names the cut it was read at: with ``--as-of`` a
+    settlement after that instant cannot move it (#520); without it the cut is
+    the read instant and is printed rather than implied.
+    """
+
+    stamp = _as_of_option(as_of) if as_of else datetime.now(timezone.utc)
+    payload = _service(db).calibrate(as_of=stamp)
+    payload["as_of"] = _utc_stamp(stamp)
     if as_json:
         _emit_json(payload)
         return
@@ -2511,6 +2587,7 @@ def review_calibration(
         f"n={payload.get('n')} brier={payload.get('brier')} "
         f"ece={payload.get('ece')} log_loss={payload.get('log_loss')}"
     )
+    typer.echo(f"as_of={payload['as_of']}")
 
 
 @review_app.command("audit")
@@ -3236,7 +3313,10 @@ def provenance(
     observation_id: str = typer.Argument(..., help="Observation id"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_of: Optional[str] = typer.Option(
-        None, "--as-of", help="Refuse evidence published after this instant"
+        None,
+        "--as-of",
+        help="Refuse evidence published after this instant",
+        callback=_as_of_callback,
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -3446,11 +3526,25 @@ def migrate(
 
 @model_app.command("list")
 def model_list(
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Point-in-time timestamp (default: now)",
+        callback=_as_of_callback,
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """List stored model artifacts, oldest first."""
+    """List stored model artifacts, oldest first, optionally at a cut.
 
-    artifacts, skipped = ModelRegistry().list_with_skipped()
+    ``--as-of`` keeps the artifacts that already existed at that instant, so a
+    rerun can name the models it could have used. The JSON payload stays a bare
+    array — the cut is an input, not a field (#522).
+    """
+
+    stamp = _as_of_option(as_of) if as_of else None
+    # No flag keeps today's full list (#522 AC6); the echo is the read clock.
+    echoed = stamp if stamp is not None else datetime.now(timezone.utc)
+    artifacts, skipped = ModelRegistry().list_with_skipped(as_of=stamp)
     if as_json:
         typer.echo(
             json.dumps(
@@ -3472,6 +3566,7 @@ def model_list(
             f"{artifact.artifact_id[:12]}  {artifact.version}  "
             f"{artifact.created_at}  {artifact.features_hash[:12]}"
         )
+    typer.echo(f"as_of={_utc_stamp(echoed)}")
     # Text mode is a human view, not a script contract: the list stays readable
     # and the exit code stays 0, but a skipped artifact is still named on
     # stderr. Dropping it here is exactly the silence this card set out to fix.

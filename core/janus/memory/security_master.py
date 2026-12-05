@@ -156,12 +156,26 @@ class SecurityMaster:
         row = self.store.connection.execute(sql, params).fetchone()
         return self._row_to_security(row) if row else None
 
-    def history(self, symbol: str) -> list[Security]:
-        rows = self.store.connection.execute(
-            "SELECT * FROM security WHERE upper(symbol) = upper(?) "
-            "ORDER BY valid_from, id",
-            (symbol,),
-        ).fetchall()
+    def history(
+        self, symbol: str, as_of: Optional[datetime] = None
+    ) -> list[Security]:
+        """Every row for ``symbol``, or only those valid at ``as_of`` (#521).
+
+        The window is half-open, the same predicate :meth:`members` uses:
+        ``valid_from <= as_of`` and ``valid_to is NULL or valid_to > as_of``.
+        A row starting exactly at the cut is in; one ending exactly at it is
+        out. Ordering stays ``valid_from, id`` so a filtered view is a
+        subsequence of the unfiltered one.
+        """
+
+        sql = "SELECT * FROM security WHERE upper(symbol) = upper(?)"
+        params: list[object] = [symbol]
+        if as_of is not None:
+            stamp = _stamp(as_of, "as_of")
+            sql += " AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)"
+            params.extend([stamp, stamp])
+        sql += " ORDER BY valid_from, id"
+        rows = self.store.connection.execute(sql, params).fetchall()
         return [self._row_to_security(row) for row in rows]
 
     def members(
