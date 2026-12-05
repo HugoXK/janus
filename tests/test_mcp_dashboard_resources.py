@@ -589,6 +589,27 @@ def test_version_1_bare_sector_reads_the_newest_vector_not_the_clock() -> None:
     assert "requested_as_of" not in payload
 
 
+def test_version_1_named_sector_read_still_takes_the_clock() -> None:
+    """#466: the split is deliberate — bare reads newest, named reads the clock.
+
+    Runs on both generations, because the claim holds on both: only the bare
+    read differs. A future-stamped vector is the fixture where the two readings
+    visibly part, so "unify 1.x" cannot later look like a tidy-up.
+    """
+
+    payload = _read(
+        _server(_store_with_a_future_sector_vector()), "janus://sector/Technology"
+    )
+
+    # The sector vector stamped 2100-01-01 is in the future of the read clock, so
+    # a clock-based read stops at the 2026-01-02 vector; the bare read in
+    # `test_version_1_bare_sector_reads_the_newest_vector_not_the_clock` returns
+    # the 2100 one. Same store, same instant, two different answers — which is the
+    # split this decision documents rather than a bug to "unify" later.
+    assert payload["as_of"] == "2026-01-02T00:00:00Z"
+    assert payload["sectors"][0]["sector"] == "Technology"
+
+
 def test_version_1_bare_sector_on_an_empty_store_names_the_read_instant() -> None:
     _requires_no_query_templates()
     payload = _read(_server(JanusStore(":memory:")), "janus://sector")
