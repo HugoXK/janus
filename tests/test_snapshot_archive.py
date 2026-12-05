@@ -325,3 +325,79 @@ def test_docs_state_the_two_answers() -> None:
     assert "byte integrity" in data_model
     bench = (root / "docs" / "BELIEFBENCH.md").read_text(encoding="utf-8")
     assert "--require-as-of" in bench
+
+
+@pytest.mark.parametrize("payload", [[], None, "x"])
+def test_non_object_manifest_is_a_verdict_not_a_crash(tmp_path, payload) -> None:
+    """#345: a JSON-valid but non-object manifest gets a named reason."""
+
+    target = tmp_path / "snap"
+    target.mkdir()
+    (target / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    result = verify_snapshot(target)
+
+    assert result.ok is False
+    assert result.errors == ("invalid manifest: manifest must be an object",)
+    assert result.snapshot_hash == ""
+
+
+def test_non_object_entry_is_skipped_and_named(tmp_path) -> None:
+    """#345: an entry value that is not an object is reported, not raised.
+
+    Both entries are non-object and both files exist, so the old code reached
+    ``meta.get`` and raised AttributeError; now each is a named error and the
+    rest of the verification still runs.
+    """
+
+    store = _seed()
+    target = tmp_path / "snap"
+    export_snapshot(
+        store, target, as_of=datetime(2026, 1, 3, tzinfo=timezone.utc), parquet=False
+    )
+    manifest = json.loads((target / "manifest.json").read_text())
+    manifest["files"]["observations.json"] = 5
+    manifest["files"]["features.json"] = 5
+    _rewrite_manifest(target, manifest)
+
+    result = verify_snapshot(target)
+
+    assert result.ok is False
+    assert "invalid manifest: entry observations.json must be an object" in result.errors
+    assert "invalid manifest: entry features.json must be an object" in result.errors
+
+
+def test_cli_reports_a_non_object_manifest_without_a_traceback(tmp_path) -> None:
+    """#345: the CLI answers with exit 1 and the reason, not a traceback."""
+
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+
+    target = tmp_path / "snap"
+    target.mkdir()
+    (target / "manifest.json").write_text("[]", encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["archive", "verify", str(target), "--json"])
+
+    assert result.exit_code == 1
+    # A clean exit-1 is fine; a traceback (or any other exception) is not.
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "manifest must be an object" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_service_bundle_verify_returns_a_verdict_for_a_non_object_manifest(tmp_path) -> None:
+    """#345: the MCP call surface returns ``ok=False`` instead of raising."""
+
+    from janus.mcp.service import JanusService
+
+    target = tmp_path / "bundle"
+    target.mkdir()
+    (target / "manifest.json").write_text("null", encoding="utf-8")
+
+    service = JanusService(JanusStore(":memory:"))
+    answer = service.bundle_verify(str(target))
+
+    assert answer["ok"] is False
+    assert any("manifest must be an object" in error for error in answer["errors"])

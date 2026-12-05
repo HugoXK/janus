@@ -222,6 +222,12 @@ def verify_snapshot(
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         return SnapshotVerification(False, (f"invalid manifest: {exc}",), "")
+    if not isinstance(manifest, dict):
+        # A JSON-valid but non-object manifest (``[]``, ``null``, ``"x"``) has no
+        # mapping to read; report it instead of letting ``.get`` raise.
+        return SnapshotVerification(
+            False, ("invalid manifest: manifest must be an object",), ""
+        )
     errors: list[str] = []
     files = manifest.get("files", {})
     if not isinstance(files, dict):
@@ -235,6 +241,11 @@ def verify_snapshot(
         errors.append("unknown manifest entries: " + ", ".join(sorted(unknown)))
     for name, meta in files.items():
         if name not in ARCHIVE_FILES:
+            continue
+        if not isinstance(meta, dict):
+            # An entry value that is not an object cannot carry sha256/rows;
+            # skip it like the other per-entry failures and keep checking the rest.
+            errors.append(f"invalid manifest: entry {name} must be an object")
             continue
         try:
             path = _member_path(target, name)

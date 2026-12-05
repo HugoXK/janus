@@ -28,6 +28,14 @@ def canonical_url(url: str) -> str:
 # falls back to the local backoff instead of being honoured.
 RETRY_AFTER_LIMIT = 60
 
+# Longest digit run read from ``Retry-After``. Any value this module honours is
+# at most two significant digits (``RETRY_AFTER_LIMIT``), and the extra room
+# only tolerates zero padding; eight digits stays far below CPython's 4300-digit
+# limit for ``int(str)``, so the parse is total for every header a server can
+# send. Without the bound a 4301-digit header raises ``ValueError`` inside
+# ``_retry_wait`` and escapes the retry ladder.
+RETRY_AFTER_MAX_DIGITS = 8
+
 
 def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
     """The server's delta-seconds pause, or ``None`` when the value is unusable.
@@ -36,7 +44,8 @@ def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
     needs the client clock to interpret, so it is treated as missing and the
     caller keeps its exponential backoff. Anything that is not a plain run of
     ASCII digits (``-3``, ``abc``, ``1.5``, ``+7``, and the non-ASCII digits
-    ``str.isdigit`` also admits) is likewise missing.
+    ``str.isdigit`` also admits) is likewise missing, as is a digit run longer
+    than ``RETRY_AFTER_MAX_DIGITS`` (``int()`` refuses very long strings).
     """
 
     raw = response.headers.get("Retry-After")
@@ -44,6 +53,8 @@ def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
         return None
     text = raw.strip()
     if not (text.isascii() and text.isdigit()):
+        return None
+    if len(text) > RETRY_AFTER_MAX_DIGITS:
         return None
     seconds = int(text)
     if seconds > RETRY_AFTER_LIMIT:
