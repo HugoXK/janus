@@ -662,6 +662,12 @@ def build_server(
         service.require_resource("janus://market")
         return _panel_json(as_of, service.market_panel(_panel_stamp(as_of)))
 
+    def _sector_board(as_of: Optional[str]) -> str:
+        """The whole sector board as of the read instant (``None`` = now)."""
+
+        service.require_resource("janus://sector")
+        return _panel_json(as_of, service.sector_panel(_panel_stamp(as_of)))
+
     def _sector_panel(name: str, as_of: Optional[str]) -> str:
         service.require_resource("janus://sector/{name}")
         # The SDK decodes a template parameter once on 2.x and not at all on
@@ -677,12 +683,6 @@ def build_server(
         return _panel_json(
             as_of, service.stock_panel(decoded, _panel_stamp(as_of))
         )
-
-    @server.resource("janus://sector")
-    @_guarded_json
-    def sector_resource() -> str:
-        service.require_resource("janus://sector")
-        return service.dump_json(service.sector_panel(datetime.now(timezone.utc)))
 
     @server.resource("janus://stock")
     @_guarded_json
@@ -709,6 +709,11 @@ def build_server(
         def market_resource(as_of: Optional[str] = None) -> str:
             return _market_panel(as_of)
 
+        @server.resource("janus://sector{?as_of}")
+        @_guarded_json
+        def sector_resource(as_of: Optional[str] = None) -> str:
+            return _sector_board(as_of)
+
         @server.resource("janus://sector/{name}{?as_of}")
         @_guarded_json
         def sector_named_resource(name: str, as_of: Optional[str] = None) -> str:
@@ -726,6 +731,15 @@ def build_server(
         @_guarded_json
         def market_resource_v1() -> str:
             return _market_panel(None)
+
+        @server.resource("janus://sector")
+        @_guarded_json
+        def sector_resource_v1() -> str:
+            # No query template, so this URI cannot name an instant: the newest
+            # materialized board is the only reading the store alone fixes,
+            # rather than the clock at the moment of the call (#451).
+            service.require_resource("janus://sector")
+            return _panel_json(None, service.sector_panel(None))
 
         @server.resource("janus://sector/{name}")
         @_guarded_json

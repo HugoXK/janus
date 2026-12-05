@@ -72,7 +72,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus://entities` | Entity graph catalog |
 | `janus://provenance` | Citation catalog for known observations |
 | `janus://market{?as_of}` | Market dashboard at `as_of`, or an explicit `not_materialized` payload |
-| `janus://sector` | Sector dashboard with every sector row |
+| `janus://sector{?as_of}` | Sector dashboard with every sector row at `as_of` |
 | `janus://sector/{name}{?as_of}` | Sector dashboard with the named sector row at `as_of` |
 | `janus://stock` | Says which template answers a stock read |
 | `janus://stock/{entity}{?as_of}` | Stock dashboard for one entity at `as_of`; `{entity}` must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` |
@@ -104,9 +104,11 @@ zeroed dashboard; the message names the feature, row and field. The bare
 `janus://stock` form cannot answer without an entity, so it names the
 `janus://stock/{entity}` template rather than inventing a default.
 
-**Choosing the instant.** On `mcp` 2.x the three templates above take an optional
-`?as_of=` query parameter: an ISO 8601 timestamp with a timezone, e.g.
-`janus://market?as_of=2026-01-02T00:00:00Z`. Without it the read uses the current
+**Choosing the instant.** On `mcp` 2.x the four dashboard templates above take
+an optional `?as_of=` query parameter: an ISO 8601 timestamp with a timezone,
+e.g. `janus://market?as_of=2026-01-02T00:00:00Z` or
+`janus://sector?as_of=2026-01-02T00:00:00Z` (the bare sector read is a panel
+read too, so it takes the same instant). Without it the read uses the current
 instant exactly as before, so the plain URIs keep working. The parameter is
 validated by the strict parser the calibration resources use: a naive timestamp
 is refused with `as_of must be timezone-aware`, an unparseable one names `as_of`
@@ -121,10 +123,18 @@ asked" and "when the inputs were computed" cannot be confused. A
 echo, so there `as_of` is the request instant.
 
 **`mcp` 1.x.** The 1.x SDK has no query templates — its template compiler treats
-`{?...}` as a malformed named group — so on 1.x the three panel resources are
+`{?...}` as a malformed named group — so on 1.x the four dashboard resources are
 registered without `as_of`. A client that appends `?as_of=` to one of them gets
 an unknown-resource error rather than a page that quietly ignores the instant.
-Everything else in this section is the same on both generations.
+The bare `janus://sector` read is where that generation differs in meaning as
+well as in syntax: it cannot name an instant, so it answers with the **newest
+materialized** sector board instead of the clock, which makes the same URI
+reproducible on a store that has not moved. A store whose newest sector vector
+is stamped later than the read clock therefore reads differently on 1.x (that
+vector) and 2.x (the last vector at or before now). The named templates keep the
+read instant on 1.x — there is nothing else for them to use — and the
+`requested_as_of` rules described above apply to them as on 2.x. Everything else
+in this section is the same on both generations.
 
 **Panel identity charsets.** An entity id (`janus://stock/{entity}`) and the
 entity ids a hint names must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` — a

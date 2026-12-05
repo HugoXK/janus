@@ -138,6 +138,13 @@ def _parse_time(value: datetime | str) -> datetime:
 MARKET_PANEL_ENTITY = "panel:market"
 SECTOR_PANEL_ENTITY = "panel:sector"
 
+#: The bound that makes ``FeatureStore.snapshot``'s ``as_of <= ?`` clause select
+#: the newest materialization, for a panel read that names no instant (#451).
+#: A URI without a query parameter cannot say *when*, so asking the clock would
+#: make the same read answer two different questions a second apart; the newest
+#: board is the only meaning the store alone determines.
+_NEWEST_AS_OF = datetime.max.replace(tzinfo=timezone.utc)
+
 _MARKET_PANEL_REQUIRED = ("regime", "breadth", "volatility", "indices")
 _SECTOR_ROW_FIELDS = (
     "sector",
@@ -1781,7 +1788,7 @@ class JanusService:
         return _with_requested_as_of(_dump(dashboard), stamp, snapshot["as_of"])
 
     def sector_panel(
-        self, as_of: str | datetime, *, name: Optional[str] = None
+        self, as_of: str | datetime | None, *, name: Optional[str] = None
     ) -> dict[str, Any]:
         """Read one sector (or every sector) from the materialized sector vector.
 
@@ -1790,6 +1797,11 @@ class JanusService:
         against the dashboard contract and refuses a blank, duplicated or
         non-numeric row instead of rendering a zeroed table. A sector that the
         vector does not carry is ``not_materialized`` and names the sector.
+
+        ``as_of=None`` names no instant at all — the form a resource URI takes
+        when the transport cannot carry ``?as_of=`` — and reads the newest
+        materialization (#451). Only a missing vector then falls back to the
+        read instant, as every ``not_materialized`` payload does.
         """
 
         self.require_resource(
@@ -1797,11 +1809,15 @@ class JanusService:
         )
         if name is not None:
             name = _panel_sector_name(name, label="sector name")
-        stamp = _parse_time(as_of)
-        snapshot = FeatureStore(self.store).snapshot(SECTOR_PANEL_ENTITY, stamp)
+        stamp = None if as_of is None else _parse_time(as_of)
+        snapshot = FeatureStore(self.store).snapshot(
+            SECTOR_PANEL_ENTITY, _NEWEST_AS_OF if stamp is None else stamp
+        )
         if snapshot is None:
             payload = _not_materialized(
-                "sector", entity_id=SECTOR_PANEL_ENTITY, as_of=stamp
+                "sector",
+                entity_id=SECTOR_PANEL_ENTITY,
+                as_of=datetime.now(timezone.utc) if stamp is None else stamp,
             )
             if name is not None:
                 payload["sector"] = name
@@ -1872,7 +1888,12 @@ class JanusService:
             sectors=frame,
             features_hash=snapshot["features_hash"],
         )
-        return _with_requested_as_of(_dump(dashboard), stamp, snapshot["as_of"])
+        payload = _dump(dashboard)
+        if stamp is None:
+            # Nothing was requested, so there is nothing to echo beside the
+            # selected vector's own stamp (#451 AC2/AC4).
+            return payload
+        return _with_requested_as_of(payload, stamp, snapshot["as_of"])
 
     def stock_panel(self, entity_id: str, as_of: str | datetime) -> dict[str, Any]:
         """Read one entity's stock dashboard, or say why it is missing.
