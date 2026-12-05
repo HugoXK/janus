@@ -47,6 +47,9 @@ drift apart.
    that seat's `Seat-token-sha256:` (see [docs/REVIEW.md](REVIEW.md)).
    A verdict whose `Seat-token:` does not bind to a claim at the live head is
    refused, and `Written-by:` is a human label, not an authorization.
+   The effective tier is `max(declared label, floor(changed paths))`: editing
+   `.github/scripts/**`, `.github/workflows/**`, the merge scripts, CODEOWNERS,
+   the Makefile or a gate test forces T2 whatever the label says.
 4. **Re-run, do not trust.** Run the five gates yourself on the reviewed tip and
    record the commands and output under `Ran:`. CI results belong under
    `Findings:`, never under `Ran:`.
@@ -62,18 +65,26 @@ drift apart.
 1. **The verdict is a PASS on the PR's current head SHA.**
    `scripts/check-verdict.sh <repo> <pr>` (or `make merge-pr`, which runs the
    equivalent checks) must return 0.
-2. **Both required seats** for `risk:T2`/`risk:T3` have a PASS at that SHA; the
-   author is not one of them.
+2. **The required seats** for the effective tier have a PASS at that SHA:
+   `risk:T3` two distinct declared seats, `risk:T1` and `risk:T2` one. The
+   author is never one of them. The gate computes
+   `max(declared label, floor(changed paths))`, so a `risk:T1` PR that touches an
+   enforcement path is reported as `risk floor: T2 > declared T1 (<path>)` and
+   still needs its seat.
 3. **All required checks are green** on that SHA: `tests-ok`, `review-gate`,
    `merge-gate`. A re-run that turns a red green counts only for the run it
    re-ran.
 4. **No `security-block`** label or comment is open on the PR.
-5. **For `risk:T2`/`risk:T3`, a Security clearance row is bound to that SHA:** a
-   comment whose first line is `Security: no blocker at <40-hex>` by a login in
-   `SECURITY_LOGINS`. `scripts/merge-pr.sh` enforces it
-   (`merge_gate.py --require-security-row`); the merge record must cite
-   `Security-row: <comment id>`. A marker or a `Security-clear:` header lifts a
-   veto but never satisfies this row — it names no head.
+5. **For the effective `risk:T2`/`risk:T3` tier, a Security clearance row is
+   bound to that SHA:** a comment whose first line is
+   `Security: no blocker at <40-hex>` by a login in `SECURITY_LOGINS`.
+   `scripts/merge-pr.sh` enforces it (`merge_gate.py --require-security-row`);
+   the merge record must cite `Security-row: <comment id>`. The row follows the
+   effective tier, not the label: the path floor raises a declared T1, and a
+   `risk:T2`/`T3` label replaced by `risk:T1` after the newest review on the
+   live head is refused unless the row covers that head (the timeline braces).
+   A marker or a `Security-clear:` header lifts a veto but never satisfies this
+   row — it names no head.
 6. **Merge only through the script:**
 
    ```

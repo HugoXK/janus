@@ -182,8 +182,44 @@ unknown signer and `4` bad signature, expired, replayed or snapshot mismatch.
 | Sender or recipient identity is spoofed | A recipient trusts a bundle from the wrong party | Bundle path: Ed25519 signature plus a fingerprint-pinned trust anchor; the carried fingerprint must be derived from the signing key. HMAC path: envelope carries `identity.key_id` and `approval.approved_by` is inside the signature | implemented (bundle) / partial (HMAC) | No published key directory or bot-social handle binding yet; HMAC is symmetric |
 | An old, previously valid envelope is replayed | Stale or withdrawn forecasts are presented as current | Bundle path: 24h `expires_at` plus a nonce and an append-only accepted-nonce log, so a second `accept` returns `replayed`; sign refuses an expired approval. The nonce check and the `accepted` line it authorises are one critical section under an exclusive `flock` on `<log>.lock`, so concurrent accepts cannot both see the nonce as absent. HMAC path: unchanged | implemented (bundle) / not implemented (HMAC) | An operator who deletes the audit log loses the replay store |
 | An approval is bypassed or raced | A change that should need sign-off is applied anyway | Bundle path: `sign_approved` refuses unless the request is in `.approved/` and unexpired; a second decision raises; a rejection writes no bundle. HMAC path: one `UPDATE ... WHERE status = 'pending'` | implemented (bundle) / partial (HMAC) | A local process can still write `.approved/<id>.json` by hand; the signature then names the operator's own key |
-| The audit trail is edited or deleted | The local record of who approved what is unreliable | Bundle path: append-only JSONL, `O_APPEND` + fsync per line, `O_NOFOLLOW` and `0600` so a planted link cannot redirect an append; bundles and requests are written `mkstemp` + `os.replace` at `0600` in `0700` directories. HMAC path: `share_audit` has `BEFORE UPDATE`/`BEFORE DELETE` triggers that abort | implemented | Neither log is a signed ledger; a same-user process can truncate the JSONL file |
+| The audit trail is edited or deleted | The local record of who approved what is unreliable | Bundle path: append-only JSONL, `O_APPEND` + fsync per line, `O_NOFOLLOW` and `0600` so a planted link cannot redirect an append; every transition's append takes the same `flock` as the replay check, so a `requested`/`approved`/`rejected`/`signed` line cannot land inside another process's tail repair; bundles and requests are written `mkstemp` + `os.replace` at `0600` in `0700` directories. HMAC path: `share_audit` has `BEFORE UPDATE`/`BEFORE DELETE` triggers that abort | implemented | Neither log is a signed ledger; a same-user process can truncate the JSONL file |
 | Sharing leaks licensed data or provider keys | Terms-of-service breach or credential leak | `ShareService` refuses empty snapshot hashes; callers choose the payload | not implemented | There is no automatic provider-field/secret filter yet |
+
+**Damaged audit log — documented recovery, never automatic.** The log is the
+only copy of the accepted nonces, so the tool refuses to rewrite it. Two damage
+shapes are detected and named rather than silently truncated: a raw NUL in a
+line (the `2bd9f2c0` splice joined two records with one; the writer never emits
+a NUL) and a line that parses as JSON but is not an audit record (`at`,
+`event`, `request_id` and `actor` must be strings). A spliced log is repaired on
+a **copy**, only when every NUL-separated part parses as a record, and the
+recovered file is written `0600` under a new name — never in place:
+
+```python
+import os, shutil
+from pathlib import Path
+from janus.share.audit import split_nul_splice
+
+log = Path("~/.janus/share/audit.jsonl").expanduser()
+copy = log.with_name(log.name + ".copy")
+shutil.copy2(log, copy)                      # copy first; never rewrite in place
+parts: list[bytes] = []
+for line in copy.read_bytes().split(b"\n"):
+    split = split_nul_splice(line)           # None unless every part is a record
+    parts.extend(split if split is not None else ([line] if line else []))
+recovered = log.with_name(log.name + ".recovered")
+descriptor = os.open(recovered, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(descriptor, "wb") as handle:
+    handle.write(b"\n".join(parts) + b"\n")
+# Check a bundle that was mid-append returns "replayed" against the recovered
+# file before replacing the original. A spliced line carries no checksum, so a
+# non-record half cannot be recovered and must be reported, not guessed.
+```
+
+A torn **first** record is different: its nonce bytes never reached disk, so it
+**cannot be repaired** — remove the log by hand to start a new replay store, and
+treat any bundle that was mid-append as unverified (it may be accepted again).
+Deleting a replay store is an operator decision with a security consequence; no
+command performs it.
 
 **Open risks — sharing and approvals**
 

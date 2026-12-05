@@ -80,6 +80,7 @@ class CalendarSession:
     timezone: str = ""
     retrieved_at: str = ""
     source_uri: str = ""
+    authoritative: bool = False
 
     @property
     def half_day(self) -> bool:
@@ -115,6 +116,7 @@ class CalendarSession:
             "timezone": self.timezone,
             "retrieved_at": self.retrieved_at,
             "source_uri": self.source_uri,
+            "authoritative": self.authoritative,
         }
 
 
@@ -133,6 +135,25 @@ class CalendarFile:
     breaks: tuple[tuple[str, str], ...]
     holidays: dict[Date, str] = field(default_factory=dict)
     half_days: dict[Date, str] = field(default_factory=dict)
+    authoritative: bool = False
+
+
+def _authoritative(path: Path, payload: dict[str, Any]) -> bool:
+    """The optional ``authoritative`` flag: absent means the file is a sample.
+
+    The files shipped in ``examples/`` pin the format rather than quote an
+    exchange notice, so they leave the key out and stay readable. A declared
+    value of the wrong type is a usage error naming the file and the field,
+    like every other malformed key; ``1`` and ``"true"`` are refused because
+    a lenient read would let a typo claim authority silently.
+    """
+
+    if "authoritative" not in payload:
+        return False
+    raw = payload["authoritative"]
+    if not isinstance(raw, bool):
+        raise CalendarError(f"{path}: authoritative must be a boolean")
+    return raw
 
 
 def _clock(value: Any, *, where: str) -> str:
@@ -250,6 +271,7 @@ def _load_file(path: Path) -> CalendarFile:
         breaks=breaks,
         holidays=holidays,
         half_days=half_days,
+        authoritative=_authoritative(path, payload),
     )
 
 
@@ -350,6 +372,7 @@ class CalendarStore:
                 timezone=calendar.timezone,
                 retrieved_at=retrieved,
                 source_uri=calendar.source_uri,
+                authoritative=calendar.authoritative,
             )
         if day in calendar.half_days:
             return CalendarSession(
@@ -363,6 +386,7 @@ class CalendarStore:
                 timezone=calendar.timezone,
                 retrieved_at=retrieved,
                 source_uri=calendar.source_uri,
+                authoritative=calendar.authoritative,
             )
         if day in calendar.holidays:
             return CalendarSession(
@@ -373,6 +397,7 @@ class CalendarStore:
                 timezone=calendar.timezone,
                 retrieved_at=retrieved,
                 source_uri=calendar.source_uri,
+                authoritative=calendar.authoritative,
             )
         return CalendarSession(
             mic=mic,
@@ -385,6 +410,7 @@ class CalendarStore:
             timezone=calendar.timezone,
             retrieved_at=retrieved,
             source_uri=calendar.source_uri,
+            authoritative=calendar.authoritative,
         )
 
     def sessions(

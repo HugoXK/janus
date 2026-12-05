@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from ..memory.entities import check_entity_id
 from ..memory.models import utcnow
 from ..memory.store import JanusStore
 from .features import features_hash
@@ -40,6 +41,7 @@ class FeatureStore:
         source_hash: str = "",
         allow_revision: bool = False,
     ) -> str:
+        entity_id = check_entity_id(entity_id)
         stamp = _normalize_as_of(as_of)
         digest = features_hash(features)
 

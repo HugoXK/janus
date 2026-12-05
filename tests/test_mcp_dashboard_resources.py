@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import importlib.metadata
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +14,7 @@ from janus.analysis.dashboards import (
     StockDashboard,
 )
 from janus.analysis.feature_store import FeatureStore
+from janus.mcp.compat import SDK_QUERY_TEMPLATES
 from janus.mcp.service import (
     MARKET_PANEL_ENTITY,
     SECTOR_PANEL_ENTITY,
@@ -332,12 +335,368 @@ def test_sector_panel_refuses_a_padded_or_control_name(name: str) -> None:
         _service().sector_panel(AS_OF, name=name)
 
 
-def test_the_named_sector_template_decodes_a_percent_encoded_space() -> None:
-    # A standards-conforming client writes the space as %20; both spellings must
-    # reach the same row. An invalid escape is left as written, so a name with a
-    # literal '%' needs no special case.
-    from janus.mcp.server import _resource_parameter
+# --- #451: as_of on the three panel resources, and the one-decode rule -------
+#
+# These go through a real ``MCPServer.read_resource`` rather than only
+# ``JanusService``: the decode step #437's tests split in half sits between the
+# URI template and the handler, so a service-only test cannot see it.
 
-    assert _resource_parameter("Health%20Care") == "Health Care"
-    assert _resource_parameter("Health Care") == "Health Care"
-    assert _resource_parameter("50% Growth") == "50% Growth"
+AS_OF_ISO = "2026-01-02T00:00:00Z"
+LATE = datetime(2026, 2, 2, tzinfo=timezone.utc)
+LATE_ISO = "2026-02-02T00:00:00Z"
+FUTURE_ISO = "2026-06-01T00:00:00Z"
+#: Newer than any clock a test run plausibly sees, so "newest" and "now"
+#: cannot select the same vector.
+NEWEST = datetime(2100, 1, 1, tzinfo=timezone.utc)
+
+
+def _sdk_label() -> str:
+    # ``mcp`` is absent in the default (``dev``-only) job as well as old in the
+    # mcp-v1 job; name which one it is instead of raising on the lookup.
+    try:
+        return f"mcp {importlib.metadata.version('mcp')}"
+    except importlib.metadata.PackageNotFoundError:
+        return "mcp is not installed"
+
+
+def _requires_query_templates() -> None:
+    if not SDK_QUERY_TEMPLATES:
+        pytest.skip(f"{_sdk_label()}: no query templates; the as_of query is 2.x-only")
+
+
+def _requires_no_query_templates() -> None:
+    if SDK_QUERY_TEMPLATES:
+        pytest.skip(f"{_sdk_label()}: query templates exist; this is the 1.x read")
+
+
+def _two_vector_store() -> JanusStore:
+    """Market, sector and stock vectors at two instants, so as_of can select."""
+
+    store = JanusStore(":memory:")
+    feature_store = FeatureStore(store)
+    feature_store.materialize(MARKET_PANEL_ENTITY, AS_OF, dict(FIXTURE["market"]))
+    feature_store.materialize(
+        SECTOR_PANEL_ENTITY, AS_OF, json.loads(json.dumps(FIXTURE["sector"]))
+    )
+    feature_store.materialize("NVDA", AS_OF, dict(FIXTURE["stock"]))
+
+    later_market = json.loads(json.dumps(FIXTURE["market"]))
+    later_market["regime"] = "risk-off"
+    feature_store.materialize(MARKET_PANEL_ENTITY, LATE, later_market)
+    later_sector = json.loads(json.dumps(FIXTURE["sector"]))
+    later_sector["sectors"][0]["rs_ratio"] = 99.0
+    feature_store.materialize(SECTOR_PANEL_ENTITY, LATE, later_sector)
+    later_stock = json.loads(json.dumps(FIXTURE["stock"]))
+    later_stock["close"] = 250.0
+    feature_store.materialize("NVDA", LATE, later_stock)
+    return store
+
+
+def _store_with_a_future_sector_vector() -> JanusStore:
+    """An early board plus a newer one stamped after any plausible read clock."""
+
+    store = JanusStore(":memory:")
+    feature_store = FeatureStore(store)
+    feature_store.materialize(
+        SECTOR_PANEL_ENTITY, AS_OF, json.loads(json.dumps(FIXTURE["sector"]))
+    )
+    newest = json.loads(json.dumps(FIXTURE["sector"]))
+    newest["sectors"][0]["rs_ratio"] = 42.0
+    feature_store.materialize(SECTOR_PANEL_ENTITY, NEWEST, newest)
+    return store
+
+
+def _store_with_sector(sector: str) -> JanusStore:
+    """One store whose first sector row carries ``sector``."""
+
+    fixture = json.loads(json.dumps(FIXTURE["sector"]))
+    fixture["sectors"][0]["sector"] = sector
+    store = JanusStore(":memory:")
+    FeatureStore(store).materialize(SECTOR_PANEL_ENTITY, AS_OF, fixture)
+    return store
+
+
+def _server(store: JanusStore):
+    pytest.importorskip("mcp")
+    from janus.mcp.auth import Authorizer, TokenRegistry
+    from janus.mcp.server import build_server
+
+    registry = TokenRegistry.from_mapping(
+        {"callers": [{"id": "reader", "token": "reader-token", "scopes": ["read"]}]}
+    )
+    return build_server(
+        store,
+        authorizer=Authorizer(store, tokens=registry, caller_token="reader-token"),
+    )
+
+
+def _read_text(server, uri: str) -> str:
+    contents = asyncio.run(server.read_resource(uri))
+    return next(iter(contents)).content
+
+
+def _read(server, uri: str) -> dict:
+    return json.loads(_read_text(server, uri))
+
+
+@pytest.mark.parametrize(
+    ("uri", "call"),
+    [
+        (
+            f"janus://market?as_of={AS_OF_ISO}",
+            lambda service: service.market_panel(AS_OF),
+        ),
+        (
+            f"janus://sector/Technology?as_of={AS_OF_ISO}",
+            lambda service: service.sector_panel(AS_OF, name="Technology"),
+        ),
+        (
+            f"janus://stock/NVDA?as_of={AS_OF_ISO}",
+            lambda service: service.stock_panel("NVDA", AS_OF),
+        ),
+    ],
+    ids=["market", "sector", "stock"],
+)
+def test_panel_resource_as_of_matches_the_tool_payload(uri, call) -> None:
+    _requires_query_templates()
+    store = _two_vector_store()
+    payload = _read(_server(store), uri)
+
+    assert payload == call(JanusService(store))
+    assert payload["as_of"].startswith("2026-01-02")
+    assert "requested_as_of" not in payload
+
+
+def test_panel_payload_echoes_the_selected_stamp_and_the_request() -> None:
+    _requires_query_templates()
+    store = _two_vector_store()
+    payload = _read(_server(store), "janus://market?as_of=2026-01-15T00:00:00Z")
+
+    assert payload["as_of"].startswith("2026-01-02")
+    assert payload["requested_as_of"].startswith("2026-01-15")
+
+
+def test_panel_resource_without_as_of_keeps_todays_payload() -> None:
+    store = _two_vector_store()
+    server = _server(store)
+
+    first = _read_text(server, "janus://market")
+    second = _read_text(server, "janus://market")
+
+    assert first == second
+    payload = json.loads(first)
+    assert payload["as_of"].startswith("2026-02-02")
+    assert "requested_as_of" not in payload
+
+
+def test_panel_resource_without_as_of_reports_missing_data() -> None:
+    payload = _read(_server(JanusStore(":memory:")), "janus://market")
+
+    assert payload["status"] == "not_materialized"
+    assert payload["panel"] == "market"
+    assert payload["entity_id"] == MARKET_PANEL_ENTITY
+    assert "janus features materialize" in payload["hint"]
+    # No vector to echo, so the read instant is the stamp.
+    assert payload["as_of"].endswith("+00:00")
+
+
+@pytest.mark.parametrize(
+    ("value", "fragment"),
+    [
+        ("not-a-date", "as_of must be an ISO 8601 timestamp"),
+        ("2026-13-01", "as_of must be an ISO 8601 timestamp"),
+        ("2026-01-02T00:00:00", "as_of must be timezone-aware"),
+    ],
+)
+def test_panel_resource_refuses_a_bad_as_of(value: str, fragment: str) -> None:
+    _requires_query_templates()
+    payload = _read(_server(_two_vector_store()), f"janus://market?as_of={value}")
+
+    assert "error" in payload
+    message = payload["error"]["message"]
+    assert "as_of" in message
+    assert fragment in message
+    assert "Traceback" not in json.dumps(payload)
+
+
+def test_two_as_of_values_select_two_materialized_vectors() -> None:
+    _requires_query_templates()
+    server = _server(_two_vector_store())
+
+    early = _read(server, f"janus://market?as_of={AS_OF_ISO}")
+    late = _read(server, f"janus://market?as_of={LATE_ISO}")
+
+    assert early["regime"] == "risk-on"
+    assert late["regime"] == "risk-off"
+    assert early["features_hash"] != late["features_hash"]
+    assert early["as_of"].startswith("2026-01-02")
+    assert late["as_of"].startswith("2026-02-02")
+
+
+def test_the_same_as_of_returns_the_same_bytes() -> None:
+    _requires_query_templates()
+    server = _server(_two_vector_store())
+    uri = f"janus://market?as_of={AS_OF_ISO}"
+
+    assert _read_text(server, uri) == _read_text(server, uri)
+
+
+def test_a_future_as_of_reads_the_latest_known_vector() -> None:
+    _requires_query_templates()
+    payload = _read(_server(_two_vector_store()), f"janus://market?as_of={FUTURE_ISO}")
+
+    assert payload["as_of"].startswith("2026-02-02")
+    assert payload["requested_as_of"].startswith("2026-06-01")
+
+
+# --- the bare sector read is a panel read too, so it takes an instant -------
+
+
+def test_bare_sector_resource_takes_as_of() -> None:
+    _requires_query_templates()
+    server = _server(_two_vector_store())
+
+    early = _read(server, f"janus://sector?as_of={AS_OF_ISO}")
+    late = _read(server, f"janus://sector?as_of={LATE_ISO}")
+
+    assert early["as_of"].startswith("2026-01-02")
+    assert late["as_of"].startswith("2026-02-02")
+    assert early["sectors"][0]["rs_ratio"] != late["sectors"][0]["rs_ratio"]
+    # The whole board, not one row: the query adds an instant, not a filter.
+    assert [row["sector"] for row in late["sectors"]] == ["Technology", "Energy"]
+    assert "requested_as_of" not in early
+
+
+def test_bare_sector_without_as_of_is_byte_stable() -> None:
+    server = _server(_two_vector_store())
+
+    first = _read_text(server, "janus://sector")
+    second = _read_text(server, "janus://sector")
+
+    assert first == second
+    payload = json.loads(first)
+    assert payload["as_of"].startswith("2026-02-02")
+    assert "requested_as_of" not in payload
+
+
+def test_version_1_bare_sector_reads_the_newest_vector_not_the_clock() -> None:
+    _requires_no_query_templates()
+    payload = _read(_server(_store_with_a_future_sector_vector()), "janus://sector")
+
+    assert payload["as_of"].startswith("2100-01-01")
+    assert payload["sectors"][0]["rs_ratio"] == 42.0
+    # Nothing was requested, so the clock is not echoed as one.
+    assert "requested_as_of" not in payload
+
+
+def test_version_1_bare_sector_on_an_empty_store_names_the_read_instant() -> None:
+    _requires_no_query_templates()
+    payload = _read(_server(JanusStore(":memory:")), "janus://sector")
+
+    assert payload["status"] == "not_materialized"
+    assert payload["panel"] == "sector"
+    assert payload["entity_id"] == SECTOR_PANEL_ENTITY
+    # No vector to echo, so the payload names when the read happened — not the
+    # internal bound that expresses "newest".
+    assert datetime.fromisoformat(payload["as_of"]) < NEWEST
+
+
+# --- R1 (#447): a '%' in a sector label is refused by name ------------------
+
+
+def test_percent_in_a_sector_name_is_refused_by_name() -> None:
+    with pytest.raises(ValueError) as caught:
+        _service_with_sector("50% Growth").sector_panel(AS_OF, name="50% Growth")
+
+    message = str(caught.value)
+    assert "%" in message
+    assert "not addressable by name" in message
+    assert "janus://sector" in message
+    # The named refusal, not the generic charset complaint.
+    assert "must match" not in message
+
+
+def test_encoded_percent_label_is_refused_by_name_over_the_transport() -> None:
+    payload = _read(_server(_two_vector_store()), "janus://sector/50%2520Growth")
+
+    assert "error" in payload
+    message = payload["error"]["message"]
+    assert "%" in message
+    assert "not addressable by name" in message
+    assert "janus://sector" in message
+
+
+# --- R2 (#447): the label charset is a closed set ---------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Health Care",
+        "Consumer Discretionary",
+        "Information Technology",
+        "S&P 500",
+    ],
+)
+def test_sector_charset_accepts_real_labels(name: str) -> None:
+    payload = _service_with_sector(name).sector_panel(AS_OF, name=name)
+
+    assert [row["sector"] for row in payload["sectors"]] == [name]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        'a"b',
+        " Health Care",
+        "Health  Care",
+        "Food, Beverage & Tobacco",
+        "Financials (ex-REITs)",
+        "A;B",
+    ],
+)
+def test_sector_charset_refuses_other_labels(name: str) -> None:
+    with pytest.raises(ValueError, match="sector name must match"):
+        _service().sector_panel(AS_OF, name=name)
+
+
+# --- R3 / F1: one decode on the whole chain, proved over the transport ------
+
+
+def test_transport_decodes_a_space_once_and_finds_the_row() -> None:
+    payload = _read(
+        _server(_store_with_sector("Health Care")), "janus://sector/Health%20Care"
+    )
+
+    assert [row["sector"] for row in payload["sectors"]] == ["Health Care"]
+
+
+def test_transport_double_encoding_is_refused_not_decoded_twice() -> None:
+    payload = _read(
+        _server(_store_with_sector("Health Care")), "janus://sector/Health%2520Care"
+    )
+
+    assert "error" in payload
+    message = payload["error"]["message"]
+    assert "%" in message
+    assert "not addressable by name" in message
+    assert "Traceback" not in json.dumps(payload)
+
+
+def test_server_module_does_not_decode_resource_parameters() -> None:
+    source = Path("core/janus/mcp/server.py").read_text(encoding="utf-8")
+
+    assert "unquote" not in source
+    assert "urllib.parse" not in source
+
+
+def test_docs_document_as_of_and_the_one_decode_rule() -> None:
+    text = Path("docs/MCP.md").read_text(encoding="utf-8")
+
+    assert "janus://market{?as_of}" in text
+    assert "janus://sector{?as_of}" in text
+    assert "janus://sector/{name}{?as_of}" in text
+    assert "janus://stock/{entity}{?as_of}" in text
+    assert "requested_as_of" in text
+    assert "timezone-aware" in text
+    assert "`mcp` 2.x" in text and "`mcp` 1.x" in text

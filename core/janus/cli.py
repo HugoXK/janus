@@ -4,11 +4,13 @@ import csv
 import json
 import math
 import os
+import secrets
 import sqlite3
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -49,6 +51,8 @@ from .analysis.event_templates import (
     load_template,
 )
 from .brief.schedule import (
+    JOB_KINDS,
+    JobKind,
     BriefRunError,
     BriefScheduleError,
     load_brief_schedule,
@@ -673,13 +677,25 @@ def briefs_run(
     as_of: Optional[str] = typer.Option(
         None, "--as-of", help="Force the run instant instead of the clock"
     ),
+    job: Optional[str] = typer.Option(
+        None,
+        "--job",
+        help="Job to run: brief (default), quality-report or drift-check",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Render the configured briefs once, as an outside scheduler would."""
 
     stamp = _as_of_option(as_of) if as_of is not None else None
+    if job is not None and job not in JOB_KINDS:
+        raise typer.BadParameter(
+            f"job must be one of {', '.join(JOB_KINDS)}, got {job!r}",
+            param_hint="'--job'",
+        )
     try:
         loaded = load_brief_schedule(schedule)
+        if job is not None and job != loaded.job:
+            loaded = replace(loaded, job=cast(JobKind, job))
         load_settings()
         run = run_scheduled_brief(_open_store(db), schedule=loaded, now=stamp)
     except BriefScheduleError as exc:
@@ -691,7 +707,10 @@ def briefs_run(
     if as_json:
         _emit_json(run.to_dict())
         return
-    typer.echo(f"brief run as_of={run.as_of.isoformat()} entities={len(run.entities)}")
+    if run.job == "brief":
+        typer.echo(f"brief run as_of={run.as_of.isoformat()} entities={len(run.entities)}")
+    else:
+        typer.echo(f"{run.job} run as_of={run.as_of.isoformat()}")
     typer.echo(f"wrote {run.output}")
     typer.echo(f"log {run.log_path}")
 
@@ -736,6 +755,20 @@ def briefs_status(
     if status["overdue"] and status["missed_by_seconds"] is not None:
         overdue += f" missed_by_seconds={status['missed_by_seconds']}"
     typer.echo(f"overdue: {overdue}")
+    for kind, group in status["by_job"].items():
+        group_last = group["last"]
+        if group_last is None:
+            typer.echo(f"job {kind}: last never overdue=true")
+            continue
+        job_detail = group_last.get("output") or group_last.get("error") or ""
+        job_suffix = f" {job_detail}" if job_detail else ""
+        job_overdue = "true" if group["overdue"] else "false"
+        if group["overdue"] and group["missed_by_seconds"] is not None:
+            job_overdue += f" missed_by_seconds={group['missed_by_seconds']}"
+        typer.echo(
+            f"job {kind}: last {group_last['at']} status={group_last['status']}"
+            f"{job_suffix} overdue={job_overdue}"
+        )
     if status["truncated"]:
         typer.echo("truncated: true (only the retained run-log lines were read)")
 
@@ -765,6 +798,28 @@ def snapshot(
             f"snapshot {payload['entity_id']} as_of={payload['as_of']} "
             f"count={payload['count']} hash={payload['snapshot_hash']}"
         )
+
+
+SERVE_AUTH_ENV = "JANUS_API_TOKEN"
+
+
+def _serve_api_token(team_auth: Optional[Any]) -> tuple[Optional[str], str]:
+    """Resolve the credential `janus serve` runs under: token (or None) and mode.
+
+    The old default was `None`: with neither `--team-tokens` nor
+    `JANUS_API_TOKEN`, every `/api/*` route answered unauthenticated while the
+    server printed only its URL. A user who starts the console should not have
+    to know the API beside it is open, so the default now generates a token and
+    prints it once. `--team-tokens` keeps the scoped table and needs no shared
+    token; an explicit `JANUS_API_TOKEN` still wins over generation.
+    """
+
+    if team_auth is not None:
+        return None, "team"
+    configured = os.environ.get(SERVE_AUTH_ENV)
+    if configured:
+        return configured, "env"
+    return secrets.token_urlsafe(32), "generated"
 
 
 @app.command()
@@ -807,15 +862,24 @@ def serve(
             )
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
+    token, auth_mode = _serve_api_token(team_auth)
     server = make_server(
         _open_store(db),
         host=host,
         port=port,
-        token=None if team_auth is not None else (os.environ.get("JANUS_API_TOKEN") or None),
+        token=token,
         team_auth=team_auth,
     )
     bound_port = server.server_address[1]
     typer.echo(f"janus api on http://{host}:{bound_port}")
+    if auth_mode == "generated":
+        typer.echo(
+            f"janus api auth: generated token for this run (shown once): Bearer {token}"
+        )
+    elif auth_mode == "env":
+        typer.echo(f"janus api auth: token from {SERVE_AUTH_ENV}")
+    else:
+        typer.echo("janus api auth: scoped team tokens (--team-tokens)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -5086,6 +5150,7 @@ def features_materialize(
     """Store one feature vector at an as-of instant; a conflict is not silent."""
 
     from .analysis.feature_store import FeatureConflict, FeatureStore
+    from .memory.entities import EntityIdError
 
     stamp = _as_of_option(as_of)
     body = _features_payload(features)
@@ -5099,8 +5164,9 @@ def features_materialize(
             source_hash=source_hash,
             allow_revision=allow_revision,
         )
-    except FeatureConflict as exc:
-        typer.echo(f"error [conflict]: {exc}", err=True)
+    except (EntityIdError, FeatureConflict) as exc:
+        kind = "entity-id" if isinstance(exc, EntityIdError) else "conflict"
+        typer.echo(f"error [{kind}]: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     normalised = stamp.astimezone(timezone.utc).isoformat()
@@ -6203,7 +6269,11 @@ def _calendar_store(explicit: Optional[Path]):
 
 
 def _render_calendar_session(session) -> str:
-    stamp = f"(retrieved {session.retrieved_at}, source {session.source_uri})"
+    # A file that does not declare itself authoritative pins the format only,
+    # so the answer says ``sample`` next to the source it cites instead of
+    # reading as if the cited notice had been transcribed.
+    marker = "" if session.authoritative else ", sample"
+    stamp = f"(retrieved {session.retrieved_at}{marker}, source {session.source_uri})"
     if session.status == "unknown":
         where = " ".join(
             part

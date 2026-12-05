@@ -33,9 +33,47 @@ Release v0.2.0
   (`on` by default) suppresses allowed rows only — a denial is always recorded —
   and `janus mcp audit --decision allowed|denied|all` filters presentation while
   keeping `--as-of` and `(recorded_at, seq)` ordering.
+- Local API: `janus serve` no longer starts open. With no credential it
+  generates a token, prints it once, and refuses `/api/*` without it; the
+  `/metrics` per-path map is capped and a 400 now carries a stable error code
+  and the `request_id`, never the exception text (#319).
+- Merge gate: the clearance tier is `max(declared label, floor(changed paths))`,
+  so editing the gate, a workflow, the merge scripts, CODEOWNERS, the Makefile or
+  a gate test forces T2 and is reported instead of silently accepted; a T2/T3
+  label replaced by `risk:T1` after the newest review on the live head is refused
+  without a row covering that head (#409).
+- Review gate: a PASS is accepted only when its `Seat-token:` hashes to the claim
+  comment's `Seat-token-sha256:` for the same seat and head; `Written-by:` is
+  attribution, not authorization, and a token is void once the head moves
+  (#399).
+- Share audit log: every append takes the log lock, and a NUL-spliced or
+  non-record line fails closed with a documented, manual recovery path instead of
+  being truncated (#398, #406).
 
 ### Fixed
-
+- Store: an as-of read compares the instant, not the ISO text (#464). An
+  `as_of` carrying a non-UTC offset (`2026-01-02T01:00:00+08:00`) is normalized
+  to UTC before it is compared with the stored `...+00:00` columns, so the same
+  instant spelled `Z`, `+00:00` or `+08:00` returns the same rows instead of
+  reading future rows. The cut covers `query_observations_as_of` (both
+  `published` and `observed` modes and the validity window),
+  `search_observations`, the macro read, and the quality report's entity list,
+  which now goes through the store's single as-of entry instead of its own
+  `published_at <= ?`. A naive timestamp is still passed through as written: the
+  store does not guess a zone. The other readers that compare stored timestamps
+  (source health, threads, security master, MCP approvals, transcripts,
+  persona evidence, portfolio ledger, review casefile) already normalized to UTC
+  and are unchanged.
+- Briefs: the scheduled-run dispatcher refuses an unknown job kind (#465). The
+  last branch used to be an unconditional drift build, so a fourth kind added to
+  `JOB_KINDS` without a matching branch would have emitted a drift document
+  labelled with the new kind instead of failing. It is now
+  `if schedule.job == "drift-check":`, then `assert_never(schedule.job)` under
+  `TYPE_CHECKING`, then `raise ValueError("unknown job kind: ...")`. `job` is a
+  `Literal`, so adding a kind without a branch is a `mypy` error
+  (`Argument 1 to "assert_never" has incompatible type "Literal[...]"`), and a
+  forged runtime value still raises `ValueError` naming the kind. An unknown
+  kind writes no document and no successful run-log line.
 - Feature history ordering is documented as what it is (#402 N5):
   `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
   key `(entity_id, as_of, name, version)` and the query's fixed entity/name/
@@ -55,6 +93,26 @@ Release v0.2.0
 
 ### Added
 
+- Briefs: a scheduled run can render one of three jobs. `[brief] job` is
+  `brief` (the default), `quality-report` or `drift-check`; an unknown value is
+  refused by name instead of falling back to `brief`, `entities` is required by
+  `brief` and refused by the other two, and `janus briefs run --job <kind>`
+  overrides the declared job for one invocation. `quality-report` writes
+  `<output_dir>/quality-<stamp>.json` — one entry per source with its check
+  counts and issues, with the `as_of` cut applied in SQL — and `drift-check`
+  writes `drift-<stamp>.json`. Both are deterministic functions of the store at
+  the run instant, `[[brief.targets]]` delivers all three kinds, and
+  `janus briefs status` gains `by_job` (one group per kind seen in the log plus
+  the declared kind) while a log line without `job` still reads as `brief`
+  (#433).
+- Briefs: `drift-check` reports calibration drift on the schedule: it passes
+  `drift_window_days` (1..365, default 30), `drift_baseline_days` (1..730,
+  default 90, must be `>=` the window), `drift_min_samples` (1..10000, default
+  20) and `drift_threshold` ((0, 1], Brier) to `JanusService.calibration_drift`,
+  echoes the applied knobs, and reports `status: drift` when any cohort drifted
+  (the run still exits 0). `counts.points` is the module's own
+  `recent_samples + baseline_samples` and `counts.skipped` its non-probabilistic
+  rows, so the job never recounts a statistic (#434).
 - Briefs: `janus briefs run` retries a failed attempt up to `[brief]
   retries` (0..5) with `backoff_seconds * 2**(attempt-1)` between attempts, and
   each attempt appends one typed run-log line that shares the run instant, so a

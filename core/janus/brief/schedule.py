@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from time import sleep as _sleep
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, assert_never, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python 3.11+
@@ -46,11 +46,38 @@ _SCHEDULE_KEYS = {
     "retries",
     "backoff_seconds",
     "targets",
+    "job",
+    "drift_window_days",
+    "drift_baseline_days",
+    "drift_min_samples",
+    "drift_threshold",
 }
 RETRY_MAX = 5
 BACKOFF_MAX = 60.0
 GRACE_MAX = 3600
 TARGET_KINDS = ("file",)
+#: The job a run renders. ``brief`` is the default, and the only kind that reads
+#: ``entities``; the other two are the scheduled reports of #433 and #434.
+JobKind = Literal["brief", "quality-report", "drift-check"]
+JOB_KINDS: tuple[JobKind, ...] = ("brief", "quality-report", "drift-check")
+JOB_OUTPUT_PREFIX: dict[JobKind, str] = {
+    "brief": "brief",
+    "quality-report": "quality",
+    "drift-check": "drift",
+}
+DRIFT_WINDOW_MAX = 365
+DRIFT_BASELINE_MAX = 730
+DRIFT_MIN_SAMPLES_MAX = 10000
+DRIFT_WINDOW_DEFAULT = 30
+DRIFT_BASELINE_DEFAULT = 90
+DRIFT_MIN_SAMPLES_DEFAULT = 20
+DRIFT_THRESHOLD_DEFAULT = 0.05
+DRIFT_KEYS = (
+    "drift_window_days",
+    "drift_baseline_days",
+    "drift_min_samples",
+    "drift_threshold",
+)
 
 Render = Callable[[str, datetime], dict[str, Any]]
 
@@ -97,8 +124,25 @@ class BriefSchedule:
     retries: int = 0
     backoff_seconds: float = 0.0
     targets: tuple[BriefTarget, ...] = ()
+    job: JobKind = "brief"
+    drift_window_days: int = DRIFT_WINDOW_DEFAULT
+    drift_baseline_days: int = DRIFT_BASELINE_DEFAULT
+    drift_min_samples: int = DRIFT_MIN_SAMPLES_DEFAULT
+    drift_threshold: float = DRIFT_THRESHOLD_DEFAULT
 
     def __post_init__(self) -> None:
+        origin = self.source
+        _check_job(self.job, origin)
+        if self.job == "drift-check":
+            window = _check_drift_days(
+                self.drift_window_days, "drift_window_days", DRIFT_WINDOW_MAX, origin
+            )
+            baseline = _check_drift_days(
+                self.drift_baseline_days, "drift_baseline_days", DRIFT_BASELINE_MAX, origin
+            )
+            _check_min_samples(self.drift_min_samples, origin)
+            _check_threshold(self.drift_threshold, origin)
+            _check_baseline(window, baseline, origin)
         if not _AT_RE.match(str(self.at)):
             raise BriefScheduleError(f"brief.at must be HH:MM in 24-hour form, got {self.at!r}")
         if not str(self.timezone).strip():
@@ -106,15 +150,16 @@ class BriefSchedule:
                 "brief.timezone must be an explicit IANA zone or offset, not a bare local time"
             )
         _resolve_zone(str(self.timezone))
-        if not self.entities:
-            raise BriefScheduleError("brief.entities must name at least one entity")
-        for entity in self.entities:
-            if not isinstance(entity, str) or not entity.strip():
-                raise BriefScheduleError(
-                    f"brief.entities must contain non-empty strings, got {entity!r}"
-                )
-        if len(set(self.entities)) != len(self.entities):
-            raise BriefScheduleError("brief.entities contains a duplicate")
+        if self.job == "brief":
+            if not self.entities:
+                raise BriefScheduleError("brief.entities must name at least one entity")
+            for entity in self.entities:
+                if not isinstance(entity, str) or not entity.strip():
+                    raise BriefScheduleError(
+                        f"brief.entities must contain non-empty strings, got {entity!r}"
+                    )
+            if len(set(self.entities)) != len(self.entities):
+                raise BriefScheduleError("brief.entities contains a duplicate")
         if not str(self.output_dir).strip():
             raise BriefScheduleError("brief.output_dir must not be empty")
         if not str(self.log_path).strip():
@@ -141,11 +186,22 @@ class BriefSchedule:
         data: dict[str, Any] = {
             "at": self.at,
             "timezone": self.timezone,
-            "entities": list(self.entities),
             "output_dir": str(self.output_dir),
             "log": str(self.log_path),
             "source": self.source,
         }
+        # Only ``brief`` renders entities, so only ``brief`` names them; and only
+        # a non-brief run names its job. A run with no job configured therefore
+        # writes the same summary bytes it wrote before jobs existed.
+        if self.job == "brief":
+            data["entities"] = list(self.entities)
+        else:
+            data["job"] = self.job
+        if self.job == "drift-check":
+            data["drift_window_days"] = self.drift_window_days
+            data["drift_baseline_days"] = self.drift_baseline_days
+            data["drift_min_samples"] = self.drift_min_samples
+            data["drift_threshold"] = self.drift_threshold
         # Additive keys stay out of the default summary so a run that configures
         # neither retries nor targets writes the same payload bytes as before.
         if self.retries:
@@ -164,15 +220,19 @@ class BriefRun:
     log_path: Path
     entities: tuple[str, ...]
     attempts: int = 1
+    job: JobKind = "brief"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "as_of": _iso_z(self.as_of),
             "output": str(self.output),
             "log": str(self.log_path),
             "entities": list(self.entities),
             "attempts": self.attempts,
         }
+        if self.job != "brief":
+            data["job"] = self.job
+        return data
 
 
 def _resolve_zone(name: str) -> tzinfo:
@@ -212,6 +272,64 @@ def _check_backoff(value: object, origin: str) -> float:
             f"got {value!r}"
         )
     return float(value)
+
+
+def _where(origin: Optional[str]) -> str:
+    return f"{origin}: " if origin else ""
+
+
+def _check_job(value: object, origin: Optional[str] = None) -> JobKind:
+    if not isinstance(value, str) or value not in JOB_KINDS:
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.job must be one of {', '.join(JOB_KINDS)}, got {value!r}"
+        )
+    return cast(JobKind, value)
+
+
+def _check_drift_days(
+    value: object, key: str, maximum: int, origin: Optional[str]
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.{key} must be an integer in 1..{maximum}, got {value!r}"
+        )
+    return value
+
+
+def _check_min_samples(value: object, origin: Optional[str]) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= DRIFT_MIN_SAMPLES_MAX
+    ):
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.drift_min_samples must be an integer in "
+            f"1..{DRIFT_MIN_SAMPLES_MAX}, got {value!r}"
+        )
+    return value
+
+
+def _check_threshold(value: object, origin: Optional[str]) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or not 0 < float(value) <= 1
+    ):
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.drift_threshold must be a number in (0, 1], got {value!r}"
+        )
+    return float(value)
+
+
+def _check_baseline(window: int, baseline: int, origin: Optional[str]) -> None:
+    """A baseline shorter than the recent window would score the same days twice."""
+
+    if baseline < window:
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.drift_baseline_days ({baseline}) must be at least "
+            f"brief.drift_window_days ({window})"
+        )
 
 
 def _parse_targets(section: dict[str, Any], origin: str) -> tuple[BriefTarget, ...]:
@@ -283,11 +401,24 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
         raise BriefScheduleError(
             f"{origin}: [brief] has unknown key(s) {', '.join(sorted(unknown))}"
         )
-    for required in ("at", "timezone", "entities", "output_dir", "log"):
+    declared = _check_job(section.get("job", "brief"), origin)
+    for required in ("at", "timezone", "output_dir", "log"):
         if required not in section:
             raise BriefScheduleError(f"{origin}: [brief] is missing {required!r}")
+    if declared == "brief":
+        if "entities" not in section:
+            raise BriefScheduleError(f"{origin}: [brief] is missing 'entities'")
+    elif "entities" in section:
+        # Refused by name rather than ignored: a file that names entities for a
+        # job that renders none is a mistake, and silently dropping it hides it.
+        raise BriefScheduleError(f"{origin}: brief.entities is not used by job {declared}")
+    unused = sorted(set(section) & set(DRIFT_KEYS))
+    if unused and declared != "drift-check":
+        raise BriefScheduleError(
+            f"{origin}: brief.{unused[0]} is not used by job {declared}"
+        )
 
-    entities = section["entities"]
+    entities = section.get("entities", [])
     if not isinstance(entities, list):
         raise BriefScheduleError(f"{origin}: brief.entities must be an array")
     output_dir = str(section["output_dir"])
@@ -311,6 +442,13 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
         retries=_check_retries(section.get("retries", 0), origin),
         backoff_seconds=_check_backoff(section.get("backoff_seconds", 0.0), origin),
         targets=_parse_targets(section, origin),
+        job=declared,
+        # Left unvalidated here: ``__post_init__`` runs the same checks with the
+        # file path as origin, so the message is identical and there is one gate.
+        drift_window_days=section.get("drift_window_days", DRIFT_WINDOW_DEFAULT),
+        drift_baseline_days=section.get("drift_baseline_days", DRIFT_BASELINE_DEFAULT),
+        drift_min_samples=section.get("drift_min_samples", DRIFT_MIN_SAMPLES_DEFAULT),
+        drift_threshold=section.get("drift_threshold", DRIFT_THRESHOLD_DEFAULT),
     )
 
 
@@ -446,6 +584,10 @@ def _log_line(
     error: Optional[str] = None,
     output: Optional[str] = None,
     targets: int = 0,
+    job: JobKind = "brief",
+    sources: Optional[int] = None,
+    drift: Optional[bool] = None,
+    cohorts: Optional[int] = None,
 ) -> str:
     record: dict[str, Any] = {"at": _iso_z(stamp), "status": status}
     if record_attempt:
@@ -456,6 +598,13 @@ def _log_line(
         record["output"] = output
     if targets:
         record["targets"] = targets
+    # A brief line keeps its exact bytes: a pre-jobs log stays readable by the
+    # same reader and a new brief run appends the line it appended before.
+    if job != "brief":
+        record["job"] = job
+    for key, value in (("sources", sources), ("drift", drift), ("cohorts", cohorts)):
+        if value is not None:
+            record[key] = value
     return json.dumps(record, sort_keys=True)
 
 
@@ -471,9 +620,13 @@ def _record_attempt(
     output: Optional[str] = None,
     entities: Optional[int] = None,
     targets: int = 0,
+    sources: Optional[int] = None,
+    drift: Optional[bool] = None,
+    cohorts: Optional[int] = None,
 ) -> None:
     """Write this attempt's one run-log line and its structured event."""
 
+    job = schedule.job
     _append_log(
         schedule.log_path,
         _log_line(
@@ -484,6 +637,10 @@ def _record_attempt(
             error=error,
             output=output,
             targets=targets,
+            job=job,
+            sources=sources,
+            drift=drift,
+            cohorts=cohorts,
         ),
         max_log_lines,
     )
@@ -493,7 +650,16 @@ def _record_attempt(
         "attempt": attempt,
         "schedule": schedule.source,
     }
-    for key, value in (("error", error), ("output", output), ("entities", entities)):
+    if job != "brief":
+        fields["job"] = job
+    for key, value in (
+        ("error", error),
+        ("output", output),
+        ("entities", entities),
+        ("sources", sources),
+        ("drift", drift),
+        ("cohorts", cohorts),
+    ):
         if value is not None:
             fields[key] = value
     if targets:
@@ -531,6 +697,10 @@ def _parse_run_record(path: Path, number: int, line: str) -> dict[str, Any]:
         raise refuse() from exc
     if parsed.tzinfo is None or parsed.tzinfo.utcoffset(parsed) is None:
         raise refuse()
+    # Absent means ``brief``: every line written before jobs existed is a brief.
+    job = record.get("job", "brief")
+    if not isinstance(job, str) or not job.strip():
+        raise refuse()
     return record
 
 
@@ -562,13 +732,25 @@ def read_run_status(
     previous = previous_run(schedule, now=clock)
     upcoming = next_run(schedule, now=clock)
     last = records[-1] if records else None
-    if last is None:
-        overdue = True
-        missed: Optional[int] = None
-    else:
-        last_at = datetime.fromisoformat(str(last["at"]).replace("Z", "+00:00"))
-        overdue = last_at < previous - timedelta(seconds=grace_seconds)
-        missed = max(0, int((previous - last_at).total_seconds())) if overdue else None
+    overdue, missed = _judge_last(last, previous, grace_seconds)
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        grouped.setdefault(str(record.get("job", "brief")), []).append(record)
+    known: set[str] = set(grouped) | {schedule.job}
+    kinds: list[str] = [kind for kind in JOB_KINDS if kind in known]
+    kinds.extend(sorted(known - set(kinds)))
+    by_job: dict[str, dict[str, Any]] = {}
+    for kind in kinds:
+        entries = grouped.get(kind, [])
+        job_overdue, job_missed = _judge_last(
+            entries[-1] if entries else None, previous, grace_seconds
+        )
+        by_job[kind] = {
+            "last": entries[-1] if entries else None,
+            "overdue": job_overdue,
+            "missed_by_seconds": job_missed,
+        }
     return {
         "as_of": _iso_z(clock),
         "last": last,
@@ -578,7 +760,63 @@ def read_run_status(
         "missed_by_seconds": missed,
         "truncated": len(lines) >= max_log_lines,
         "schedule": schedule.summary(),
+        "by_job": by_job,
     }
+
+
+def _judge_last(
+    record: Optional[dict[str, Any]], previous: datetime, grace_seconds: int
+) -> tuple[bool, Optional[int]]:
+    """Whether ``record`` missed the most recent scheduled instant, and by how long."""
+
+    if record is None:
+        return True, None
+    last_at = datetime.fromisoformat(str(record["at"]).replace("Z", "+00:00"))
+    if last_at >= previous - timedelta(seconds=grace_seconds):
+        return False, None
+    return True, max(0, int((previous - last_at).total_seconds()))
+
+
+def _build_document(
+    store: JanusStore,
+    schedule: BriefSchedule,
+    as_of: datetime,
+    entities: tuple[str, ...],
+    draw: Optional[Render],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build one job's document and the counts its run-log line carries."""
+
+    if schedule.job == "brief":
+        assert draw is not None  # the caller only builds this job's renderer
+        results = [
+            {"entity_id": entity_id, "brief": draw(entity_id, as_of)} for entity_id in entities
+        ]
+        payload = {
+            "as_of": _iso_z(as_of),
+            "briefs": results,
+            "schedule": schedule.summary(),
+        }
+        return payload, {"entities": len(entities)}
+    if schedule.job == "quality-report":
+        from .quality_job import build_quality_document
+
+        payload = build_quality_document(store, schedule, as_of=as_of)
+        return payload, {"sources": len(payload["sources"])}
+    if schedule.job == "drift-check":
+        from .drift_job import build_drift_document
+
+        payload = build_drift_document(store, schedule, as_of=as_of)
+        return payload, {
+            "drift": payload["status"] == "drift",
+            "cohorts": len(payload["by_horizon"]),
+        }
+    # Static exhaustiveness: ``assert_never``'s argument must be ``Never``, so a
+    # kind added to ``JobKind`` without a branch above is a mypy error. At run
+    # time the value can still be forged past ``_check_job``; the ``ValueError``
+    # names that kind instead of building a drift document for it.
+    if TYPE_CHECKING:
+        assert_never(schedule.job)
+    raise ValueError(f"unknown job kind: {schedule.job!r}")
 
 
 def run_scheduled_brief(
@@ -590,19 +828,29 @@ def run_scheduled_brief(
     max_log_lines: int = RUN_LOG_MAX_LINES,
     sleep: Optional[Callable[[float], None]] = None,
 ) -> BriefRun:
-    """Render every entity, retrying a failed attempt up to ``brief.retries``.
+    """Render one job, retrying a failed attempt up to ``brief.retries``.
 
-    Every attempt appends exactly one typed run-log line, and the wait between
-    attempts goes through the injected ``sleep`` so a test never waits.
+    Every attempt appends exactly one typed run-log line; the wait between
+    attempts goes through the injected ``sleep`` so a test never waits. The
+    retry, delivery and log pipeline is the same for all three jobs — only the
+    document and the counts on the line differ.
     """
 
     as_of = now if now is not None else datetime.now(timezone.utc)
     _require_aware(as_of, "now")
     stamp = as_of.astimezone(timezone.utc)
+    job = schedule.job
+    prefix = JOB_OUTPUT_PREFIX.get(job)
+    if prefix is None:  # pragma: no cover - only a forged schedule reaches this
+        raise BriefRunError(f"unknown job kind: {job!r}")
     entities = tuple(sorted(schedule.entities))
-    output = schedule.output_dir / f"brief-{stamp.strftime('%Y%m%dT%H%M%SZ')}.json"
+    output = schedule.output_dir / (
+        f"{prefix}-{stamp.strftime('%Y%m%dT%H%M%SZ')}.json"
+    )
     _refuse_output_target(schedule, output)
-    draw = render if render is not None else _default_renderer(store)
+    draw: Optional[Render] = None
+    if job == "brief":
+        draw = render if render is not None else _default_renderer(store)
     wait = sleep if sleep is not None else _sleep
     attempts = schedule.retries + 1
     record_attempt = attempts > 1
@@ -610,14 +858,7 @@ def run_scheduled_brief(
 
     for attempt in range(1, attempts + 1):
         try:
-            results = [
-                {"entity_id": entity_id, "brief": draw(entity_id, stamp)} for entity_id in entities
-            ]
-            payload: dict[str, Any] = {
-                "as_of": _iso_z(stamp),
-                "briefs": results,
-                "schedule": schedule.summary(),
-            }
+            payload, ok_fields = _build_document(store, schedule, stamp, entities, draw)
             _write_output(output, payload)
         except Exception as exc:
             error = _short_error(exc)
@@ -637,8 +878,10 @@ def run_scheduled_brief(
                     wait(delay)
                 continue
             if attempts == 1:
-                raise BriefRunError(f"brief run failed: {error}") from exc
-            raise BriefRunError(f"brief run failed after {attempts} attempt(s): {error}") from exc
+                raise BriefRunError(f"{job} run failed: {error}") from exc
+            raise BriefRunError(
+                f"{job} run failed after {attempts} attempt(s): {error}"
+            ) from exc
 
         if target_count:
             try:
@@ -661,7 +904,7 @@ def run_scheduled_brief(
                     error=message,
                     targets=target_count,
                 )
-                raise BriefRunError(f"brief delivery failed: {message}") from exc
+                raise BriefRunError(f"{job} delivery failed: {message}") from exc
             except Exception as exc:
                 message = _short_error(exc)
                 _record_attempt(
@@ -674,7 +917,7 @@ def run_scheduled_brief(
                     error=message,
                     targets=target_count,
                 )
-                raise BriefRunError(f"brief delivery record failed: {message}") from exc
+                raise BriefRunError(f"{job} delivery record failed: {message}") from exc
 
         _record_attempt(
             schedule,
@@ -684,8 +927,8 @@ def run_scheduled_brief(
             max_log_lines,
             status="ok",
             output=str(output),
-            entities=len(entities),
             targets=target_count,
+            **ok_fields,
         )
         return BriefRun(
             as_of=stamp,
@@ -693,5 +936,6 @@ def run_scheduled_brief(
             log_path=schedule.log_path,
             entities=entities,
             attempts=attempt,
+            job=job,
         )
-    raise BriefRunError("brief run failed: no attempt was made")  # pragma: no cover
+    raise BriefRunError(f"{job} run failed: no attempt was made")  # pragma: no cover

@@ -8,7 +8,13 @@
 at = "07:30"
 timezone = "America/New_York"
 
+# What one run renders: "brief" (default, needs `entities`), "quality-report"
+# (per-source data quality) or "drift-check" (calibration drift). Unknown values
+# are refused; leaving this out is the same as "brief" and writes the same bytes.
+# job = "brief"
+
 # Entities are rendered in this order in config but sorted in the output.
+# Required for job = "brief"; refused by the other two jobs.
 entities = ["ACME"]
 
 # One JSON document per run, written under this directory. Relative paths are
@@ -24,6 +30,23 @@ log = ".janus/briefs/run.log"
 
 # Optional: copy the finished brief to other places, one table per target.
 # `kind` is only "file" today; path is created if its parent is missing.
+# Targets deliver every job kind, not only the brief.
 # [[brief.targets]]
 # kind = "file"
 # path = "/srv/briefs/today.json"
+
+# Example: a quality report on a second schedule. Use a separate file (or the
+# CLI override below) so the daily brief keeps its own `at`, and drop `entities`:
+# job = "quality-report"
+# output_dir = ".janus/reports"
+# log = ".janus/reports/run.log"
+#
+# janus briefs run --schedule config/brief.toml --job quality-report
+#
+# Example: a drift check. The knobs match `calibration_drift`; only this job
+# accepts them, and drift_baseline_days must be >= drift_window_days.
+# job = "drift-check"
+# drift_window_days = 30    # 1..365, default 30
+# drift_baseline_days = 90  # 1..730, default 90, must be >= the window
+# drift_min_samples = 20    # 1..10000, default 20
+# drift_threshold = 0.05    # (0, 1], Brier threshold; log-loss/ECE keep defaults

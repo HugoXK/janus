@@ -71,11 +71,11 @@ The default store is the configured SQLite database. Tests inject
 | `janus://calibration` | Calibration report |
 | `janus://entities` | Entity graph catalog |
 | `janus://provenance` | Citation catalog for known observations |
-| `janus://market` | Market dashboard, or an explicit `not_materialized` payload |
-| `janus://sector` | Sector dashboard with every sector row |
-| `janus://sector/{name}` | Sector dashboard with the named sector row |
+| `janus://market{?as_of}` | Market dashboard at `as_of`, or an explicit `not_materialized` payload |
+| `janus://sector{?as_of}` | Sector dashboard with every sector row at `as_of` |
+| `janus://sector/{name}{?as_of}` | Sector dashboard with the named sector row at `as_of` |
 | `janus://stock` | Says which template answers a stock read |
-| `janus://stock/{entity}` | Stock dashboard for one entity |
+| `janus://stock/{entity}{?as_of}` | Stock dashboard for one entity at `as_of`; `{entity}` must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` |
 
 The three dashboard resources are **reads over materialized features**, not
 live computations: the vector is written by
@@ -95,21 +95,83 @@ payload has no vector to echo and carries the instant of the read instead, so tw
 reads of a missing vector are not byte-identical and are not meant to be. A
 missing vector, an unknown sector and an entity with no materialization answer
 `{"status": "not_materialized", "panel": ..., "entity_id": ..., "hint":
-"janus features materialize ..."}` — never a blank payload. A bad argument (an
-empty sector or entity name) and a malformed vector (a missing feature, a
-non-numeric grid value, a duplicate sector row) raise a named `ValueError`
-instead of rendering a zeroed dashboard; the message names the feature, row and
-field. The bare `janus://stock` form cannot answer without an entity, so it
-names the `janus://stock/{entity}` template rather than inventing a default.
+"janus features materialize ..."}` — never a blank payload. An entity id outside
+the charset below is refused with a `ValueError` whose message carries the
+pattern; on the write side the same refusal is the `EntityIdError` subclass. A
+bad sector name and a malformed vector (a missing feature, a non-numeric grid
+value, a duplicate sector row) raise a named `ValueError` instead of rendering a
+zeroed dashboard; the message names the feature, row and field. The bare
+`janus://stock` form cannot answer without an entity, so it names the
+`janus://stock/{entity}` template rather than inventing a default.
+
+**Choosing the instant.** On `mcp` 2.x the four dashboard templates above take
+an optional `?as_of=` query parameter: an ISO 8601 timestamp with a timezone,
+e.g. `janus://market?as_of=2026-01-02T00:00:00Z` or
+`janus://sector?as_of=2026-01-02T00:00:00Z` (the bare sector read is a panel
+read too, so it takes the same instant). Without it the read uses the current
+instant exactly as before, so the plain URIs keep working. The parameter is
+validated by the strict parser the calibration resources use: a naive timestamp
+is refused with `as_of must be timezone-aware`, an unparseable one names `as_of`
+and the expected form, and neither returns a traceback. A future instant is not
+refused — it reads the latest vector known at or before it, which is what the
+tool surface already does. The payload's `as_of` is always the selected vector's
+own stamp, so the same URI returns the same bytes; when the requested instant
+differs from that stamp the payload also carries `requested_as_of`, so "when I
+asked" and "when the inputs were computed" cannot be confused. A
+`not_materialized` payload for a named sector carries the vector's stamp in
+`as_of` and the request in `requested_as_of`; a missing vector has nothing to
+echo, so there `as_of` is the request instant.
+
+**`mcp` 1.x.** The 1.x SDK has no query templates — its template compiler treats
+`{?...}` as a malformed named group — so on 1.x the four dashboard resources are
+registered without `as_of`. A client that appends `?as_of=` to one of them gets
+an unknown-resource error rather than a page that quietly ignores the instant.
+The bare `janus://sector` read is where that generation differs in meaning as
+well as in syntax: it cannot name an instant, so it answers with the **newest
+materialized** sector board instead of the clock, which makes the same URI
+reproducible on a store that has not moved. A store whose newest sector vector
+is stamped later than the read clock therefore reads differently on 1.x (that
+vector) and 2.x (the last vector at or before now). The named templates keep the
+read instant on 1.x — there is nothing else for them to use — and the
+`requested_as_of` rules described above apply to them as on 2.x. Everything else
+in this section is the same on both generations.
 
 **Panel identity charsets.** An entity id (`janus://stock/{entity}`) and the
-entity ids a hint names must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,63}` — a closed
-set, because a URI is caller-chosen and the hint is a command line. A sector name
-(`janus://sector/{name}`) is a label compared against the rows the vector
-publishes, so it may also contain space, `&`, `_`, `.`, `:` and `-`:
-`[A-Za-z0-9][A-Za-z0-9 ._:&-]{0,63}`, with no leading, trailing or repeated
-space. A client that percent-encodes the space (`janus://sector/Health%20Care`)
-addresses the same row as the bare name.
+entity ids a hint names must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` — a
+closed set, because a URI is caller-chosen and the hint is a command line. The
+write side checks the same pattern (`EntityIdError`,
+`core/janus/memory/entities.py`), so an id that materializes is an id this
+resource can read. A sector name (`janus://sector/{name}`) is a label compared
+against the rows the vector publishes, so it may also contain space, `&`, `_`,
+`.`, `:` and `-`: `[A-Za-z0-9][A-Za-z0-9 ._:&-]{0,63}`, with no leading,
+trailing or repeated space. A client that percent-encodes the space
+(`janus://sector/Health%20Care`) addresses the same row as the bare name.
+
+A label containing `%` is refused **by name**, not by the charset: it is the URI
+escape marker, so `janus://sector/50%25%20Growth` answers that the label is not
+addressable by name and points at the whole panel (`janus://sector`). `%` is not
+part of the charset. The transport decodes a template parameter once and the
+server does not decode again, so `janus://sector/Health%2520Care` arrives as
+`Health%20Care` and is refused by name rather than quietly decoded twice. The
+rest of the label charset is closed too: a label with `,` `(` `)` `;` or a quote
+(`Food, Beverage & Tobacco`, `Financials (ex-REITs)`, `a"b`) is not addressable
+by name and can only be read through the whole panel. `&` and a single `_` are
+inside the set (`S&P 500` works).
+
+Three consequences of that closed id set:
+
+1. An escape cannot smuggle a character past the charset: `janus://stock/%5EGSPC`
+   decodes to `^GSPC` and is then refused by the charset, not read as an index.
+2. `/` cannot appear in a path segment, so a share class uses the data-source
+   form as the entity id — `BRK-B`, not `BRK/B`. The `symbol` column may keep
+   the exchange spelling; the two columns are stored separately.
+3. An index is not a stock entity: `^GSPC` is refused and points at the market
+   panel's `indices` (`janus://market`), not at `janus://stock/{entity}`.
+
+Rows written before this rule are not migrated: an id outside the pattern that is
+already stored still reads through `janus features show --entity-id`, but it
+cannot be materialized again and does not resolve at `janus://stock/{entity}`.
+Auditing such rows is a separate card.
 
 ## Scoped auth and write approvals
 
