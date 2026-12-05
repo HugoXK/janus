@@ -51,6 +51,14 @@ Release v0.2.0
   being truncated (#398, #406).
 
 ### Fixed
+- RSS: a `Retry-After` header longer than `RETRY_AFTER_MAX_DIGITS` (8) is
+  treated as missing instead of reaching `int()`, so a 4301-digit value no
+  longer raises `ValueError` past the retry ladder; zero padding inside the
+  bound is still honoured (#477).
+- Archive verify: a JSON-valid but non-object `manifest.json` (`[]`, `null`,
+  `"x"`) and a non-object entry value are named errors (`invalid manifest:
+  ...`) instead of `AttributeError` tracebacks, on both the CLI and the MCP
+  service path (#345).
 - Release: a symlink cycle is `unsafe path:` (exit `2`) on every supported Python
   (#475). `pathlib` stops raising `RuntimeError` on 3.13+, so a `loop -> loop`
   entry in `dist/` was reported as `missing: loop`, `input_errors == []`, exit

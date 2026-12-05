@@ -365,3 +365,45 @@ def test_retry_after_does_not_add_attempts(monkeypatch) -> None:
     with pytest.raises(DataUnavailable, match="after retries"):
         _fetch(source)
     assert clock.delays == [1.0, 1.0, 1.0]
+
+
+def test_thousands_of_retry_after_digits_fall_back_instead_of_crashing(monkeypatch) -> None:
+    """#477: a header longer than CPython's int() cap must stay 'missing'.
+
+    ``int(str)`` raises ValueError above 4300 digits, so an unbounded parse once
+    escaped the retry ladder on the first attempt. The length bound keeps the
+    parse total and the documented 0.5/1.0/2.0 ladder runs.
+    """
+
+    import janus.data.rss as rss_module
+    from janus.data.base import DataUnavailable
+
+    clock = _Clock()
+    monkeypatch.setattr(rss_module, "time", clock)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "1" * 4301})
+
+    source = rss_module.RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(DataUnavailable, match="after retries"):
+        _fetch(source)
+    assert clock.delays == [0.5, 1.0, 2.0]
+
+
+def test_retry_after_length_bound_is_pinned() -> None:
+    """#477: the bound is explicit, documented, and tolerates zero padding."""
+
+    import janus.data.rss as rss_module
+
+    def header(value: str) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": value})
+
+    assert rss_module._retry_after_seconds(header("1" * 4301)) is None
+    assert rss_module._retry_after_seconds(header("1" * 4300)) is None
+    assert rss_module._retry_after_seconds(header("00000007")) == 7.0
+    assert rss_module._retry_after_seconds(header("00000000")) == 0.0
+    # Nine digits is one past the bound: missing, not a ValueError.
+    assert rss_module._retry_after_seconds(header("000000007")) is None
