@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import uuid
 from dataclasses import dataclass, replace
@@ -75,6 +76,7 @@ class AuthorizationError(Exception):
         approval_id: Optional[str] = None,
         argument_hash: Optional[str] = None,
         expires_at: Optional[str] = None,
+        extra: Optional[Mapping[str, Any]] = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -82,6 +84,10 @@ class AuthorizationError(Exception):
         self.approval_id = approval_id
         self.argument_hash = argument_hash
         self.expires_at = expires_at
+        #: Refusal-specific keys a caller can branch on (#497: ``tool``,
+        #: ``caller_id``, the replacement approval). Never a token or a hash of
+        #: one; the reserved keys above cannot be overwritten from here.
+        self.extra = dict(extra or {})
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"code": self.code, "message": self.message}
@@ -91,6 +97,8 @@ class AuthorizationError(Exception):
             payload["argument_hash"] = self.argument_hash
         if self.expires_at is not None:
             payload["expires_at"] = self.expires_at
+        for key, value in self.extra.items():
+            payload.setdefault(key, value)
         return payload
 
     def __str__(self) -> str:  # keep tokens out of tracebacks too
@@ -499,6 +507,7 @@ class Authorizer:
         approval_ttl_seconds: int = 900,
         clock: Optional[Callable[[], datetime]] = None,
         audit_reads: bool = True,
+        require_separate_approver: bool = True,
     ) -> None:
         if approval_ttl_seconds <= 0:
             raise ValueError("approval_ttl_seconds must be > 0")
@@ -507,6 +516,11 @@ class Authorizer:
         self._caller_token = caller_token
         self.write_approvals_enabled = write_approvals_enabled
         self.audit_reads = audit_reads
+        #: Separation of duties on the write path (#497): an approval the
+        #: requesting caller decided itself is not an approval. Default on, so
+        #: the control cannot be missing by omission; turning it off is a
+        #: visibility decision recorded by ``authorizer_from_env``.
+        self.require_separate_approver = require_separate_approver
         self.approval_ttl_seconds = approval_ttl_seconds
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._audit = AuditLedger(store)
@@ -565,6 +579,7 @@ class Authorizer:
         approval_id: Optional[str] = None,
         expires_at: Optional[str] = None,
         decision: str = "denied",
+        extra: Optional[Mapping[str, Any]] = None,
     ) -> None:
         self._record(
             caller_id=caller.id,
@@ -581,6 +596,7 @@ class Authorizer:
             approval_id=approval_id,
             argument_hash=argument_hash,
             expires_at=expires_at,
+            extra=extra,
         )
 
     # -- read side ------------------------------------------------------
@@ -759,6 +775,40 @@ class Authorizer:
                 approval_id=approval.id,
                 decision="denied",
             )
+        if (
+            self.require_separate_approver
+            and approval.decision == "approved"
+            and approval.decided_by == caller.id
+        ):
+            # Separation of duties (#497). Refused *before* ``claim()``: an
+            # approval this caller decided itself is not a second opinion, and
+            # consuming it would burn the only artefact another admin could act
+            # on. A replacement is created so the next admin has a pending row
+            # to decide, exactly as the expiry path does; the refused call
+            # writes no store mutation beyond that.
+            replacement = self._approvals.create(
+                caller_id=caller.id,
+                tool=tool,
+                argument_hash=argument_hash,
+                now=now,
+                ttl_seconds=self.approval_ttl_seconds,
+            )
+            self._deny(
+                caller=caller,
+                name=tool,
+                code="self_approval_refused",
+                message=(
+                    f"approval {approval.id} for {tool} was decided by the "
+                    "requesting caller; a second admin caller must approve it"
+                ),
+                argument_hash=argument_hash,
+                approval_id=approval.id,
+                extra={
+                    "tool": tool,
+                    "caller_id": caller.id,
+                    "next_approval_id": replacement.id,
+                },
+            )
         if not self._approvals.claim(approval.id, now):
             self._deny(
                 caller=caller,
@@ -815,9 +865,7 @@ class Authorizer:
                 approval_id=approval_id,
             )
         try:
-            approval = self._approvals.decide(
-                approval_id, normalized, caller.id, self.now()
-            )
+            approval = self._approvals.decide(approval_id, normalized, caller.id, self.now())
         except AuthorizationError as exc:
             self._record(
                 caller_id=caller.id,
@@ -846,6 +894,30 @@ class Authorizer:
         return self._audit.query(as_of=as_of, limit=limit, decision=decision)
 
 
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_FALSY = frozenset({"0", "false", "no", "off"})
+
+
+def _env_flag(source: Mapping[str, str], name: str, *, default: bool) -> bool:
+    """Read one boolean ``JANUS_MCP_*`` switch, or refuse an ambiguous value.
+
+    Unlike ``JANUS_MCP_AUDIT_READS`` (where anything that is not ``off`` reads
+    as on), a security switch has no useful guess: an operator who typed
+    ``yes please`` gets a ``ValueError`` naming the variable, not a silent
+    default in either direction.
+    """
+
+    raw = source.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    text = str(raw).strip().lower()
+    if text in _TRUTHY:
+        return True
+    if text in _FALSY:
+        return False
+    raise ValueError(f"{name} must be a boolean (one of {sorted(_TRUTHY | _FALSY)}), got {raw!r}")
+
+
 def authorizer_from_env(
     store: Any,
     env: Optional[Mapping[str, str]] = None,
@@ -870,6 +942,13 @@ def authorizer_from_env(
         "no",
         "off",
     }
+    separate_approver = _env_flag(source, "JANUS_MCP_REQUIRE_SEPARATE_APPROVER", default=True)
+    if not separate_approver:
+        # A security downgrade that only exists in the operator's memory is not
+        # a control (#497): the process log names it once, at build time.
+        logging.getLogger(__name__).info(
+            "mcp: separate approver disabled; a write+admin caller may self-approve"
+        )
     raw_ttl = source.get("JANUS_MCP_APPROVAL_TTL_SECONDS", "900").strip() or "900"
     try:
         ttl = int(raw_ttl)
@@ -883,4 +962,5 @@ def authorizer_from_env(
         approval_ttl_seconds=ttl,
         clock=clock,
         audit_reads=audit_reads,
+        require_separate_approver=separate_approver,
     )

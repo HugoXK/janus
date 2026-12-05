@@ -222,6 +222,7 @@ declaration is missing.
 | `JANUS_MCP_TOKEN` | Raw token the server process presents (one caller per stdio process). |
 | `JANUS_MCP_WRITE_APPROVALS` | `1`/`true`/`yes`/`on` enables the approval path. Writes are disabled otherwise. |
 | `JANUS_MCP_APPROVAL_TTL_SECONDS` | Approval lifetime; default `900`. |
+| `JANUS_MCP_REQUIRE_SEPARATE_APPROVER` | `1`/`true`/`yes`/`on` (default) refuses an approval the requesting caller decided itself; `0`/`false`/`no`/`off` restores the old behaviour and logs the downgrade once at build time. Any other value is a `ValueError` naming the variable. |
 | `JANUS_MCP_AUDIT_READS` | `on` (default) records one `mcp_audit` row per **allowed** read; `off` suppresses allowed rows only — a denial is always recorded. |
 | `JANUS_MCP_DEFAULT_LIMIT` | Rows a list-shaped tool returns when the caller omits `limit`; default `200`. |
 | `JANUS_MCP_MAX_LIMIT` | Largest `limit` a caller may ask for; default `1000`, hard ceiling `10000`. |
@@ -239,6 +240,19 @@ tool). The identical call then executes exactly once; a replay returns
 `approval_consumed`, changed arguments create a new approval, and a denied or
 expired approval returns `approval_denied` / `approval_expired`. No write
 happens until the approval is granted.
+
+**Separation of duties.** The approving caller must not be the requesting
+caller. A caller holding both `write` and `admin` can decide its own approval
+(that is a scope fact, not a bug), but the write is then refused with
+`self_approval_refused` before the approval is claimed: the row stays
+unexecuted, a fresh pending approval is created for a second admin, and the
+refusal carries `code`, `approval_id`, `tool` and `caller_id` — never a token or
+a token hash. The refusal is audited as a `denied` row with
+`code=self_approval_refused`. `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` restores
+self-approval for an operator running one token, and the process log states the
+downgrade at build time; the least-privilege example keeps two tokens. A
+self-*denial* is unchanged, and a pending approval is still
+`approval_required`.
 
 **Reading approvals at an instant.** `janus_mcp_approval_list` takes an optional
 `as_of`. It is a point-in-time view, not a `created_at` filter: a decision is cut
