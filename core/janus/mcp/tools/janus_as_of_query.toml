@@ -2,3 +2,4 @@ name = "janus_as_of_query"
 scope = "read"
 description = "Read observations published at or before an as-of time"
 order = 0
+as_of = "required"

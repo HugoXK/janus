@@ -2,3 +2,5 @@ name = "janus_bundle_verify"
 scope = "read"
 description = "Recompute a research bundle's hashes and embedded snapshot"
 order = 31
+as_of = "none"
+as_of_note = "verifies the bundle file the caller names; the bundle embeds its own as_of"

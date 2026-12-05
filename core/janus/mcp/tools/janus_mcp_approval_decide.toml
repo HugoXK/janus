@@ -2,3 +2,5 @@ name = "janus_mcp_approval_decide"
 scope = "admin"
 description = "Approve or deny a pending write (admin scope)"
 order = 25
+as_of = "none"
+as_of_note = "admin write: decides one pending approval by id"

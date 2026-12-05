@@ -2,3 +2,5 @@ name = "janus_review_debrief"
 scope = "write"
 description = "Attribution, calibration, and lessons"
 order = 10
+as_of = "none"
+as_of_note = "write tool: records a lesson against one settled prediction"

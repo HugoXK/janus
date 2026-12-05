@@ -2,3 +2,5 @@ name = "janus_thesis_verify"
 scope = "read"
 description = "Recompute a lifecycle chain and evidence hashes"
 order = 5
+as_of = "none"
+as_of_note = "recomputes one thesis's lifecycle chain and evidence hashes; the chain carries its instants"

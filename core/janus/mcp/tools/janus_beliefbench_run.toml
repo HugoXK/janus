@@ -2,3 +2,5 @@ name = "janus_beliefbench_run"
 scope = "read"
 description = "Run a baseline over a scenario file"
 order = 16
+as_of = "none"
+as_of_note = "runs a baseline over the scenario file the caller names; the file fixes its instants"

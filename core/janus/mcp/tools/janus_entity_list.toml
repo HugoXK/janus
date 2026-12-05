@@ -2,3 +2,5 @@ name = "janus_entity_list"
 scope = "read"
 description = "List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 14
+as_of = "none"
+as_of_note = "an index of entities with observations, not a dated view of them"

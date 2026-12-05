@@ -2,3 +2,4 @@ name = "janus_scenario_tree"
 scope = "read"
 description = "Generate an up/base/down tree with falsifiers"
 order = 26
+as_of = "required"

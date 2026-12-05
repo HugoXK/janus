@@ -12,11 +12,19 @@ import argparse
 import sys
 from pathlib import Path
 
-from janus.mcp.registry import ToolRegistry, load_registry
+from janus.mcp.registry import ToolRegistry, ToolSpec, load_registry
 
 BEGIN = "<!-- BEGIN GENERATED: mcp-tools -->"
 END = "<!-- END GENERATED: mcp-tools -->"
 DEFAULT_DOCS = Path(__file__).resolve().parents[1] / "docs" / "MCP.md"
+
+
+def _as_of_cell(tool: ToolSpec) -> str:
+    """The declared temporal contract; a deliberate ``none`` carries its reason (#511)."""
+
+    if tool.as_of == "none":
+        return f"none: {tool.as_of_note}"
+    return tool.as_of
 
 
 def render(registry: ToolRegistry) -> str:
@@ -27,11 +35,12 @@ def render(registry: ToolRegistry) -> str:
         "<!-- Generated from core/janus/mcp/tools/ by scripts/gen_mcp_registry.py;",
         "     do not edit this table by hand. Add a tool file, then run --write. -->",
         "",
-        "| Tool | Purpose |",
-        "| --- | --- |",
+        "| Tool | as_of | Purpose |",
+        "| --- | --- | --- |",
     ]
     lines.extend(
-        f"| `{tool.name}` | {tool.description} |" for tool in registry.tools
+        f"| `{tool.name}` | {_as_of_cell(tool)} | {tool.description} |"
+        for tool in registry.tools
     )
     lines.append(END)
     return "\n".join(lines)

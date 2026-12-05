@@ -2,3 +2,5 @@ name = "janus_entity_resolve"
 scope = "read"
 description = "Resolve a ticker, CIK, or name alias"
 order = 12
+as_of = "none"
+as_of_note = "resolves an identifier; alias rows are identity, not a time series"

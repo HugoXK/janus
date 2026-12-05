@@ -2,3 +2,5 @@ name = "janus_source_citation"
 scope = "read"
 description = "Citation with span, locator, and excerpt"
 order = 23
+as_of = "none"
+as_of_note = "reads one citation by observation and span id; the observation carries the cut"

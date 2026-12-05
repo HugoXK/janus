@@ -2,3 +2,5 @@ name = "janus_calibrate"
 scope = "read"
 description = "Calibration report over settled predictions"
 order = 11
+as_of = "none"
+as_of_note = "aggregates every settled prediction; horizon and window are the filters, not a cut"

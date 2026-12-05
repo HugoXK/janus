@@ -2,3 +2,5 @@ name = "janus_version"
 scope = "read"
 description = "Return the Janus version"
 order = 34
+as_of = "none"
+as_of_note = "version is build metadata; it binds no stored data"

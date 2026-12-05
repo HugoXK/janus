@@ -2,3 +2,5 @@ name = "janus_provenance_trace"
 scope = "read"
 description = "Resolve an observation to its citation and raw source"
 order = 19
+as_of = "none"
+as_of_note = "resolves one observation id to its citation; the row carries its timestamps"

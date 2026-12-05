@@ -17,7 +17,11 @@ from importlib import resources
 import tomllib
 
 SCOPES = frozenset({"read", "write", "admin"})
-FIELDS = ("name", "scope", "description", "order")
+#: How a tool answers "as of when?". ``required`` and ``optional`` mean the
+#: wrapper takes an ``as_of`` argument; ``none`` means the tool has no temporal
+#: question and must say why in ``as_of_note`` (#511).
+AS_OF_CONTRACTS = frozenset({"required", "optional", "none"})
+FIELDS = ("name", "scope", "description", "order", "as_of")
 
 
 class RegistryError(ValueError):
@@ -30,6 +34,8 @@ class ToolSpec:
     scope: str
     description: str
     order: int
+    as_of: str
+    as_of_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,7 +70,29 @@ def _parse(filename: str, payload: bytes) -> ToolSpec:
         raise RegistryError(f"{filename}: description must not be empty")
     if not isinstance(data["order"], int):
         raise RegistryError(f"{filename}: order must be an integer")
-    return ToolSpec(name=name, scope=scope, description=description, order=int(data["order"]))
+    contract = str(data["as_of"])
+    if contract not in AS_OF_CONTRACTS:
+        raise RegistryError(
+            f"{filename}: as_of must be one of {sorted(AS_OF_CONTRACTS)}, "
+            f"got {contract!r}"
+        )
+    note = str(data.get("as_of_note", "")).strip()
+    if contract == "none" and not note:
+        raise RegistryError(
+            f'{filename}: as_of = "none" needs a non-empty as_of_note saying why'
+        )
+    if contract != "none" and note:
+        raise RegistryError(
+            f'{filename}: as_of_note is only allowed when as_of = "none"'
+        )
+    return ToolSpec(
+        name=name,
+        scope=scope,
+        description=description,
+        order=int(data["order"]),
+        as_of=contract,
+        as_of_note=note,
+    )
 
 
 def _read_tools() -> tuple[ToolSpec, ...]:

@@ -2,3 +2,5 @@ name = "janus_persona_tournament"
 scope = "read"
 description = "Compare all personas on one fixed scenario set"
 order = 18
+as_of = "none"
+as_of_note = "compares personas on one fixed scenario set; the set fixes the instants"

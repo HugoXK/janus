@@ -21,46 +21,46 @@ The default store is the configured SQLite database. Tests inject
 <!-- Generated from core/janus/mcp/tools/ by scripts/gen_mcp_registry.py;
      do not edit this table by hand. Add a tool file, then run --write. -->
 
-| Tool | Purpose |
-| --- | --- |
-| `janus_as_of_query` | Read observations published at or before an as-of time |
-| `janus_thesis_create` | Create a thesis with falsifiers |
-| `janus_thesis_list` | List theses; one bounded page (see *Bounds on tool inputs and outputs*) |
-| `janus_thesis_transition` | Append a cited, reversible lifecycle transition |
-| `janus_thesis_status` | Lifecycle status and history visible at `as_of` |
-| `janus_thesis_verify` | Recompute a lifecycle chain and evidence hashes |
-| `janus_forecast_create` | Record a forecast before the outcome |
-| `janus_forecast_list` | List forecasts; one bounded page (see *Bounds on tool inputs and outputs*) |
-| `janus_forecast_combine` | Inverse-Brier weighted stack of a thesis's open forecasts |
-| `janus_forecast_settle` | Resolve a P(up) forecast against prices |
-| `janus_portfolio_budget` | Budget Kelly weights against one drawdown budget and return the risk-budget report |
-| `janus_review_debrief` | Attribution, calibration, and lessons |
-| `janus_calibrate` | Calibration report over settled predictions |
-| `janus_entity_resolve` | Resolve a ticker, CIK, or name alias |
-| `janus_entity_show` | Show an entity with its aliases |
-| `janus_entity_list` | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
-| `janus_persona_list` | List stored personas and weights; one bounded page (see *Bounds on tool inputs and outputs*) |
-| `janus_beliefbench_run` | Run a baseline over a scenario file |
-| `janus_counterfactual_replay` | Replay a prediction with swapped evidence or persona |
-| `janus_persona_tournament` | Compare all personas on one fixed scenario set |
-| `janus_provenance_trace` | Resolve an observation to its citation and raw source |
-| `janus_corporate_actions` | List corporate actions, bounded by security and as-of |
-| `janus_adjust_price` | Split-adjusted price with an explicit basis |
-| `janus_source_spans` | Source spans attached to one observation |
-| `janus_source_citation` | Citation with span, locator, and excerpt |
-| `janus_mcp_approval_list` | List write approvals, as of a point in time (admin scope) |
-| `janus_mcp_approval_decide` | Approve or deny a pending write (admin scope) |
-| `janus_scenario_tree` | Generate an up/base/down tree with falsifiers |
-| `janus_quantile_forecast` | Empirical 10/50/90 return quantiles |
-| `janus_quality` | Duplicate/provenance/price/staleness checks for one as-of view |
-| `janus_conformal` | Split-conformal direction sets and return intervals from settled forecasts |
-| `janus_calibration_online` | Decay-weighted Platt recalibration and a recent-vs-reference drift alarm |
-| `janus_bundle_verify` | Recompute a research bundle's hashes and embedded snapshot |
-| `janus_leakage_fuzz` | Future-row, restatement, duplicate, and shuffle attacks on a temporal guard |
-| `janus_liquidity` | As-of ADV, spread proxies, impact and position capacity |
-| `janus_version` | Return the Janus version |
-| `janus_security_resolve` | Resolve a symbol to its security master row at an as-of time |
-| `janus_universe_members` | Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*) |
+| Tool | as_of | Purpose |
+| --- | --- | --- |
+| `janus_as_of_query` | required | Read observations published at or before an as-of time |
+| `janus_thesis_create` | required | Create a thesis with falsifiers |
+| `janus_thesis_list` | none: a bounded index of theses; each row carries its own as_of and the index has no cut | List theses; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_thesis_transition` | required | Append a cited, reversible lifecycle transition |
+| `janus_thesis_status` | required | Lifecycle status and history visible at `as_of` |
+| `janus_thesis_verify` | none: recomputes one thesis's lifecycle chain and evidence hashes; the chain carries its instants | Recompute a lifecycle chain and evidence hashes |
+| `janus_forecast_create` | required | Record a forecast before the outcome |
+| `janus_forecast_list` | optional | List forecasts; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_forecast_combine` | required | Inverse-Brier weighted stack of a thesis's open forecasts |
+| `janus_forecast_settle` | none: write tool: resolves a prediction against realized prices at realized_at | Resolve a P(up) forecast against prices |
+| `janus_portfolio_budget` | required | Budget Kelly weights against one drawdown budget and return the risk-budget report |
+| `janus_review_debrief` | none: write tool: records a lesson against one settled prediction | Attribution, calibration, and lessons |
+| `janus_calibrate` | none: aggregates every settled prediction; horizon and window are the filters, not a cut | Calibration report over settled predictions |
+| `janus_entity_resolve` | none: resolves an identifier; alias rows are identity, not a time series | Resolve a ticker, CIK, or name alias |
+| `janus_entity_show` | none: shows the current entity row and aliases; identity has no history table | Show an entity with its aliases |
+| `janus_entity_list` | none: an index of entities with observations, not a dated view of them | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_persona_list` | none: personas are stored configuration, not a dated observation | List stored personas and weights; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_beliefbench_run` | none: runs a baseline over the scenario file the caller names; the file fixes its instants | Run a baseline over a scenario file |
+| `janus_counterfactual_replay` | none: replays one stored prediction by id; the prediction carries its own as_of | Replay a prediction with swapped evidence or persona |
+| `janus_persona_tournament` | none: compares personas on one fixed scenario set; the set fixes the instants | Compare all personas on one fixed scenario set |
+| `janus_provenance_trace` | none: resolves one observation id to its citation; the row carries its timestamps | Resolve an observation to its citation and raw source |
+| `janus_corporate_actions` | optional | List corporate actions, bounded by security and as-of |
+| `janus_adjust_price` | required | Split-adjusted price with an explicit basis |
+| `janus_source_spans` | none: reads the spans attached to one observation id; the observation carries the cut | Source spans attached to one observation |
+| `janus_source_citation` | none: reads one citation by observation and span id; the observation carries the cut | Citation with span, locator, and excerpt |
+| `janus_mcp_approval_list` | optional | List write approvals, as of a point in time (admin scope) |
+| `janus_mcp_approval_decide` | none: admin write: decides one pending approval by id | Approve or deny a pending write (admin scope) |
+| `janus_scenario_tree` | required | Generate an up/base/down tree with falsifiers |
+| `janus_quantile_forecast` | none: pure function of the returns list; it reads no store | Empirical 10/50/90 return quantiles |
+| `janus_quality` | required | Duplicate/provenance/price/staleness checks for one as-of view |
+| `janus_conformal` | required | Split-conformal direction sets and return intervals from settled forecasts |
+| `janus_calibration_online` | required | Decay-weighted Platt recalibration and a recent-vs-reference drift alarm |
+| `janus_bundle_verify` | none: verifies the bundle file the caller names; the bundle embeds its own as_of | Recompute a research bundle's hashes and embedded snapshot |
+| `janus_leakage_fuzz` | required | Future-row, restatement, duplicate, and shuffle attacks on a temporal guard |
+| `janus_liquidity` | required | As-of ADV, spread proxies, impact and position capacity |
+| `janus_version` | none: version is build metadata; it binds no stored data | Return the Janus version |
+| `janus_security_resolve` | required | Resolve a symbol to its security master row at an as-of time |
+| `janus_universe_members` | required | Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*) |
 <!-- END GENERATED: mcp-tools -->
 ## Resources
 

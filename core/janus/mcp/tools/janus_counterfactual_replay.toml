@@ -2,3 +2,5 @@ name = "janus_counterfactual_replay"
 scope = "read"
 description = "Replay a prediction with swapped evidence or persona"
 order = 17
+as_of = "none"
+as_of_note = "replays one stored prediction by id; the prediction carries its own as_of"

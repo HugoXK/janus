@@ -2,3 +2,5 @@ name = "janus_source_spans"
 scope = "read"
 description = "Source spans attached to one observation"
 order = 22
+as_of = "none"
+as_of_note = "reads the spans attached to one observation id; the observation carries the cut"

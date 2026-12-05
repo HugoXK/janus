@@ -2,3 +2,5 @@ name = "janus_persona_list"
 scope = "read"
 description = "List stored personas and weights; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 15
+as_of = "none"
+as_of_note = "personas are stored configuration, not a dated observation"

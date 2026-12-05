@@ -2,3 +2,5 @@ name = "janus_thesis_list"
 scope = "read"
 description = "List theses; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 2
+as_of = "none"
+as_of_note = "a bounded index of theses; each row carries its own as_of and the index has no cut"

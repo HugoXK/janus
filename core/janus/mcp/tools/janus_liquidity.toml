@@ -2,3 +2,4 @@ name = "janus_liquidity"
 scope = "read"
 description = "As-of ADV, spread proxies, impact and position capacity"
 order = 33
+as_of = "required"

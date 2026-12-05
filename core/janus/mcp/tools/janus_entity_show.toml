@@ -2,3 +2,5 @@ name = "janus_entity_show"
 scope = "read"
 description = "Show an entity with its aliases"
 order = 13
+as_of = "none"
+as_of_note = "shows the current entity row and aliases; identity has no history table"

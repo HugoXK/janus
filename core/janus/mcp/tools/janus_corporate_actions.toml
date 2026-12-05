@@ -2,3 +2,4 @@ name = "janus_corporate_actions"
 scope = "read"
 description = "List corporate actions, bounded by security and as-of"
 order = 20
+as_of = "optional"

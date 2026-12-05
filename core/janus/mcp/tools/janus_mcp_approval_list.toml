@@ -2,3 +2,4 @@ name = "janus_mcp_approval_list"
 scope = "admin"
 description = "List write approvals, as of a point in time (admin scope)"
 order = 24
+as_of = "optional"
