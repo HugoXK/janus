@@ -1,4 +1,4 @@
 name = "janus_thesis_list"
 scope = "read"
-description = "List theses"
+description = "List theses; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 2

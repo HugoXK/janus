@@ -2208,7 +2208,15 @@ def forecast_list(
     """List recorded forecasts."""
 
     stamp = _as_of_option(as_of) if as_of is not None else None
-    payload = _service(db).list_forecasts(thesis_id, stamp)
+    # The operator's CLI is not the MCP boundary (#492): it keeps printing every
+    # row, so it reads the store directly rather than taking the tool's page.
+    service = _service(db)
+    payload = [
+        prediction.model_dump(mode="json")
+        for prediction in service.store.list_predictions(
+            thesis_id=thesis_id, as_of=stamp
+        )
+    ]
     if as_json:
         _emit_json(payload)
         return
@@ -2518,8 +2526,11 @@ def thesis_list(
         )
     stamp = _as_of_option(as_of) if as_of is not None else datetime.now(timezone.utc)
     service = _service(db)
+    # Same reason as `forecast list`: the CLI reads everything, not one page.
     visible = [
-        row for row in service.list_theses() if _as_of_option(row["as_of"]) <= stamp
+        thesis.model_dump(mode="json")
+        for thesis in service.store.list_theses()
+        if thesis.as_of <= stamp
     ]
     # The row's `status` column is the lifecycle head at *now*; answering with it
     # here would leak a later transition into a query about the past. Ask the

@@ -25,12 +25,12 @@ The default store is the configured SQLite database. Tests inject
 | --- | --- |
 | `janus_as_of_query` | Read observations published at or before an as-of time |
 | `janus_thesis_create` | Create a thesis with falsifiers |
-| `janus_thesis_list` | List theses |
+| `janus_thesis_list` | List theses; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_thesis_transition` | Append a cited, reversible lifecycle transition |
 | `janus_thesis_status` | Lifecycle status and history visible at `as_of` |
 | `janus_thesis_verify` | Recompute a lifecycle chain and evidence hashes |
 | `janus_forecast_create` | Record a forecast before the outcome |
-| `janus_forecast_list` | List forecasts |
+| `janus_forecast_list` | List forecasts; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_forecast_combine` | Inverse-Brier weighted stack of a thesis's open forecasts |
 | `janus_forecast_settle` | Resolve a P(up) forecast against prices |
 | `janus_portfolio_budget` | Budget Kelly weights against one drawdown budget and return the risk-budget report |
@@ -38,8 +38,8 @@ The default store is the configured SQLite database. Tests inject
 | `janus_calibrate` | Calibration report over settled predictions |
 | `janus_entity_resolve` | Resolve a ticker, CIK, or name alias |
 | `janus_entity_show` | Show an entity with its aliases |
-| `janus_entity_list` | List entities in the graph |
-| `janus_persona_list` | List stored personas and weights |
+| `janus_entity_list` | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_persona_list` | List stored personas and weights; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_beliefbench_run` | Run a baseline over a scenario file |
 | `janus_counterfactual_replay` | Replay a prediction with swapped evidence or persona |
 | `janus_persona_tournament` | Compare all personas on one fixed scenario set |
@@ -60,7 +60,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_liquidity` | As-of ADV, spread proxies, impact and position capacity |
 | `janus_version` | Return the Janus version |
 | `janus_security_resolve` | Resolve a symbol to its security master row at an as-of time |
-| `janus_universe_members` | Return the point-in-time members of a universe |
+| `janus_universe_members` | Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*) |
 <!-- END GENERATED: mcp-tools -->
 ## Resources
 
@@ -317,6 +317,16 @@ the byte ceiling. Every override is validated at load: a non-integer, a value
 below 1, or one above the hard ceiling raises `LimitsConfigError` **naming the
 variable**, so a typo in the environment is a startup failure, not a silent
 default.
+
+The five row-list tools — `janus_thesis_list`, `janus_forecast_list`,
+`janus_persona_list`, `janus_entity_list` and `janus_universe_members` — take
+`limit`/`offset` and return the same envelope (`rows`, `limit`, `offset`,
+`returned`, `has_more`); `janus_entity_list` now returns the same envelope
+instead of a bare list. `has_more` is `true` exactly when the page came back
+full, so a full last page says `true` and the next call returns an empty page.
+There is no `total` field: counting rows is a second query per page, so page
+until `has_more` is false. The `janus://theses` and `janus://forecasts`
+resources are unchanged by this: they are already bounded first pages (#493).
 
 `janus_as_of_query` reports the page it applied:
 

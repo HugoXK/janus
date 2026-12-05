@@ -193,13 +193,21 @@ class EntityGraph:
             (normalized,),
         ).fetchone()
 
-    def list(self, limit: int = 200) -> list[Entity]:
+    def list(self, limit: int = 200, offset: int = 0) -> list[Entity]:
+        """One page of entities in id order (#492).
+
+        ``id`` is the primary key, so the order is already total; the page is a
+        SQL ``LIMIT``/``OFFSET``, never a slice of a fully materialised table.
+        """
+
         if limit < 0:
             raise ValueError("limit must be >= 0")
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
         rows = self.store.connection.execute(
             "SELECT id, name, ticker, cik, sector, industry FROM entity "
-            "ORDER BY id LIMIT ?",
-            (limit,),
+            "ORDER BY id LIMIT ? OFFSET ?",
+            (limit, offset),
         ).fetchall()
         return [self._row_to_entity(row) for row in rows]
 

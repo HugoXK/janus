@@ -562,9 +562,24 @@ class JanusService:
         )
         return _dump(thesis)
 
-    def list_theses(self) -> list[dict[str, Any]]:
+    def list_theses(
+        self, limit: Optional[int] = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """One bounded page of theses (#422/#492).
+
+        The scope check runs before the bound, so a caller without ``read`` gets
+        ``scope_denied`` even when the ``limit`` it sent is out of range. The
+        bound is enforced here, not in the wrapper: a caller that reaches
+        ``JanusService`` directly gets the same page and the same refusal.
+        """
+
         self.require_read("janus_thesis_list")
-        return [_dump(thesis) for thesis in self.store.list_theses()]
+        page = check_limit(limit)
+        start = check_offset(offset)
+        return [
+            _dump(thesis)
+            for thesis in self.store.list_theses(limit=page, offset=start)
+        ]
 
     def thesis_transition(
         self,
@@ -679,13 +694,26 @@ class JanusService:
         return _dump(prediction)
 
     def list_forecasts(
-        self, thesis_id: Optional[str] = None, as_of: str | datetime | None = None
+        self,
+        thesis_id: Optional[str] = None,
+        as_of: str | datetime | None = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
+        """One bounded page of forecasts, newest first (#492).
+
+        The ``as_of`` filter is applied in the store, before the page: filtering
+        a page after the read would drop matching rows that fell on a later page
+        and make ``has_more`` lie.
+        """
+
         self.require_read("janus_forecast_list")
+        page = check_limit(limit)
+        start = check_offset(offset)
         stamp = _parse_time(as_of) if as_of is not None else None
-        rows = self.store.list_predictions(thesis_id=thesis_id)
-        if stamp is not None:
-            rows = [row for row in rows if row.as_of <= stamp]
+        rows = self.store.list_predictions(
+            thesis_id=thesis_id, limit=page, offset=start, as_of=stamp
+        )
         return [_dump(prediction) for prediction in rows]
 
     def combine_forecasts(
@@ -1494,15 +1522,22 @@ class JanusService:
         return [item.to_dict() for item in SecurityMaster(self.store).history(symbol)]
 
     def universe_members(
-        self, universe: str, as_of: str | datetime
+        self,
+        universe: str,
+        as_of: str | datetime,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         self.require_read("janus_universe_members")
         from ..memory.security_master import SecurityMaster
 
+        page = check_limit(limit)
+        start = check_offset(offset)
+
         return [
             item.to_dict()
             for item in SecurityMaster(self.store).members(
-                universe, _parse_time(as_of)
+                universe, _parse_time(as_of), limit=page, offset=start
             )
         ]
 
@@ -1568,16 +1603,29 @@ class JanusService:
             "aliases": [alias.to_dict() for alias in graph.aliases(entity_id)],
         }
 
-    def list_entities(self, limit: Optional[int] = None) -> list[dict[str, Any]]:
+    def list_entities(
+        self, limit: Optional[int] = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         self.require_read("janus_entity_list")
         from ..memory.entities import EntityGraph
 
         page = check_limit(limit)  # one page, and a typed refusal past the max
-        return [entity.to_dict() for entity in EntityGraph(self.store).list(page)]
+        start = check_offset(offset)
+        return [
+            entity.to_dict()
+            for entity in EntityGraph(self.store).list(page, start)
+        ]
 
-    def list_personas(self) -> list[dict[str, Any]]:
+    def list_personas(
+        self, limit: Optional[int] = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         self.require_read("janus_persona_list")
-        return [_dump(persona) for persona in self.store.list_personas()]
+        page = check_limit(limit)
+        start = check_offset(offset)
+        return [
+            _dump(persona)
+            for persona in self.store.list_personas(limit=page, offset=start)
+        ]
 
     def persona_tournament(
         self,
@@ -1677,8 +1725,13 @@ class JanusService:
             "as_of": stamp.isoformat(),
             "entity_id": entity_id,
             "calibration": self.calibrate(),
-            "theses": self.list_theses(),
-            "forecasts": self.list_forecasts(),
+            # A brief is a snapshot, not one page: it reads the store directly
+            # so the #492 MCP bound cannot silently cut theses or forecasts out
+            # of the snapshot it is meant to be complete for.
+            "theses": [_dump(thesis) for thesis in self.store.list_theses()],
+            "forecasts": [
+                _dump(prediction) for prediction in self.store.list_predictions()
+            ],
             "observations": observations,
             "sector": {"status": "not_materialized"},
         }

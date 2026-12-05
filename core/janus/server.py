@@ -387,10 +387,27 @@ class JanusHandler(BaseHTTPRequestHandler):
                 self._json(200, rows)
                 return
             if parsed.path == "/api/theses":
-                self._json(200, self.service.list_theses())
+                # The panel route is not the MCP boundary: it keeps its full
+                # read, because the #492 page bound would otherwise truncate an
+                # existing response body silently.
+                self._json(
+                    200,
+                    [
+                        thesis.model_dump(mode="json")
+                        for thesis in self.service.store.list_theses()
+                    ],
+                )
                 return
             if parsed.path == "/api/forecasts":
-                self._json(200, self.service.list_forecasts(params.get("thesis_id")))
+                self._json(
+                    200,
+                    [
+                        prediction.model_dump(mode="json")
+                        for prediction in self.service.store.list_predictions(
+                            thesis_id=params.get("thesis_id") or None
+                        )
+                    ],
+                )
                 return
             if parsed.path == "/api/calibrate":
                 self._json(200, self.service.calibrate())
