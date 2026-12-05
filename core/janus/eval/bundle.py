@@ -227,7 +227,9 @@ def _copy_snapshot(snapshot_dir: Path, target: Path, manifest: dict[str, Any]) -
 
 def _write_json(path: Path, payload: Any) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n")
+    temporary.write_text(
+        json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8"
+    )
     temporary.replace(path)
 
 

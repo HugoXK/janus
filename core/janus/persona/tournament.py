@@ -259,7 +259,7 @@ class PersonaTournament:
 
     @classmethod
     def load(cls, path: str | Path) -> "PersonaTournament":
-        payload = json.loads(Path(path).read_text())
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
         scenarios = [
             TournamentScenario.from_dict(item) for item in payload.get("scenarios", [])
         ]
@@ -274,6 +274,7 @@ class PersonaTournament:
                 indent=2,
                 sort_keys=True,
             )
-            + "\n"
+            + "\n",
+            encoding="utf-8",
         )
         return target

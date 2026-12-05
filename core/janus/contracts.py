@@ -55,12 +55,14 @@ def write_schema(path: str | Path) -> Path:
 
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(export_schema(), indent=2, sort_keys=True) + "\n")
+    target.write_text(
+        json.dumps(export_schema(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     return target
 
 
 def load_schema(path: str | Path) -> dict[str, Any]:
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def check_schema(path: str | Path) -> tuple[bool, str]:

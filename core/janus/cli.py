@@ -790,7 +790,10 @@ def snapshot(
         raise typer.BadParameter(str(exc)) from exc
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n")
+        out.write_text(
+            json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n",
+            encoding="utf-8",
+        )
     if as_json or out is None:
         _emit_json(payload)
     else:
@@ -1480,7 +1483,7 @@ def share_request(
         else:
             if payload_file is None:  # explicit narrowing; assert is stripped under -O
                 raise typer.BadParameter("provide exactly one of --payload or --payload-file")
-            body = json.loads(payload_file.read_text())
+            body = json.loads(payload_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, TypeError, OSError) as exc:
         raise typer.BadParameter("payload must be valid JSON") from exc
     stamp = _stamp_option(as_of)
@@ -1586,7 +1589,7 @@ def share_verify(
     """Verify a signed share envelope against the request it claims to approve."""
 
     try:
-        envelope = json.loads(envelope_file.read_text())
+        envelope = json.loads(envelope_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         raise typer.BadParameter("envelope must be valid JSON") from exc
     if _share_signer(key_id).verify(envelope, request_id=request_id):
@@ -2062,7 +2065,7 @@ def dead_letter_drill(
     payload = result.to_dict()
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     if not result.ok:
         raise typer.Exit(code=1)
@@ -2897,7 +2900,7 @@ def report(
     markdown = result.to_markdown()
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(markdown)
+        out.write_text(markdown, encoding="utf-8")
         typer.echo(f"wrote {out}")
     else:
         typer.echo(markdown, nl=False)

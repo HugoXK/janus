@@ -322,7 +322,7 @@ class BeliefBench:
 
     @classmethod
     def load(cls, path: str | Path) -> "BeliefBench":
-        payload = json.loads(Path(path).read_text())
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
         bench = cls()
         for item in payload.get("scenarios", []):
             bench.add(Scenario.from_dict(item))
@@ -338,7 +338,8 @@ class BeliefBench:
                 sort_keys=True,
                 default=str,
             )
-            + "\n"
+            + "\n",
+            encoding="utf-8",
         )
         return target
 
@@ -755,7 +756,7 @@ def pinned_holdout_digest(pack_path: str | Path) -> str:
     target = Path(pack_path)
     digest_path = holdout_digest_path(target)
     try:
-        text = digest_path.read_text()
+        text = digest_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise BeliefBenchPackError(
             f"missing {HOLDOUT_DIGEST_FILENAME} beside {target}: {digest_path}"
@@ -882,7 +883,7 @@ def load_pack(
 
     target = Path(path)
     try:
-        payload = json.loads(target.read_text())
+        payload = json.loads(target.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise BeliefBenchPackError(
             f"pack {target} is not valid JSON: {exc}"
