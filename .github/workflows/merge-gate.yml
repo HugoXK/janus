@@ -4,26 +4,30 @@ on:
   pull_request:
   pull_request_review:
     types: [submitted, edited, dismissed]
+  issue_comment:
+    types: [created, edited]
 
 permissions:
   contents: read
   issues: read
   pull-requests: read
   checks: read
+  actions: write
 
 concurrency:
-  group: merge-gate-${{ github.event.pull_request.number }}
+  group: merge-gate-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
   merge-gate:
     name: merge-gate
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: base
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -32,10 +36,11 @@ jobs:
           path: pr
           persist-credentials: false
       - name: Require approval and green tests-ok
+        if: github.event_name != 'issue_comment'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           REVIEWER_LOGIN: HugoXK-bot
         run: |
           dir="base"
@@ -43,3 +48,23 @@ jobs:
             dir="pr"
           fi
           python3 "$dir/.github/scripts/merge_gate.py"
+      # A comment fires no `pull_request` event, so no run lands on the PR head.
+      # Re-run the run that already belongs to that head instead of creating a
+      # check here: an `issue_comment` run carries the default-branch tip as
+      # `github.sha` and has no `pull_requests` entry, so its check would never
+      # satisfy the required context. The guards and the API calls live in the
+      # base copy of `merge_gate.py`, which a PR cannot rewrite.
+      - name: Re-run the gate after a security row
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          COMMENT_LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          dir="base"
+          if [ ! -f base/.github/scripts/merge_gate.py ]; then
+            dir="pr"
+          fi
+          python3 "$dir/.github/scripts/merge_gate.py" --rerun-from-comment

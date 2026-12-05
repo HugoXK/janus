@@ -31,9 +31,12 @@ covers that head.
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from typing import Any, Optional
 
 from review_gate import _api, evaluate
@@ -83,6 +86,21 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 # cannot satisfy the row: neither can name a head.
 SECURITY_ROW_RE = re.compile(r"^security:\s*no\s+blocker\s+at\s+([0-9A-Za-z]+)\b", re.IGNORECASE)
 ROW_HEAD_LEN = 40
+
+# The comment shapes that can change a veto or a row, and therefore the only
+# ones that may spend a re-run (#454). Built from the patterns above so the
+# workflow cannot drift into a second, looser copy: `security: no blocker at …`
+# and `security: block at …` (line-anchored) and the `Security-clear:` header.
+COMMENT_TRIGGER_RE = re.compile(
+    "|".join(
+        (
+            BLOCK_SENTENCE_RE.pattern,
+            CLEAR_SENTENCE_RE.pattern,
+            CLEAR_HEADER_RE.pattern,
+        )
+    ),
+    re.IGNORECASE,
+)
 TIERED = frozenset({"risk:T2", "risk:T3"})
 TIER_RANK = {"risk:T1": 1, "risk:T2": 2, "risk:T3": 3}
 FLOOR_TIER = 2
@@ -586,6 +604,89 @@ def _tests_ok(head: str) -> bool:
     )
 
 
+def _post(path: str) -> Any:
+    """POST to the API with the job token; the runner has no guaranteed ``gh``."""
+
+    repo = os.environ["GH_REPO"]
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise RuntimeError("GH_TOKEN is required")
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}{path}",
+        data=b"",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "janus-merge-gate",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read().decode()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}") from exc
+
+
+def _comment_first_line(body: str) -> str:
+    for line in body.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def rerun_from_comment() -> None:
+    """Re-run the PR-attached merge-gate run after a Security row or block.
+
+    The `issue_comment` event's `github.sha` is the default-branch tip and the
+    payload has no `pull_requests` entry, so a check this run produced would land
+    off the PR head and the required context would stay red forever. The only
+    action that can move the PR's own check is a re-run of the `pull_request`
+    run, which keeps its original `GITHUB_SHA` and `base.sha` (so a PR still
+    cannot make its own gate pass).
+
+    The trigger is an input channel on a public repo, so it is guarded twice:
+    the commenter must be in `SECURITY_LOGINS`, and the first non-empty line must
+    be one of the row/verdict shapes in `COMMENT_TRIGGER_RE`. Every failure names
+    the condition that failed instead of exiting quietly.
+    """
+
+    pr_number = os.environ["PR"]
+    login = os.environ.get("COMMENT_LOGIN", "")
+    if login not in SECURITY_LOGINS:
+        print(f"comment re-run: skipped; {login!r} is not in SECURITY_LOGINS")
+        return
+    first = _comment_first_line(os.environ.get("COMMENT_BODY", ""))
+    if not COMMENT_TRIGGER_RE.match(first):
+        print("comment re-run: skipped; the first line is not a security row")
+        return
+
+    head = _api(f"/pulls/{pr_number}")["head"]["sha"]
+    listing = _api(
+        f"/actions/workflows/merge-gate.yml/runs?head_sha={head}"
+        "&event=pull_request&per_page=1"
+    )
+    runs = listing.get("workflow_runs") or []
+    if not runs:
+        raise SystemExit(f"comment re-run: no pull_request run exists for head {head}")
+    selected = runs[0]
+    if selected.get("head_sha") != head:
+        raise SystemExit(
+            f"comment re-run: run {selected.get('id')} has head "
+            f"{selected.get('head_sha')}, not the resolved {head}"
+        )
+    run_id = selected.get("id")
+    try:
+        _post(f"/actions/runs/{run_id}/rerun")
+    except RuntimeError as exc:
+        raise SystemExit(
+            f"comment re-run: the re-run API rejected run {run_id}: {exc}"
+        ) from exc
+    print(f"comment re-run: head {head}; run {run_id}; re-run accepted for PR {pr_number}")
+
+
 def _veto_only_pr(argv: list[str]) -> Optional[str]:
     """Return the PR number for ``--veto-only``, or ``None`` for a normal run.
 
@@ -610,8 +711,16 @@ def _veto_only_pr(argv: list[str]) -> Optional[str]:
 
 def main() -> None:
     argv = sys.argv[1:]
+    if "--rerun-from-comment" in argv:
+        rerun_from_comment()
+        return
     veto_pr = _veto_only_pr(argv)
-    require_row = "--require-security-row" in argv
+    # The no-argument path *is* the required check, so the clearance row is not
+    # optional there: a `risk:T2` PR with no row must go red on the check, not
+    # rely on an operator passing a flag. `--require-security-row` stays accepted
+    # because `scripts/merge-pr.sh` passes it, and `--veto-only` keeps the flag as
+    # its only source so the wrapper's re-read is unchanged.
+    require_row = "--require-security-row" in argv or veto_pr is None
     if veto_pr is not None:
         try:
             pull = _api(f"/pulls/{veto_pr}")

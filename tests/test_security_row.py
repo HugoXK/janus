@@ -565,3 +565,161 @@ def test_the_merge_record_template_names_the_row() -> None:
     assert "risk:T2`/`risk:T3" in checklist
     adr = (ROOT / "docs" / "adr" / "0004-merge-decision.md").read_text(encoding="utf-8")
     assert "require-security-row" in adr
+
+
+# --- #454: the required check evaluates the row without an operator flag ----
+
+def _run_as_required_check(monkeypatch, capsys) -> tuple[int, str, str]:
+    """Drive the no-argument path the workflow actually runs.
+
+    No `--require-security-row`, no `--veto-only`, `PR` in the environment: this
+    is the shape the `merge-gate` required check uses, so a row that only holds
+    when an operator passes a flag must fail here.
+    """
+
+    monkeypatch.setattr(sys, "argv", ["merge_gate.py"])
+    monkeypatch.setenv("PR", "12")
+    monkeypatch.setattr(merge_gate, "evaluate", lambda: (True, "review gate: PASS"))
+    monkeypatch.setattr(merge_gate, "_tests_ok", lambda _head: True)
+    code = 0
+    try:
+        merge_gate.main()
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_required_check_requires_the_row_for_a_tiered_pr(monkeypatch, capsys) -> None:
+    _install(monkeypatch, labels=["risk:T2"], comments=[])
+
+    code, out, _err = _run_as_required_check(monkeypatch, capsys)
+
+    assert code == 1, "a T2 PR with no clearance row passed the required check"
+    assert "security row: missing" in out
+    assert "merge gate: PASS" not in out
+
+
+def test_required_check_accepts_a_row_bound_to_the_head(monkeypatch, capsys) -> None:
+    _install(monkeypatch, labels=["risk:T2"], comments=[_row(HEAD)])
+
+    code, out, _err = _run_as_required_check(monkeypatch, capsys)
+
+    assert code == 0
+    assert f"security row: comment 7001 at {HEAD}" in out
+    assert f"merge gate: PASS on {HEAD[:7]}" in out
+
+
+def test_required_check_refuses_a_row_at_another_head(monkeypatch, capsys) -> None:
+    _install(monkeypatch, labels=["risk:T3"], comments=[_row(OLD)])
+
+    code, out, _err = _run_as_required_check(monkeypatch, capsys)
+
+    assert code == 1
+    assert OLD in out and HEAD in out
+
+
+def test_required_check_treats_t3_like_t2(monkeypatch, capsys) -> None:
+    _install(monkeypatch, labels=["risk:T3"], comments=[])
+
+    code, out, _err = _run_as_required_check(monkeypatch, capsys)
+
+    assert code == 1
+    assert "security row: missing" in out
+
+
+def test_required_check_leaves_a_t1_pr_alone(monkeypatch, capsys) -> None:
+    _install(monkeypatch, labels=["risk:T1"], comments=[])
+
+    code, out, _err = _run_as_required_check(monkeypatch, capsys)
+
+    assert code == 0
+    assert "security row: not required" in out
+    assert f"merge gate: PASS on {HEAD[:7]}" in out
+
+
+def test_required_check_ignores_a_row_from_outside_the_allowlist(monkeypatch, capsys) -> None:
+    _install(monkeypatch, labels=["risk:T2"], comments=[_row(HEAD, login="stranger")])
+
+    code, out, _err = _run_as_required_check(monkeypatch, capsys)
+
+    assert code == 1
+    assert "security row: missing" in out
+
+
+# --- #454: a row comment re-runs the PR-attached run, never makes a check ----
+
+def _comment_env(monkeypatch, *, login: str = "HugoXK", body: str) -> None:
+    monkeypatch.setenv("PR", "12")
+    monkeypatch.setenv("COMMENT_LOGIN", login)
+    monkeypatch.setenv("COMMENT_BODY", body)
+
+
+def test_comment_rerun_skips_a_login_outside_the_allowlist(monkeypatch, capsys) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(merge_gate, "_api", lambda path: calls.append(path))
+    monkeypatch.setattr(merge_gate, "_post", lambda path: calls.append(f"POST {path}"))
+    _comment_env(monkeypatch, login="stranger", body=f"Security: no blocker at {HEAD}")
+
+    merge_gate.rerun_from_comment()
+
+    assert "not in SECURITY_LOGINS" in capsys.readouterr().out
+    assert calls == [], "a stranger's comment spent a re-run"
+
+
+def test_comment_rerun_skips_a_comment_that_is_not_a_row(monkeypatch, capsys) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(merge_gate, "_api", lambda path: calls.append(path))
+    monkeypatch.setattr(merge_gate, "_post", lambda path: calls.append(f"POST {path}"))
+    _comment_env(monkeypatch, body=f"Thanks — `Security: no blocker at {HEAD}` looks right")
+
+    merge_gate.rerun_from_comment()
+
+    assert "not a security row" in capsys.readouterr().out
+    assert calls == []
+
+
+def test_comment_rerun_reruns_the_pull_request_run_for_the_head(monkeypatch, capsys) -> None:
+    queries: list[str] = []
+
+    def fake_api(path: str):
+        if path == "/pulls/12":
+            return {"head": {"sha": HEAD}}
+        queries.append(path)
+        return {"workflow_runs": [{"id": 999, "head_sha": HEAD}]}
+
+    posted: list[str] = []
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+    monkeypatch.setattr(merge_gate, "_post", lambda path: posted.append(path))
+    _comment_env(monkeypatch, body=f"Security: no blocker at {HEAD}")
+
+    merge_gate.rerun_from_comment()
+
+    assert queries == [
+        f"/actions/workflows/merge-gate.yml/runs?head_sha={HEAD}"
+        "&event=pull_request&per_page=1"
+    ], "the runs query must name the resolved head and the pull_request event"
+    assert posted == ["/actions/runs/999/rerun"]
+    out = capsys.readouterr().out
+    assert f"head {HEAD}" in out and "run 999" in out
+
+
+def test_comment_rerun_names_a_missing_pull_request_run(monkeypatch) -> None:
+    def fake_api(path: str):
+        if path == "/pulls/12":
+            return {"head": {"sha": HEAD}}
+        return {"workflow_runs": []}
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+    monkeypatch.setattr(merge_gate, "_post", lambda path: (_ for _ in ()).throw(AssertionError(path)))
+    _comment_env(monkeypatch, body=f"Security: no blocker at {HEAD}")
+
+    try:
+        merge_gate.rerun_from_comment()
+    except SystemExit as exc:
+        message = str(exc.code)
+    else:  # pragma: no cover - the assertion below is the report
+        raise AssertionError("no pull_request run did not fail the step")
+
+    assert "no pull_request run exists" in message
+    assert HEAD in message

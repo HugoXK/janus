@@ -87,6 +87,18 @@ drift apart.
    live head is refused unless the row covers that head (the timeline braces).
    A marker or a `Security-clear:` header lifts a veto but never satisfies this
    row — it names no head.
+
+   This is mechanical, not operator diligence: the `merge-gate` required check
+   evaluates the row on its no-argument path (`require_row` is true whenever
+   `--veto-only` was not passed), so a tiered PR with no row goes red on the
+   check itself. `merge-pr.sh` re-reads the row immediately before merging as
+   belt-and-braces. A `pull_request` run keeps its currency when a row is
+   posted: an `issue_comment` run never creates its own check, it re-runs the
+   `pull_request` run already attached to the head. That re-run keeps the
+   original `GITHUB_SHA` and re-checks out the original `base.sha`, so a green
+   `merge-gate` means "green on the commit and base the run was created with",
+   never "re-evaluated against today's `main`"; a new commit is the way to pick
+   up a newer `main`.
 6. **Merge only through the script:**
 
    ```

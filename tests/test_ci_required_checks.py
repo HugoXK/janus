@@ -65,3 +65,67 @@ def _run_chain(backlog: str) -> int:
 def test_tests_ok_chain_fails_when_backlog_fails() -> None:
     assert _run_chain("failure") != 0, "tests-ok exits 0 when backlog fails"
     assert _run_chain("success") == 0
+
+
+# --- #454: the row gate is a required check, and a row re-runs it -------------
+
+MERGE_GATE = ROOT / ".github" / "workflows" / "merge-gate.yml"
+GATE_SCRIPT = ROOT / ".github" / "scripts" / "merge_gate.py"
+
+
+def _merge_gate_text() -> str:
+    return MERGE_GATE.read_text(encoding="utf-8")
+
+
+def test_merge_gate_fires_on_a_comment_but_never_on_a_plain_issue() -> None:
+    text = _merge_gate_text()
+
+    assert "issue_comment:" in text
+    assert "types: [created, edited]" in text
+    assert (
+        "if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null"
+    ) in text, "a comment on a plain issue would run the merge gate"
+
+
+def test_merge_gate_comment_path_reruns_the_pr_run_instead_of_making_a_check() -> None:
+    text = _merge_gate_text()
+
+    # One step per event shape: the gate evaluates on pull_request*, the comment
+    # path only re-runs, so it cannot land a check off the PR head.
+    assert "if: github.event_name != 'issue_comment'" in text
+    assert "if: github.event_name == 'issue_comment'" in text
+    assert "--rerun-from-comment" in text
+    assert "github.event.comment.user.login" in text
+    assert "github.event.comment.body" in text
+    assert "check-runs" not in text, "a comment must not create its own check"
+
+    # The re-run API call itself lives in the base copy of the script, which a PR
+    # cannot rewrite (`bootstrap`): it must post to the selected run's rerun. The
+    # unit tests in test_security_row.py prove no other POST is made.
+    script = GATE_SCRIPT.read_text(encoding="utf-8")
+    assert '"/actions/runs/{run_id}/rerun"' in script
+    assert "&event=pull_request&per_page=1" in script
+
+
+def test_merge_gate_payload_expressions_are_two_shape_safe() -> None:
+    text = _merge_gate_text()
+
+    assert "github.event.pull_request.number || github.event.issue.number" in text
+    assert "ref: ${{ github.event.pull_request.base.sha || github.sha }}" in text
+    assert "head.sha }}" not in text, "the base checkout must never use the PR head"
+    assert "actions: write" in text
+
+
+def test_merge_gate_guards_come_from_the_python_definitions() -> None:
+    # The comment trigger is a public input channel, so the shapes and the
+    # allowlist are defined once, in Python, and asserted here by identity
+    # rather than copied: a looser YAML regex would not see these names.
+    script = GATE_SCRIPT.read_text(encoding="utf-8")
+
+    assert "COMMENT_TRIGGER_RE" in script
+    assert "BLOCK_SENTENCE_RE.pattern" in script
+    assert "CLEAR_SENTENCE_RE.pattern" in script
+    assert "CLEAR_HEADER_RE.pattern" in script
+    assert "login not in SECURITY_LOGINS" in script
+    # The no-argument branch must evaluate the row without an argv flag.
+    assert 'require_row = "--require-security-row" in argv or veto_pr is None' in script
