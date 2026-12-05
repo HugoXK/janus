@@ -52,6 +52,8 @@ def test_fresh_store_has_the_current_schema() -> None:
     assert "key_id" in _columns(store._conn, "outcome")
     assert "share_request" in _tables(store._conn)
     assert "share_audit" in _tables(store._conn)
+    assert "share_nonce" in _tables(store._conn)
+    assert _columns(store._conn, "share_nonce") == {"nonce", "request_id", "accepted_at"}
     assert "transcript" in _tables(store._conn)
     assert "transcript_turn" in _tables(store._conn)
     assert "consensus_point" in _tables(store._conn)
@@ -70,7 +72,7 @@ def test_fresh_store_has_the_current_schema() -> None:
 def test_migrations_are_idempotent() -> None:
     connection = sqlite3.connect(":memory:")
     assert apply_migrations(connection) == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
     ]
     assert apply_migrations(connection) == []
     assert current_version(connection) == LATEST_VERSION
@@ -79,7 +81,7 @@ def test_migrations_are_idempotent() -> None:
 def test_dry_run_does_not_write() -> None:
     connection = sqlite3.connect(":memory:")
     assert apply_migrations(connection, dry_run=True) == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
     ]
     assert current_version(connection) == 0
     assert "observation" not in _tables(connection)
@@ -114,6 +116,7 @@ def test_applied_versions_are_recorded() -> None:
         (18, "watchlists_and_threads"),
         (19, "calibration_versions"),
         (20, "feature_catalog"),
+        (21, "share_nonce"),
     ]
 
 
@@ -134,8 +137,8 @@ def test_version_16_upgrades_to_latest_without_touching_existing_rows() -> None:
     connection.commit()
     assert current_version(connection) == 16
 
-    assert apply_migrations(connection) == [17, 18, 19, 20]
-    assert current_version(connection) == 20
+    assert apply_migrations(connection) == [17, 18, 19, 20, 21]
+    assert current_version(connection) == 21
     rows = connection.execute("SELECT id, target FROM prediction").fetchall()
     assert rows == [("p1", "T")]
 

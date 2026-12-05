@@ -58,6 +58,13 @@ Release v0.2.0
   before merging, re-reads the head after gating, and prints one
   `gate script <path> blob <api-blob> sha256 <64-hex>` line per copy for the
   merge record.
+- Share envelopes: the HMAC path now carries a signed `nonce` and a 24h
+  `expires_at` (strictly after `approved_at`), and `janus share accept` records
+  the nonce in `share_nonce` exactly once, returning `replayed` on a second use
+  — including across processes, since the nonce is the table's primary key
+  (#460). `share verify` still consumes nothing, and prints the same two lines.
+  An envelope issued before this change has no nonce and is `malformed`: it has
+  to be re-issued, not accepted once more.
 
 ### Fixed
 - RSS: a `Retry-After` header longer than `RETRY_AFTER_MAX_DIGITS` (8) is

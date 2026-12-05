@@ -97,8 +97,10 @@ def test_the_fixture_matches_the_fixture_shape() -> None:
     assert names == {("momentum", "v1"), ("momentum", "v2"), ("value_ratio", "v1"), ("growth_carry", "v1")}
 
 
-def test_migration_20_is_the_latest_and_has_the_documented_columns() -> None:
-    assert LATEST_VERSION == 20
+def test_feature_catalog_migration_has_the_documented_columns() -> None:
+    # 20 introduced this table; later migrations are additive and the whole
+    # series is pinned by tests/test_migrations.py.
+    assert LATEST_VERSION >= 20
     store = JanusStore(":memory:")
     columns = [row["name"] for row in store.connection.execute("PRAGMA table_info(feature_catalog)")]
     assert columns == [

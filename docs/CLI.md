@@ -114,6 +114,28 @@ Data and state errors are one line on stderr with no traceback. Usage errors
 handling and print its usage block and error box instead. `--json` output is
 never mixed with an error line.
 
+## `janus share verify` does not consume; `janus share accept` does
+
+`share verify` answers one question and writes nothing, so the same envelope
+verifies twice: it prints `valid signature` (exit 0) or `invalid signature`
+(exit 1) and records no state. `share accept` is the consuming path — it records
+the envelope's nonce in the store, so a second use is refused:
+
+```bash
+janus share accept envelope.json --request-id share-123 [--key-id local] [--db JANUS_DB]
+```
+
+| Verdict | Exit | Meaning |
+| --- | --- | --- |
+| `valid` | 0 | signature, request binding and the 24h approval window all hold; the nonce is now recorded |
+| `malformed` | 2 | not an envelope this version understands, a field is absent, or `expires_at` is not after `approved_at` |
+| `invalid_signature` | 4 | the signature does not cover these bytes, or the envelope names another request |
+| `expired` | 4 | `expires_at` is at or before the current instant |
+| `replayed` | 4 | this nonce was already accepted; nothing is written |
+
+An envelope issued before the nonce and expiry fields existed is `malformed` and
+must be re-issued; `accept` never adopts one silently.
+
 ## Related
 
 - `docs/DATA_MODEL.md` — point-in-time columns, the audit bundle format, the
