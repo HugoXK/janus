@@ -1,4 +1,6 @@
 name = "janus_forecast_settle"
 scope = "write"
+as_of = "none"
+as_of_note = "a write that records the caller's own realized_at; it reads no historical cut"
 description = "Resolve a P(up) forecast against prices"
 order = 9

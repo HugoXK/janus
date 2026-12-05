@@ -1,4 +1,6 @@
 name = "janus_beliefbench_run"
 scope = "read"
+as_of = "none"
+as_of_note = "runs the caller's scenario file and records the result; no store cut is read"
 description = "Run a baseline over a scenario file"
 order = 16

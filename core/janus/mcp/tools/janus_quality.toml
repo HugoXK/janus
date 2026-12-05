@@ -1,4 +1,5 @@
 name = "janus_quality"
 scope = "read"
+as_of = "required"
 description = "Duplicate/provenance/price/staleness checks for one as-of view"
 order = 28

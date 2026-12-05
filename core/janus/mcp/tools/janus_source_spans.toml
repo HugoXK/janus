@@ -1,4 +1,6 @@
 name = "janus_source_spans"
 scope = "read"
+as_of = "none"
+as_of_note = "reads the spans of one observation id, which is already pinned"
 description = "Source spans attached to one observation"
 order = 22

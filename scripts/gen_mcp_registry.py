@@ -27,11 +27,12 @@ def render(registry: ToolRegistry) -> str:
         "<!-- Generated from core/janus/mcp/tools/ by scripts/gen_mcp_registry.py;",
         "     do not edit this table by hand. Add a tool file, then run --write. -->",
         "",
-        "| Tool | Purpose |",
-        "| --- | --- |",
+        "| Tool | `as_of` | Purpose |",
+        "| --- | --- | --- |",
     ]
     lines.extend(
-        f"| `{tool.name}` | {tool.description} |" for tool in registry.tools
+        f"| `{tool.name}` | `{tool.as_of}` | {tool.description} |"
+        for tool in registry.tools
     )
     lines.append(END)
     return "\n".join(lines)

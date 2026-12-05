@@ -1,4 +1,5 @@
 name = "janus_thesis_transition"
 scope = "write"
+as_of = "required"
 description = "Append a cited, reversible lifecycle transition"
 order = 3

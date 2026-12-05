@@ -1,4 +1,6 @@
 name = "janus_quantile_forecast"
 scope = "read"
+as_of = "none"
+as_of_note = "a pure function of its returns argument; no stored data is read"
 description = "Empirical 10/50/90 return quantiles"
 order = 27

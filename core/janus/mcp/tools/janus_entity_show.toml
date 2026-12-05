@@ -1,4 +1,6 @@
 name = "janus_entity_show"
 scope = "read"
+as_of = "none"
+as_of_note = "reads one entity's identity record; no observations are bound"
 description = "Show an entity with its aliases"
 order = 13

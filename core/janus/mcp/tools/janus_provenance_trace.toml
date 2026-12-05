@@ -1,4 +1,6 @@
 name = "janus_provenance_trace"
 scope = "read"
+as_of = "none"
+as_of_note = "walks the provenance graph of one observation id; the graph is not time-cut"
 description = "Resolve an observation to its citation and raw source"
 order = 19

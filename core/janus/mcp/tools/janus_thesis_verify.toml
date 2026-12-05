@@ -1,4 +1,6 @@
 name = "janus_thesis_verify"
 scope = "read"
+as_of = "none"
+as_of_note = "verifies one thesis's evidence chain by id; no cut parameter exists today"
 description = "Recompute a lifecycle chain and evidence hashes"
 order = 5

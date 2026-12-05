@@ -32,6 +32,7 @@ summary further down stays as history.
 | JAN-904 | interface | P2 | shipped | Panel resources take as_of; a % label is refused by name |
 | JAN-905 | data | P2 | shipped | Calendar samples declare themselves; RSS honours Retry-After |
 | JAN-906 | security | P1 | shipped | The merge gate evaluates the security row on the required check, and a row re-runs it |
+| JAN-907 | interface | P2 | shipped | Every MCP tool declares its temporal contract; a read tool without as_of fails a build |
 <!-- backlog:end -->
 
 ## How to read this

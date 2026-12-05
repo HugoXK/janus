@@ -1,4 +1,5 @@
 name = "janus_universe_members"
 scope = "read"
+as_of = "required"
 description = "Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 36

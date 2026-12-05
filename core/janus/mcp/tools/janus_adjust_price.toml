@@ -1,4 +1,5 @@
 name = "janus_adjust_price"
 scope = "read"
+as_of = "required"
 description = "Split-adjusted price with an explicit basis"
 order = 21
