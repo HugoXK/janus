@@ -52,10 +52,12 @@ Release v0.2.0
   last branch used to be an unconditional drift build, so a fourth kind added to
   `JOB_KINDS` without a matching branch would have emitted a drift document
   labelled with the new kind instead of failing. It is now
-  `if schedule.job == "drift-check":` followed by
-  `raise ValueError("unknown job kind: ...")`, and `job` is a `Literal` so
-  `mypy` catches a missing branch. An unknown kind writes no document and no
-  successful run-log line.
+  `if schedule.job == "drift-check":`, then `assert_never(schedule.job)` under
+  `TYPE_CHECKING`, then `raise ValueError("unknown job kind: ...")`. `job` is a
+  `Literal`, so adding a kind without a branch is a `mypy` error
+  (`Argument 1 to "assert_never" has incompatible type "Literal[...]"`), and a
+  forged runtime value still raises `ValueError` naming the kind. An unknown
+  kind writes no document and no successful run-log line.
 - Feature history ordering is documented as what it is (#402 N5):
   `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
   key `(entity_id, as_of, name, version)` and the query's fixed entity/name/

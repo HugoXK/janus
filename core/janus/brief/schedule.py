@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from time import sleep as _sleep
 from pathlib import Path
-from typing import Any, Callable, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, assert_never, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python 3.11+
@@ -810,9 +810,12 @@ def _build_document(
             "drift": payload["status"] == "drift",
             "cohorts": len(payload["by_horizon"]),
         }
-    # A fourth kind added to ``JOB_KINDS`` must add a branch here. This used to
-    # be an unconditional drift fallback: a forgotten branch then emitted a drift
-    # document labelled with the new kind instead of failing.
+    # Static exhaustiveness: ``assert_never``'s argument must be ``Never``, so a
+    # kind added to ``JobKind`` without a branch above is a mypy error. At run
+    # time the value can still be forged past ``_check_job``; the ``ValueError``
+    # names that kind instead of building a drift document for it.
+    if TYPE_CHECKING:
+        assert_never(schedule.job)
     raise ValueError(f"unknown job kind: {schedule.job!r}")
 
 
