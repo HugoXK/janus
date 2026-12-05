@@ -22,6 +22,15 @@ Release v0.2.0
   SQL, four seeded PRNG, two best-effort `except`, one token prefix, two in
   `scripts/check-verdict.py`). The job is red-on-failure but not a required
   context in branch protection yet; that ask is #461.
+- MCP: the two row-list resources are bounded pages that say so (#493).
+  `janus://theses` and `janus://forecasts` used to serialise the whole table;
+  they now return at most `JANUS_MCP_DEFAULT_LIMIT` rows (200 by default) in the
+  tool envelope — `{"rows", "limit", "returned", "has_more", "uri"}` — and a body
+  that came back full also carries `truncated: true` and a `hint` naming the tool
+  that pages further (`janus_thesis_list` / `janus_forecast_list`) with the
+  `offset` to pass. On a short page the `truncated` key is absent, so a reader
+  tests for the key rather than for a falsy value. The scope check still runs
+  before the bound, and two reads of one store are byte-identical.
 - MCP: bound tool inputs and outputs (#422). List results default to one page of
   200 rows, a `limit` above 1000 (or a negative one) is refused with
   `limit_out_of_range` naming the ceiling instead of being clamped silently, and
