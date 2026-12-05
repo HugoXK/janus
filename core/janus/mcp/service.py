@@ -892,10 +892,10 @@ class JanusService:
     def _bundle_root(self) -> Path:
         """The directory bundles may be read from.
 
-        ``JANUS_MCP_BUNDLE_ROOT`` wins, then an explicitly constructed root, then
-        the store directory; a ``:memory:`` store has no directory, so the process
-        cwd stands in for it. "Unconfigured" must never mean "any path" — that is
-        exactly the hole #502 closes.
+        An explicitly constructed ``bundle_root`` wins, then
+        ``JANUS_MCP_BUNDLE_ROOT``, then the store directory; a ``:memory:`` store
+        has no directory, so the process cwd stands in for it. "Unconfigured"
+        must never mean "any path" — that is exactly the hole #502 closes.
         """
 
         configured = self.bundle_root or os.environ.get("JANUS_MCP_BUNDLE_ROOT")
@@ -916,10 +916,15 @@ class JanusService:
 
         self.require_read("janus_bundle_verify")
         root = self._bundle_root()
+        # `Path.resolve()` inspects metadata (it stats in Python 3.12), so a path
+        # that is lexically outside the root is refused first: normalising it must
+        # not become a host-filesystem probe (#502 AC1). Only a lexically plausible
+        # path is resolved, and the resolved path is checked again, so a symlink
+        # created below the root cannot escape it.
+        lexical = Path(os.path.abspath(path))
+        if root not in lexical.parents:
+            raise PathOutsideRoot("bundle")
         target = Path(path).resolve()
-        # The prefix check runs before exists()/stat: an out-of-root path must not
-        # be probed at all, or the tool is a host-filesystem existence oracle even
-        # when it refuses (#502 AC1).
         # A bundle is a directory *below* the root; the root itself is not a
         # bundle any caller meant, so it is refused by the same check.
         if root not in target.parents:

@@ -31,19 +31,30 @@ def test_an_out_of_root_path_is_refused_before_any_stat(
     service = _service(tmp_path, bundle_root=root)
 
     probed: list[Path] = []
-    original = Path.exists
+    statted: list[Path] = []
+    original_exists = Path.exists
+    original_stat = Path.stat
 
-    def spy(self: Path) -> bool:  # noqa: ANN001 - patched method
+    def spy_exists(self: Path) -> bool:  # noqa: ANN001 - patched method
         probed.append(self)
-        return original(self)
+        return original_exists(self)
 
-    monkeypatch.setattr(Path, "exists", spy)
+    def spy_stat(self: Path, *args: object, **kwargs: object) -> object:  # noqa: ANN001
+        statted.append(self)
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", spy_exists)
+    monkeypatch.setattr(Path, "stat", spy_stat)
 
     with pytest.raises(PathOutsideRoot) as excinfo:
         service.bundle_verify("/etc/passwd")
 
     assert excinfo.value.code == "path_outside_root"
     assert probed == []
+    # The root itself is resolved while it is configured, so only the caller's
+    # path must never be stat'ed: `abspath` is lexical and the refusal precedes
+    # `Path.resolve()`.
+    assert [str(path) for path in statted if str(path) == "/etc/passwd"] == []
 
 
 @pytest.mark.parametrize("escape", ["../outside", "nested/../../outside"])
@@ -148,6 +159,21 @@ def test_a_memory_store_falls_back_to_the_process_cwd(
     service = JanusService(JanusStore(":memory:"))
 
     assert service._bundle_root() == tmp_path.resolve()
+
+
+def test_an_explicit_root_wins_over_the_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    other = tmp_path / "from-env"
+    other.mkdir()
+    monkeypatch.setenv("JANUS_MCP_BUNDLE_ROOT", str(other))
+    service = _service(tmp_path, bundle_root=explicit)
+
+    assert service._bundle_root() == explicit.resolve()
+    with pytest.raises(PathOutsideRoot):
+        service.bundle_verify(str(other / "bundle"))
 
 
 def test_beliefbench_without_a_scenarios_root_refuses_instead_of_reading_host(
