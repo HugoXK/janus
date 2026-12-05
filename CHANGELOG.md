@@ -35,6 +35,15 @@ Release v0.2.0
   keeping `--as-of` and `(recorded_at, seq)` ordering.
 
 ### Fixed
+- Release: a symlink cycle is `unsafe path:` (exit `2`) on every supported Python
+  (#475). `pathlib` stops raising `RuntimeError` on 3.13+, so a `loop -> loop`
+  entry in `dist/` was reported as `missing: loop`, `input_errors == []`, exit
+  `1` — a pre-flight check passing on a path it could not verify. The verifier
+  now also `stat`s the entry and treats `ELOOP` as bad input, which covers a
+  self-loop, two links pointing at each other, and a loop behind a symlinked
+  directory. A link to a file inside `dist/` is unchanged: still `missing:`,
+  exit `1`. `test (3.14)` joins the CI matrix so the next regression is caught
+  per PR instead of only by Nightly.
 - Store: an as-of read compares the instant, not the ISO text (#464). An
   `as_of` carrying a non-UTC offset (`2026-01-02T01:00:00+08:00`) is normalized
   to UTC before it is compared with the stored `...+00:00` columns, so the same

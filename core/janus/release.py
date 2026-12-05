@@ -23,6 +23,7 @@ fails closed — the manifest step exits 2 and writes nothing.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
@@ -174,9 +175,17 @@ def _safe_target(dist: Path, relative: str) -> Path | None:
     try:
         target.resolve().relative_to(dist.resolve())
     except (OSError, RuntimeError, ValueError):
-        # RuntimeError is how pathlib reports a symlink loop on Python 3.11/3.12;
-        # newer versions raise OSError(ELOOP). Either way the entry is bad input.
+        # RuntimeError is how pathlib reports a symlink loop on Python 3.11/3.12.
         return None
+    try:
+        os.stat(target)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            # Python 3.13+ can return a path through a cycle instead of raising,
+            # so the resolver above does not see it; ``stat(2)`` still reports
+            # ELOOP. Any other errno is a missing or unreadable file, which is a
+            # verdict rather than bad input and keeps the ``missing:`` path.
+            return None
     return target
 
 
