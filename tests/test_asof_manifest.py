@@ -129,6 +129,55 @@ def test_a_group_is_walked_to_its_leaves_and_paths_are_space_joined() -> None:
     assert set(tree) == {"one", "two"}
 
 
+def _group_with_invocable_callback(*, with_as_of: bool) -> object:
+    """A nested group whose callback runs without a subcommand, like `features`."""
+
+    inner = typer.Typer()
+    if with_as_of:
+
+        @inner.callback(invoke_without_command=True)
+        def group(as_of: str = typer.Option("", AS_OF_OPTION)) -> None:
+            """A synthetic group that is also a command."""
+
+    else:
+
+        @inner.callback(invoke_without_command=True)
+        def group() -> None:  # noqa: F811 - the two branches are exclusive
+            """A synthetic group that is also a command but declares nothing."""
+
+    @inner.command("leaf")
+    def leaf() -> None:
+        """A synthetic subcommand."""
+
+    outer = typer.Typer()
+    outer.add_typer(inner, name="grp")
+    return get_command(outer)
+
+
+def test_a_group_that_also_runs_as_a_command_is_recorded() -> None:
+    """F2: `janus features --json` is a command, not just a container."""
+
+    tree = command_tree(_group_with_invocable_callback(with_as_of=True))
+    assert set(tree) == {"grp", "grp leaf"}
+
+    problems = check(tree, {"grp": {"time_free": "a reason that is long enough to pass"}})
+    assert any("grp" in problem and "does take " + AS_OF_OPTION in problem for problem in problems)
+
+
+def test_a_group_without_options_of_its_own_is_not_recorded() -> None:
+    """F2, the exclusion: a container that declares nothing is not a command."""
+
+    tree = command_tree(_group_with_invocable_callback(with_as_of=False))
+    assert set(tree) == {"grp leaf"}
+
+
+def test_an_unreadable_node_is_a_named_failure() -> None:
+    """F3/AC8: something the checker cannot inspect must fail by name."""
+
+    problems = check({"weird": object()}, {"weird": {"time_free": "a reason that is long enough"}})
+    assert problems == ["'weird': cannot be parsed as a command object (no 'params')"]
+
+
 def test_the_check_is_cheap() -> None:
     """AC6: no store, no network, no fixtures — just the tree and a file."""
 
