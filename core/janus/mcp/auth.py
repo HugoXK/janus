@@ -534,6 +534,10 @@ class Authorizer:
         # None means "no budget": the trusted local path has no caller identity
         # to limit, and service.py passes no authorizer there at all (#494 AC6).
         self.rate_limit = rate_limit
+        # Caller id -> token bucket. A plain dict is safe only because this
+        # authorizer is confined to one thread today: a threaded transport must
+        # put a lock around the read-modify-write in ``_check_rate`` (review
+        # follow-up 4 at 8fdc9492).
         self._buckets: dict[str, TokenBucket] = {}
 
     def now(self) -> datetime:
