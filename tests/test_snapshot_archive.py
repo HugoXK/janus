@@ -396,7 +396,7 @@ def test_service_bundle_verify_returns_a_verdict_for_a_non_object_manifest(tmp_p
     target.mkdir()
     (target / "manifest.json").write_text("null", encoding="utf-8")
 
-    service = JanusService(JanusStore(":memory:"))
+    service = JanusService(JanusStore(":memory:"), bundle_root=tmp_path)
     answer = service.bundle_verify(str(target))
 
     assert answer["ok"] is False

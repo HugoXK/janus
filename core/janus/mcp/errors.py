@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from ..eval.bundle import InvalidBundleInput
-from .limits import InputBoundsError
+from .limits import InputBoundsError, PathOutsideRoot
 
 logger = logging.getLogger("janus.mcp.errors")
 
@@ -73,7 +73,7 @@ def sanitize_message(message: str, *, roots: Sequence[Path] = ()) -> str:
 
 
 def _code_for(exc: BaseException) -> str:
-    if isinstance(exc, InputBoundsError):
+    if isinstance(exc, (InputBoundsError, PathOutsideRoot)):
         return exc.code
     for exception_type, code in _CODE_BY_TYPE:
         if isinstance(exc, exception_type):

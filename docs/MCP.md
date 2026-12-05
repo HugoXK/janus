@@ -311,9 +311,17 @@ An out-of-range value is **refused, never clamped**: a caller that asked for
 10,000 rows gets `{"error": {"code": "limit_out_of_range", "limit": 10000,
 "max": 1000, "message": "…"}}` and can retry with a valid page. A negative
 `offset` is `offset_out_of_range`. File tools (`janus_bundle_verify` and both
-scenario loaders) `stat` before they open, so an oversized file costs one
-syscall and never reaches the parser; `payload_too_large` names the purpose and
-the byte ceiling. Every override is validated at load: a non-integer, a value
+scenario loaders) follow one contract in one order: **resolve**, then check the
+path is a strict descendant of the root that capability was configured with
+(`path_outside_root`, refused before any `stat`, so the tool is not a host
+filesystem oracle), then `stat`, then open. Bundles are confined to
+`JANUS_MCP_BUNDLE_ROOT`, or to the store directory when it is unset; scenarios
+to `scenarios_root`, which the server sets to the process cwd unless it is built
+with another root. A scenario loader with no root at all refuses rather than
+reading the host. An
+oversized file inside the root costs one syscall and never reaches the parser;
+`payload_too_large` names the purpose and the byte ceiling, and is only ever
+reported for a path that already passed the root check. Every override is validated at load: a non-integer, a value
 below 1, or one above the hard ceiling raises `LimitsConfigError` **naming the
 variable**, so a typo in the environment is a startup failure, not a silent
 default.

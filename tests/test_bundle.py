@@ -231,7 +231,7 @@ def test_verify_reports_directory_entry(tmp_path: Path) -> None:
     assert cli.exit_code == 1
     assert "entry is not a file: snapshot" in cli.output
 
-    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    payload = JanusService(JanusStore(":memory:"), bundle_root=out.parent).bundle_verify(str(out))
     assert payload["ok"] is False
     assert "entry is not a file: snapshot" in payload["errors"]
 
@@ -558,7 +558,7 @@ def test_cli_naive_as_of_is_rejected_before_creating_anything(tmp_path: Path) ->
 
 def test_service_verifies_a_bundle(tmp_path: Path) -> None:
     out = _bundle(tmp_path)
-    service = JanusService(JanusStore(":memory:"))
+    service = JanusService(JanusStore(":memory:"), bundle_root=out.parent)
 
     payload = service.bundle_verify(str(out))
     assert payload["ok"] is True
@@ -585,7 +585,7 @@ def test_verify_reports_a_directory_in_the_embedded_snapshot(tmp_path: Path) -> 
     assert cli.exit_code == 1
     assert "snapshot: entry is not a file: observations.json" in cli.output
 
-    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    payload = JanusService(JanusStore(":memory:"), bundle_root=out.parent).bundle_verify(str(out))
     assert payload["ok"] is False
     assert "snapshot: entry is not a file: observations.json" in payload["errors"]
 
@@ -608,7 +608,7 @@ def test_verify_reports_a_fifo_in_the_embedded_snapshot(tmp_path: Path) -> None:
     assert "snapshot: entry is not a file: observations.json" in cli.output
 
     payload = _run_bounded(
-        lambda: JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+        lambda: JanusService(JanusStore(":memory:"), bundle_root=out.parent).bundle_verify(str(out))
     )
     assert payload["ok"] is False
     assert "snapshot: entry is not a file: observations.json" in payload["errors"]
@@ -633,7 +633,7 @@ def test_verify_reports_a_directory_named_like_a_side_report(
     assert cli.exit_code == 1
     assert f"entry is not a file: {name}" in cli.output
 
-    payload = JanusService(JanusStore(":memory:")).bundle_verify(str(out))
+    payload = JanusService(JanusStore(":memory:"), bundle_root=out.parent).bundle_verify(str(out))
     assert payload["ok"] is False
     assert f"entry is not a file: {name}" in payload["errors"]
 

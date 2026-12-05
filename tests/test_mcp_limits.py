@@ -108,7 +108,9 @@ def test_oversized_file_is_refused_before_read(tmp_path) -> None:
     scenarios.mkdir()
     huge_scenario = _sparse(scenarios / "huge.json", MAX_TOOL_FILE_BYTES + 1)
 
-    service = JanusService(JanusStore(":memory:"), scenarios_root=scenarios)
+    service = JanusService(
+        JanusStore(":memory:"), scenarios_root=scenarios, bundle_root=tmp_path
+    )
 
     with pytest.raises(InputBoundsError) as excinfo:
         service.bundle_verify(str(oversized))
