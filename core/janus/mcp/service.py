@@ -38,7 +38,13 @@ from ..memory.store import JanusStore
 from ..review.debrief import debrief_prediction
 from ..thesis.tracker import ThesisTracker
 from .auth import AuthorizationError, Authorizer
-from .limits import PathOutsideRoot, check_file_size, check_limit, check_offset
+from .limits import (
+    PathOutsideRoot,
+    check_file_size,
+    check_limit,
+    check_offset,
+    load_limits,
+)
 
 
 def _member_key(model_version: str, horizon: str) -> str:
@@ -584,6 +590,37 @@ class JanusService:
             for thesis in self.store.list_theses(limit=page, offset=start)
         ]
 
+    def _theses_visible_at(self, stamp: datetime) -> list[dict[str, Any]]:
+        """Theses a reader at ``stamp`` could have written.
+
+        Both fields ``docs/BRIEF.md`` names are applied: a thesis is visible only
+        when its ``as_of`` *and* its ``created_at`` are at or before the cut. A
+        row whose ``as_of`` claims an earlier instant but was recorded later is
+        not visible, and neither is one written earlier for a later instant —
+        the brief must not hand a reader a thesis the world did not have (#509).
+        """
+
+        self.require_read("janus_thesis_list")
+        return [
+            _dump(thesis)
+            for thesis in self.store.list_theses()
+            if thesis.as_of <= stamp and thesis.created_at <= stamp
+        ]
+
+    def _forecasts_visible_at(self, stamp: datetime) -> list[dict[str, Any]]:
+        """Forecasts a reader at ``stamp`` could have written.
+
+        Read from the store rather than through ``list_forecasts``: the brief is
+        a snapshot, so the #492 page bound must not cut it (#509).
+        """
+
+        self.require_read("janus_forecast_list")
+        return [
+            _dump(prediction)
+            for prediction in self.store.list_predictions()
+            if prediction.as_of <= stamp
+        ]
+
     def thesis_transition(
         self,
         thesis_id: str,
@@ -913,9 +950,19 @@ class JanusService:
         )
         return _dump(review)
 
-    def calibrate(self) -> dict[str, Any]:
+    def calibrate(self, as_of: str | datetime | None = None) -> dict[str, Any]:
+        """Calibration over settled predictions, optionally cut at ``as_of``.
+
+        With ``as_of`` the report counts only predictions written at or before
+        the cut whose settlement was realized at or before it (#394), so a later
+        settlement cannot move a number a reader already saw. Without it the
+        report keeps its old, unbounded meaning — that is what ``janus
+        calibrate`` and ``janus_calibrate`` still print, and #509 pins it.
+        """
+
         self.require_read("janus_calibrate")
-        return asdict(CalibrationService.from_store(self.store))
+        stamp = _parse_time(as_of) if as_of is not None else None
+        return asdict(CalibrationService.from_store(self.store, as_of=stamp))
 
     def _bundle_root(self) -> Path:
         """The directory bundles may be read from.
@@ -1750,21 +1797,41 @@ class JanusService:
         *,
         limit: int = 10,
     ) -> dict[str, Any]:
-        stamp = _parse_time(as_of) if as_of is not None else datetime.now(timezone.utc)
+        """The entity brief, and a point-in-time one when ``as_of`` is given.
+
+        At a cut every section is cut with it (#509): observations through
+        ``as_of_query``, theses by ``as_of`` *and* ``created_at``, forecasts by
+        ``as_of``, and calibration through the settlement cut the calibration
+        service already implements. Without ``as_of`` the payload keeps today's
+        meaning — stamp ``now``, unbounded sections — so a caller that never
+        asked for a cut cannot be handed a narrower answer than yesterday.
+        """
+
+        cut = _parse_time(as_of) if as_of is not None else None
+        stamp = cut if cut is not None else datetime.now(timezone.utc)
         observations = (
             self.as_of_query(entity_id, stamp, limit=limit) if entity_id else []
+        )
+        theses = (
+            self._theses_visible_at(cut)
+            if cut is not None
+            else [_dump(thesis) for thesis in self.store.list_theses()]
+        )
+        forecasts = (
+            self._forecasts_visible_at(cut)
+            if cut is not None
+            else [_dump(prediction) for prediction in self.store.list_predictions()]
         )
         return {
             "as_of": stamp.isoformat(),
             "entity_id": entity_id,
-            "calibration": self.calibrate(),
+            "calibration": self.calibrate(as_of=cut),
             # A brief is a snapshot, not one page: it reads the store directly
             # so the #492 MCP bound cannot silently cut theses or forecasts out
-            # of the snapshot it is meant to be complete for.
-            "theses": [_dump(thesis) for thesis in self.store.list_theses()],
-            "forecasts": [
-                _dump(prediction) for prediction in self.store.list_predictions()
-            ],
+            # of the snapshot it is meant to be complete for. At a cut the same
+            # direct read is filtered by the cut instead (#509).
+            "theses": theses,
+            "forecasts": forecasts,
             "observations": observations,
             "sector": {"status": "not_materialized"},
         }
@@ -1772,8 +1839,20 @@ class JanusService:
     def snapshot(
         self, entity_id: str, as_of: str | datetime
     ) -> dict[str, Any]:
+        """One entity's record at ``as_of``, and the hash of what is reported.
+
+        The hash is a promise about a set, so the set has to be the record: the
+        rows are read up to the configured ceiling rather than to the list page
+        bound, and when a record is larger than the ceiling the payload says
+        ``truncated`` and carries the measured total at the same cut (#510). A
+        cut whose history fits therefore hashes exactly like it always did, and
+        ``count`` stays the number of rows in ``observations``.
+        """
+
         stamp = _parse_time(as_of)
-        observations = self.as_of_query(entity_id, stamp)
+        ceiling = load_limits().max_limit
+        observations = self.as_of_query(entity_id, stamp, limit=ceiling)
+        total = self.store.count_observations_as_of(entity_id, stamp)
         payload = {
             "entity_id": entity_id,
             "as_of": stamp.isoformat(),
@@ -1785,6 +1864,8 @@ class JanusService:
         return {
             **payload,
             "count": len(observations),
+            "truncated": total > len(observations),
+            "total_at_as_of": total,
             "snapshot_hash": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         }
 

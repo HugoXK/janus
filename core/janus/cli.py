@@ -797,10 +797,15 @@ def snapshot(
     if as_json or out is None:
         _emit_json(payload)
     else:
-        typer.echo(
+        # A hash-addressed record a reader can quote has to say when it is only
+        # a prefix: `count` alone would read as "this is all of it" (#510).
+        line = (
             f"snapshot {payload['entity_id']} as_of={payload['as_of']} "
-            f"count={payload['count']} hash={payload['snapshot_hash']}"
+            f"count={payload['count']}"
         )
+        if payload["truncated"]:
+            line += f" truncated=true total={payload['total_at_as_of']}"
+        typer.echo(f"{line} hash={payload['snapshot_hash']}")
 
 
 SERVE_AUTH_ENV = "JANUS_API_TOKEN"

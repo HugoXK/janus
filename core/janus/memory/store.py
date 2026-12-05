@@ -301,6 +301,36 @@ class JanusStore:
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_observation(row) for row in rows]
 
+    def count_observations_as_of(
+        self,
+        entity_id: str,
+        as_of: datetime,
+        *,
+        mode: str = "published",
+    ) -> int:
+        """How many rows :meth:`query_observations_as_of` would return in total.
+
+        The same predicate, as one ``COUNT(*)``: a caller that reports a page has
+        to be able to say how much it did not show without materialising the
+        rest, and a hash-addressed snapshot may not imply its page is the record
+        (#510). The two queries must not drift; ``tests/test_snapshot_complete.py``
+        pins them against each other on the boundary fixtures.
+        """
+
+        if mode not in {"published", "observed"}:
+            raise ValueError("mode must be 'published' or 'observed'")
+        time_column = "published_at" if mode == "published" else "observed_at"
+        sql = f"""
+            SELECT COUNT(*) FROM observation
+            WHERE entity_id = ?
+              AND {time_column} <= ?
+              AND (valid_from IS NULL OR valid_from <= ?)
+              AND (valid_to IS NULL OR valid_to > ?)
+        """  # noqa: S608  # time_column is published_at or observed_at, chosen by mode
+        stamp = as_of_stamp(as_of)
+        row = self._conn.execute(sql, (entity_id, stamp, stamp, stamp)).fetchone()
+        return int(row[0])
+
     def get_observation(self, observation_id: str) -> Optional[Observation]:
         row = self._conn.execute(
             "SELECT * FROM observation WHERE id = ?", (observation_id,)
