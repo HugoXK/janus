@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -51,6 +51,7 @@ from .analysis.event_templates import (
 )
 from .brief.schedule import (
     JOB_KINDS,
+    JobKind,
     BriefRunError,
     BriefScheduleError,
     load_brief_schedule,
@@ -693,7 +694,7 @@ def briefs_run(
     try:
         loaded = load_brief_schedule(schedule)
         if job is not None and job != loaded.job:
-            loaded = replace(loaded, job=job)
+            loaded = replace(loaded, job=cast(JobKind, job))
         load_settings()
         run = run_scheduled_brief(_open_store(db), schedule=loaded, now=stamp)
     except BriefScheduleError as exc:

@@ -11,6 +11,21 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def as_of_stamp(value: datetime) -> str:
+    """Serialize an as-of instant for comparison against stored UTC text.
+
+    Stored timestamps are normalized to UTC by :class:`UtcModel`, so a caller's
+    own offset must be normalized too: ``2026-01-02T01:00:00+08:00`` sorts after
+    ``2026-01-01T23:00:00+00:00`` as text even though it is the earlier instant,
+    which would read a future row. A naive value is serialized as written: the
+    caller owns that zone-less choice and this module does not guess one.
+    """
+
+    if value.tzinfo is not None and value.tzinfo.utcoffset(value) is not None:
+        return value.astimezone(timezone.utc).isoformat()
+    return value.isoformat()
+
+
 class UtcModel(BaseModel):
     """Base model that enforces timezone-aware timestamps.
 

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
-from ..memory.models import Observation, ObservationKind
+from ..memory.models import Observation, ObservationKind, as_of_stamp
 from ..memory.store import JanusStore
 
 #: How many decimals a revision delta keeps. Two vintages of the same number are
@@ -155,7 +155,7 @@ def load_macro_observations(
     if mode not in {"published", "observed"}:
         raise MacroInputError("mode must be 'published' or 'observed'")
     time_column = "published_at" if mode == "published" else "observed_at"
-    stamp = as_of.isoformat()
+    stamp = as_of_stamp(as_of)
     sql = f"""
         SELECT * FROM observation
         WHERE kind = ?
