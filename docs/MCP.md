@@ -38,7 +38,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_calibrate` | `none` | Calibration report over settled predictions |
 | `janus_entity_resolve` | `none` | Resolve a ticker, CIK, or name alias |
 | `janus_entity_show` | `none` | Show an entity with its aliases |
-| `janus_entity_list` | `none` | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_entity_list` | `optional` | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_persona_list` | `none` | List stored personas and weights; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_beliefbench_run` | `none` | Run a baseline over a scenario file |
 | `janus_counterfactual_replay` | `none` | Replay a prediction with swapped evidence or persona |
@@ -77,6 +77,7 @@ before it pages, and echoes `requested_as_of` when a cut was given.
 | `janus://forecasts{?as_of}` | That first page cut at `as_of`; echoes `requested_as_of` |
 | `janus://calibration` | Calibration report |
 | `janus://entities` | Entity graph catalog |
+| `janus://entities{?as_of}` | Entities with an observation published at or before `as_of`; echoes `requested_as_of` |
 | `janus://provenance` | Citation catalog for known observations |
 | `janus://market{?as_of}` | Market dashboard at `as_of`, or an explicit `not_materialized` payload |
 | `janus://sector{?as_of}` | Sector dashboard with every sector row at `as_of` |

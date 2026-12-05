@@ -458,13 +458,22 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_entity_list(
-        limit: Optional[int] = None, offset: int = 0
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: Optional[str] = None,
     ) -> dict[str, Any]:
-        """List entities in the graph as one bounded page (#492)."""
-        rows = service.list_entities(limit=limit, offset=offset)
+        """List entities in the graph, optionally at a cut, as one page (#492/#531).
+
+        With ``as_of`` only entities with an observation published at or before
+        that instant are named; the cut is echoed as ``requested_as_of``.
+        """
+        rows = service.list_entities(limit=limit, offset=offset, as_of=as_of)
         page = check_limit(limit)
         start = check_offset(offset)
-        return page_payload(rows, page, start)
+        payload = page_payload(rows, page, start)
+        if as_of is not None:
+            payload["requested_as_of"] = _strict_time(as_of).isoformat()
+        return payload
 
     @server.tool()
     @_guarded
@@ -709,11 +718,19 @@ def build_server(
             max_staleness_days=max_staleness_days,
         )
 
-    @server.resource("janus://entities")
-    @_guarded_json
-    def entities_resource() -> str:
+    def _entities_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://entities")
-        return json.dumps(service.list_entities(), default=str)
+        if as_of is None:
+            return json.dumps(service.list_entities(), default=str)
+        stamp = _strict_time(as_of)
+        # A bare read has always been a list; a cut names itself, so it answers
+        # with the list plus its request rather than a bare array (#531).
+        return service.dump_json(
+            {
+                "entities": service.list_entities(as_of=stamp),
+                "requested_as_of": stamp.isoformat(),
+            }
+        )
 
     def _theses_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://theses")
@@ -819,6 +836,11 @@ def build_server(
         def forecasts_resource(as_of: Optional[str] = None) -> str:
             return _forecasts_page(as_of)
 
+        @server.resource("janus://entities{?as_of}")
+        @_guarded_json
+        def entities_resource(as_of: Optional[str] = None) -> str:
+            return _entities_page(as_of)
+
         @server.resource("janus://market{?as_of}")
         @_guarded_json
         def market_resource(as_of: Optional[str] = None) -> str:
@@ -851,6 +873,11 @@ def build_server(
         @_guarded_json
         def forecasts_resource_v1() -> str:
             return _forecasts_page(None)
+
+        @server.resource("janus://entities")
+        @_guarded_json
+        def entities_resource_v1() -> str:
+            return _entities_page(None)
 
         @server.resource("janus://market")
         @_guarded_json

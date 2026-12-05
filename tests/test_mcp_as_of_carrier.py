@@ -24,7 +24,8 @@ from janus.mcp.auth import Authorizer, TokenRegistry
 from janus.mcp.compat import SDK_QUERY_TEMPLATES
 from janus.mcp.server import build_server
 from janus.mcp.service import JanusService
-from janus.memory.models import Prediction, Thesis
+from janus.memory.entities import Entity, EntityGraph
+from janus.memory.models import Observation, ObservationKind, Prediction, Thesis
 from janus.memory.store import JanusStore
 
 #: One fixed instant: nothing here may depend on the wall clock.
@@ -326,3 +327,96 @@ def test_docs_list_the_query_templates_for_both_row_lists() -> None:
     assert "`janus://theses{?as_of}`" in table
     assert "`janus://forecasts{?as_of}`" in table
     assert "1.x" in table
+
+
+# --- #531: the entity list names only entities the cut could see -------------
+
+
+def _entity_with_observation(
+    store: JanusStore, entity_id: str, published_at: datetime
+) -> None:
+    EntityGraph(store).upsert(Entity(id=entity_id, name=entity_id.title()))
+    store.insert_observation(
+        Observation(
+            id=f"obs-{entity_id}",
+            entity_id=entity_id,
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=published_at,
+            value={"headline": f"{entity_id} news"},
+            raw_hash=f"hash-{entity_id}",
+            raw_uri=f"https://example.com/{entity_id}",
+        )
+    )
+
+
+def test_the_entity_list_is_cut_at_the_cut() -> None:
+    store = JanusStore(":memory:")
+    _entity_with_observation(store, "alpha", T - 10 * MINUTE)
+    _entity_with_observation(store, "beta", T + 10 * MINUTE)
+    server = _server(store)
+
+    early = _call(server, "janus_entity_list", as_of=_iso(T))
+    late = _call(server, "janus_entity_list", as_of=_iso(T + 20 * MINUTE))
+
+    assert [row["id"] for row in early["rows"]] == ["alpha"]
+    assert early["requested_as_of"] == _iso(T)
+    assert [row["id"] for row in late["rows"]] == ["alpha", "beta"]
+
+
+def test_the_entity_page_is_cut_before_it_is_paged() -> None:
+    store = JanusStore(":memory:")
+    _entity_with_observation(store, "a-visible", T - 10 * MINUTE)
+    _entity_with_observation(store, "b-future", T + 10 * MINUTE)
+    _entity_with_observation(store, "c-future", T + 20 * MINUTE)
+
+    payload = _call(_server(store), "janus_entity_list", as_of=_iso(T), limit=2)
+
+    assert [row["id"] for row in payload["rows"]] == ["a-visible"]
+    assert payload["has_more"] is False
+
+
+def test_the_entities_resource_takes_the_cut_in_the_uri() -> None:
+    _query_templates_only()
+    store = JanusStore(":memory:")
+    _entity_with_observation(store, "alpha", T - 10 * MINUTE)
+    _entity_with_observation(store, "beta", T + 10 * MINUTE)
+    server = _server(store)
+
+    payload = _read(server, f"janus://entities?as_of={_z(T)}")
+
+    assert [row["id"] for row in payload["entities"]] == ["alpha"]
+    assert payload["requested_as_of"] == _iso(T)
+
+
+def test_a_bare_entities_read_stays_the_old_list() -> None:
+    _query_templates_only()
+    store = JanusStore(":memory:")
+    _entity_with_observation(store, "alpha", T - 10 * MINUTE)
+    payload = _read(_server(store), "janus://entities")
+
+    assert isinstance(payload, list)
+    assert [row["id"] for row in payload] == ["alpha"]
+
+
+def test_the_entities_resource_refuses_a_bad_cut() -> None:
+    _query_templates_only()
+    payload = _read(_server(JanusStore(":memory:")), f"janus://entities?as_of={_z(T)}".replace("Z", ""))
+
+    assert "as_of" in payload["error"]["message"]
+
+
+def test_the_default_entity_read_is_unchanged() -> None:
+    store = JanusStore(":memory:")
+    _entity_with_observation(store, "alpha", T - 10 * MINUTE)
+    payload = _call(_server(store), "janus_entity_list")
+
+    assert set(payload) == {"rows", "limit", "offset", "returned", "has_more"}
+    assert [row["id"] for row in payload["rows"]] == ["alpha"]
+
+
+def test_docs_mark_the_entity_list_optional_and_the_resource_templated() -> None:
+    docs = (Path("docs") / "MCP.md").read_text(encoding="utf-8")
+
+    assert "| `janus_entity_list` | `optional` |" in docs
+    assert "`janus://entities{?as_of}`" in docs[docs.index("## Resources") :]
