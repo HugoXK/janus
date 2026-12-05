@@ -267,3 +267,99 @@ def test_an_unrunnable_gate_fails_closed(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(_checker.subprocess, "run", fake_run)
     reasons = security_row_failures("owner/repo", 12)
     assert reasons and "cannot run" in reasons[0]
+
+
+def _paged_payloads() -> dict[str, list[dict[str, Any]]]:
+    """A T3 PR whose second seat's claim *and* verdict live on page two.
+
+    Page one is full (100 rows) in both collections, so an unpaginated read
+    sees one seat and refuses a correctly bound T3 PASS.
+    """
+
+    filler_comments = [
+        {"body": f"filler comment {index}", "user": {"login": "passer-by"}}
+        for index in range(99)
+    ]
+    filler_reviews = [
+        _review(
+            body="Reviewed, nothing to add.",
+            state="COMMENTED",
+            login="passer-by",
+            review_id=1000 + index,
+            submitted_at="2026-12-05T00:00:00Z",
+        )
+        for index in range(99)
+    ]
+    second_seat = _review(
+        body=_body(token=TOKEN2), review_id=2000, submitted_at="2026-12-05T01:30:00Z"
+    )
+    return {
+        "comments": {
+            "1": [*filler_comments, _claim()],
+            "2": [_claim(seat="Reviewer 2", token=TOKEN2)],
+        },
+        "reviews": {
+            "1": [*filler_reviews, _review()],
+            "2": [second_seat],
+        },
+    }
+
+
+def test_a_claim_and_verdict_on_page_two_still_bind(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``?per_page=100`` alone hides page two as "no seat" (#413 F3).
+
+    Past the first page, a second dispatcher token is invisible, so the
+    ``seat_token`` refusal never fires and a correctly bound T3 PASS is refused.
+    The fix reuses the paginated helpers the required gates already own.
+    """
+
+    import merge_gate
+    import review_gate
+
+    payloads = _paged_payloads()
+
+    def page_of(path: str) -> str:
+        return "2" if "page=2" in path else "1"
+
+    def serve(path: str) -> Any:
+        if "/reviews" in path:
+            return payloads["reviews"][page_of(path)]
+        if "/comments" in path:
+            return payloads["comments"][page_of(path)]
+        raise AssertionError(f"unexpected API path: {path}")
+
+    def fake_pr_api(repo: str, path: str) -> Any:
+        assert repo == "owner/repo", path
+        if path == "/pulls/1":
+            return _pr(["risk:T3"])
+        return serve(path)
+
+    def fake_gate_api(path: str) -> Any:
+        return serve(path)
+
+    monkeypatch.setattr(_checker, "_api", fake_pr_api)
+    monkeypatch.setattr(review_gate, "_api", fake_gate_api)
+    monkeypatch.setattr(merge_gate, "_api", fake_gate_api)
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 0, capsys.readouterr().out
+    assert "MERGE OK" in capsys.readouterr().out
+
+
+def test_a_token_that_matches_no_claim_quotes_the_reason() -> None:
+    """The seat refusal carries ``seat_token.verify``'s detail (#413 F3).
+
+    A bare "found 0" leaves the operator to guess whether the claim is missing,
+    bound to another head, or hashed from a different token.
+    """
+
+    reasons = evaluate(
+        _pr(["risk:T1"]),
+        [_review()],
+        [_claim(seat="Reviewer 2", token=TOKEN2)],
+        ["risk:T1"],
+        HEAD,
+    )
+    assert any("Seat-token does not match" in reason for reason in reasons), reasons

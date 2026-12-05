@@ -40,6 +40,7 @@ _SCRIPTS = ROOT / ".github" / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
+import merge_gate  # noqa: E402  (after the sys.path bootstrap)
 import review_gate  # noqa: E402  (after the sys.path bootstrap)
 import seat_token  # noqa: E402
 
@@ -88,6 +89,30 @@ def claim_comments(comments: list[dict[str, Any]]) -> list[tuple[str, str]]:
     return [(_login(comment), comment.get("body") or "") for comment in comments]
 
 
+def seat_verdicts(
+    reviews: list[dict[str, Any]],
+    comments: list[dict[str, Any]],
+    head: str,
+) -> list[tuple[Optional[str], str]]:
+    """``(seat, detail)`` for every APPROVED verdict naming *head*.
+
+    A ``None`` seat is a PASS that ``seat_token.verify()`` refused, and ``detail``
+    says why (no claim, another head, a mismatched token). Callers keep the
+    detail so the refusal quotes it instead of a bare "found 0".
+    """
+
+    claims = claim_comments(comments)
+    results: list[tuple[Optional[str], str]] = []
+    for review in reviews:
+        if review.get("state") != "APPROVED":
+            continue
+        body = review.get("body") or ""
+        if review_gate.bound_verdict(body, head) != "PASS":
+            continue
+        results.append(seat_token.verify(claims, body, head))
+    return results
+
+
 def pass_seats(
     reviews: list[dict[str, Any]],
     comments: list[dict[str, Any]],
@@ -103,15 +128,8 @@ def pass_seats(
     the other.
     """
 
-    claims = claim_comments(comments)
     seats: list[str] = []
-    for review in reviews:
-        if review.get("state") != "APPROVED":
-            continue
-        body = review.get("body") or ""
-        if review_gate.bound_verdict(body, head) != "PASS":
-            continue
-        seat, _detail = seat_token.verify(claims, body, head)
+    for seat, _detail in seat_verdicts(reviews, comments, head):
         if seat is None:
             continue
         folded = seat.casefold()
@@ -154,13 +172,29 @@ def verdict_failures(
 
     required = seats_required(labels)
     if required:
-        seats = pass_seats(mine, comments, head)
+        results = seat_verdicts(mine, comments, head)
+        seats: list[str] = []
+        details: list[str] = []
+        for seat, detail in results:
+            if seat is None:
+                if detail:
+                    details.append(detail)
+                continue
+            folded = seat.casefold()
+            if folded not in seats:
+                seats.append(folded)
         if len(seats) < required:
             shown = ", ".join(seats) or "none"
-            failures.append(
+            message = (
                 f"{declared_tier(labels)} needs {required} distinct claimed "
                 f"seat(s) at {head[:12]} (found {len(seats)}: {shown})"
             )
+            if details:
+                # The card promises the refusal quotes the parser's reason: "no
+                # claim", "another head" and "token mismatch" need different
+                # fixes, and a bare count cannot tell them apart.
+                message += "; " + "; ".join(details)
+            failures.append(message)
     return failures
 
 
@@ -264,8 +298,14 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     try:
         pr = _api(args.repo, f"/pulls/{args.pr}")
-        reviews = _api(args.repo, f"/pulls/{args.pr}/reviews?per_page=100")
-        comments = _api(args.repo, f"/issues/{args.pr}/comments?per_page=100")
+        # One implementation per gate: reuse the paginated readers the required
+        # `review-gate`/`merge-gate` checks already own. Reading page one only
+        # hid a claim past the 100th comment (a seat read as "none") and a second
+        # dispatcher token on a later page (so the seat-token refusal never
+        # fired); it could also prefer an older APPROVED over a newer
+        # CHANGES_REQUESTED once the reviews list passed one page.
+        reviews = merge_gate._reviews(str(args.pr))
+        comments = review_gate._issue_comments(str(args.pr))
     except RuntimeError as exc:
         print(f"DO NOT MERGE: cannot read PR #{args.pr} in {args.repo}: {exc}")
         return 1

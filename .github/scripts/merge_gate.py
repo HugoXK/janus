@@ -103,6 +103,7 @@ RISK_FLOOR: tuple[str, ...] = (
     ".github/workflows/**",
     "scripts/merge-pr.sh",
     "scripts/merge_gate_status.py",
+    "scripts/check-verdict.py",
     "scripts/secret_canary.sh",
     ".github/CODEOWNERS",
     "Makefile",
@@ -110,6 +111,7 @@ RISK_FLOOR: tuple[str, ...] = (
     "tests/test_ci_required_checks.py",
     "tests/test_merge_gate_*.py",
     "tests/test_review_gate*.py",
+    "tests/test_check_verdict*.py",
 )
 
 NEGATED_AFTER_RE = re.compile(

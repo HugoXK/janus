@@ -224,6 +224,7 @@ def test_floor_table_covers_every_enforcement_path() -> None:
         ".github/workflows/ci.yml",
         "scripts/merge-pr.sh",
         "scripts/merge_gate_status.py",
+        "scripts/check-verdict.py",
         "scripts/secret_canary.sh",
         ".github/CODEOWNERS",
         "Makefile",
@@ -436,11 +437,12 @@ def test_every_gate_test_file_is_floored() -> None:
     # `risk:T1`, so no gate test may be the exception it forgot. A family
     # assertion, not an appended name: the next `test_merge_gate_*.py` is born
     # floored instead of waiting for someone to remember it.
-    families = ("test_merge_gate_*.py", "test_review_gate*.py")
+    families = ("test_merge_gate_*.py", "test_review_gate*.py", "test_check_verdict*.py")
     names = sorted(
         {path.name for family in families for path in (ROOT / "tests").glob(family)}
     )
     assert "test_merge_gate_seat.py" in names
+    assert "test_check_verdict.py" in names
     for name in names:
         path = f"tests/{name}"
         assert merge_gate.path_floor([path]) == (2, path), path
