@@ -554,7 +554,13 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_mcp_approval_list(as_of: Optional[str] = None) -> Any:
-        """List write approvals, optionally as of a point in time (admin scope)."""
+        """List write approvals, optionally as of a point in time (admin scope).
+
+        A point-in-time read cuts a decision at ``decided_at`` and an execution
+        at ``executed_at``, so a row decided later reads ``pending``; every row
+        says which view answered (``view``: ``current``|``point_in_time``) and
+        echoes the ``as_of`` it was read at (#503).
+        """
         return service.list_approvals(as_of)
 
     @server.tool()

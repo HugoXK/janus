@@ -27,7 +27,7 @@ import hmac
 import json
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -329,6 +329,25 @@ class AuditLedger:
         return [dict(row) for row in rows]
 
 
+def _at_instant(approval: Approval, as_of: datetime) -> Approval:
+    """One approval as it stood at ``as_of`` — never with a later decision."""
+
+    decided_later = approval.decided_at is not None and approval.decided_at > as_of
+    if not decided_later:
+        decided_later = approval.decided_at is None and approval.decision != "pending"
+    return replace(
+        approval,
+        decision="pending" if decided_later else approval.decision,
+        decided_by=None if decided_later else approval.decided_by,
+        decided_at=None if decided_later else approval.decided_at,
+        executed_at=(
+            None
+            if approval.executed_at is not None and approval.executed_at > as_of
+            else approval.executed_at
+        ),
+    )
+
+
 class ApprovalLedger:
     """Approval records bound to caller, tool, and canonical argument hash."""
 
@@ -408,11 +427,24 @@ class ApprovalLedger:
         return self._rows("", (), "created_at ASC, rowid ASC")
 
     def query(self, as_of: Optional[datetime] = None) -> list[Approval]:
+        """Approvals visible at ``as_of``, with later decisions truncated away.
+
+        ``created_at <= as_of`` alone is not a point-in-time view: a row created
+        before the instant but decided or executed after it would arrive with its
+        *current* decision, i.e. with knowledge from the future of that instant
+        (#503). A decision stamped after ``as_of`` therefore reads as ``pending``
+        with no ``decided_by``/``decided_at``, and an execution after ``as_of``
+        reads as not executed.
+        """
+
         if as_of is None:
             return self.list_all()
-        return self._rows(
-            "WHERE created_at <= ?", (_iso(as_of),), "created_at ASC, rowid ASC"
-        )
+        return [
+            _at_instant(approval, as_of)
+            for approval in self._rows(
+                "WHERE created_at <= ?", (_iso(as_of),), "created_at ASC, rowid ASC"
+            )
+        ]
 
     def decide(
         self, approval_id: str, decision: str, decided_by: str, now: datetime
