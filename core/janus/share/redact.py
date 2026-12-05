@@ -69,10 +69,11 @@ SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     # allowing a hyphen in the random tail makes `risk-adjusted-returns-of-the-model`
     # a match. Only a 20+ character final segment counts. The lookbehind keeps `sk-`
     # from matching inside a word (`risk-`, `task-`, `disk-`); it is not `\b`,
-    # because `_` is a word character and must not open a token.
+    # because `_` is a word character but must still open a token (`_sk-…`,
+    # `prefix_sk-…` are keys pasted after an underscore, and are refused).
     (
         "shape:openai",
-        re.compile(r"(?<![A-Za-z0-9_])sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}"),
+        re.compile(r"(?<![A-Za-z0-9])sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}"),
     ),
     ("shape:aws", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("shape:slack", re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}")),

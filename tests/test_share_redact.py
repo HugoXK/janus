@@ -354,3 +354,35 @@ def test_share_approve_cli_uses_settings_for_a_stored_payload(
     row = service.get(request.id)
     assert row.status == "pending"
     assert row.envelope is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "_sk-" + "A" * 30,
+        "prefix_sk-proj-" + "A" * 40,
+        "a_sk-proj-" + "A" * 40,
+    ],
+)
+def test_an_underscore_before_sk_still_opens_a_token(value: str) -> None:
+    """N2: `_` in the lookbehind made `_sk-…` "inside a word", so it passed.
+
+    `_` is a word character but not a name character here: a key pasted after
+    `_` or `prefix_` is still a key. Only a letter or digit closes the token.
+    """
+
+    assert find_credentials({"note": value}) == ("note",)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "xsk-" + "A" * 30,
+        "1sk-" + "A" * 30,
+        "risk-adjusted-momentum-with-quarterlyrebalancing",
+    ],
+)
+def test_a_letter_or_digit_before_sk_is_not_a_token_start(value: str) -> None:
+    """The other half of the choice: `xsk-`/`1sk-` are prose, not keys."""
+
+    assert find_credentials({"note": value}) == ()
