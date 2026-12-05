@@ -1457,7 +1457,9 @@ def _share_signer(key_id: str):
 def _share_service(db: Optional[str], key_id: str):
     from .share.service import ShareService
 
-    return ShareService(_open_store(db), _share_signer(key_id))
+    return ShareService(
+        _open_store(db), _share_signer(key_id), settings=load_settings()
+    )
 
 
 @share_app.command("request")

@@ -18,6 +18,7 @@ from janus.share.redact import (
     SharePayloadRefused,
     find_credentials,
     refuse_credentials,
+    scan_credentials,
 )
 from janus.share.service import ShareService
 from janus.share.signing import ShareSigner
@@ -111,6 +112,7 @@ def test_a_configured_value_check_is_inert_without_settings() -> None:
         ("ghp_" + "a" * 36, "shape:github"),
         ("github_pat_" + "b" * 20, "shape:github"),
         ("sk-" + "c" * 20, "shape:openai"),
+        ("sk-proj-" + "A" * 40, "shape:openai"),
         ("AKIA" + "D" * 16, "shape:aws"),
         ("xoxb-" + "1" * 10, "shape:slack"),
         ("-----BEGIN RSA PRIVATE KEY-----", "shape:private-key"),
@@ -162,11 +164,23 @@ def test_the_refusal_names_paths_and_never_the_value() -> None:
 def test_scan_reports_one_rule_per_path() -> None:
     """F3: documented, so a caller does not read the list as exhaustive per path."""
 
-    from janus.share.redact import scan_credentials
-
     findings = scan_credentials({"key": "sk-" + "c" * 20}, _settings(openai_api_key="sk-" + "c" * 20))
 
     assert findings == [("configured-value", "key")]
+
+
+def test_a_key_name_and_a_shape_on_one_path_report_once() -> None:
+    """The key-name hit must not be followed by a shape hit for the same scalar."""
+
+    payload = {"api_key": "sk-" + "c" * 20}
+
+    assert scan_credentials(payload) == [("key-name", "api_key")]
+    with pytest.raises(SharePayloadRefused) as caught:
+        refuse_credentials(payload)
+
+    assert str(caught.value) == (
+        "share payload refused: key-name at 1 path(s): api_key"
+    )
 
 
 def test_two_runs_on_one_payload_print_the_same_line() -> None:
@@ -223,3 +237,59 @@ def test_approving_a_clean_request_still_signs() -> None:
 
     assert approved.status == "approved"
     assert approved.envelope is not None
+
+
+def test_share_approve_cli_uses_settings_for_a_stored_payload(
+    tmp_path, monkeypatch
+) -> None:
+    """The CLI must not build the approve service with settings=None (#498)."""
+
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[providers]\ntiingo_api_key = "sekret-from-env"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("JANUS_CONFIG", str(config))
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_SHARE_SECRET", "test-secret")
+
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    store.insert_observation(
+        Observation(
+            id="sec:seed",
+            entity_id="ACME",
+            kind=ObservationKind.price,
+            source="sec_edgar",
+            published_at=datetime(2025, 12, 1, tzinfo=timezone.utc),
+            value={"close": 100.0},
+            raw_hash="hash:sec:seed",
+        )
+    )
+    # The row is written the way it would have been before the rule existed.
+    service = ShareService(store, ShareSigner("test-secret"))
+    request = _request(service, {"entity_id": "ACME"})
+    store.connection.execute(
+        "UPDATE share_request SET payload = ? WHERE id = ?",
+        ('{"entity_id": "ACME", "note": "sekret-from-env"}', request.id),
+    )
+    store.connection.commit()
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "share", "approve", request.id,
+            "--approver", "bob",
+            "--db", str(db),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "share payload refused: configured-value" in result.output
+    row = service.get(request.id)
+    assert row.status == "pending"
+    assert row.envelope is None

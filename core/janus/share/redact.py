@@ -49,7 +49,7 @@ KEY_SUFFIX = "_api_key"
 SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("shape:github", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
     ("shape:github", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
-    ("shape:openai", re.compile(r"sk-[A-Za-z0-9]{20,}")),
+    ("shape:openai", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
     ("shape:aws", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("shape:slack", re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}")),
     ("shape:private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -115,7 +115,17 @@ def scan_credentials(
 
     findings: list[tuple[str, str]] = []
     _walk(payload, "", findings, _configured_values(settings))
-    return sorted(findings, key=lambda finding: (finding[1], finding[0]))
+    # One path, one rule. A key-name hit and a shape hit can both land on the
+    # same scalar; keep the first (the key name, appended before descending) so
+    # the message never lists a path twice.
+    unique: list[tuple[str, str]] = []
+    seen_paths: set[str] = set()
+    for finding in findings:
+        if finding[1] in seen_paths:
+            continue
+        seen_paths.add(finding[1])
+        unique.append(finding)
+    return sorted(unique, key=lambda finding: (finding[1], finding[0]))
 
 
 def find_credentials(payload: Any, settings: Optional[Settings] = None) -> tuple[str, ...]:
