@@ -5902,17 +5902,20 @@ def portfolio_budget(
     except SizingError as exc:  # a second line of defence behind the range check
         raise typer.BadParameter(f"--forecast: {exc}") from exc
 
+    # The payload is the one the hash covers, so a reader verifies the report by
+    # hashing what it was handed; `to_dict()`'s default keys stay out. Built once,
+    # above the output branch: the text form and `--json` must print the same
+    # digest, and a ledger report's digest is not the typed book's.
+    payload = budget_payload(report)
+    if book is not None:
+        payload["ledger"] = book.payload()
+        budget_hash = budget_digest(payload)
+    else:
+        budget_hash = report.budget_hash
+    payload["budget_hash"] = budget_hash
+
     if as_json:
-        # The payload is the one the hash covers, so a reader verifies the report
-        # by hashing what it was handed; `to_dict()`'s default keys stay out. The
-        # ledger key is inside the digest, so a ledger report has its own hash.
-        payload = budget_payload(report)
-        if book is not None:
-            payload["ledger"] = book.payload()
-            payload["budget_hash"] = budget_digest(payload)
-            _emit_json(payload)
-        else:
-            _emit_json({**payload, "budget_hash": report.budget_hash})
+        _emit_json(payload)
         if report.status == "zero_edge":
             raise typer.Exit(code=3)
         return
@@ -5937,7 +5940,7 @@ def portfolio_budget(
         f"scale={report.scale:.6f} cash={report.cash_weight:.6f} "
         f"shrinkage={report.shrinkage_applied:.6f} status={report.status}"
     )
-    typer.echo(f"budget_hash {report.budget_hash}")
+    typer.echo(f"budget_hash {budget_hash}")
     if report.status == "zero_edge":
         raise typer.Exit(code=3)
 

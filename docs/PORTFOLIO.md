@@ -249,14 +249,20 @@ janus portfolio budget ... --json | python -c 'import hashlib,json,sys; d=json.l
 
 `--from-ledger` replaces repeated `--forecast SYM=P` with a read of the forecast
 ledger, so every probability in the report is attributable to the prediction it
-came from. It is a **read**: nothing is written, settled or back-filled.
+came from. It is a **read**: it writes no rows — nothing is inserted, settled or
+back-filled (`--db` still opens the store, which creates and migrates the file if
+the path is new).
 
 - The instrument is `Thesis.entity_id` (joined through `Prediction.thesis_id`),
   never `Prediction.target`. `target` says *what* is predicted — `direction`/`up`
   is the repository's P(up) convention — and reading it as a ticker would build a
   book of a company called DIRECTION.
-- Candidates are the open directional predictions at or before `--as-of` whose
-  horizon string equals `--ledger-horizon`. `--ledger-horizon` is the prediction
+- Candidates are the directional predictions at or before `--as-of` whose
+  horizon string equals `--ledger-horizon` and which were **still held at that
+  cut**: unsettled, or settled with `outcome.realized_at` after `--as-of`. A
+  position settled after T was held at T, so it stays in the T report; one
+  settled at or before T is history and is out. `--as-of` is therefore the same
+  cut the MCP service makes for settled history, not today's row read late. `--ledger-horizon` is the prediction
   horizon (`5d`); `--horizon` is the drawdown proxy's session count. They are not
   interchangeable and the CLI does not convert between them.
 - One probability per symbol: the newest `(created_at, id)` row wins for a single
@@ -265,15 +271,20 @@ came from. It is a **read**: nothing is written, settled or back-filled.
   **refused** with both versions named — averaging would publish a number no
   model produced, and `budget_hash` would then cover it.
 - A prediction with `probability is None` is named under `ledger.excluded`; it is
-  never read as `0` and never silently dropped. A ledger symbol the price panel
+  never read as `0` and never silently dropped. A thesis formed after `--as-of`
+  is excluded by name too: a backfilled `as_of` on the prediction does not make a
+  position that had not been formed yet into one the book held. A ledger symbol the price panel
   does not carry is named under `ledger.unpriced` and kept out of the sizing.
 - `--from-ledger` and `--forecast` are exclusive, `--db` is required (the ledger
-  has to be named, not guessed), and a horizon with no open predictions exits `2`
-  rather than publishing an empty book.
+  has to be named, not guessed), and a horizon with no prediction held at the cut
+  exits `2` rather than publishing an empty book.
 
 The `ledger` key is inside the digest, so the payload still verifies with the
 one-liner above — and the `budget_hash` of a ledger report differs from that of
-the equivalent typed book, because provenance is part of what was published.
+the equivalent typed book, because provenance is part of what was published. The
+key names `horizon` as well as `as_of`: a digest that cannot reproduce which rows
+it covered is not provenance. Both the text and the `--json` form print that same
+ledger-bearing hash — one report, one hash.
 
 The defaults show up in `to_dict()` but not here: `shrinkage_applied` and
 `sector_weights` appear only when the caller used `--shrinkage` / `--sectors`,

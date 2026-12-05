@@ -20,8 +20,9 @@ import pytest
 from typer.testing import CliRunner
 
 from janus.cli import app
-from janus.memory.models import Prediction, Thesis
+from janus.memory.models import Outcome, Prediction, Thesis
 from janus.memory.store import JanusStore
+from janus.portfolio.ledger_book import ledger_book
 
 runner = CliRunner()
 
@@ -167,7 +168,11 @@ def test_the_ledger_book_matches_the_typed_book(tmp_path: Path) -> None:
         name["weight"] for name in read_payload["names"]
     ]
     assert "ledger" not in typed_payload
-    assert read_payload["ledger"] == {"predictions": 2, "as_of": AS_OF_TEXT}
+    assert read_payload["ledger"] == {
+        "predictions": 2,
+        "as_of": AS_OF_TEXT,
+        "horizon": HORIZON,
+    }
     # The ledger key is inside the digest, so the same probabilities under a
     # different provenance are a different report.
     assert read_payload["budget_hash"] != typed_payload["budget_hash"]
@@ -249,9 +254,15 @@ def test_a_created_at_tie_is_broken_by_id(tmp_path: Path) -> None:
 
     assert first.exit_code == 0, first.output
     assert first.output == second.output
-    # p-b has the larger id, so its probability is the one used.
+    # p-b has the larger id, so its probability is the one used: assert the
+    # number itself, not just that a row was picked.
     payload = _payload(first)
     assert payload["names"][0]["symbol"] == "AAA"
+    store.close()
+    book = ledger_book(
+        JanusStore(Path(store.path)), as_of=AS_OF, horizon=HORIZON, symbols=["AAA"]
+    )
+    assert book.forecasts == {"AAA": 0.65}
 
 
 def test_a_none_probability_is_named_not_zero(tmp_path: Path) -> None:
@@ -329,17 +340,25 @@ def test_the_wrong_horizon_says_so(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 2
-    assert f"no open directional predictions for 10d at {AS_OF_TEXT}" in result.output
+    assert f"no directional predictions for 10d at {AS_OF_TEXT}" in result.output
 
 
-def test_a_settled_prediction_does_not_enter(tmp_path: Path) -> None:
-    store = _seed_happy(tmp_path)
-    settled = store.get_prediction("p-aaa")
-    assert settled is not None
-    store.connection.execute(
-        "UPDATE prediction SET outcome_id = 'o-1' WHERE id = 'p-aaa'"
+def _settle(store: JanusStore, prediction_id: str, outcome_id: str, realized_at: datetime) -> None:
+    store.insert_outcome(
+        Outcome(
+            id=outcome_id,
+            prediction_id=prediction_id,
+            realized_value={"direction": "up"},
+            realized_at=realized_at,
+            source="test",
+        )
     )
-    store.connection.commit()
+    store.attach_outcome(prediction_id, outcome_id)
+
+
+def test_a_prediction_settled_before_the_cut_is_history(tmp_path: Path) -> None:
+    store = _seed_happy(tmp_path)
+    _settle(store, "p-aaa", "o-1", AS_OF - pd.Timedelta(days=1).to_pytimedelta())
 
     result = _budget(
         tmp_path, "--from-ledger", "--ledger-horizon", HORIZON, "--db", Path(store.path),
@@ -348,3 +367,42 @@ def test_a_settled_prediction_does_not_enter(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert [name["symbol"] for name in _payload(result)["names"]] == ["BBB"]
+
+
+def test_a_prediction_settled_after_the_cut_stays_in_the_book(tmp_path: Path) -> None:
+    """Held at T is decided at T: settling tomorrow does not empty yesterday's book."""
+
+    store = _seed_happy(tmp_path)
+    _settle(store, "p-aaa", "o-1", AS_OF + pd.Timedelta(days=1).to_pytimedelta())
+
+    book = ledger_book(store, as_of=AS_OF, horizon=HORIZON, symbols=["AAA", "BBB"])
+
+    assert book.forecasts == {"AAA": 0.6, "BBB": 0.9}
+    assert book.excluded == ()
+
+
+def test_a_thesis_formed_after_the_cut_does_not_explain_a_position(tmp_path: Path) -> None:
+    store = _ledger(tmp_path)
+    _thesis(store, "t-late", "LATE", as_of=AS_OF + pd.Timedelta(days=2).to_pytimedelta())
+    _prediction(store, "p-late", "t-late", probability=0.7)
+
+    book = ledger_book(store, as_of=AS_OF, horizon=HORIZON, symbols=["LATE"])
+
+    assert book.forecasts == {}
+    assert "formed after" in book.excluded[0]["reason"]
+
+
+def test_the_text_and_json_forms_print_the_same_ledger_hash(tmp_path: Path) -> None:
+    store = _seed_happy(tmp_path)
+    text = _budget(
+        tmp_path, "--from-ledger", "--ledger-horizon", HORIZON, "--db", Path(store.path)
+    )
+    as_json = _budget(
+        tmp_path, "--from-ledger", "--ledger-horizon", HORIZON, "--db", Path(store.path),
+        "--json",
+    )
+
+    assert text.exit_code == 0, text.output
+    published = _payload(as_json)["budget_hash"]
+    assert f"budget_hash {published}" in text.output
+    assert published != _budget(tmp_path, "--db", Path(store.path)).output
