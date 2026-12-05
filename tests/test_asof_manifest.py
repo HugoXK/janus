@@ -164,17 +164,34 @@ def test_a_group_that_also_runs_as_a_command_is_recorded() -> None:
     assert any("grp" in problem and "does take " + AS_OF_OPTION in problem for problem in problems)
 
 
-def test_a_group_without_options_of_its_own_is_not_recorded() -> None:
-    """F2, the exclusion: a container that declares nothing is not a command."""
+def test_a_group_without_options_of_its_own_is_still_a_command() -> None:
+    """F2: the callback runs, so `janus grp` is a command path even with no options."""
 
     tree = command_tree(_group_with_invocable_callback(with_as_of=False))
-    assert set(tree) == {"grp leaf"}
+    assert set(tree) == {"grp", "grp leaf"}
 
 
-def test_an_unreadable_node_is_a_named_failure() -> None:
+def test_a_group_claiming_as_of_without_the_option_is_reported() -> None:
+    """Deleting `--as-of` from `features`/`calibration` must redden the check."""
+
+    tree = command_tree(_group_with_invocable_callback(with_as_of=False))
+    problems = check(tree, {"grp": {"as_of": AS_OF_OPTION}})
+    assert any("grp" in problem and "no " + AS_OF_OPTION in problem for problem in problems)
+
+
+class _Node:
+    def __init__(self, params: object) -> None:
+        self.params = params
+
+
+@pytest.mark.parametrize(
+    "node",
+    [object(), _Node(None), _Node(42), _Node("abc"), _Node([object()])],
+)
+def test_an_unreadable_node_is_a_named_failure(node: object) -> None:
     """F3/AC8: something the checker cannot inspect must fail by name."""
 
-    problems = check({"weird": object()}, {"weird": {"time_free": "a reason that is long enough"}})
+    problems = check({"weird": node}, {"weird": {"time_free": "a reason that is long enough"}})
     assert problems == ["'weird': cannot be parsed as a command object (no 'params')"]
 
 
@@ -194,6 +211,22 @@ def test_the_generator_reproduces_the_checked_in_manifest() -> None:
     from scripts.gen_asof_manifest import build
 
     assert build() == load_manifest(MANIFEST_PATH)
+
+
+def test_every_time_free_group_has_a_specific_reason() -> None:
+    """F1: no time_free entry falls through to the generic default clause."""
+
+    from scripts.gen_asof_manifest import WHY
+
+    manifest = load_manifest(MANIFEST_PATH)
+    missing = sorted(
+        {
+            path.split(" ")[0]
+            for path, entry in manifest.items()
+            if "time_free" in entry and path.split(" ")[0] not in WHY
+        }
+    )
+    assert missing == []
 
 
 def test_the_docs_name_the_manifest() -> None:

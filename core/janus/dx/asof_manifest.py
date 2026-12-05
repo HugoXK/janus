@@ -52,13 +52,22 @@ def _params(cmd: Any, path: str) -> tuple[Any, ...]:
     An object without ``params`` is not a command we understand, and treating it
     as "declares no options" would silently pass a `time_free` entry for
     something the checker never inspected — the opposite of what this gate is
-    for (AC8).
+    for (AC8). The same applies to ``params`` that cannot be iterated, or whose
+    members are not Click parameters: a node is only readable if every part of
+    it is.
     """
 
     params = getattr(cmd, "params", None)
-    if params is None:
+    if params is None or isinstance(params, (str, bytes)):
         raise UnparseableCommand(path)
-    return tuple(params)
+    try:
+        values = tuple(params)
+    except TypeError as exc:
+        raise UnparseableCommand(path) from exc
+    for param in values:
+        if not hasattr(param, "opts"):
+            raise UnparseableCommand(path)
+    return values
 
 
 def _option_names(cmd: Any, path: str = "") -> set[str]:
@@ -72,21 +81,22 @@ def _records_its_own_invocation(cmd: Any) -> bool:
     """A group whose callback runs as a command is also a command.
 
     ``features`` and ``calibration`` are groups *and* commands: Typer's
-    ``invoke_without_command`` callback takes ``--as-of`` and is what
-    ``docs/CLI.md`` invokes as ``janus features --json``. A walk that stops at
-    the first node with children would lose them, so a group that declares at
-    least one option of its own gets an entry under its own path. A group with
-    only arguments or nothing declares no ``--as-of``, and an entry for it would
-    be noise.
+    ``invoke_without_command`` callback is what ``docs/CLI.md`` invokes as
+    ``janus features --json``. A walk that stops at the first node with children
+    would lose them, so every non-root invocable group gets an entry under its
+    own path — whether or not its callback declares an option. The entry is the
+    path a user can actually type, which is the one thing the docs promise.
     """
 
-    if not getattr(cmd, "invoke_without_command", False):
-        return False
-    return any(name.startswith("-") for name in _option_names(cmd, "<group>"))
+    return bool(getattr(cmd, "invoke_without_command", False))
 
 
 def command_tree(root: Any) -> dict[str, Any]:
-    """Every leaf command path in ``root``, space-joined, mapped to the command."""
+    """Every command path in ``root``, space-joined, mapped to the command.
+
+    Leaves are commands; a group whose callback runs without a subcommand is
+    also a command and is recorded in addition to its children.
+    """
 
     tree: dict[str, Any] = {}
 
