@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from janus.forecast.ledger import PredictionLedger
 from janus.mcp.service import JanusService
-from janus.memory.models import Observation, ObservationKind
+from janus.memory.models import Observation, ObservationKind, Thesis
 from janus.memory.store import JanusStore
 from janus.thesis.tracker import ThesisTracker
 
@@ -76,17 +76,24 @@ def seed_observations(store: JanusStore) -> None:
 def seed_thesis(store: JanusStore) -> str:
     """Record one thesis and one forecast; return the prediction id."""
 
-    tracker = ThesisTracker(store)
-    thesis = tracker.create(
+    # Written at the instant it talks about, not at wall-clock now: the brief
+    # cut (#509) hides a thesis whose `created_at` is after the brief's `as_of`,
+    # because a reader at `AS_OF` could not have written it. A fixture that
+    # records a past thesis "today" would therefore be invisible at its own
+    # instant — the cut working as specified, not a bug.
+    thesis = Thesis(
+        id="thesis-acme-1",
         entity_id=ENTITY,
-        statement="ACME stays constructive while price holds the recent range.",
         horizon=HORIZON,
-        as_of=AS_OF,
+        statement="ACME stays constructive while price holds the recent range.",
         assumptions=["the synthetic series keeps its drift"],
         catalysts=["a synthetic earnings print"],
         risks=["the sample is not a market"],
         falsifiers=["price closes below the 30-day range"],
+        as_of=AS_OF,
+        created_at=AS_OF,
     )
+    store.insert_thesis(thesis)
     prediction = PredictionLedger(store).record(
         thesis_id=thesis.id,
         target="direction",

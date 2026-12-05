@@ -113,6 +113,28 @@ def test_brief_one_day_later_still_does_not_count_the_later_settlement() -> None
     assert payload["calibration"]["n"] == 1
 
 
+def test_a_thesis_written_after_the_cut_is_invisible_even_for_an_earlier_as_of() -> None:
+    """The write time is part of the promise, not only the ``as_of`` field."""
+
+    store = JanusStore(":memory:")
+    store.insert_thesis(
+        Thesis(
+            id="thesis-early",
+            entity_id="ACME",
+            horizon="1M",
+            statement="written later, dated earlier",
+            as_of=T - 2 * DAY,
+            created_at=T + DAY,
+        )
+    )
+
+    cut = JanusService(store).brief("ACME", T)
+    assert cut["theses"] == []
+
+    later = JanusService(store).brief("ACME", T + 2 * DAY)
+    assert [row["id"] for row in later["theses"]] == ["thesis-early"]
+
+
 def test_brief_after_both_settlements_reports_the_two_row_brier() -> None:
     store, _, _ = _fixture()
     payload = JanusService(store).brief("ACME", T + 3 * DAY)
