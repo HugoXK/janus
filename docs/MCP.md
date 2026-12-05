@@ -215,6 +215,16 @@ tool). The identical call then executes exactly once; a replay returns
 expired approval returns `approval_denied` / `approval_expired`. No write
 happens until the approval is granted.
 
+**Reading approvals at an instant.** `janus_mcp_approval_list` takes an optional
+`as_of`. It is a point-in-time view, not a `created_at` filter: a decision is cut
+at `decided_at` and an execution at `executed_at`, so a row created before the
+instant but approved after it reads `pending` with no `decided_by`/`decided_at`,
+and an execution after the instant reads as not executed. Every row carries
+`view` (`current` when `as_of` is omitted, `point_in_time` otherwise) and echoes
+the `as_of` it was read at, so a caller never has to guess which question was
+answered. The argument fails closed: a naive timestamp, an unparseable one, or
+one in the future is refused instead of being read as UTC or silently clamped.
+
 **Least-privilege example.** Give the research agent a caller token with
 `["read", "write"]` and keep the `admin` token out of that process; approve
 writes from a separate shell:

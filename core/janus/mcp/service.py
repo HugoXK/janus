@@ -412,8 +412,17 @@ class JanusService:
             raise AuthorizationError(
                 "scope_denied", "approvals require a scoped authorizer"
             )
-        stamp = _parse_time(as_of) if as_of is not None else None
-        return self.authorizer.list_approvals(stamp)
+        # A point-in-time read fails closed on the argument: a naive stamp would
+        # otherwise be read as UTC and answer a different question (#503 AC6).
+        stamp = _strict_time(as_of) if as_of is not None else None
+        if stamp is not None and stamp > datetime.now(timezone.utc):
+            raise ValueError("as_of must not be in the future")
+        rows = self.authorizer.list_approvals(stamp)
+        view = "current" if stamp is None else "point_in_time"
+        for row in rows:
+            row["view"] = view
+            row["as_of"] = stamp.isoformat() if stamp is not None else None
+        return rows
 
     def decide_approval(self, approval_id: str, decision: str) -> dict[str, Any]:
         if self.authorizer is None:
