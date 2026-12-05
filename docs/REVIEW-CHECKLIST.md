@@ -63,8 +63,10 @@ drift apart.
 ## Merger, before merging
 
 1. **The verdict is a PASS on the PR's current head SHA.**
-   `scripts/check-verdict.sh <repo> <pr>` (or `make merge-pr`, which runs the
-   equivalent checks) must return 0.
+   `make merge-pr PR=<n>` re-runs the checks, re-reads the security row and
+   pins the head it gated, so it must return 0. The operator's host-side
+   `check-verdict.sh` is not a path in this repo; it asks the same question one
+   step earlier.
 2. **The required seats** for the effective tier have a PASS at that SHA:
    `risk:T3` two distinct declared seats, `risk:T1` and `risk:T2` one. The
    author is never one of them. The gate computes
