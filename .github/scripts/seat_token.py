@@ -314,9 +314,13 @@ def verify(
     matching = [claim for claim in claims if claim.token_sha256 == digest]
     if not matching:
         if any(claim.head == head for claim in claims):
+            claimed = sorted(
+                {claim.token_sha256 for claim in claims if claim.head == head}
+            )
             return None, (
                 f"seat: Seat-token does not match the claim's "
-                f"Seat-token-sha256 at {head} (sha256 {digest})"
+                f"Seat-token-sha256 at {head} (verdict token hashes to {digest}, "
+                f"the claim carries {', '.join(claimed)})"
             )
         note = (
             f"; {legacy} claim-shaped comment(s) carried no "
@@ -324,9 +328,21 @@ def verify(
             if legacy
             else ""
         )
+        # Name the digest to post and where the existing claims sit. "No claim
+        # comment" alone reads as "the reviewer forgot": twice in one afternoon
+        # the claim existed at an older head, and the operator had to hash the
+        # token by hand to discover the digest the gate wanted.
+        stale = sorted({claim.head for claim in claims})
+        where = (
+            f"; claims exist at {', '.join(h[:7] for h in stale)}, not here"
+            if stale
+            else ""
+        )
         return None, (
             f"seat: no claim comment for head {head} — a PASS needs "
             f"`claim: <seat> at <40 hex>` with its `Seat-token-sha256:`{note}"
+            f"{where}. Post `Seat-token-sha256: {digest}` — that is the sha256 of "
+            f"the bare token line in the verdict, not of the whole comment"
         )
 
     at_head = [claim for claim in matching if claim.head == head]

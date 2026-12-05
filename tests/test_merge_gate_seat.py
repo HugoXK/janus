@@ -219,6 +219,46 @@ def test_no_claim_at_this_head_is_refused(monkeypatch) -> None:
 
     assert ok is False
     assert "no claim comment for head" in detail
+    # The refusal says what to post, not only that something is missing. The
+    # digest is the sha256 of the bare token line, which is what the operator
+    # had to derive by hand on #458 and #479.
+    assert f"Seat-token-sha256: {SEAT_HASH}" in detail
+    assert "bare token line" in detail
+
+
+def test_a_token_bound_to_an_older_head_says_which_head(monkeypatch) -> None:
+    """A claim for the same token at a moved head is not "no claim at all"."""
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_claim(head=OLD)]
+    )
+
+    assert ok is False
+    assert f"token was issued for {OLD}, not the current head {HEAD}" in detail
+
+
+def test_claims_for_another_token_are_named_with_their_head(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(head=OLD, token_hash=OTHER_HASH)],
+    )
+
+    assert ok is False
+    assert f"claims exist at {OLD[:7]}, not here" in detail
+    assert f"Seat-token-sha256: {SEAT_HASH}" in detail
+
+
+def test_a_mismatched_claim_shows_both_digests(monkeypatch) -> None:
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(token_hash=OTHER_HASH)],
+    )
+
+    assert ok is False
+    assert SEAT_HASH in detail
+    assert OTHER_HASH in detail
 
 
 # --- fenced copies are examples, never evidence ---------------------------
