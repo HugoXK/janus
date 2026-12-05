@@ -136,6 +136,22 @@ read instant on 1.x — there is nothing else for them to use — and the
 `requested_as_of` rules described above apply to them as on 2.x. Everything else
 in this section is the same on both generations.
 
+**Decision (`#466`): the split is kept, and it is deliberate.** Two directions
+were open — make 1.x ignore the clock entirely, or make 2.x default to `newest`
+so both generations agree — and both are rejected as scope they do not deserve.
+1.x is the compatibility surface: its resources cannot name an instant, its bare
+`sector` read is documented above as "newest materialized", and its named reads
+fall back to the read instant because there is nothing else for them to use.
+2.x is the main surface and its default is the clock, because a dashboard read
+that silently ignores "now" is the surprise this section exists to prevent.
+Unifying them means changing the default semantics of one generation, which is a
+behaviour change of its own (with its own card, tests and review), not a tidy-up
+to be done while touching something else. What the split costs is bounded and
+named: it is visible only on a store whose newest vector is stamped later than
+the read clock (`tests/test_mcp_dashboard_resources.py` pins the 1.x bare read
+against a `2100-01-01` vector, and the tests below pin the 1.x named read to the
+clock). Anything that changes either side is a decision, not a refactor.
+
 **Panel identity charsets.** An entity id (`janus://stock/{entity}`) and the
 entity ids a hint names must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` — a
 closed set, because a URI is caller-chosen and the hint is a command line. The
