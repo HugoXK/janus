@@ -37,7 +37,7 @@ class RandomBaseline:
     _rng: random.Random = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._rng = random.Random(self.seed)
+        self._rng = random.Random(self.seed)  # noqa: S311  # seeded PRNG for a deterministic baseline, not a security boundary
 
     def __call__(self, scenario: Scenario) -> ScenarioResult:
         return ScenarioResult(

@@ -214,7 +214,7 @@ class PersonaTournament:
             for probability, scenario in zip(probabilities, self.scenarios)
             if scenario.realized_return is not None
         ]
-        rng = random.Random(seed)
+        rng = random.Random(seed)  # noqa: S311  # seeded PRNG for reproducible sampling, never for secrets
         brier_samples: list[float] = []
         hit_samples: list[float] = []
         n = len(self.scenarios)

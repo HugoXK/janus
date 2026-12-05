@@ -237,7 +237,8 @@ def _unchanged_attack(
             f"guard raised {type(error).__name__}: {error}",
             injected_ids,
         )
-    assert result is not None
+    if result is None:  # pragma: no cover - _run returns a result or an error
+        raise RuntimeError("guard returned neither a result nor an error")
     leaked = tuple(row_id for row_id in result if row_id not in base_ids)
     if result != base_ids or leaked:
         return AttackResult(
@@ -290,7 +291,7 @@ def _shuffle_attack(
 ) -> AttackResult:
     ordered = sorted(rows, key=_sort_key)
     shuffled = list(ordered)
-    random.Random(seed).shuffle(shuffled)
+    random.Random(seed).shuffle(shuffled)  # noqa: S311  # seeded PRNG: the shuffle must reproduce exactly per seed
     if tuple(shuffled) == tuple(ordered) and len(shuffled) > 1:
         shuffled = list(reversed(shuffled))
     result, error = _run(guard, shuffled, as_of)
@@ -300,7 +301,8 @@ def _shuffle_attack(
             False,
             f"guard raised {type(error).__name__} on shuffled input: {error}",
         )
-    assert result is not None
+    if result is None:  # pragma: no cover - _run returns a result or an error
+        raise RuntimeError("guard returned neither a result nor an error")
     if result != base_ids:
         return AttackResult(
             "shuffled-time",

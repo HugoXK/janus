@@ -285,7 +285,7 @@ class JanusStore:
               AND {time_column} <= ?
               AND (valid_from IS NULL OR valid_from <= ?)
               AND (valid_to IS NULL OR valid_to > ?)
-        """
+        """  # noqa: S608  # time_column is published_at or observed_at, chosen by mode
         stamp = as_of_stamp(as_of)
         params: list[object] = [entity_id, stamp, stamp, stamp]
         if kind is not None:

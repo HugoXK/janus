@@ -181,7 +181,7 @@ def _permutation_draws(
     ordered = sorted(zip(signal, outcome))
     canonical_signal = [pair[0] for pair in ordered]
     canonical_outcome = [pair[1] for pair in ordered]
-    generator = random.Random(seed)
+    generator = random.Random(seed)  # noqa: S311  # seeded PRNG for a deterministic permutation test
     result: list[float] = []
     for _ in range(draws):
         shuffled = list(canonical_outcome)

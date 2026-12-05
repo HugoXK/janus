@@ -495,7 +495,7 @@ class AuditChain:
             ("prediction", "prediction", "created_at"),
         ):
             rows = self.store.connection.execute(
-                f"SELECT id, {column} FROM {table}"
+                f"SELECT id, {column} FROM {table}"  # noqa: S608  # table and column come from the literal tuple in this loop
             ).fetchall()
             for row in rows:
                 ref_id = str(row["id"])
@@ -725,7 +725,7 @@ class AuditChain:
         audited = {(entry.kind, entry.ref_id) for entry in entries}
         for kind in ("prediction", "outcome"):
             rows = self.store.connection.execute(
-                f"SELECT id FROM {kind}"
+                f"SELECT id FROM {kind}"  # noqa: S608  # kind iterates the literal ('prediction', 'outcome') tuple
             ).fetchall()
             for row in rows:
                 ref_id = str(row["id"])

@@ -46,7 +46,7 @@ def status(store: JanusStore, *, blob_root: Optional[Path] = None) -> dict[str, 
     for table in tables:
         distribution: dict[str, int] = {}
         for row in connection.execute(
-            f"SELECT COALESCE(key_id, 'plaintext') AS kid, COUNT(*) FROM {table} GROUP BY kid"
+            f"SELECT COALESCE(key_id, 'plaintext') AS kid, COUNT(*) FROM {table} GROUP BY kid"  # noqa: S608  # table from encrypted_columns(), a frozen schema map
         ).fetchall():
             distribution[str(row[0])] = int(row[1])
         rows[table] = dict(sorted(distribution.items()))
@@ -92,7 +92,7 @@ def begin_rotation(store: JanusStore) -> str:
     plaintext = sum(
         int(
             connection.execute(
-                f"SELECT COUNT(*) FROM {table} WHERE key_id IS NULL"
+                f"SELECT COUNT(*) FROM {table} WHERE key_id IS NULL"  # noqa: S608  # table from encrypted_columns(), a frozen schema map
             ).fetchone()[0]
         )
         for table in encrypted_columns()
@@ -103,7 +103,8 @@ def begin_rotation(store: JanusStore) -> str:
         )
 
     manager = store.key_manager
-    assert manager is not None
+    if manager is None:  # pragma: no cover - rotation needs a keyed store
+        raise EncryptionRequiredError("rotation requires a master key")
     key_id = manager.start_rotation()
     for table in encrypted_columns():
         connection.execute(
@@ -147,7 +148,7 @@ def rotate(
         last = int(row[0]) if row else 0
         while True:
             rows = connection.execute(
-                f"SELECT rowid, * FROM {table} WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                f"SELECT rowid, * FROM {table} WHERE rowid > ? ORDER BY rowid LIMIT ?",  # noqa: S608  # table from encrypted_columns(), a frozen schema map
                 (last, batch_size),
             ).fetchall()
             if not rows:
@@ -165,7 +166,7 @@ def rotate(
                 }
                 assignments = ", ".join(f"{column} = ?" for column in updates)
                 connection.execute(
-                    f"UPDATE {table} SET {assignments}, key_id = ? WHERE id = ?",
+                    f"UPDATE {table} SET {assignments}, key_id = ? WHERE id = ?",  # noqa: S608  # table/columns from encrypted_columns(); values are bound
                     (*updates.values(), key_id, record["id"]),
                 )
                 rotated += 1
@@ -212,7 +213,7 @@ def migrate(
     plaintext_rows = sum(
         int(
             connection.execute(
-                f"SELECT COUNT(*) FROM {table} WHERE key_id IS NULL"
+                f"SELECT COUNT(*) FROM {table} WHERE key_id IS NULL"  # noqa: S608  # table from encrypted_columns(), a frozen schema map
             ).fetchone()[0]
         )
         for table in encrypted_columns()
@@ -235,7 +236,7 @@ def migrate(
         for table, columns in encrypted_columns().items():
             while True:
                 rows = connection.execute(
-                    f"SELECT rowid, * FROM {table} WHERE key_id IS NULL ORDER BY rowid LIMIT ?",
+                    f"SELECT rowid, * FROM {table} WHERE key_id IS NULL ORDER BY rowid LIMIT ?",  # noqa: S608  # table from encrypted_columns(), a frozen schema map
                     (batch_size,),
                 ).fetchall()
                 if not rows:
@@ -250,7 +251,7 @@ def migrate(
                     }
                     assignments = ", ".join(f"{column} = ?" for column in updates)
                     connection.execute(
-                        f"UPDATE {table} SET {assignments}, key_id = ? WHERE id = ?",
+                        f"UPDATE {table} SET {assignments}, key_id = ? WHERE id = ?",  # noqa: S608  # table/columns from encrypted_columns(); values are bound
                         (*updates.values(), sealer.active_key_id, record["id"]),
                     )
                     encrypted += 1
@@ -291,7 +292,7 @@ def retire(
     usage = sum(
         int(
             connection.execute(
-                f"SELECT COUNT(*) FROM {table} WHERE key_id = ?", (key_id,)
+                f"SELECT COUNT(*) FROM {table} WHERE key_id = ?", (key_id,)  # noqa: S608  # table from encrypted_columns(), a frozen schema map
             ).fetchone()[0]
         )
         for table in encrypted_columns()

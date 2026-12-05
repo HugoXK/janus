@@ -12,10 +12,18 @@ covers the code and review workflow.
 uv sync --extra dev
 uv run pytest
 uv run ruff check .
+make sast
 uv run janus schema check
 uv run janus demo
 uv build
 ```
+
+`make sast` is the static-analysis pass: the pinned `ruff` `S` rule pack
+(flake8-bandit shapes) over `core/janus` and `scripts`. A new `S` finding is a
+red pull request, and suppressing one takes `# noqa: S<code>  # <reason>` on
+the line, where the reason says why the value cannot come from outside. The
+same command runs as the blocking `static-analysis` job in CI, and
+`tests/test_sast_gate.py` fails if the two ever disagree.
 
 The last line is the packaging gate: it must pass on a prepared lane worktree,
 which carries local-only `*.local.md` symlinks at the build root. Those links

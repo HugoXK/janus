@@ -316,7 +316,7 @@ class TranscriptStore:
             SELECT id FROM transcript
             WHERE entity_id = ? AND {column} <= ?
             ORDER BY {column}, id
-            """,
+            """,  # noqa: S608  # column is published_at or observed_at, chosen by mode
             (entity_id, stamp),
         ).fetchall()
         if not calls:
@@ -336,7 +336,7 @@ class TranscriptStore:
             JOIN transcript t ON t.id = tt.transcript_id
             WHERE {' AND '.join(clauses)}
             ORDER BY t.published_at, t.id, tt.ordinal
-            """,
+            """,  # noqa: S608  # clauses are literals with ? markers; no values interpolated
             params,
         ).fetchall()
         return [self._row_to_turn(row) for row in rows]

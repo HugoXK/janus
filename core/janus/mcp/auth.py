@@ -369,7 +369,7 @@ class ApprovalLedger:
 
     def _rows(self, where: str, params: Sequence[Any], order: str) -> list[Approval]:
         sql = (
-            "SELECT id, caller_id, tool, argument_hash, created_at, expires_at, "
+            "SELECT id, caller_id, tool, argument_hash, created_at, expires_at, "  # noqa: S608  # where/order are literals at every call site in this module
             "decision, decided_by, decided_at, executed_at FROM mcp_approval "
             f"{where} ORDER BY {order}"
         )

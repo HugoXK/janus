@@ -194,7 +194,7 @@ def security_row_failures(
     )
     env = {**os.environ, "GH_REPO": repo, "GH_TOKEN": token}
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603  # fixed argv list, shell disabled, no untrusted interpolation
             [
                 sys.executable,
                 str(merge_gate),
@@ -252,7 +252,7 @@ def _api(repo: str, path: str) -> Any:
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # fixed https://api.github.com URL; scheme is not caller-chosen
             return json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}") from exc

@@ -203,7 +203,8 @@ class DenialAudit:
         return line
 
     def _append(self, payload: str) -> None:
-        assert self.path is not None
+        if self.path is None:  # pragma: no cover - callers check the path first
+            raise RuntimeError("audit log has no path")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if (
             self.path.exists()

@@ -455,7 +455,8 @@ def resolve_thread(
             commit=False,
         )
     resolved = get_thread(store, thread_id)
-    assert resolved is not None
+    if resolved is None:  # pragma: no cover - the row was written just above
+        raise RuntimeError(f"thread {thread_id} vanished after it was recorded")
     return resolved
 
 

@@ -388,7 +388,8 @@ def build_drift_report(
             if len(recent_rows) < min_samples or len(baseline_rows) < min_samples:
                 status = "insufficient"
             else:
-                assert recent_metrics is not None and baseline_metrics is not None
+                if recent_metrics is None or baseline_metrics is None:  # pragma: no cover
+                    raise RuntimeError("drift metrics missing despite enough samples")
                 deltas = {
                     metric: recent_metrics[metric] - baseline_metrics[metric]
                     for metric in METRICS

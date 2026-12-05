@@ -98,7 +98,8 @@ def _filter_as_of(
     if as_of is None:
         return list(samples)
     stamp = _aware(as_of, "as_of")
-    assert stamp is not None
+    if stamp is None:  # pragma: no cover - the None case returned above
+        raise InvalidConformalInput(f"{label}: as_of is not a usable timestamp")
     kept: list[Any] = []
     for sample in samples:
         if sample.resolved_at is None:

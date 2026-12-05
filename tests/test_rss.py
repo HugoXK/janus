@@ -219,6 +219,27 @@ def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
         _fetch(source)
 
 
+def test_an_entity_expansion_feed_is_refused_before_it_is_parsed() -> None:
+    import pytest
+
+    from janus.data.base import DataUnavailable
+
+    bomb = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE lolz [<!ENTITY lol "lol">'
+        '<!ENTITY lol2 "&lol;&lol;&lol;&lol;">]>'
+        "<rss><channel><item><title>&lol2;</title></item></channel></rss>"
+    )
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, text=bomb))
+        ),
+    )
+    with pytest.raises(DataUnavailable, match="unsafe RSS/Atom feed"):
+        _fetch(source)
+
+
 def _retry_handler(
     status: int,
     headers: dict[str, str] | list[tuple[bytes, bytes]],

@@ -8,6 +8,20 @@ Release v0.2.0
 
 ### Security
 
+- Security: a blocking SAST job and `make sast` (#474). `ruff check --select S`
+  (flake8-bandit shapes) runs over `core/janus` and `scripts`, pinned once as
+  `ruff==0.17.6` in both `.github/workflows/security.yml` (job
+  `static-analysis`, no `continue-on-error`) and the `Makefile` target, so a
+  change to one side alone is a red test (`tests/test_sast_gate.py`). All 42
+  findings at the merge base are resolved: eleven `assert`s in production paths
+  became explicit `raise`s (an `assert` is stripped under `-O`), RSS parsing
+  moved to `defusedxml` so an entity-expansion feed is refused with
+  `unsafe RSS/Atom feed`, the dynamic table name in `memory/maintenance.py` is
+  double-quoted before it is interpolated, and the remaining thirty carry
+  `# noqa: S<code>  # <reason>` on the line with the reason stated (twenty-one
+  SQL, four seeded PRNG, two best-effort `except`, one token prefix, two in
+  `scripts/check-verdict.py`). The job is red-on-failure but not a required
+  context in branch protection yet; that ask is #461.
 - MCP: bound tool inputs and outputs (#422). List results default to one page of
   200 rows, a `limit` above 1000 (or a negative one) is refused with
   `limit_out_of_range` naming the ceiling instead of being clamped silently, and

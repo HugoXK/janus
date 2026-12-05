@@ -162,7 +162,7 @@ def load_macro_observations(
           AND {time_column} <= ?
           AND (valid_from IS NULL OR valid_from <= ?)
           AND (valid_to IS NULL OR valid_to > ?)
-    """
+    """  # noqa: S608  # time_column is one of two schema columns, chosen by mode
     params: list[object] = [ObservationKind.macro.value, stamp, stamp, stamp]
     if series_id is not None:
         sql += " AND entity_id = ?"

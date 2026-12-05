@@ -787,7 +787,8 @@ def _build_document(
     """Build one job's document and the counts its run-log line carries."""
 
     if schedule.job == "brief":
-        assert draw is not None  # the caller only builds this job's renderer
+        if draw is None:  # pragma: no cover - the caller only builds this job's renderer
+            raise RuntimeError("brief job was built without a renderer")
         results = [
             {"entity_id": entity_id, "brief": draw(entity_id, as_of)} for entity_id in entities
         ]
@@ -891,7 +892,7 @@ def run_scheduled_brief(
                 payload["delivery"] = exc.entries
                 try:
                     _write_output(output, payload)
-                except Exception:  # pragma: no cover - the first write is the evidence
+                except Exception:  # noqa: S110  # pragma: no cover - the first write is the evidence
                     pass
                 message = _short_error(exc)
                 _record_attempt(
