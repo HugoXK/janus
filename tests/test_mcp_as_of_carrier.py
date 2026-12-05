@@ -174,6 +174,73 @@ def test_the_service_filters_before_the_page_too() -> None:
     assert [row["id"] for row in rows] == ["visible"]
 
 
+def test_one_thesis_read_at_a_cut_records_one_audit_row() -> None:
+    """#538 R1 finding 2: the allowed row is per read, not per scope check."""
+
+    from janus.mcp.auth import AuditLedger
+
+    store = JanusStore(":memory:")
+    _thesis(store, "one", as_of=T - HOUR, created_at=T - HOUR)
+
+    _service(store).list_theses(limit=5, as_of=_iso(T))
+
+    rows = AuditLedger(store).query()
+    assert [(row["tool"], row["decision"]) for row in rows] == [
+        ("janus_thesis_list", "allowed")
+    ]
+
+
+def test_the_cut_is_compared_by_the_store_before_the_page() -> None:
+    """#538 R1 finding 3: ``WHERE`` has to precede ``LIMIT``, not follow a read.
+
+    Three theses were written after the cut (invisible) and carry a newer
+    ``created_at`` than the three the cut can see. A page that sliced first and
+    filtered afterwards would return the future rows — or, once filtered, an
+    empty page while ``has_more`` claimed one.
+    """
+
+    store = JanusStore(":memory:")
+    for index in range(3):
+        _thesis(
+            store,
+            f"visible-{index}",
+            as_of=T - 2 * HOUR,
+            created_at=T - 2 * HOUR + timedelta(minutes=index),
+        )
+    for index in range(3):
+        _thesis(
+            store,
+            f"future-{index}",
+            as_of=T - 2 * HOUR,
+            created_at=T + HOUR + timedelta(minutes=index),
+        )
+
+    page = store.list_theses(limit=2, as_of=T)
+
+    assert [thesis.id for thesis in page] == ["visible-2", "visible-1"]
+
+
+def test_the_service_hands_the_cut_to_the_store_statement(monkeypatch) -> None:
+    """The page must not be a full read filtered in Python (#538 R1 finding 3)."""
+
+    store = JanusStore(":memory:")
+    _thesis(store, "one", as_of=T - HOUR, created_at=T - HOUR)
+    seen: list[dict[str, object]] = []
+    real = store.list_theses
+
+    def spy(**kwargs: object):
+        seen.append(kwargs)
+        return real(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store, "list_theses", spy)
+
+    _service(store).list_theses(limit=2, as_of=_iso(T))
+
+    assert len(seen) == 1
+    assert seen[0]["as_of"] is not None
+    assert seen[0]["limit"] == 2
+
+
 def test_docs_mark_the_thesis_list_optional_and_say_the_default_is_now() -> None:
     docs = (Path("docs") / "MCP.md").read_text(encoding="utf-8")
 

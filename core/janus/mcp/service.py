@@ -600,7 +600,9 @@ class JanusService:
         With ``as_of`` the visibility rule comes first and the page second:
         slicing the newest rows before filtering would drop a thesis that is
         still visible and make ``has_more`` claim a page that does not exist
-        (#529). Without it this is the store's own page, unchanged.
+        (#529). The comparison runs inside the store's statement so ``WHERE``
+        precedes ``LIMIT``; filtering a full read here would cost the whole
+        table again. Without a cut this is the store's own page, unchanged.
         """
 
         self.require_read("janus_thesis_list")
@@ -611,9 +613,12 @@ class JanusService:
                 _dump(thesis)
                 for thesis in self.store.list_theses(limit=page, offset=start)
             ]
-        stamp = _strict_time(as_of)
-        visible = self._theses_visible_at(stamp)
-        return visible[start : start + page]
+        return [
+            _dump(thesis)
+            for thesis in self.store.list_theses(
+                limit=page, offset=start, as_of=_strict_time(as_of)
+            )
+        ]
 
     def _theses_visible_at(self, stamp: datetime) -> list[dict[str, Any]]:
         """Theses a reader at ``stamp`` could have written.
@@ -623,13 +628,12 @@ class JanusService:
         row whose ``as_of`` claims an earlier instant but was recorded later is
         not visible, and neither is one written earlier for a later instant —
         the brief must not hand a reader a thesis the world did not have (#509).
+        The check belongs to the caller: this helper must not record a second
+        ``allowed`` audit row for one read (#538 R1 finding 2).
         """
 
-        self.require_read("janus_thesis_list")
         return [
-            _dump(thesis)
-            for thesis in self.store.list_theses()
-            if thesis.as_of <= stamp and thesis.created_at <= stamp
+            _dump(thesis) for thesis in self.store.list_theses(as_of=stamp)
         ]
 
     def _forecasts_visible_at(self, stamp: datetime) -> list[dict[str, Any]]:
