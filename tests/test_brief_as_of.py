@@ -106,7 +106,9 @@ def test_brief_one_day_later_still_does_not_count_the_later_settlement() -> None
     payload = JanusService(store).brief("ACME", T + DAY)
 
     assert sorted(row["id"] for row in payload["theses"]) == ["thesis-a", "thesis-b"]
-    assert sorted(row["id"] for row in payload["forecasts"]) == [forecast_a, forecast_b]
+    assert sorted(row["id"] for row in payload["forecasts"]) == sorted(
+        [forecast_a, forecast_b]
+    )
     # f_B was written at T+1d but its settlement is at T+2d, so it stays out.
     assert payload["calibration"]["n"] == 1
 
