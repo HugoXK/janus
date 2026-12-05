@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import importlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,11 +18,18 @@ from .service import JanusService, _strict_time, materialize_hint
 
 
 def _server_class() -> Any:
+    # Resolve the class at import time of the SDK, not at type-check time: mcp
+    # 2.x keeps ``mcp.server.fastmcp`` as a stub that raises on import and
+    # renames the class to ``MCPServer``, so a static
+    # ``from mcp.server.fastmcp import FastMCP`` is an attr-defined error under
+    # mypy once the dev extra carries mcp (#538 B2), and the obvious
+    # ``type: ignore`` is an unused-ignore on a 1.x install. Both generations
+    # are supported install paths; the probe has to answer whichever is
+    # installed.
     try:
-        from mcp.server.fastmcp import FastMCP
-
-        return FastMCP
-    except ImportError:
+        fastmcp = importlib.import_module("mcp.server.fastmcp")
+        FastMCP = fastmcp.__dict__["FastMCP"]
+    except (ImportError, KeyError):
         try:
             from mcp.server.mcpserver import MCPServer
         except ImportError as exc:  # pragma: no cover - optional extra
@@ -29,6 +37,7 @@ def _server_class() -> Any:
                 "MCP support is optional. Install it with: uv sync --extra mcp"
             ) from exc
         return MCPServer
+    return FastMCP
 
 
 TOOLS = list(load_registry().names)

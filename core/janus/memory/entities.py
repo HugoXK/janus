@@ -215,7 +215,7 @@ class EntityGraph:
 
     def list_visible(
         self, as_of: datetime, limit: int = 200, offset: int = 0
-    ) -> list[Entity]:
+    ) -> builtins.list[Entity]:
         """One page of the entities an observation at or before ``as_of`` names.
 
         The observation join runs in the same statement as the page, so an id

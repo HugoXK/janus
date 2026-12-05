@@ -151,10 +151,7 @@ jobs:
       # #451 AC11: the resource templates are the transport-level surface, so the
       # panel tests that exercise read_resource must run against the installed
       # SDK generation, not only in the default suite (which has no mcp extra).
-      # #538 B2: the as-of carrier module belongs here for the same reason — in
-      # the default suite it imports-away 25 of its tests, so `coverage` could go
-      # green on a head whose cut assertions never ran.
-      - run: uv run pytest tests/test_mcp_dashboard_resources.py tests/test_mcp_as_of_carrier.py -o addopts='' -q
+      - run: uv run pytest tests/test_mcp_dashboard_resources.py -o addopts='' -q
 
   mcp_v1:
     name: mcp-v1

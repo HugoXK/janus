@@ -26,6 +26,10 @@ dev = [
   "hypothesis>=6",
   "ruff>=0.5",
   "mypy>=1.10",
+  # #538 B2: the documented gate is `uv sync --extra dev` + `pytest`. Without
+  # mcp here the contract tests import away 25 of 36 skips, so `coverage` can go
+  # green on a head whose cut assertions never ran.
+  "mcp>=1.0",
 ]
 mcp = [
   "mcp>=1.0",
