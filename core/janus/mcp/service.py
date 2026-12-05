@@ -1707,14 +1707,38 @@ class JanusService:
         return [span.to_dict() for span in SpanStore(self.store).list(observation_id)]
 
     def source_citation(
-        self, observation_id: str, span_id: Optional[str] = None
+        self,
+        observation_id: str,
+        span_id: Optional[str] = None,
+        as_of: str | datetime | None = None,
     ) -> dict[str, Any]:
+        """One citable span, optionally refusing evidence published after a cut.
+
+        The citation carries its own ``published_at``, so the cut is checked on
+        the observation before the span is read: a citation is a paste-ready
+        claim, and one built from later evidence would launder lookahead into a
+        decision record (#533). ``published_at == as_of`` is visible, the same
+        boundary #524 gives the CLI.
+        """
+
         self.require_read("janus_source_citation")
         from ..memory.spans import SpanStore
 
-        return SpanStore(self.store).citation(
-            observation_id, span_id=span_id
-        ).to_dict()
+        spans = SpanStore(self.store)
+        if as_of is None:
+            return spans.citation(observation_id, span_id=span_id).to_dict()
+        stamp = _strict_time(as_of)
+        observation = self.store.get_observation(observation_id)
+        if observation is None:
+            # The same not-found text ``SpanStore.citation`` raises, so the new
+            # argument cannot turn a missing id into a different error (#533).
+            raise KeyError(f"unknown observation: {observation_id}")
+        self._refuse_evidence_after_cut(
+            observation, stamp, code="evidence_published_after_cut"
+        )
+        citation = spans.citation(observation_id, span_id=span_id).to_dict()
+        citation["requested_as_of"] = stamp.isoformat()
+        return citation
 
     def resolve_entity(self, alias: str) -> dict[str, Any]:
         self.require_read("janus_entity_resolve")

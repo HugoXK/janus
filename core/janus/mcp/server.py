@@ -629,10 +629,17 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_source_citation(
-        observation_id: str, span_id: Optional[str] = None
+        observation_id: str,
+        span_id: Optional[str] = None,
+        as_of: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Return a citation with the source span, locator, and excerpt."""
-        return service.source_citation(observation_id, span_id)
+        """Return a citation, optionally refusing evidence published after ``as_of``.
+
+        The cut is checked before the citation is built, and echoed as
+        ``requested_as_of``; without it the payload is the old one, byte for
+        byte (#533).
+        """
+        return service.source_citation(observation_id, span_id, as_of=as_of)
 
     @server.tool()
     @_guarded

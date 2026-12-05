@@ -535,3 +535,126 @@ def test_docs_mark_source_spans_optional() -> None:
 
     assert "| `janus_source_spans` | `optional` |" in docs
     assert "spans of an observation published after" in docs
+
+
+# --- #533: a citation may not quote evidence published after the cut ---------
+
+
+def test_a_citation_at_the_publication_instant_is_allowed() -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store, published_at=T)
+    payload = _call(
+        _server(store), "janus_source_citation", observation_id="news-1", as_of=_iso(T)
+    )
+
+    assert payload["observation_id"] == "news-1"
+    assert payload["published_at"] == _iso(T)
+    assert payload["requested_as_of"] == _iso(T)
+
+
+def test_a_citation_of_later_evidence_is_refused_by_name() -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store, published_at=T)
+    payload = _call(
+        _server(store),
+        "janus_source_citation",
+        observation_id="news-1",
+        as_of=_iso(T - MINUTE),
+    )
+
+    assert payload["error"]["code"] == "evidence_published_after_cut"
+    message = payload["error"]["message"]
+    assert "news-1" in message
+    assert _iso(T) in message
+    assert "as_of" in message
+
+
+def test_the_default_citation_is_unchanged() -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store)
+    server = _server(store)
+
+    payload = _call(server, "janus_source_citation", observation_id="news-1")
+    direct = _service(store).source_citation("news-1")
+
+    assert payload == direct
+    assert "requested_as_of" not in payload
+
+
+def test_an_unknown_citation_target_keeps_its_old_error() -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store)
+    server = _server(store)
+
+    observation = _call(
+        server, "janus_source_citation", observation_id="missing", as_of=_iso(T)
+    )
+    span = _call(
+        server,
+        "janus_source_citation",
+        observation_id="news-1",
+        span_id="missing",
+        as_of=_iso(T),
+    )
+
+    assert observation["error"]["code"] == "key_missing"
+    assert "unknown observation" in observation["error"]["message"]
+    assert span["error"]["code"] == "key_missing"
+    assert "no source span" in span["error"]["message"]
+
+
+@pytest.mark.parametrize("bad", ["2026-06-01T12:00:00", "yesterday"])
+def test_a_bad_citation_cut_is_refused_by_name(bad: str) -> None:
+    store = JanusStore(":memory:")
+    _observation_with_span(store)
+    payload = _call(
+        _server(store), "janus_source_citation", observation_id="news-1", as_of=bad
+    )
+
+    assert "as_of" in payload["error"]["message"]
+
+
+def _cli_provenance_takes_as_of() -> bool:
+    """#524 adds ``as_of`` to ``ProvenanceTracer.require``; skip this until then."""
+
+    import inspect
+
+    from janus.memory.provenance import ProvenanceTracer
+
+    return "as_of" in inspect.signature(ProvenanceTracer.require).parameters
+
+
+@pytest.mark.skipif(
+    not _cli_provenance_takes_as_of(),
+    reason="#524 (CLI provenance --as-of) is not merged yet; runs once it is",
+)
+def test_the_citation_refusal_matches_the_cli_rule() -> None:
+    """Same observation, same cut: both surfaces refuse or both allow (#524)."""
+
+    from janus.memory.provenance import ProvenanceError, ProvenanceTracer
+
+    store = JanusStore(":memory:")
+    _observation_with_span(store, published_at=T)
+    server = _server(store)
+    tracer = ProvenanceTracer(store)
+
+    for cut in (T, T - MINUTE):
+        try:
+            tracer.require("news-1", as_of=cut)
+            cli = "allowed"
+        except (ProvenanceError, ValueError):
+            cli = "refused"
+        payload = _call(
+            server,
+            "janus_source_citation",
+            observation_id="news-1",
+            as_of=_iso(cut),
+        )
+        mcp = "refused" if "error" in payload else "allowed"
+        assert mcp == cli, cut
+
+
+def test_docs_mark_source_citation_optional() -> None:
+    docs = (Path("docs") / "MCP.md").read_text(encoding="utf-8")
+
+    assert "| `janus_source_citation` | `optional` |" in docs
