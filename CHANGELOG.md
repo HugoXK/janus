@@ -313,6 +313,19 @@ Release v0.2.0
   (`docs/RELEASE.md`).
 - CLI: `janus --version` prints the same line as `janus version`, so the release
   install check needs no subcommand.
+- dx: `scripts/check_dup_carrier.py` reports a card that two open PRs both claim
+  (#515). It reads the open PR list, takes every `Fixes #n` line
+  (case-insensitive, including the `Fixes #413, #353` continuation form and the
+  serial comma, never `Refs`; a `Fixes` line inside a fenced or indented code
+  block or an HTML comment is an example, not a claim), and prints one line per
+  collision — `n=480 n=482 fixes=#454` — exiting `1`; a clean set prints nothing
+  and exits `0`; an unreadable list — 403, bad JSON, a timeout, a truncated body
+  or a body that is not UTF-8 — exits `2` with the reason on stderr, so a failed
+  lookup never reads as clean. `--json`
+  emits `{"collisions": [{"cards": [...], "fixes": n}], "prs": m}` for a consumer.
+  It is an inspection, not a gate: it is not wired into `merge-pr.sh`,
+  `merge_gate.py`, `review_gate.py` or CI, because making it one is a gate change
+  that needs the Owner's signature.
 
 ### Fixed
 

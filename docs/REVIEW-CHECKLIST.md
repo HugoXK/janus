@@ -11,6 +11,10 @@ drift apart.
 1. **One issue, one branch, one PR.** The card is `state:ready`; the branch name
    carries its number; the PR body names it with `Fixes #<n>` (or `Refs #<n>`
    when the slice is partial, with a sentence saying what is left).
+   Two open PRs claiming one card is mechanically visible before review:
+   `python scripts/check_dup_carrier.py --repo HugoXK/janus` prints one line per
+   collision (`n=480 n=482 fixes=#454`) and exits 1. It is an inspection, not a
+   gate: it is not wired into `merge-pr.sh` or CI.
 2. **Run the gates on the tip**, in this order, and paste the output into
    the PR body. The list is `CONTRIBUTING.md`'s block, not a second convention:
    the guard test parses that fence and fails when the two disagree, so adding a
