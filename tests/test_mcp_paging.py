@@ -344,3 +344,50 @@ def test_docs_state_the_bound_on_every_row_list_tool(tmp_path) -> None:
     bounds = " ".join(docs[docs.index("## Bounds on tool inputs and outputs") :].split())
     assert "`janus_entity_list` now returns the same envelope" in bounds
     assert "`janus://theses` and `janus://forecasts` resources are unchanged" in bounds
+
+
+# --- B1: ``as_of`` is an instant, not text in the caller's own offset --------
+
+
+def _cutoff_forecasts() -> JanusStore:
+    """Two forecasts either side of ``2026-01-01T17:00:00Z``."""
+
+    store = _theses(1)
+    for prediction_id, as_of in (
+        ("p_early", datetime(2026, 1, 1, 16, 0, tzinfo=timezone.utc)),
+        ("p_late", datetime(2026, 1, 1, 23, 0, tzinfo=timezone.utc)),
+    ):
+        store.insert_prediction(
+            Prediction(
+                id=prediction_id,
+                thesis_id="thesis-0000",
+                target="direction",
+                horizon="1M",
+                probability=0.5,
+                model_version="logit-v1",
+                features_hash="features-x",
+                created_at=CREATED,
+                as_of=as_of,
+            )
+        )
+    return store
+
+
+def test_as_of_compares_instants_across_the_callers_offset() -> None:
+    # Same instant, two spellings: +00:00 and +08:00. Stored ``as_of`` text is
+    # UTC, so a comparison that keeps the caller's offset reads ``p_late``
+    # (23:00Z) as earlier than the cut (17:00Z) and answers with a future row.
+    store = _cutoff_forecasts()
+    server = _server(store)
+
+    utc_page = _call(server, "janus_forecast_list", as_of="2026-01-01T17:00:00+00:00")
+    offset_page = _call(server, "janus_forecast_list", as_of="2026-01-02T01:00:00+08:00")
+
+    assert [row["id"] for row in utc_page["rows"]] == ["p_early"]
+    assert [row["id"] for row in offset_page["rows"]] == ["p_early"]
+    assert [row["id"] for row in offset_page["rows"]] == [
+        row["id"] for row in utc_page["rows"]
+    ]
+    assert "p_late" not in [row["id"] for row in utc_page["rows"]]
+    assert "p_late" not in [row["id"] for row in offset_page["rows"]]
+    assert offset_page["has_more"] == utc_page["has_more"] is False

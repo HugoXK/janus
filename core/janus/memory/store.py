@@ -525,7 +525,10 @@ class JanusStore:
             clauses.append("outcome_id IS NULL")
         if as_of is not None:
             clauses.append("as_of <= ?")
-            params.append(as_of.isoformat())
+            # Stored ``as_of`` text is UTC. A caller's own offset has to be
+            # normalized first: ``+08:00`` compared as text sorts after a later
+            # UTC instant, so a future row reads as past (#492 review B1).
+            params.append(as_of_stamp(as_of))
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC, id"
