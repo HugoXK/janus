@@ -1,4 +1,5 @@
 name = "janus_thesis_status"
 scope = "read"
+as_of = "required"
 description = "Lifecycle status and history visible at `as_of`"
 order = 4

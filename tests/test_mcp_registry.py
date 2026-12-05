@@ -61,6 +61,24 @@ def test_generator_check_names_the_docs_file_when_it_drifts(tmp_path: Path) -> N
     assert "--write" in result.stderr
 
 
+def test_generator_check_fails_when_an_as_of_cell_drifts(tmp_path: Path) -> None:
+    """The temporal column is generated too: a hand edit on one cell is drift."""
+
+    stale = tmp_path / "MCP.md"
+    shutil.copy(ROOT / "docs" / "MCP.md", stale)
+    assert _run("--write", "--docs", str(stale)).returncode == 0
+    text = stale.read_text(encoding="utf-8")
+    assert "| `janus_version` | `none` |" in text
+    stale.write_text(
+        text.replace("| `janus_version` | `none` |", "| `janus_version` | `required` |", 1),
+        encoding="utf-8",
+    )
+    result = _run("--check", "--docs", str(stale))
+    assert result.returncode == 1
+    assert str(stale) in result.stderr
+    assert "--write" in result.stderr
+
+
 def test_generator_rejects_a_document_without_markers(tmp_path: Path) -> None:
     missing = tmp_path / "MCP.md"
     missing.write_text("# MCP surface\n\nNo markers here.\n", encoding="utf-8")
@@ -86,7 +104,8 @@ def test_registry_rejects_a_file_whose_name_does_not_match(tmp_path: Path) -> No
     directory = tmp_path / "tools"
     directory.mkdir()
     (directory / "janus_alpha.toml").write_text(
-        'name = "janus_beta"\nscope = "read"\ndescription = "x"\norder = 0\n',
+        'name = "janus_beta"\nscope = "read"\nas_of = "required"\n'
+        'description = "x"\norder = 0\n',
         encoding="utf-8",
     )
     from janus.mcp import registry

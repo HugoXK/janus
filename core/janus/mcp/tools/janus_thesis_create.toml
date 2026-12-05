@@ -1,4 +1,5 @@
 name = "janus_thesis_create"
 scope = "write"
+as_of = "required"
 description = "Create a thesis with falsifiers"
 order = 1

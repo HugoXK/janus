@@ -1,4 +1,6 @@
 name = "janus_thesis_list"
 scope = "read"
+as_of = "none"
+as_of_note = "lists theses with no as_of parameter on the wrapper today (recorded, not changed here)"
 description = "List theses; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 2

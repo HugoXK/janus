@@ -17,7 +17,11 @@ from importlib import resources
 import tomllib
 
 SCOPES = frozenset({"read", "write", "admin"})
-FIELDS = ("name", "scope", "description", "order")
+# Every tool states its temporal contract: whether a cut is mandatory, optional,
+# or absent with a reason. A read tool that cannot honour ``as_of`` used to be
+# invisible here, which is how the ``as_of`` rule was enforced by memory (#511).
+AS_OF_VALUES = frozenset({"required", "optional", "none"})
+FIELDS = ("name", "scope", "as_of", "description", "order")
 
 
 class RegistryError(ValueError):
@@ -30,6 +34,8 @@ class ToolSpec:
     scope: str
     description: str
     order: int
+    as_of: str
+    as_of_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -60,11 +66,35 @@ def _parse(filename: str, payload: bytes) -> ToolSpec:
         raise RegistryError(f"{filename}: name {name!r} must match the file name")
     if scope not in SCOPES:
         raise RegistryError(f"{filename}: scope must be one of {sorted(SCOPES)}, got {scope!r}")
+    as_of = str(data["as_of"])
+    if as_of not in AS_OF_VALUES:
+        raise RegistryError(
+            f"{filename}: as_of must be one of {sorted(AS_OF_VALUES)}, got {as_of!r}"
+        )
+    note = data.get("as_of_note", "")
+    if not isinstance(note, str):
+        raise RegistryError(f"{filename}: as_of_note must be a string")
+    note = note.strip()
+    if as_of == "none" and not note:
+        raise RegistryError(
+            f'{filename}: as_of = "none" requires a non-empty as_of_note saying why'
+        )
+    if as_of != "none" and note:
+        raise RegistryError(
+            f'{filename}: as_of_note is only read when as_of = "none", got as_of = {as_of!r}'
+        )
     if not description:
         raise RegistryError(f"{filename}: description must not be empty")
     if not isinstance(data["order"], int):
         raise RegistryError(f"{filename}: order must be an integer")
-    return ToolSpec(name=name, scope=scope, description=description, order=int(data["order"]))
+    return ToolSpec(
+        name=name,
+        scope=scope,
+        description=description,
+        order=int(data["order"]),
+        as_of=as_of,
+        as_of_note=note,
+    )
 
 
 def _read_tools() -> tuple[ToolSpec, ...]:

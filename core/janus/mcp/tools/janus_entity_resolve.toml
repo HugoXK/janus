@@ -1,4 +1,6 @@
 name = "janus_entity_resolve"
 scope = "read"
+as_of = "none"
+as_of_note = "resolves an alias to an entity id; an identity lookup has no time dimension"
 description = "Resolve a ticker, CIK, or name alias"
 order = 12

@@ -1,4 +1,6 @@
 name = "janus_counterfactual_replay"
 scope = "read"
+as_of = "none"
+as_of_note = "replays one stored prediction by id; the caller does not choose a cut"
 description = "Replay a prediction with swapped evidence or persona"
 order = 17

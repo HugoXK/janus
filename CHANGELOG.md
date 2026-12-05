@@ -149,6 +149,17 @@ Release v0.2.0
 
 ### Added
 
+- MCP: every tool declares its temporal contract, and a read tool that cannot
+  honour `as_of` fails the build (#511). Each `core/janus/mcp/tools/*.toml`
+  carries `as_of` — one of `required`, `optional`, or `none` with an
+  `as_of_note` saying why — and `registry.py` refuses a file that omits it
+  (`missing field(s) as_of`), names an unknown value (`got 'sometimes'`), or
+  says `none` with no reason, always naming the TOML file. A new
+  `tests/test_mcp_temporal_contract.py` compares every read tool that declares a
+  cut with the `server.py` wrapper that must accept it, so a planted mismatch
+  fails naming the tool instead of reaching a reviewer. The generated
+  `docs/MCP.md` table gains an `as_of` column and `--check` fails on a
+  hand-edited cell. No tool's runtime behaviour, scope or description changes.
 - Briefs: a scheduled run can render one of three jobs. `[brief] job` is
   `brief` (the default), `quality-report` or `drift-check`; an unknown value is
   refused by name instead of falling back to `brief`, `entities` is required by

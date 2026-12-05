@@ -1,4 +1,5 @@
 name = "janus_security_resolve"
 scope = "read"
+as_of = "required"
 description = "Resolve a symbol to its security master row at an as-of time"
 order = 35

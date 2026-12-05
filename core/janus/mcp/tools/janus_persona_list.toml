@@ -1,4 +1,6 @@
 name = "janus_persona_list"
 scope = "read"
+as_of = "none"
+as_of_note = "lists the built-in persona catalogue, a static table"
 description = "List stored personas and weights; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 15

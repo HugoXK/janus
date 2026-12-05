@@ -1,4 +1,6 @@
 name = "janus_version"
 scope = "read"
+as_of = "none"
+as_of_note = "returns the package version; it binds no data"
 description = "Return the Janus version"
 order = 34

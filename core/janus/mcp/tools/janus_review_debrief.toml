@@ -1,4 +1,6 @@
 name = "janus_review_debrief"
 scope = "write"
+as_of = "none"
+as_of_note = "a write that records a debrief for one prediction; it reads no cut"
 description = "Attribution, calibration, and lessons"
 order = 10

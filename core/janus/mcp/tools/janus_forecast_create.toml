@@ -1,4 +1,5 @@
 name = "janus_forecast_create"
 scope = "write"
+as_of = "required"
 description = "Record a forecast before the outcome"
 order = 6
