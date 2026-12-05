@@ -11,13 +11,16 @@ drift apart.
 1. **One issue, one branch, one PR.** The card is `state:ready`; the branch name
    carries its number; the PR body names it with `Fixes #<n>` (or `Refs #<n>`
    when the slice is partial, with a sentence saying what is left).
-2. **Run the five gates on the tip**, in this order, and paste the output into
-   the PR body:
+2. **Run the gates on the tip**, in this order, and paste the output into
+   the PR body. The list is `CONTRIBUTING.md`'s block, not a second convention:
+   the guard test parses that fence and fails when the two disagree, so adding a
+   gate means editing one place.
 
    ```
    uv sync --extra dev
    uv run pytest
    uv run ruff check .
+   make sast
    uv run janus schema check
    uv run janus demo
    uv build
@@ -50,7 +53,7 @@ drift apart.
    The effective tier is `max(declared label, floor(changed paths))`: editing
    `.github/scripts/**`, `.github/workflows/**`, the merge scripts, CODEOWNERS,
    the Makefile or a gate test forces T2 whatever the label says.
-4. **Re-run, do not trust.** Run the five gates yourself on the reviewed tip and
+4. **Re-run, do not trust.** Run the gates yourself on the reviewed tip and
    record the commands and output under `Ran:`. CI results belong under
    `Findings:`, never under `Ran:`.
 5. **Look for the counterexample.** Name one input the new code mishandles, or
@@ -113,12 +116,12 @@ drift apart.
    `gh pr merge` and `--admin` are forbidden: the script re-checks the latest run
    per required check and re-reads the security veto immediately before merging.
 
-   The script runs only the copies of its five gate scripts whose bytes it
-   verified against `main` (`scripts/merge_gate_status.py`,
-   `scripts/check-verdict.py`, `.github/scripts/merge_gate.py`,
-   `.github/scripts/review_gate.py`, `.github/scripts/seat_token.py`), prints one
+   The script runs only the copies of its gate scripts whose bytes it verified
+   against `main` (`scripts/merge_gate_status.py`, `scripts/check-verdict.py`,
+   `.github/scripts/merge_gate.py`, `.github/scripts/review_gate.py`,
+   `.github/scripts/seat_token.py`), prints one
    `gate script <path> blob <api-blob> sha256 <64-hex>` line per copy, and the
-   merge record quotes all five. A copy that drifted is refused with
+   merge record quotes every one. A copy that drifted is refused with
    `refusing to gate with a stale copy`. One refusal is expected rather than a
    regression: until `scripts/check-verdict.py` itself is on `main`, the run
    stops with `merge-pr: cannot read scripts/check-verdict.py at <repo>@main
