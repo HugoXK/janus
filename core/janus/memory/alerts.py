@@ -279,10 +279,16 @@ def _citation_visible(store: JanusStore, citation: str, as_of: datetime) -> bool
 def _last_recorded(
     store: JanusStore, kind: str, entity_id: str, as_of: datetime
 ) -> Optional[datetime]:
+    """The latest row for this key recorded *before* ``as_of``.
+
+    Rows whose ``recorded_at`` equals ``as_of`` are this run's own output: a
+    replay at one instant must reproduce its batch, not read its first attempt
+    back as history and suppress it (`#535`).
+    """
     row = store.connection.execute(
         "SELECT fired_at FROM alert_state WHERE kind = ? AND entity_id = ? "
-        "AND fired_at <= ? ORDER BY fired_at DESC LIMIT 1",
-        (kind, entity_id, as_of.isoformat()),
+        "AND fired_at <= ? AND recorded_at < ? ORDER BY fired_at DESC LIMIT 1",
+        (kind, entity_id, as_of.isoformat(), as_of.isoformat()),
     ).fetchone()
     return datetime.fromisoformat(row["fired_at"]) if row is not None else None
 
