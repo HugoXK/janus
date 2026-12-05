@@ -8,11 +8,14 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
+from uuid import uuid4
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .bundle import (
+    APPROVAL_WINDOW,
+    NONCE_PATTERN,
     SIGNED_FIELDS,
     SPEC_VERSION,
     BundleRequest,
@@ -22,6 +25,24 @@ from .keys import FINGERPRINT_HEX_LENGTH, PUBLIC_KEY_BYTES
 
 SIGNATURE_ALGORITHM = "hmac-sha256"
 SHARE_VERSION = "share-v1"
+
+#: Every member an HMAC envelope's signed body must carry. The two names after
+#: ``identity`` are #460's: without them the same file verified as valid
+#: forever, on every machine, because nothing bounded or consumed it.
+ENVELOPE_FIELDS: tuple[str, ...] = (
+    "version",
+    "kind",
+    "request_id",
+    "as_of",
+    "snapshot_hash",
+    "payload_hash",
+    "payload",
+    "approval",
+    "identity",
+    "nonce",
+    "expires_at",
+    "signature",
+)
 
 
 class ShareVerificationError(ValueError):
@@ -45,12 +66,12 @@ def payload_hash(payload: Any) -> str:
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
-def _parse_time(value: datetime | str) -> datetime:
+def _parse_time(value: datetime | str, *, name: str = "as_of") -> datetime:
     stamp = value if isinstance(value, datetime) else datetime.fromisoformat(
         str(value).replace("Z", "+00:00")
     )
     if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
-        raise ValueError("as_of must be timezone-aware")
+        raise ValueError(f"{name} must be timezone-aware")
     return stamp.astimezone(timezone.utc)
 
 
@@ -82,6 +103,8 @@ class ShareSigner:
         request_id: str,
         approved_by: str,
         approved_at: datetime | str,
+        nonce: str | None = None,
+        expires_at: datetime | str | None = None,
     ) -> dict[str, Any]:
         if not kind:
             raise ValueError("kind must not be empty")
@@ -91,6 +114,20 @@ class ShareSigner:
             raise ValueError("request_id must not be empty")
         if not approved_by:
             raise ValueError("approved_by must not be empty")
+        approved_stamp = _parse_time(approved_at, name="approved_at")
+        expires_stamp = (
+            approved_stamp + APPROVAL_WINDOW
+            if expires_at is None
+            else _parse_time(expires_at, name="expires_at")
+        )
+        if expires_stamp <= approved_stamp:
+            raise ValueError("expires_at must be after approved_at")
+        # ``nonce`` is minted here and signed with everything else, so a
+        # re-sent envelope is byte-identical to the one already consumed and
+        # the acceptance store can name it.
+        nonce_value = uuid4().hex if nonce is None else nonce
+        if not isinstance(nonce_value, str) or not NONCE_PATTERN.fullmatch(nonce_value):
+            raise ValueError("nonce must be 32 lowercase hex characters")
         body = {
             "version": SHARE_VERSION,
             "kind": str(kind),
@@ -101,12 +138,14 @@ class ShareSigner:
             "payload": payload,
             "approval": {
                 "approved_by": str(approved_by),
-                "approved_at": _parse_time(approved_at).isoformat(),
+                "approved_at": approved_stamp.isoformat(),
             },
             "identity": {
                 "key_id": self.key_id,
                 "algorithm": SIGNATURE_ALGORITHM,
             },
+            "nonce": nonce_value,
+            "expires_at": expires_stamp.isoformat(),
         }
         return {**body, "signature": self._sign(body)}
 
@@ -115,34 +154,118 @@ class ShareSigner:
             raise ValueError("body already contains a signature")
         return {**body, "signature": self._sign(body)}
 
-    def verify(self, envelope: dict[str, Any], *, request_id: str) -> bool:
-        """Verify an envelope and bind it to the request it was issued for."""
+    def check(
+        self,
+        envelope: dict[str, Any],
+        *,
+        request_id: str,
+        now: datetime | None = None,
+    ) -> "Verdict":
+        """One named status for one envelope, and nothing written.
+
+        ``valid`` / ``expired`` / ``invalid_signature`` / ``malformed`` are the
+        four outcomes the acceptance path reports (#460 AC2). The signature is
+        checked before the clock, so an edited ``expires_at`` reads
+        ``invalid_signature`` and never ``expired``: a forged instant must not
+        be able to claim the honesty of a merely stale one.
+        """
 
         if not isinstance(envelope, dict):
-            return False
-        if envelope.get("version") != SHARE_VERSION:
-            return False
-        if not request_id or envelope.get("request_id") != request_id:
-            return False
-        identity = envelope.get("identity")
+            return Verdict("malformed", "envelope must be a JSON object")
+        for name in ENVELOPE_FIELDS:
+            if name not in envelope:
+                return Verdict("malformed", f"envelope is missing {name}")
+        if envelope["version"] != SHARE_VERSION:
+            return Verdict("malformed", f"unsupported version: {envelope['version']!r}")
+        if not request_id or envelope["request_id"] != request_id:
+            return Verdict(
+                "invalid_signature",
+                "envelope is bound to another request",
+            )
+        identity = envelope["identity"]
         if not isinstance(identity, dict):
-            return False
+            return Verdict("malformed", "identity must be an object")
         if identity.get("algorithm") != SIGNATURE_ALGORITHM:
-            return False
+            return Verdict(
+                "malformed", f"unsupported algorithm: {identity.get('algorithm')!r}"
+            )
         if identity.get("key_id") != self.key_id:
-            return False
-        signature = envelope.get("signature")
+            return Verdict(
+                "malformed",
+                f"envelope was issued for key {identity.get('key_id')!r}, not {self.key_id!r}",
+            )
+        signature = envelope["signature"]
         if not isinstance(signature, str):
-            return False
+            return Verdict("malformed", "signature must be a string")
         body = {key: value for key, value in envelope.items() if key != "signature"}
-        expected = self._sign(body)
-        if not hmac.compare_digest(signature, expected):
-            return False
-        return body.get("payload_hash") == payload_hash(body.get("payload"))
+        try:
+            expected_signature = self._sign(body)
+        except (TypeError, ValueError) as exc:
+            # ``json.loads`` accepts ``NaN`` and ``Infinity``; the canonical
+            # bytes refuse them, so an envelope that cannot be signed cannot be
+            # a verdict of "invalid signature" either.
+            return Verdict("malformed", f"envelope is not canonical JSON: {exc}")
+        if not hmac.compare_digest(signature, expected_signature):
+            return Verdict("invalid_signature", "signature does not match the envelope")
+        try:
+            expected_payload_hash = payload_hash(body.get("payload"))
+        except (TypeError, ValueError) as exc:
+            return Verdict("malformed", f"payload is not canonical JSON: {exc}")
+        if body.get("payload_hash") != expected_payload_hash:
+            return Verdict("invalid_signature", "payload_hash does not match the payload")
+        nonce = envelope["nonce"]
+        if not isinstance(nonce, str) or not NONCE_PATTERN.fullmatch(nonce):
+            return Verdict("malformed", "nonce must be 32 lowercase hex characters")
+        approval = envelope["approval"]
+        if not isinstance(approval, dict) or "approved_at" not in approval:
+            return Verdict("malformed", "approval must carry approved_at")
+        try:
+            approved_stamp = _parse_time(approval["approved_at"], name="approved_at")
+            expires_stamp = _parse_time(envelope["expires_at"], name="expires_at")
+        except (TypeError, ValueError) as exc:
+            return Verdict("malformed", f"approval timestamps are unreadable: {exc}")
+        if expires_stamp <= approved_stamp:
+            return Verdict("malformed", "expires_at must be after approved_at")
+        moment = now if now is not None else datetime.now(timezone.utc)
+        if moment.tzinfo is None or moment.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        # The expiry instant itself is already too late, the same rule
+        # ``verify_bundle`` applies: sender and receiver must not disagree
+        # about whether one instant is inside the window.
+        if moment.astimezone(timezone.utc) >= expires_stamp:
+            return Verdict("expired", f"envelope expired at {expires_stamp.isoformat()}")
+        return Verdict("valid")
 
-    def require_valid(self, envelope: dict[str, Any], *, request_id: str) -> dict[str, Any]:
-        if not self.verify(envelope, request_id=request_id):
-            raise ShareVerificationError("share signature is invalid or bound to another request")
+    def verify(
+        self,
+        envelope: dict[str, Any],
+        *,
+        request_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        """Verify an envelope and bind it to the request it was issued for.
+
+        Kept as a bool: ``docs/CLI.md`` promises ``janus share verify`` the
+        same output, and a truthy status object at this call site would make
+        an expired or malformed envelope read as valid. Callers that need the
+        named status use :meth:`check`.
+        """
+
+        return self.check(envelope, request_id=request_id, now=now).valid
+
+    def require_valid(
+        self,
+        envelope: dict[str, Any],
+        *,
+        request_id: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        verdict = self.check(envelope, request_id=request_id, now=now)
+        if not verdict.valid:
+            raise ShareVerificationError(
+                "share signature is invalid or bound to another request "
+                f"({verdict.status}{': ' + verdict.reason if verdict.reason else ''})"
+            )
         return envelope
 
     def _sign(self, body: dict[str, Any]) -> str:

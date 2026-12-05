@@ -1586,7 +1586,11 @@ def share_verify(
     request_id: str = typer.Option(..., "--request-id", help="Request id the envelope must bind"),
     key_id: str = typer.Option("local", "--key-id", help="Bot-social key id"),
 ) -> None:
-    """Verify a signed share envelope against the request it claims to approve."""
+    """Verify a signed share envelope against the request it claims to approve.
+
+    Authenticates without consuming: ``janus share accept`` is the command that
+    records the nonce, so verifying the same envelope twice stays possible.
+    """
 
     try:
         envelope = json.loads(envelope_file.read_text(encoding="utf-8"))
@@ -1597,6 +1601,27 @@ def share_verify(
         return
     typer.echo("invalid signature")
     raise typer.Exit(code=1)
+
+
+@share_app.command("accept")
+def share_accept(
+    envelope_file: Path = typer.Argument(..., help="Signed share envelope JSON"),
+    request_id: str = typer.Option(..., "--request-id", help="Request id the envelope must bind"),
+    key_id: str = typer.Option("local", "--key-id", help="Bot-social key id"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+) -> None:
+    """Accept a signed envelope once: record its nonce, refuse a replay."""
+
+    try:
+        envelope = json.loads(envelope_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise typer.BadParameter("envelope must be valid JSON") from exc
+    service = _share_service(db, key_id)
+    try:
+        verdict = service.accept(envelope, request_id=request_id)
+    except (KeyError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    _gate_exit(verdict)
 
 
 gate_app = typer.Typer(help="File-based approval gate for signed share bundles.")

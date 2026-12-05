@@ -32,6 +32,10 @@ SPEC_VERSION = "janus-share/1"
 SNAPSHOT_ALGORITHM = "sha256"
 KINDS = frozenset({"thesis", "forecast"})
 APPROVAL_WINDOW = timedelta(hours=24)
+# One definition for both envelope families: an HMAC envelope (#460) and a
+# bundle request carry the same uuid4-hex nonce, and a verifier that accepted a
+# wider spelling on one path would make that path the weaker of the two.
+NONCE_PATTERN = re.compile(r"[0-9a-f]{32}")
 SIGNED_FIELDS: tuple[str, ...] = (
     "id",
     "kind",
@@ -105,7 +109,7 @@ class BundleRequest(UtcModel):
         # Both fields become parts of the share gate's file layout and audit
         # lines, so the wire form is the uuid4 hex the model mints: no ``/``,
         # no ``..``, no absolute path can arrive through a signed document.
-        if not re.fullmatch(r"[0-9a-f]{32}", value):
+        if not NONCE_PATTERN.fullmatch(value):
             raise ValueError(f"{info.field_name} must be 32 lowercase hex characters")
         return value
 

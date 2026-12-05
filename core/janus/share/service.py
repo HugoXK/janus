@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, List, Optional
@@ -11,7 +12,7 @@ from ..data.licensing import guard_outbound, sources_for_as_of, sources_in_paylo
 from ..memory.audit import AuditChain
 from ..memory.models import utcnow
 from ..memory.store import JanusStore
-from .signing import ShareSigner, canonical_json, payload_hash
+from .signing import ShareSigner, Verdict, canonical_json, payload_hash
 
 DISCLAIMER = "Janus is research tooling, not investment advice."
 
@@ -267,13 +268,81 @@ class ShareService:
         *,
         request_id: str,
         signer: Optional[ShareSigner] = None,
+        now: datetime | None = None,
     ) -> bool:
         signer = signer or self.signer
         if signer is None:
             raise ValueError("a share signer is required for verification")
         if not request_id:
             raise ValueError("request_id is required to verify a share envelope")
-        return signer.verify(envelope, request_id=request_id)
+        return signer.verify(envelope, request_id=request_id, now=now)
+
+    def accept(
+        self,
+        envelope: dict[str, Any],
+        *,
+        request_id: str,
+        now: datetime | None = None,
+        signer: Optional[ShareSigner] = None,
+        actor: str = "local",
+    ) -> Verdict:
+        """Consume an envelope once: the nonce row is the replay store.
+
+        ``verify`` answers "is this envelope authentic"; this answers "and may
+        it still be used", so a second call with the same envelope is
+        ``replayed`` and writes nothing. The nonce is the table's primary key,
+        so the decision and the row it authorises cannot be split by a second
+        process either; ``store.locked()`` gives two threads in one process the
+        same single-winner outcome the primary key gives two processes.
+
+        Evidence is written in the acceptance transaction: the ``share_nonce``
+        row always, and a ``share_audit`` ``accepted`` row when this store holds
+        the share request the envelope names. A receiving store that never saw
+        the request has no row for the audit table's foreign key, so the nonce
+        row — which carries the same ``request_id`` — is the record there.
+        """
+
+        signer = signer or self.signer
+        if signer is None:
+            raise ValueError("a share signer is required for acceptance")
+        if not request_id:
+            raise ValueError("request_id is required to accept a share envelope")
+        verdict = signer.check(envelope, request_id=request_id, now=now)
+        if not verdict.valid:
+            # A denial is not acceptance evidence: no nonce row, no audit row.
+            return verdict
+        nonce = envelope["nonce"]
+        accepted_at = (now if now is not None else utcnow()).astimezone(timezone.utc)
+        connection = self.store.connection
+        with self.store.locked():
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO share_nonce (nonce, request_id, accepted_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (nonce, request_id, accepted_at.isoformat()),
+                )
+            except sqlite3.IntegrityError:
+                connection.rollback()
+                return Verdict(
+                    "replayed", f"envelope nonce {nonce} was already accepted"
+                )
+            if self._request_exists(request_id):
+                self._audit(
+                    request_id,
+                    action="accepted",
+                    actor=actor,
+                    detail={"nonce": nonce},
+                )
+            connection.commit()
+        return verdict
+
+    def _request_exists(self, request_id: str) -> bool:
+        row = self.store.connection.execute(
+            "SELECT 1 FROM share_request WHERE id = ?", (request_id,)
+        ).fetchone()
+        return row is not None
 
     def audit_trail(self, request_id: str) -> List[dict[str, Any]]:
         rows = self.store.connection.execute(

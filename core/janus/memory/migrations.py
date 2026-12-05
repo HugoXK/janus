@@ -676,6 +676,31 @@ MIGRATIONS: list[Migration] = [
             ON feature_value(name, version, computed_at);
         """,
     ),
+    Migration(
+        version=21,
+        name="share_nonce",
+        sql="""
+        CREATE TABLE IF NOT EXISTS share_nonce (
+            nonce       TEXT PRIMARY KEY,
+            request_id  TEXT NOT NULL,
+            accepted_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_share_nonce_request
+            ON share_nonce(request_id);
+
+        CREATE TRIGGER IF NOT EXISTS trg_share_nonce_no_update
+        BEFORE UPDATE ON share_nonce
+        BEGIN
+            SELECT RAISE(ABORT, 'share_nonce is append-only');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_share_nonce_no_delete
+        BEFORE DELETE ON share_nonce
+        BEGIN
+            SELECT RAISE(ABORT, 'share_nonce is append-only');
+        END;
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)
