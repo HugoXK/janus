@@ -1,9 +1,15 @@
-"""A `risk:T2`/`risk:T3` merge must cite a Security row bound to its head (#395).
+"""A tiered merge must cite a Security row bound to its head (#395, #409).
 
 `security_veto()` refuses only a live block, so a T2 PR with no row at all merged
 through the sanctioned path (three of them on 2026-12-03). The row is the
 production sentence, first line, full head, from a login in `SECURITY_LOGINS`;
 markers and headers lift a veto but cannot name a head, so they never satisfy it.
+
+`#409` makes the tier `max(declared label, floor(changed paths))`: a PR that
+edits an enforcement path cannot declare itself T1, and a T2/T3 label replaced by
+`risk:T1` after the newest review on the live head is refused unless a row
+covers that head. The two guards are independent and each is tested with the
+other guard's input absent.
 """
 
 from __future__ import annotations
@@ -19,14 +25,26 @@ from tests.test_merge_gate_veto_only import _write_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "1111111111111111111111111111111111111111"
+REVIEWED_AT = "2026-12-04T02:00:00Z"
+RELABELLED_AT = "2026-12-04T03:00:00Z"
 
 
-def _install(monkeypatch, *, labels=(), comments=(), reviews=None) -> None:
+def _install(
+    monkeypatch,
+    *,
+    labels=(),
+    comments=(),
+    reviews=None,
+    timeline=(),
+    files=(),
+) -> None:
     def fake_api(path: str):
         if "/reviews" in path:
             if reviews is None:
-                raise AssertionError("the row gate must never read reviews")
+                raise AssertionError("the row gate must not read reviews")
             return reviews
+        if "/files" in path:
+            return [row if isinstance(row, dict) else {"filename": row} for row in files]
         if path.startswith("/pulls/"):
             return {
                 "user": {"login": "HugoXK"},
@@ -34,7 +52,7 @@ def _install(monkeypatch, *, labels=(), comments=(), reviews=None) -> None:
                 "labels": [{"name": name} for name in labels],
             }
         if "/timeline" in path:
-            return []
+            return list(timeline)
         if "/comments" in path:
             return list(comments)
         raise AssertionError(f"unexpected path: {path}")
@@ -140,6 +158,331 @@ def test_t1_not_required(monkeypatch, capsys) -> None:
 
     assert code == 0
     assert "security row: not required" in out
+
+
+def _labelled(event: str, label: str, stamp: str) -> dict:
+    return {"event": event, "label": {"name": label}, "created_at": stamp}
+
+
+# --- #409 belt: the changed paths raise the floor -------------------------
+
+
+def test_floor_promotes_a_declared_t1(monkeypatch, capsys) -> None:
+    # #403's shape: the PR edits the gate itself and labels itself risk:T1.
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=[".github/scripts/merge_gate.py"],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "security row: missing" in out
+    assert "risk floor: T2 > declared T1 (.github/scripts/merge_gate.py)" in out
+    assert "not required" not in out
+
+
+def test_the_label_flip_after_review_cannot_lower_the_tier(monkeypatch, capsys) -> None:
+    # AC3a: a PR that was risk:T2 in review and is risk:T1 at merge time, while
+    # touching an enforcement path, still requires a row. The timeline input is
+    # deliberately absent (the fixture raises if reviews are read), so this test
+    # stays red if the floor is deleted even when the braces guard is intact.
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=[".github/scripts/merge_gate.py"],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "risk floor: T2 > declared T1" in out
+    assert "security row: missing" in out
+
+
+def test_floor_promotion_passes_and_reports_the_mismatch(monkeypatch, capsys) -> None:
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=[".github/workflows/ci.yml"],
+        comments=[_row(HEAD)],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert f"security row: comment 7001 at {HEAD}" in out
+    assert "risk floor: T2 > declared T1 (.github/workflows/ci.yml)" in out
+
+
+def test_floor_table_covers_every_enforcement_path() -> None:
+    flat = (
+        ".github/scripts/merge_gate.py",
+        ".github/workflows/ci.yml",
+        "scripts/merge-pr.sh",
+        "scripts/merge_gate_status.py",
+        "scripts/secret_canary.sh",
+        ".github/CODEOWNERS",
+        "Makefile",
+        "tests/test_security_row.py",
+        "tests/test_review_gate.py",
+        "tests/test_review_gate_refs.py",
+        "tests/test_ci_required_checks.py",
+        "tests/test_merge_gate_veto.py",
+        "tests/test_merge_gate_veto_only.py",
+        "tests/test_merge_gate_status.py",
+    )
+    for path in flat:
+        assert merge_gate.path_floor([path]) == (2, path)
+    # A `**` entry covers new siblings at any depth: a new gate module cannot
+    # fall outside the floor by being new.
+    nested = ".github/scripts/deep/new_gate.py"
+    assert merge_gate.path_floor([nested]) == (2, nested)
+
+
+def test_floor_match_is_rooted_and_case_sensitive() -> None:
+    assert merge_gate.path_floor([".GITHUB/scripts/merge_gate.py"]) == (0, None)
+    assert merge_gate.path_floor(["sub/.github/scripts/merge_gate.py"]) == (0, None)
+    assert merge_gate.path_floor(["core/janus/server.py"]) == (0, None)
+
+
+def test_directory_prefix_entry_matches_its_subtree() -> None:
+    assert merge_gate.path_matches("tests/helpers/x.py", "tests/")
+    assert not merge_gate.path_matches("other/tests/x.py", "tests/")
+    assert not merge_gate.path_matches("tests", "tests/")
+
+
+def test_rename_counts_on_both_paths(monkeypatch, capsys) -> None:
+    # Moving a floor file out of the way must not launder the change.
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=[
+            {
+                "filename": "core/janus/server.py",
+                "previous_filename": ".github/scripts/merge_gate.py",
+            }
+        ],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "risk floor: T2 > declared T1 (.github/scripts/merge_gate.py)" in out
+
+
+def test_a_deleted_floor_file_still_counts(monkeypatch, capsys) -> None:
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=[{"filename": ".github/workflows/ci.yml", "status": "removed"}],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "risk floor: T2 > declared T1 (.github/workflows/ci.yml)" in out
+
+
+def test_changed_paths_follows_pagination(monkeypatch) -> None:
+    pages = {
+        1: [{"filename": f"core/f{index}.py"} for index in range(100)],
+        2: [{"filename": ".github/scripts/merge_gate.py"}],
+    }
+
+    def fake_api(path: str):
+        return pages.get(int(path.rsplit("page=", 1)[1]), [])
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+
+    assert ".github/scripts/merge_gate.py" in merge_gate.changed_paths("12")
+
+
+# --- #409 braces: a downgrade after review, without a floor path ----------
+
+
+def _flip_fixture(monkeypatch, *, comments=(), review_commit=HEAD) -> None:
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=["core/janus/server.py"],
+        timeline=[
+            _labelled("unlabeled", "risk:T2", "2026-12-04T01:00:00Z"),
+            _labelled("labeled", "risk:T1", RELABELLED_AT),
+        ],
+        reviews=[
+            {"commit_id": review_commit, "submitted_at": REVIEWED_AT, "user": {"login": "r"}}
+        ],
+        comments=comments,
+    )
+
+
+def test_timeline_flip_requires_a_row_without_a_floor_path(monkeypatch, capsys) -> None:
+    # AC3b: core/janus is outside the floor, so the only guard that sees this
+    # downgrade is the timeline one. Files here are not a floor path, so this
+    # test stays red if the braces are deleted even when the floor is intact.
+    _flip_fixture(monkeypatch)
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "security row: missing" in out
+    assert "security tier:" in out
+    assert f"{HEAD} was reviewed at {REVIEWED_AT}" in out
+    assert f"risk:T1 was applied at {RELABELLED_AT}" in out
+
+
+def test_a_row_at_head_clears_the_timeline_flip(monkeypatch, capsys) -> None:
+    _flip_fixture(monkeypatch, comments=[_row(HEAD)])
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert f"security row: comment 7001 at {HEAD}" in out
+
+
+def test_timeline_flip_ignores_a_review_on_an_older_head(monkeypatch, capsys) -> None:
+    _flip_fixture(monkeypatch, review_commit=OLD)
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert "security row: not required" in out
+
+
+def test_a_relabel_before_the_review_is_not_a_downgrade(monkeypatch, capsys) -> None:
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=["core/janus/server.py"],
+        timeline=[
+            _labelled("unlabeled", "risk:T2", "2026-12-04T01:00:00Z"),
+            _labelled("labeled", "risk:T1", "2026-12-04T02:00:00Z"),
+        ],
+        reviews=[{"commit_id": HEAD, "submitted_at": RELABELLED_AT, "user": {"login": "r"}}],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert "security row: not required" in out
+
+
+def test_a_same_second_relabel_after_review_is_a_flip(monkeypatch, capsys) -> None:
+    # F1 (#428): `created_at` is second-granular and a scripted relabel does
+    # unlabel+label in the same second, so a strict timestamp comparison loses
+    # the downgrade. The timeline is ordered; equal seconds must still count.
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=["core/janus/server.py"],
+        timeline=[
+            _labelled("labeled", "risk:T2", "2026-12-04T19:59:00Z"),
+            _labelled("unlabeled", "risk:T2", "2026-12-04T20:00:00Z"),
+            _labelled("labeled", "risk:T1", "2026-12-04T20:00:00Z"),
+        ],
+        reviews=[
+            {
+                "commit_id": HEAD,
+                "submitted_at": "2026-12-04T19:00:00Z",
+                "user": {"login": "r"},
+            }
+        ],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "security row: missing" in out
+    assert "risk:T1 was applied at 2026-12-04T20:00:00Z" in out
+
+
+def test_a_relabel_ordered_before_the_unlabel_is_not_a_flip(monkeypatch, capsys) -> None:
+    # Equal stamps, so only timeline order tells these apart: a `risk:T1`
+    # applied before the T2 label is removed is not a downgrade.
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=["core/janus/server.py"],
+        timeline=[
+            _labelled("labeled", "risk:T1", "2026-12-04T20:00:00Z"),
+            _labelled("unlabeled", "risk:T2", "2026-12-04T20:00:00Z"),
+        ],
+        reviews=[
+            {
+                "commit_id": HEAD,
+                "submitted_at": "2026-12-04T19:00:00Z",
+                "user": {"login": "r"},
+            }
+        ],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert "security row: not required" in out
+
+
+def test_every_gate_test_file_is_floored() -> None:
+    # F2 (#428): the table exists so a gate test cannot be weakened under
+    # `risk:T1`, so no gate test may be the exception it forgot. A family
+    # assertion, not an appended name: the next `test_merge_gate_*.py` is born
+    # floored instead of waiting for someone to remember it.
+    families = ("test_merge_gate_*.py", "test_review_gate*.py")
+    names = sorted(
+        {path.name for family in families for path in (ROOT / "tests").glob(family)}
+    )
+    assert "test_merge_gate_seat.py" in names
+    for name in names:
+        path = f"tests/{name}"
+        assert merge_gate.path_floor([path]) == (2, path), path
+
+
+# --- #409 AC4: a floor, never a ceiling -----------------------------------
+
+
+def test_ordinary_t1_pr_is_not_promoted(monkeypatch, capsys) -> None:
+    _install(
+        monkeypatch,
+        labels=["risk:T1"],
+        files=["core/janus/server.py", "docs/REVIEW-CHECKLIST.md"],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert "security row: not required" in out
+
+
+def test_the_floor_is_a_lower_bound_never_a_ceiling() -> None:
+    assert merge_gate.declared_tier({"risk:T3"}) == (3, "risk:T3")
+    assert merge_gate.path_floor([".github/workflows/ci.yml"]) == (2, ".github/workflows/ci.yml")
+
+
+def test_a_declared_t3_with_a_floor_path_still_needs_its_row(monkeypatch, capsys) -> None:
+    _install(
+        monkeypatch,
+        labels=["risk:T3"],
+        files=[".github/workflows/ci.yml"],
+        comments=[],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "security row: missing" in out
+    # The floor did not lower the declared tier, so there is no mismatch line.
+    assert "risk floor:" not in out
+
 
 
 def test_merge_pr_passes_the_flag_before_the_merge() -> None:

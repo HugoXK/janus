@@ -20,10 +20,17 @@ required contexts keep their previous conclusions. `scripts/merge-pr.sh`
 therefore re-runs this module in `--veto-only` mode after it has read the cached
 required checks and immediately before `gh pr merge`, so a live veto is re-read
 even when the gate itself did not run.
+
+The clearance row applies to the *effective* tier, not the declared label: the
+changed paths are the floor (`RISK_FLOOR`), so editing an enforcement path
+forces T2 however the PR labels itself (#409), and a T2/T3 label replaced by
+`risk:T1` after the newest review on the live head is refused unless a row
+covers that head.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import sys
@@ -77,6 +84,33 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 SECURITY_ROW_RE = re.compile(r"^security:\s*no\s+blocker\s+at\s+([0-9A-Za-z]+)\b", re.IGNORECASE)
 ROW_HEAD_LEN = 40
 TIERED = frozenset({"risk:T2", "risk:T3"})
+TIER_RANK = {"risk:T1": 1, "risk:T2": 2, "risk:T3": 3}
+FLOOR_TIER = 2
+
+# The risk tier is not the author's word alone (#409). A change to one of these
+# paths forces at least T2 whatever the label says, because these are the
+# enforcement points themselves: editing the gate, the workflow that runs it,
+# the merge script, the CODEOWNERS that names the approvers, or a gate test that
+# would have to be weakened to hide a regression must not merge as T1. #403 is
+# the regression: it edited `merge_gate.py`, `review_gate.py`, `ci.yml` and
+# `merge-pr.sh` under `risk:T1` and merged without a row.
+#
+# Globs, not an enumerated file list: a new gate module, workflow or gate test
+# must default to T2 rather than stay exempt until someone remembers to add it.
+# Additions to this table only ever raise the floor.
+RISK_FLOOR: tuple[str, ...] = (
+    ".github/scripts/**",
+    ".github/workflows/**",
+    "scripts/merge-pr.sh",
+    "scripts/merge_gate_status.py",
+    "scripts/secret_canary.sh",
+    ".github/CODEOWNERS",
+    "Makefile",
+    "tests/test_security_row.py",
+    "tests/test_ci_required_checks.py",
+    "tests/test_merge_gate_*.py",
+    "tests/test_review_gate*.py",
+)
 
 NEGATED_AFTER_RE = re.compile(
     r"security-clear[^.;!?\n]{0,40}?\b(?:not|never|isn't|wasn't|doesn't|"
@@ -180,6 +214,170 @@ def _comments(pr_number: str) -> list[dict[str, Any]]:
 
 def _stamp(row: dict[str, Any]) -> str:
     return str(row.get("created_at") or row.get("submitted_at") or "")
+
+
+def _tier_name(rank: int) -> str:
+    return f"T{rank}" if rank else "none"
+
+
+def path_matches(path: str, pattern: str) -> bool:
+    """Repo-root-relative, case-sensitive floor match (#409 AC5).
+
+    A `**` pattern and a pattern ending in `/` cover the whole subtree at any
+    depth; a pattern containing `*` or `?` is matched as a filename glob, so a
+    whole family (every `tests/test_merge_gate_*.py`) is floored by construction
+    rather than by remembering to append each new file; every other entry is one
+    exact path. Unknown paths simply do not match: the floor is a lower bound,
+    so a path the table cannot classify can never lower a tier.
+    """
+
+    if pattern.endswith("/**"):
+        prefix = pattern[:-3]
+        return path == prefix or path.startswith(prefix + "/")
+    if pattern.endswith("/"):
+        return path.startswith(pattern)
+    if "*" in pattern or "?" in pattern:
+        return fnmatch.fnmatchcase(path, pattern)
+    return path == pattern
+
+
+def declared_tier(labels: Any) -> tuple[int, Optional[str]]:
+    """The author's declared rank and the label that carries it (0 when absent)."""
+
+    ranked = [(TIER_RANK[name], name) for name in labels if name in TIER_RANK]
+    if not ranked:
+        return 0, None
+    rank, name = max(ranked)
+    return rank, name
+
+
+def path_floor(paths: Any) -> tuple[int, Optional[str]]:
+    """The floor raised by the changed paths, and one deterministic path that did."""
+
+    raised = sorted(
+        path for path in set(paths) if any(path_matches(path, rule) for rule in RISK_FLOOR)
+    )
+    if not raised:
+        return 0, None
+    return FLOOR_TIER, raised[0]
+
+
+def changed_paths(pr_number: str) -> list[str]:
+    """Every changed path, both sides of a rename, following pagination.
+
+    A rename has to count on the old path as well as the new one or moving a
+    floor file out of the way would launder the change. A delete still reports
+    its `filename`, so it is covered by the same read.
+    """
+
+    paths: list[str] = []
+    for page in range(1, 11):
+        chunk = _api(f"/pulls/{pr_number}/files?per_page=100&page={page}")
+        if not isinstance(chunk, list) or not chunk:
+            break
+        for row in chunk:
+            for key in ("filename", "previous_filename"):
+                value = row.get(key)
+                if value:
+                    paths.append(str(value))
+        if len(chunk) < 100:
+            break
+    return paths
+
+
+def _reviews(pr_number: str) -> list[dict[str, Any]]:
+    """Every review, following pagination (same cap as the timeline)."""
+
+    rows: list[dict[str, Any]] = []
+    for page in range(1, 21):
+        chunk = _api(f"/pulls/{pr_number}/reviews?per_page=100&page={page}")
+        if not isinstance(chunk, list) or not chunk:
+            break
+        rows.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return rows
+
+
+def _security_rows(pr_number: str) -> list[tuple[str, Any, str]]:
+    """Parsed clearance rows as ``(created_at, comment id, sha token)``."""
+
+    rows: list[tuple[str, Any, str]] = []
+    for comment in _comments(pr_number):
+        login = comment.get("user", {}).get("login")
+        if login not in SECURITY_LOGINS:
+            continue
+        for line in _lines(comment.get("body") or ""):
+            match = SECURITY_ROW_RE.match(line)
+            if match:
+                rows.append(
+                    (str(comment.get("created_at") or ""), comment.get("id"), match.group(1))
+                )
+    return rows
+
+
+def _row_covers(rows: Any, head: str) -> bool:
+    return any(
+        len(token) == ROW_HEAD_LEN and token.lower() == head.lower()
+        for _at, _comment_id, token in rows
+    )
+
+
+def _flip_after_review(pr_number: str, head: str) -> Optional[tuple[str, str]]:
+    """Timestamps when a T2/T3 label was replaced by `risk:T1` after review.
+
+    Braces guard (#409 AC3b). The floor only covers fixed paths; for every other
+    diff the tier is still author-writable, so a `core/janus/**` change could be
+    declared `risk:T1`. Returns ``(newest review on head, relabel stamp)`` only
+    when a T2/T3 was unlabeled, a later `risk:T1` was applied, and that relabel
+    is newer than the newest review on the *live* head. A review on an older
+    head pins nothing; a row at the live head is checked by the caller.
+
+    The unlabel and the relabel are ordered by their **position in the
+    timeline**, not by `created_at`: GitHub stamps have second granularity and a
+    scripted unlabel+relabel lands in the same second, so a strict stamp
+    comparison returns no flip exactly when the evasion is scripted (#428 F1).
+    The review comparison keeps stamps but treats an equal second as a flip: a
+    false positive costs one row, a false negative costs the brace.
+    """
+
+    events = _timeline(pr_number)
+    downgrades = [
+        index
+        for index, event in enumerate(events)
+        if event.get("event") == "unlabeled"
+        and (event.get("label") or {}).get("name") in TIERED
+    ]
+    if not downgrades:
+        return None
+    last_downgrade = max(downgrades)
+    relabels = [
+        index
+        for index, event in enumerate(events)
+        if index > last_downgrade
+        and event.get("event") == "labeled"
+        and (event.get("label") or {}).get("name") == "risk:T1"
+    ]
+    if not relabels:
+        return None
+    newest_relabel = _stamp(events[max(relabels)])
+    head_reviews = [row for row in _reviews(pr_number) if row.get("commit_id") == head]
+    if not head_reviews:
+        return None
+    newest_review = max(_stamp(row) for row in head_reviews)
+    if newest_relabel < newest_review:
+        return None
+    return newest_review, newest_relabel
+
+
+def _flip_detail(head: str, flip: tuple[str, str]) -> str:
+    reviewed_at, relabelled_at = flip
+    return (
+        f"security tier: {head} was reviewed at {reviewed_at}, then risk:T1 was "
+        f"applied at {relabelled_at} over a risk:T2/T3 label — the path floor "
+        "does not cover this diff, so the lower tier is not accepted without a "
+        "Security row"
+    )
 
 
 def _labelled_block_at(pr_number: str) -> Optional[str]:
@@ -299,7 +497,13 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
 
 
 def security_row(pr_number: str) -> tuple[bool, str]:
-    """Require a clearance row that names the live head for a T2/T3 PR.
+    """Require a clearance row that names the live head for a tiered PR.
+
+    The tier is ``max(declared label, floor(changed paths))`` (#409): a PR that
+    edits an enforcement path cannot sit at T1 by labelling itself so, and when
+    the floor exceeds the label the gate runs at the floor and the message says
+    both numbers and the path that raised it. A declared T3 stays T3 — the floor
+    is a lower bound, never a ceiling.
 
     Absence must not read as clearance: today ``security_veto()`` only refuses a
     live block, so a ``risk:T2`` PR with no row at all merges through the
@@ -307,42 +511,60 @@ def security_row(pr_number: str) -> tuple[bool, str]:
     <40-hex>`` — from a login in ``SECURITY_LOGINS``, parsed with ``_lines`` so a
     fenced or quoted copy never counts. A short sha is refused rather than
     prefix-matched, and a row bound to an older head is stale, not clearance.
+
+    The timeline braces (AC3b) cover what the floor cannot see: a T2/T3 label
+    removed and replaced by ``risk:T1`` after the newest review on the live head.
+    That path is only consulted when the computed tier is below T2 — at T2 the
+    row is required anyway, so reading the timeline would add cost and no
+    enforcement.
     """
 
     pull = _api(f"/pulls/{pr_number}")
     head = pull["head"]["sha"]
     labels = {label.get("name") for label in pull.get("labels") or []}
-    if not labels & TIERED:
+    declared_rank, declared_label = declared_tier(labels)
+    floor_rank, floor_path = path_floor(changed_paths(pr_number))
+    effective = max(declared_rank, floor_rank)
+    mismatch = (
+        f"risk floor: {_tier_name(floor_rank)} > declared "
+        f"{_tier_name(declared_rank)} ({floor_path})"
+        if floor_rank > declared_rank
+        else None
+    )
+
+    rows: Optional[list[tuple[str, Any, str]]] = None
+    downgrade: Optional[str] = None
+    if effective < FLOOR_TIER:
+        flip = _flip_after_review(pr_number, head)
+        if flip is not None:
+            effective = FLOOR_TIER
+            downgrade = _flip_detail(head, flip)
+    if effective < FLOOR_TIER:
         return True, "security row: not required"
 
-    rows: list[tuple[str, Any, str]] = []
-    for comment in _comments(pr_number):
-        login = comment.get("user", {}).get("login")
-        if login not in SECURITY_LOGINS:
-            continue
-        for line in _lines(comment.get("body") or ""):
-            match = SECURITY_ROW_RE.match(line)
-            if match:
-                rows.append(
-                    (str(comment.get("created_at") or ""), comment.get("id"), match.group(1))
-                )
-
+    reasons = [reason for reason in (mismatch, downgrade) if reason]
+    reason_text = f" ({'; '.join(reasons)})" if reasons else ""
+    if rows is None:
+        rows = _security_rows(pr_number)
     if not rows:
         return False, (
-            f"security row: missing for head {head} — expected a first line "
-            f"`Security: no blocker at <40-hex>` from a login in SECURITY_LOGINS"
+            f"security row: missing for head {head}{reason_text} — expected a first line "
+            "`Security: no blocker at <40-hex>` from a login in SECURITY_LOGINS"
         )
 
     rows.sort(key=lambda row: row[0], reverse=True)
     _stamp_value, comment_id, token = rows[0]
     if len(token) != ROW_HEAD_LEN:
         return False, (
-            f"security row: {token} is not a full 40-character sha (head {head}); "
-            "prefix matching is refused"
+            f"security row: {token} is not a full 40-character sha (head {head})"
+            f"{reason_text}; prefix matching is refused"
         )
     if token.lower() != head.lower():
-        return False, f"security row at {token}, head is {head}: stale clearance"
-    return True, f"security row: comment {comment_id} at {head}"
+        return False, f"security row at {token}, head is {head}: stale clearance{reason_text}"
+    detail = f"security row: comment {comment_id} at {head}"
+    if reasons:
+        detail += f" — {'; '.join(reasons)}"
+    return True, detail
 
 
 def _tests_ok(head: str) -> bool:
