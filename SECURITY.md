@@ -21,6 +21,10 @@ store broker credentials in V1.
 
 - Respect each provider's terms of service.
 - Do not redistribute licensed market data.
+- Do not put credentials in a share payload. `janus share request` refuses
+  credential-shaped fields by name and by known token shape, and refuses a value
+  that matches a configured provider key, but the check is a floor, not a
+  guarantee: paths are named, values are never echoed.
 - Cache politely and identify your client with a descriptive `User-Agent`.
 
 ## Dependencies
