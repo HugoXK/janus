@@ -20,6 +20,7 @@ from .models import (
     Review,
     Thesis,
     ThesisStatus,
+    as_of_stamp,
 )
 
 
@@ -285,7 +286,7 @@ class JanusStore:
               AND (valid_from IS NULL OR valid_from <= ?)
               AND (valid_to IS NULL OR valid_to > ?)
         """
-        stamp = as_of.isoformat()
+        stamp = as_of_stamp(as_of)
         params: list[object] = [entity_id, stamp, stamp, stamp]
         if kind is not None:
             sql += " AND kind = ?"
@@ -306,6 +307,21 @@ class JanusStore:
         ).fetchone()
         return self._row_to_observation(row) if row else None
 
+    def entities_with_observations_as_of(self, as_of: datetime) -> list[str]:
+        """The entities with at least one row published at or before ``as_of``.
+
+        This is the single entity-list query for the as-of cut; callers use it
+        instead of writing the comparison again and drifting out of step with
+        :meth:`query_observations_as_of`.
+        """
+
+        rows = self._conn.execute(
+            "SELECT DISTINCT entity_id FROM observation WHERE published_at <= ? "
+            "ORDER BY entity_id",
+            (as_of_stamp(as_of),),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def search_observations(
         self,
         entity_id: str,
@@ -315,7 +331,7 @@ class JanusStore:
     ) -> list[Observation]:
         if limit < 0:
             raise ValueError("limit must be >= 0")
-        stamp = as_of.isoformat()
+        stamp = as_of_stamp(as_of)
         rows = self._conn.execute(
             """
             SELECT * FROM observation

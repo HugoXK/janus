@@ -33,9 +33,56 @@ Release v0.2.0
   (`on` by default) suppresses allowed rows only — a denial is always recorded —
   and `janus mcp audit --decision allowed|denied|all` filters presentation while
   keeping `--as-of` and `(recorded_at, seq)` ordering.
+- Local API: `janus serve` no longer starts open. With no credential it
+  generates a token, prints it once, and refuses `/api/*` without it; the
+  `/metrics` per-path map is capped and a 400 now carries a stable error code
+  and the `request_id`, never the exception text (#319).
+- Merge gate: the clearance tier is `max(declared label, floor(changed paths))`,
+  so editing the gate, a workflow, the merge scripts, CODEOWNERS, the Makefile or
+  a gate test forces T2 and is reported instead of silently accepted; a T2/T3
+  label replaced by `risk:T1` after the newest review on the live head is refused
+  without a row covering that head (#409).
+- Review gate: a PASS is accepted only when its `Seat-token:` hashes to the claim
+  comment's `Seat-token-sha256:` for the same seat and head; `Written-by:` is
+  attribution, not authorization, and a token is void once the head moves
+  (#399).
+- Share audit log: every append takes the log lock, and a NUL-spliced or
+  non-record line fails closed with a documented, manual recovery path instead of
+  being truncated (#398, #406).
 
 ### Fixed
-
+- Release: a symlink cycle is `unsafe path:` (exit `2`) on every supported Python
+  (#475). `pathlib` stops raising `RuntimeError` on 3.13+, so a `loop -> loop`
+  entry in `dist/` was reported as `missing: loop`, `input_errors == []`, exit
+  `1` — a pre-flight check passing on a path it could not verify. The verifier
+  now also `stat`s the entry and treats `ELOOP` as bad input, which covers a
+  self-loop, two links pointing at each other, and a loop behind a symlinked
+  directory. A link to a file inside `dist/` is unchanged: still `missing:`,
+  exit `1`. `test (3.14)` joins the CI matrix so the next regression is caught
+  per PR instead of only by Nightly.
+- Store: an as-of read compares the instant, not the ISO text (#464). An
+  `as_of` carrying a non-UTC offset (`2026-01-02T01:00:00+08:00`) is normalized
+  to UTC before it is compared with the stored `...+00:00` columns, so the same
+  instant spelled `Z`, `+00:00` or `+08:00` returns the same rows instead of
+  reading future rows. The cut covers `query_observations_as_of` (both
+  `published` and `observed` modes and the validity window),
+  `search_observations`, the macro read, and the quality report's entity list,
+  which now goes through the store's single as-of entry instead of its own
+  `published_at <= ?`. A naive timestamp is still passed through as written: the
+  store does not guess a zone. The other readers that compare stored timestamps
+  (source health, threads, security master, MCP approvals, transcripts,
+  persona evidence, portfolio ledger, review casefile) already normalized to UTC
+  and are unchanged.
+- Briefs: the scheduled-run dispatcher refuses an unknown job kind (#465). The
+  last branch used to be an unconditional drift build, so a fourth kind added to
+  `JOB_KINDS` without a matching branch would have emitted a drift document
+  labelled with the new kind instead of failing. It is now
+  `if schedule.job == "drift-check":`, then `assert_never(schedule.job)` under
+  `TYPE_CHECKING`, then `raise ValueError("unknown job kind: ...")`. `job` is a
+  `Literal`, so adding a kind without a branch is a `mypy` error
+  (`Argument 1 to "assert_never" has incompatible type "Literal[...]"`), and a
+  forged runtime value still raises `ValueError` naming the kind. An unknown
+  kind writes no document and no successful run-log line.
 - Feature history ordering is documented as what it is (#402 N5):
   `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
   key `(entity_id, as_of, name, version)` and the query's fixed entity/name/

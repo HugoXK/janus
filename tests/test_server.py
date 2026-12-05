@@ -9,9 +9,15 @@ from datetime import datetime, timezone
 import pytest
 
 from janus.analysis.feature_store import FeatureStore
+from janus import cli as cli_module
+from janus.cli import _serve_api_token
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
-from janus.server import make_server
+from janus.server import (
+    METRICS_OVERFLOW_KEY,
+    METRICS_PATH_CAP,
+    make_server,
+)
 
 
 @pytest.fixture()
@@ -154,9 +160,9 @@ def test_openapi_contract_lists_panel_routes(base_url) -> None:
     ]
 
 
-def test_token_protects_api_but_not_health() -> None:
+def _assert_token_contract(token: str) -> None:
     store = JanusStore(":memory:")
-    server = make_server(store, port=0, token="secret")
+    server = make_server(store, port=0, token=token)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -165,11 +171,32 @@ def test_token_protects_api_but_not_health() -> None:
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             _get(f"{url}/api/theses")
         assert excinfo.value.code == 401
-        assert _get(f"{url}/api/theses", token="secret") == []
+        assert _get(f"{url}/api/theses", token=token) == []
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_token_protects_api_but_not_health(monkeypatch) -> None:
+    # Changed deliberately for #319: the credential is now the CLI's default (a
+    # generated token) rather than a caller-supplied option, so this pins both
+    # the explicit token and the generated default on the same contract.
+    monkeypatch.delenv("JANUS_API_TOKEN", raising=False)
+    generated, mode = _serve_api_token(None)
+    assert mode == "generated"
+    assert generated is not None and len(generated) >= 32
+
+    _assert_token_contract("secret")
+    _assert_token_contract(generated)
+
+
+def test_serve_auth_mode_is_named(monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_API_TOKEN", "from-env")
+    assert _serve_api_token(None) == ("from-env", "env")
+
+    marker = object()  # team mode needs no shared token
+    assert _serve_api_token(marker) == (None, "team")
 
 
 def test_metrics_and_request_id(base_url) -> None:
@@ -286,3 +313,146 @@ def test_cors_answers_only_loopback_origins_and_never_a_wildcard(base_url) -> No
     headers = _get_with_origin(f"{base_url}/health", "http://127.0.0.1:3080")
     assert headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:3080"
     assert headers["Access-Control-Allow-Origin"] != "*"
+
+
+def test_metrics_key_space_stays_bounded() -> None:
+    """#319: `/metrics` is public and its keys are client-controlled.
+
+    The old map grew with every distinct path a client sent and `/metrics`
+    reflected it back. The cap keeps the reported key count bounded; the
+    overflow bucket still counts the traffic without naming it.
+    """
+
+    store = JanusStore(":memory:")
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        for index in range(METRICS_PATH_CAP * 4):
+            with pytest.raises(urllib.error.HTTPError):
+                _get(f"{url}/nope/{index}")
+        payload = _get(f"{url}/metrics")
+
+        # The cap plus the single overflow bucket, never one key per path.
+        assert len(payload["by_path"]) <= METRICS_PATH_CAP + 1
+        assert METRICS_OVERFLOW_KEY in payload["by_path"]
+        assert payload["requests"] >= METRICS_PATH_CAP * 4
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_400_carries_a_stable_code_and_request_id_not_exception_text(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(f"{base_url}/api/as_of?limit=not-a-number")
+    error = excinfo.value
+    assert error.code == 400
+    body = json.loads(error.read().decode())
+
+    assert body["error"] == "invalid_request"
+    assert body["request_id"]
+    assert body["request_id"] == error.headers["X-Request-ID"]
+    rendered = json.dumps(body)
+    assert "invalid literal" not in rendered
+    assert "Traceback" not in rendered
+
+
+def test_a_filesystem_error_does_not_leak_its_path(monkeypatch) -> None:
+    store = JanusStore(":memory:")
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        service = server.RequestHandlerClass.service
+
+        def boom() -> list:
+            raise OSError("/tmp/private/ledger.db: unable to open database file")
+
+        monkeypatch.setattr(service, "list_theses", boom)
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/theses")
+        error = excinfo.value
+        assert error.code == 400
+        body = json.loads(error.read().decode())
+
+        assert body["error"] == "request_failed"
+        rendered = json.dumps(body)
+        assert "/tmp/private" not in rendered
+        assert "unable to open" not in rendered
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_a_json_reply_never_grants_a_non_loopback_origin() -> None:
+    store = JanusStore(":memory:")
+    server = make_server(store, port=0, token="secret")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        request = urllib.request.Request(f"{url}/api/theses")
+        request.add_header("Authorization", "Bearer secret")
+        request.add_header("Origin", "https://evil.example")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.status == 200
+            assert "Access-Control-Allow-Origin" not in response.headers
+
+        request = urllib.request.Request(f"{url}/api/theses")
+        request.add_header("Authorization", "Bearer secret")
+        request.add_header("Origin", "http://127.0.0.1:3080")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert (
+                response.headers["Access-Control-Allow-Origin"]
+                == "http://127.0.0.1:3080"
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_serve_prints_the_auth_mode_and_the_generated_token_once(
+    monkeypatch, capsys
+) -> None:
+    captured: dict = {}
+
+    class FakeServer:
+        server_address = ("127.0.0.1", 12345)
+
+        def serve_forever(self) -> None:
+            raise KeyboardInterrupt
+
+        def server_close(self) -> None:
+            return None
+
+    def fake_make_server(store, **kwargs):
+        captured.update(kwargs)
+        return FakeServer()
+
+    monkeypatch.setattr("janus.server.make_server", fake_make_server)
+    monkeypatch.setattr(cli_module, "_open_store", lambda db: JanusStore(":memory:"))
+    monkeypatch.delenv("JANUS_API_TOKEN", raising=False)
+
+    cli_module.serve(
+        host="127.0.0.1", port=0, db=None, team_tokens=None, audit_log=None
+    )
+
+    out = capsys.readouterr().out
+    assert "janus api auth: generated token for this run (shown once)" in out
+    assert captured["token"] in out
+    assert captured["token"] is not None
+
+    # An explicit token is never echoed: only the generated one is printed.
+    monkeypatch.setenv("JANUS_API_TOKEN", "env-secret-value")
+    cli_module.serve(
+        host="127.0.0.1", port=0, db=None, team_tokens=None, audit_log=None
+    )
+    out = capsys.readouterr().out
+    assert "janus api auth: token from JANUS_API_TOKEN" in out
+    assert "env-secret-value" not in out
+    assert captured["token"] == "env-secret-value"
