@@ -29,6 +29,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
         tomllib = None  # type: ignore[assignment]
 
 from ..logging import log_event, redact
+from ..memory.alerts import ALERT_KINDS
 from ..memory.store import JanusStore
 
 DEFAULT_SCHEDULE_PATH = Path("config/brief.toml")
@@ -51,19 +52,29 @@ _SCHEDULE_KEYS = {
     "drift_baseline_days",
     "drift_min_samples",
     "drift_threshold",
+    "alert_kinds",
+    "alert_cooldown_minutes",
+    "alert_min_severity",
 }
 RETRY_MAX = 5
 BACKOFF_MAX = 60.0
 GRACE_MAX = 3600
 TARGET_KINDS = ("file",)
-#: The job a run renders. ``brief`` is the default, and the only kind that reads
-#: ``entities``; the other two are the scheduled reports of #433 and #434.
-JobKind = Literal["brief", "quality-report", "drift-check"]
-JOB_KINDS: tuple[JobKind, ...] = ("brief", "quality-report", "drift-check")
+#: The job a run renders. ``brief`` is the default; ``brief`` and
+#: ``thesis-alert`` are the two kinds that read ``entities``. The other two are
+#: the scheduled reports of #433 and #434, and ``thesis-alert`` is #441.
+JobKind = Literal["brief", "quality-report", "drift-check", "thesis-alert"]
+JOB_KINDS: tuple[JobKind, ...] = (
+    "brief",
+    "quality-report",
+    "drift-check",
+    "thesis-alert",
+)
 JOB_OUTPUT_PREFIX: dict[JobKind, str] = {
     "brief": "brief",
     "quality-report": "quality",
     "drift-check": "drift",
+    "thesis-alert": "alerts",
 }
 DRIFT_WINDOW_MAX = 365
 DRIFT_BASELINE_MAX = 730
@@ -77,6 +88,18 @@ DRIFT_KEYS = (
     "drift_baseline_days",
     "drift_min_samples",
     "drift_threshold",
+)
+#: A week, in minutes: longer than the cooldown of any alert this build emits.
+ALERT_COOLDOWN_MAX_MINUTES = 10080
+ALERT_COOLDOWN_DEFAULT_MINUTES = 1440
+ALERT_MIN_SEVERITY_DEFAULT = 0.0
+#: Every kind the engine can evaluate; the scheduler reads the engine's tuple
+#: rather than a copy, so a kind added there cannot silently become unrunnable.
+ALERT_KINDS_DEFAULT: tuple[str, ...] = tuple(ALERT_KINDS)
+ALERT_KEYS = (
+    "alert_kinds",
+    "alert_cooldown_minutes",
+    "alert_min_severity",
 )
 
 Render = Callable[[str, datetime], dict[str, Any]]
@@ -129,6 +152,9 @@ class BriefSchedule:
     drift_baseline_days: int = DRIFT_BASELINE_DEFAULT
     drift_min_samples: int = DRIFT_MIN_SAMPLES_DEFAULT
     drift_threshold: float = DRIFT_THRESHOLD_DEFAULT
+    alert_kinds: tuple[str, ...] = ALERT_KINDS_DEFAULT
+    alert_cooldown_minutes: int = ALERT_COOLDOWN_DEFAULT_MINUTES
+    alert_min_severity: float = ALERT_MIN_SEVERITY_DEFAULT
 
     def __post_init__(self) -> None:
         origin = self.source
@@ -143,6 +169,22 @@ class BriefSchedule:
             _check_min_samples(self.drift_min_samples, origin)
             _check_threshold(self.drift_threshold, origin)
             _check_baseline(window, baseline, origin)
+        if self.job == "thesis-alert":
+            # Normalised, not only checked: the document renders these values and
+            # a list-vs-tuple difference would show up as a payload difference.
+            object.__setattr__(
+                self, "alert_kinds", _check_alert_kinds(self.alert_kinds, origin)
+            )
+            object.__setattr__(
+                self,
+                "alert_cooldown_minutes",
+                _check_alert_cooldown(self.alert_cooldown_minutes, origin),
+            )
+            object.__setattr__(
+                self,
+                "alert_min_severity",
+                _check_alert_severity(self.alert_min_severity, origin),
+            )
         if not _AT_RE.match(str(self.at)):
             raise BriefScheduleError(f"brief.at must be HH:MM in 24-hour form, got {self.at!r}")
         if not str(self.timezone).strip():
@@ -150,7 +192,10 @@ class BriefSchedule:
                 "brief.timezone must be an explicit IANA zone or offset, not a bare local time"
             )
         _resolve_zone(str(self.timezone))
-        if self.job == "brief":
+        # The two kinds that read ``entities`` are ``brief`` and
+        # ``thesis-alert``: the second one uses them as the entity_ids of every
+        # rule, so an empty list would mean a job that can never fire (#441).
+        if self.job in {"brief", "thesis-alert"}:
             if not self.entities:
                 raise BriefScheduleError("brief.entities must name at least one entity")
             for entity in self.entities:
@@ -202,6 +247,11 @@ class BriefSchedule:
             data["drift_baseline_days"] = self.drift_baseline_days
             data["drift_min_samples"] = self.drift_min_samples
             data["drift_threshold"] = self.drift_threshold
+        if self.job == "thesis-alert":
+            data["entities"] = list(self.entities)
+            data["alert_kinds"] = list(self.alert_kinds)
+            data["alert_cooldown_minutes"] = self.alert_cooldown_minutes
+            data["alert_min_severity"] = self.alert_min_severity
         # Additive keys stay out of the default summary so a run that configures
         # neither retries nor targets writes the same payload bytes as before.
         if self.retries:
@@ -332,6 +382,63 @@ def _check_baseline(window: int, baseline: int, origin: Optional[str]) -> None:
         )
 
 
+def _check_alert_kinds(value: object, origin: Optional[str]) -> tuple[str, ...]:
+    """A rule set must be a non-empty array of distinct kinds the engine knows."""
+
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.alert_kinds must be an array of "
+            f"{', '.join(ALERT_KINDS)}, got {value!r}"
+        )
+    if not value:
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.alert_kinds must name at least one of "
+            f"{', '.join(ALERT_KINDS)}"
+        )
+    kinds: list[str] = []
+    for kind in value:
+        if not isinstance(kind, str) or kind not in ALERT_KINDS:
+            raise BriefScheduleError(
+                f"{_where(origin)}brief.alert_kinds must be one of "
+                f"{', '.join(ALERT_KINDS)}, got {kind!r}"
+            )
+        if kind in kinds:
+            raise BriefScheduleError(
+                f"{_where(origin)}brief.alert_kinds contains a duplicate: {kind}"
+            )
+        kinds.append(kind)
+    return tuple(kinds)
+
+
+def _check_alert_cooldown(value: object, origin: Optional[str]) -> int:
+    """Minutes, not seconds: the engine takes seconds, the file says minutes."""
+
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 0 <= value <= ALERT_COOLDOWN_MAX_MINUTES
+    ):
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.alert_cooldown_minutes must be an integer in "
+            f"0..{ALERT_COOLDOWN_MAX_MINUTES}, got {value!r}"
+        )
+    return value
+
+
+def _check_alert_severity(value: object, origin: Optional[str]) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or not 0.0 <= float(value) <= 1.0
+    ):
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.alert_min_severity must be a number in [0, 1], "
+            f"got {value!r}"
+        )
+    return float(value)
+
+
 def _parse_targets(section: dict[str, Any], origin: str) -> tuple[BriefTarget, ...]:
     raw_targets = section.get("targets", [])
     if not isinstance(raw_targets, list):
@@ -405,7 +512,7 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
     for required in ("at", "timezone", "output_dir", "log"):
         if required not in section:
             raise BriefScheduleError(f"{origin}: [brief] is missing {required!r}")
-    if declared == "brief":
+    if declared in {"brief", "thesis-alert"}:
         if "entities" not in section:
             raise BriefScheduleError(f"{origin}: [brief] is missing 'entities'")
     elif "entities" in section:
@@ -416,6 +523,11 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
     if unused and declared != "drift-check":
         raise BriefScheduleError(
             f"{origin}: brief.{unused[0]} is not used by job {declared}"
+        )
+    unused_alert = sorted(set(section) & set(ALERT_KEYS))
+    if unused_alert and declared != "thesis-alert":
+        raise BriefScheduleError(
+            f"{origin}: brief.{unused_alert[0]} is not used by job {declared}"
         )
 
     entities = section.get("entities", [])
@@ -449,6 +561,13 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
         drift_baseline_days=section.get("drift_baseline_days", DRIFT_BASELINE_DEFAULT),
         drift_min_samples=section.get("drift_min_samples", DRIFT_MIN_SAMPLES_DEFAULT),
         drift_threshold=section.get("drift_threshold", DRIFT_THRESHOLD_DEFAULT),
+        alert_kinds=section.get("alert_kinds", ALERT_KINDS_DEFAULT),
+        alert_cooldown_minutes=section.get(
+            "alert_cooldown_minutes", ALERT_COOLDOWN_DEFAULT_MINUTES
+        ),
+        alert_min_severity=section.get(
+            "alert_min_severity", ALERT_MIN_SEVERITY_DEFAULT
+        ),
     )
 
 
@@ -588,6 +707,9 @@ def _log_line(
     sources: Optional[int] = None,
     drift: Optional[bool] = None,
     cohorts: Optional[int] = None,
+    alerts: Optional[int] = None,
+    suppressed: Optional[int] = None,
+    recorded: Optional[int] = None,
 ) -> str:
     record: dict[str, Any] = {"at": _iso_z(stamp), "status": status}
     if record_attempt:
@@ -602,7 +724,14 @@ def _log_line(
     # same reader and a new brief run appends the line it appended before.
     if job != "brief":
         record["job"] = job
-    for key, value in (("sources", sources), ("drift", drift), ("cohorts", cohorts)):
+    for key, value in (
+        ("sources", sources),
+        ("drift", drift),
+        ("cohorts", cohorts),
+        ("alerts", alerts),
+        ("suppressed", suppressed),
+        ("recorded", recorded),
+    ):
         if value is not None:
             record[key] = value
     return json.dumps(record, sort_keys=True)
@@ -623,6 +752,9 @@ def _record_attempt(
     sources: Optional[int] = None,
     drift: Optional[bool] = None,
     cohorts: Optional[int] = None,
+    alerts: Optional[int] = None,
+    suppressed: Optional[int] = None,
+    recorded: Optional[int] = None,
 ) -> None:
     """Write this attempt's one run-log line and its structured event."""
 
@@ -641,6 +773,9 @@ def _record_attempt(
             sources=sources,
             drift=drift,
             cohorts=cohorts,
+            alerts=alerts,
+            suppressed=suppressed,
+            recorded=recorded,
         ),
         max_log_lines,
     )
@@ -659,6 +794,9 @@ def _record_attempt(
         ("sources", sources),
         ("drift", drift),
         ("cohorts", cohorts),
+        ("alerts", alerts),
+        ("suppressed", suppressed),
+        ("recorded", recorded),
     ):
         if value is not None:
             fields[key] = value
@@ -811,6 +949,10 @@ def _build_document(
             "drift": payload["status"] == "drift",
             "cohorts": len(payload["by_horizon"]),
         }
+    if schedule.job == "thesis-alert":
+        from .alert_job import build_alert_document
+
+        return build_alert_document(store, schedule, as_of=as_of, entities=entities)
     # Static exhaustiveness: ``assert_never``'s argument must be ``Never``, so a
     # kind added to ``JobKind`` without a branch above is a mypy error. At run
     # time the value can still be forged past ``_check_job``; the ``ValueError``
