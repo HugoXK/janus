@@ -63,10 +63,14 @@ drift apart.
 ## Merger, before merging
 
 1. **The verdict is a PASS on the PR's current head SHA.**
-   `make merge-pr PR=<n>` re-runs the checks, re-reads the security row and
-   pins the head it gated, so it must return 0. The operator's host-side
-   `check-verdict.sh` is not a path in this repo; it asks the same question one
-   step earlier.
+   `make merge-pr PR=<n>` re-runs the checks, runs the repo-local verdict check
+   `scripts/check-verdict.py`, re-reads the security row and pins the head it
+   gated, so it must return 0. The head is read twice: a head that moved after
+   gating aborts with `merge-pr: head moved from <first-12> to <second-12>;
+   re-run the gate`, on top of `gh pr merge --match-head-commit <head>`. The
+   operator's host-side `check-verdict.sh` is not a path in this repo; it asks
+   the same question one step earlier, and `scripts/check-verdict.py` is the
+   path that ships.
 2. **The required seats** for the effective tier have a PASS at that SHA:
    `risk:T3` two distinct declared seats, `risk:T1` and `risk:T2` one. The
    author is never one of them. The gate computes
@@ -81,7 +85,8 @@ drift apart.
    bound to that SHA:** a comment whose first line is
    `Security: no blocker at <40-hex>` by a login in `SECURITY_LOGINS`.
    `scripts/merge-pr.sh` enforces it (`merge_gate.py --require-security-row`);
-   the merge record must cite `Security-row: <comment id>`. The row follows the
+   the merge record quotes the line the veto prints, `security row: comment
+   <id> at <head>`, and that sha must equal the merged head. The row follows the
    effective tier, not the label: the path floor raises a declared T1, and a
    `risk:T2`/`T3` label replaced by `risk:T1` after the newest review on the
    live head is refused unless the row covers that head (the timeline braces).
@@ -107,5 +112,16 @@ drift apart.
 
    `gh pr merge` and `--admin` are forbidden: the script re-checks the latest run
    per required check and re-reads the security veto immediately before merging.
+
+   The script runs only the copies of its five gate scripts whose bytes it
+   verified against `main` (`scripts/merge_gate_status.py`,
+   `scripts/check-verdict.py`, `.github/scripts/merge_gate.py`,
+   `.github/scripts/review_gate.py`, `.github/scripts/seat_token.py`), prints one
+   `gate script <path> blob <api-blob> sha256 <64-hex>` line per copy, and the
+   merge record quotes all five. A copy that drifted is refused with
+   `refusing to gate with a stale copy`. One refusal is expected rather than a
+   regression: until `scripts/check-verdict.py` itself is on `main`, the run
+   stops with `merge-pr: cannot read scripts/check-verdict.py at <repo>@main
+   (404); refusing to gate`, and no path whitelist may lift it.
 7. **After merge**, remove `needs-review` if it is still present, and let the
    `Fixes #<n>` line close the card. Do not close issues by hand.

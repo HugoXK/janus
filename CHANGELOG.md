@@ -49,6 +49,15 @@ Release v0.2.0
 - Share audit log: every append takes the log lock, and a NUL-spliced or
   non-record line fails closed with a documented, manual recovery path instead of
   being truncated (#398, #406).
+- Merge path: `scripts/merge-pr.sh` runs only verified copies of its five gate
+  scripts (#413). Each file is read from the contents API at `main`, compared
+  with the local blob, written to a private `mktemp -d` and executed from there
+  with `env -u PYTHONPATH python3 -s`, so a drifted rollup, verdict checker or
+  `merge_gate.py` closure refuses with `refusing to gate with a stale copy`
+  instead of printing a green merge. The run also calls `scripts/check-verdict.py`
+  before merging, re-reads the head after gating, and prints one
+  `gate script <path> blob <api-blob> sha256 <64-hex>` line per copy for the
+  merge record.
 
 ### Fixed
 - RSS: a `Retry-After` header longer than `RETRY_AFTER_MAX_DIGITS` (8) is
