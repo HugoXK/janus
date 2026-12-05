@@ -35,9 +35,18 @@ def test_the_tag_gate_runs_before_anything_is_built_or_pushed() -> None:
     assert WORKFLOW.index("\n  gate:\n") < WORKFLOW.index("\n  release:\n")
     assert "uv build" in job("release")
     assert "uv build" not in job("gate")
-    # A push job needs the publish job before it; nothing may start from `gate`.
+    # A push job needs the job before it in the chain; nothing may start from
+    # `gate`. Since #453 the chain is gate -> release -> sign -> publish-*,
+    # because the published artifact is the *signed* one.
     for publish in ("publish-pypi", "publish-image", "publish-github"):
-        assert "needs: release" in job(publish) or "needs: publish" in job(publish)
+        assert (
+            "needs: release" in job(publish)
+            or "needs: sign" in job(publish)
+            or "needs: publish" in job(publish)
+        )
+    # `sign` must not open a second chain: it still consumes the release build.
+    assert "needs: release" in job("sign")
+    assert "needs: sign" in job("publish-pypi")
     assert "needs:" not in job("gate")
 
 

@@ -29,34 +29,108 @@ def test_makefile_release_builds_the_sbom_and_the_manifest() -> None:
     assert "--out dist/MANIFEST.json" in release
 
 
+JOB_HEADER = re.compile(r"^  ([A-Za-z0-9_-]+):$", re.MULTILINE)
+
+
+def job_blocks(workflow: str) -> dict[str, str]:
+    """Split the workflow into one text block per job, header excluded.
+
+    The job names are the only two-space-indented keys under ``jobs:``; every
+    line inside a job is indented by four or more (or is blank), so a simple
+    header scan is enough and stays readable in a failure message.
+    """
+
+    body = workflow.split("\njobs:\n", 1)[1]
+    headers = list(JOB_HEADER.finditer(body))
+    return {
+        match.group(1): body[match.end() : (headers[i + 1].start() if i + 1 < len(headers) else len(body))]
+        for i, match in enumerate(headers)
+    }
+
+
 def test_release_workflow_signs_and_verifies_before_uploading() -> None:
     workflow = read(".github/workflows/release.yml")
+    blocks = job_blocks(workflow)
 
-    assert "generate_sbom.py" in workflow
-    assert '--sign' in workflow
-    # Match the command lines, not any occurrence: a comment mentioning "--sign"
-    # must not keep this green after the run line loses it.
+    assert "generate_sbom.py" in blocks["release"]
     sign_command = (
-        "uv run janus release manifest --dist dist --out dist/MANIFEST.json --sign"
+        "python3 -I scripts/sign-manifest.py --dist dist --manifest dist/MANIFEST.json "
+        '--sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}" --sign'
     )
-    verify_command = (
-        "uv run janus release verify --dist dist --manifest dist/MANIFEST.json "
-        '--sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}"'
-    )
-    assert sign_command in workflow
-    assert verify_command in workflow
-    assert workflow.count("release verify") == 1
-    # The check must run after the signature exists and before anything uploads.
-    assert workflow.index(sign_command) < workflow.index(verify_command)
-    assert workflow.index(verify_command) < workflow.index("action-gh-release")
-    assert "secrets.JANUS_RELEASE_KEY" in workflow
+    assert sign_command in blocks["sign"]
+    assert "--sign" in blocks["sign"]
+    # One signing step, after the signature exists and before anything publishes.
+    assert workflow.index(sign_command) < workflow.index("action-gh-release")
+    # The key exists only in the job that signs: `release` runs `npm ci` and
+    # `uv build`, so a compromised dependency there must not be able to read it.
+    key_lines = [line for line in workflow.splitlines() if "JANUS_RELEASE_KEY" in line]
+    assert len(key_lines) == 1
+    assert "JANUS_RELEASE_KEY" in blocks["sign"]
+    assert "JANUS_RELEASE_KEY" not in blocks["release"]
 
     # Fail closed: the signing step gets the secret as an env var, so a repository
     # without the secret makes `JANUS_RELEASE_KEY is not set` exit 2 and stops the
     # upload instead of publishing an unsigned release.
-    sign_step = workflow.index("release manifest")
-    env_block = workflow[sign_step : sign_step + 400]
+    sign_step = blocks["sign"].index("sign and verify before publishing")
+    env_block = blocks["sign"][sign_step : sign_step + 400]
     assert "JANUS_RELEASE_KEY:" in env_block
+
+
+def test_the_signing_job_runs_no_package_manager_and_no_dependency_code() -> None:
+    """#453 AC3: the key-holding job runs stdlib-only code and no installs."""
+
+    blocks = job_blocks(read(".github/workflows/release.yml"))
+    sign = blocks["sign"]
+
+    for forbidden in ("npm ci", "npm install", "npm pack", "uv sync", "uv build",
+                      "uv run", "pip install", "pip3 install", "docker run"):
+        assert forbidden not in sign, f"sign job must not run {forbidden!r}"
+    assert "scripts/sign-manifest.py" in sign
+    assert "python3 -I " in sign
+    # It takes dist/ as an artifact and uploads the signed result.
+    assert "name: dist" in sign
+    assert "name: signed-dist" in sign
+    # The build job produces the unsigned artifact; the two publishers consume
+    # the signed one, so nothing can publish bytes the signature does not cover.
+    assert "name: dist" in blocks["release"]
+    for consumer in ("publish-pypi", "publish-github"):
+        assert "name: signed-dist" in blocks[consumer]
+
+
+def test_only_publish_github_may_write_and_no_checkout_persists_a_token() -> None:
+    """#453 AC1/AC2: the workflow token is read-only except where it must push."""
+
+    workflow = read(".github/workflows/release.yml")
+    blocks = job_blocks(workflow)
+
+    # Workflow-level default is read; a job that writes asks for it explicitly.
+    top = workflow.split("\njobs:\n", 1)[0]
+    assert "permissions:\n  contents: read\n" in top
+    assert "contents: write" not in top
+    assert workflow.count("contents: write") == 1
+    assert "contents: write" in blocks["publish-github"]
+    for name in ("gate", "release", "sign", "publish-pypi", "publish-image"):
+        assert "contents: write" not in blocks[name]
+
+    # Every checkout on the untrusted side refuses to persist the token. The
+    # two named by the card are required; the sign job's checkout is the third.
+    for name in ("gate", "release", "sign"):
+        assert "persist-credentials: false" in blocks[name]
+
+
+def test_the_signing_job_declares_the_release_environment_and_verifies_the_bytes() -> None:
+    """#453 AC3: a human-approved environment in front of the key, and the check
+    still runs before anything publishes."""
+
+    blocks = job_blocks(read(".github/workflows/release.yml"))
+    sign = blocks["sign"]
+
+    assert "environment: release" in sign
+    assert "--sign" in sign
+    # The script runs the install-side check over the same dist/ it signed, so a
+    # changed artifact or an undeclared file stops the release before publishing.
+    assert "--expect-tag" in sign
+    assert "sign-manifest.py" in sign
 
 
 def test_docs_name_the_hmac_limitation_and_the_install_side_check() -> None:
