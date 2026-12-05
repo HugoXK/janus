@@ -162,8 +162,19 @@ retries at `1.0` wait one second and then two. The wait goes through an injected
 waiting; `backoff_seconds = 0` performs no call at all.
 
 A failed attempt writes no output file and leaves no `<name>.tmp` sibling: the
-primary artefact is only ever visible complete. With `retries = 0` (the
-default) the run is one attempt and behaves exactly as before, including the
+primary artefact is only ever visible complete.
+
+It also does not advance the store. `thesis-alert` records the batch it rendered
+into `alert_state`, and that record happens **after** the document is on disk,
+so a run that never wrote one has recorded nothing: retrying rebuilds the same
+batch instead of finding its own first attempt's rows and suppressing them, and
+a run whose every attempt failed leaves `alert_state` exactly as it found it.
+The `recorded` counter in the run log therefore describes a store effect that
+only exists for a run with an output document, and a later healthy run at a new
+instant still fires.
+
+With `retries = 0` (the default) the run is one attempt and behaves exactly as
+before, including the
 `BriefRunError("brief run failed: <error>")` message; with retries configured
 the message names the bound (`brief run failed after N attempt(s): <error>`).
 

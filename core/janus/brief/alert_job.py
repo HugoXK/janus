@@ -16,6 +16,7 @@ carries it instead, where "what this run did to the store" belongs.
 from __future__ import annotations
 
 from datetime import datetime
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ..memory.alerts import AlertRule, evaluate_alerts, record_alerts
@@ -54,8 +55,13 @@ def build_alert_document(
     *,
     as_of: datetime,
     entities: tuple[str, ...],
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build one run's alert document and the counts its log line carries."""
+) -> tuple[dict[str, Any], dict[str, Any], Callable[[], dict[str, int]]]:
+    """Build one run's document, its log counts, and the commit to run after it.
+
+    The third element is the store effect, deferred: rendering must not advance
+    ``alert_state``, because a render whose write then fails would have recorded
+    an alert that no document carries (#536).
+    """
 
     rules = _rules(schedule, entities)
     batch = evaluate_alerts(store, rules, as_of=as_of)
@@ -89,14 +95,21 @@ def build_alert_document(
             "suppressed_by_cooldown": batch.suppressed_by_cooldown,
         },
     }
-    # After the document exists, and with the run instant rather than the clock,
-    # so a replay inserts nothing and the document stays byte-identical.
-    recorded = record_alerts(store, batch, recorded_at=as_of)
+    def commit() -> dict[str, int]:
+        """Advance ``alert_state`` — but only once the document is on disk.
+
+        The scheduler calls this after a successful write and never before, so a
+        failed attempt leaves no row behind to suppress its own retry (#536).
+        The stamp is the run instant rather than the clock, so a replay of one
+        instant inserts nothing and the document stays byte-identical.
+        """
+
+        return {"recorded": record_alerts(store, batch, recorded_at=as_of)}
+
     return payload, {
         "alerts": len(batch.alerts),
         "suppressed": batch.suppressed_by_cooldown,
-        "recorded": recorded,
-    }
+    }, commit
 
 
 __all__ = ["JOB", "build_alert_document"]
