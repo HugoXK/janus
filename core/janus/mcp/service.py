@@ -913,9 +913,18 @@ class JanusService:
         )
         return _dump(review)
 
-    def calibrate(self) -> dict[str, Any]:
+    def calibrate(self, as_of: str | datetime | None = None) -> dict[str, Any]:
+        """Calibration over every settled outcome, or only those settled by ``as_of``.
+
+        Without a stamp the numbers are unbounded — that is what
+        ``janus_calibrate`` and the ``janus calibrate`` command report, and it
+        stays the default (#509 AC3). A brief passes its own stamp so the
+        metric cannot reward hindsight.
+        """
+
         self.require_read("janus_calibrate")
-        return asdict(CalibrationService.from_store(self.store))
+        stamp = _parse_time(as_of) if as_of is not None else None
+        return asdict(CalibrationService.from_store(self.store, as_of=stamp))
 
     def _bundle_root(self) -> Path:
         """The directory bundles may be read from.
@@ -1757,13 +1766,26 @@ class JanusService:
         return {
             "as_of": stamp.isoformat(),
             "entity_id": entity_id,
-            "calibration": self.calibrate(),
             # A brief is a snapshot, not one page: it reads the store directly
             # so the #492 MCP bound cannot silently cut theses or forecasts out
             # of the snapshot it is meant to be complete for.
-            "theses": [_dump(thesis) for thesis in self.store.list_theses()],
+            #
+            # One instant governs the payload: every section is cut at the same
+            # stamp as the observations, so a brief cannot reward hindsight
+            # (#509). The thesis cut uses both bounds `docs/BRIEF.md` names —
+            # `as_of` alone admits a thesis written after T that back-dates
+            # itself, `created_at` alone admits one written before T about a
+            # future instant.
+            "calibration": self.calibrate(stamp),
+            "theses": [
+                _dump(thesis)
+                for thesis in self.store.list_theses()
+                if thesis.as_of <= stamp and thesis.created_at <= stamp
+            ],
             "forecasts": [
-                _dump(prediction) for prediction in self.store.list_predictions()
+                _dump(prediction)
+                for prediction in self.store.list_predictions()
+                if prediction.as_of <= stamp
             ],
             "observations": observations,
             "sector": {"status": "not_materialized"},
