@@ -921,8 +921,15 @@ def _build_document(
     as_of: datetime,
     entities: tuple[str, ...],
     draw: Optional[Render],
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build one job's document and the counts its run-log line carries."""
+) -> tuple[dict[str, Any], dict[str, Any], Optional[Callable[[], dict[str, int]]]]:
+    """Build one job's document, its log counts, and any deferred store effect.
+
+    The third element is the one job that has a store effect (`thesis-alert`)
+    handing back a callable the caller runs *after* the write succeeds. Ordering
+    is the caller's job on purpose: only the caller knows whether a document
+    reached the disk, and a store effect that outran the document is exactly the
+    bug #536 fixes.
+    """
 
     if schedule.job == "brief":
         if draw is None:  # pragma: no cover - the caller only builds this job's renderer
@@ -935,12 +942,12 @@ def _build_document(
             "briefs": results,
             "schedule": schedule.summary(),
         }
-        return payload, {"entities": len(entities)}
+        return payload, {"entities": len(entities)}, None
     if schedule.job == "quality-report":
         from .quality_job import build_quality_document
 
         payload = build_quality_document(store, schedule, as_of=as_of)
-        return payload, {"sources": len(payload["sources"])}
+        return payload, {"sources": len(payload["sources"])}, None
     if schedule.job == "drift-check":
         from .drift_job import build_drift_document
 
@@ -948,7 +955,7 @@ def _build_document(
         return payload, {
             "drift": payload["status"] == "drift",
             "cohorts": len(payload["by_horizon"]),
-        }
+        }, None
     if schedule.job == "thesis-alert":
         from .alert_job import build_alert_document
 
@@ -1001,7 +1008,9 @@ def run_scheduled_brief(
 
     for attempt in range(1, attempts + 1):
         try:
-            payload, ok_fields = _build_document(store, schedule, stamp, entities, draw)
+            payload, ok_fields, commit = _build_document(
+                store, schedule, stamp, entities, draw
+            )
             _write_output(output, payload)
         except Exception as exc:
             error = _short_error(exc)
@@ -1061,6 +1070,11 @@ def run_scheduled_brief(
                     targets=target_count,
                 )
                 raise BriefRunError(f"{job} delivery record failed: {message}") from exc
+
+        # The document exists, so the job's store effect is allowed to happen.
+        # A run that never wrote one keeps `alert_state` untouched (#536).
+        if commit is not None:
+            ok_fields.update(commit())
 
         _record_attempt(
             schedule,
