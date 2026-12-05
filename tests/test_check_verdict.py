@@ -1,0 +1,451 @@
+"""The repo-local verdict checker (#413).
+
+The refusals are table-driven over faked API payloads (no network): each test
+names one way a verdict can fail to bind the head it was written for, and the
+seat counts come from ``seat_token``/``review_gate`` rather than from a second
+implementation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_checker():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "check_verdict", ROOT / "scripts" / "check-verdict.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_checker = _load_checker()
+evaluate = _checker.evaluate
+security_row_failures = _checker.security_row_failures
+HEAD = "a" * 40
+OTHER = "b" * 40
+# `Seat-token:` must be 32 hex (`.github/scripts/seat_token.py`), but a 16-hex
+# literal anywhere near a key-like identifier is what the secret scanner reads
+# as a generic API key; the seeds carry no key-ish name and the tokens are
+# concatenated at run time.
+_SEED_A = "0123456789abcdef"
+_SEED_B = "fedcba9876543210"
+TOKEN = _SEED_A + _SEED_A
+TOKEN2 = _SEED_B + _SEED_B
+assert len(TOKEN) == len(TOKEN2) == 32
+REVIEWER = "HugoXK-bot"
+
+
+def _body(token: str = TOKEN, head: str = HEAD, extra: str = "") -> str:
+    return (
+        f"Verdict: PASS at {head}\n"
+        f"Seat-token: {token}\n"
+        "Summary: read the whole diff, ran the five gates on the tip.\n"
+        "Diff review:\n"
+        "- scripts/check-verdict.py:120 binds the verdict to the head.\n"
+        "- tests/test_check_verdict.py:80 covers the refusal.\n"
+        "Correctness: no counterexample found in the refusal table.\n"
+        "Risk: T1, one file, no schema change.\n"
+        "Ran: `uv run pytest -q tests/test_check_verdict.py` -> 20 passed.\n"
+        "Not run: the full suite, on CI.\n"
+        f"{extra}"
+        "Written-by: Reviewer 1\n" + "Detail line.\n" * 45
+    )
+
+
+PASS_BODY = _body()
+
+
+def _pr(labels: list[str] | None = None, author: str = "HugoXK") -> dict[str, Any]:
+    return {
+        "user": {"login": author},
+        "labels": [{"name": label} for label in labels or []],
+        "head": {"sha": HEAD},
+    }
+
+
+def _review(
+    body: str = PASS_BODY,
+    state: str = "APPROVED",
+    login: str = REVIEWER,
+    review_id: int = 1,
+    submitted_at: str = "2026-12-05T01:00:00Z",
+) -> dict[str, Any]:
+    return {
+        "id": review_id,
+        "state": state,
+        "body": body,
+        "submitted_at": submitted_at,
+        "user": {"login": login},
+    }
+
+
+def _claim(
+    seat: str = "Reviewer 1",
+    head: str = HEAD,
+    token: str = TOKEN,
+    login: str = "HugoXK",
+) -> dict[str, Any]:
+    digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+    return {
+        "body": f"claim: {seat} at {head}\nSeat-token-sha256: {digest}",
+        "user": {"login": login},
+    }
+
+
+def test_a_bound_pass_is_mergeable() -> None:
+    assert evaluate(_pr(["risk:T1"]), [_review()], [_claim()], ["risk:T1"], HEAD) == []
+
+
+def test_only_the_reviewer_account_counts() -> None:
+    reasons = evaluate(_pr(), [_review(login="someone-else")], [_claim()], [], HEAD)
+    assert any("no review by HugoXK-bot" in reason for reason in reasons)
+
+
+def test_the_newest_review_must_be_approved() -> None:
+    reviews = [
+        _review(),
+        _review(state="COMMENTED", review_id=2, submitted_at="2026-12-05T02:00:00Z"),
+    ]
+    reasons = evaluate(_pr(), reviews, [_claim()], [], HEAD)
+    assert any("not APPROVED" in reason for reason in reasons)
+
+
+def test_a_verdict_line_is_required() -> None:
+    reasons = evaluate(_pr(), [_review(body="LGTM")], [_claim()], [], HEAD)
+    assert any("Verdict: PASS" in reason for reason in reasons)
+
+
+def test_a_short_sha_beside_the_verdict_does_not_bind() -> None:
+    """``review_gate.bound_verdict`` accepts only the adjacent full 40-hex."""
+
+    body = _body(head=HEAD[:12])
+    reasons = evaluate(_pr(), [_review(body=body)], [_claim()], [], HEAD)
+    assert any("Verdict: PASS" in reason for reason in reasons)
+
+
+def test_the_verdict_sha_must_be_the_current_head() -> None:
+    reasons = evaluate(_pr(), [_review(body=_body(head=OTHER))], [_claim()], [], HEAD)
+    assert any("Verdict: PASS" in reason for reason in reasons)
+
+
+def test_a_short_verdict_is_refused() -> None:
+    body = f"Verdict: PASS at {HEAD}\nSeat-token: {TOKEN}\nDiff review: x"
+    reasons = evaluate(_pr(), [_review(body=body)], [_claim()], [], HEAD)
+    assert any("too short" in reason for reason in reasons)
+
+
+def test_a_verdict_without_a_claimed_token_is_refused() -> None:
+    """No claim means no seat: a PASS line alone does not bind a reviewer."""
+
+    reasons = evaluate(_pr(["risk:T1"]), [_review()], [], ["risk:T1"], HEAD)
+    assert any("needs 1 distinct claimed seat(s)" in reason for reason in reasons)
+
+
+def test_a_token_claimed_for_another_head_does_not_count() -> None:
+    reasons = evaluate(
+        _pr(["risk:T1"]), [_review()], [_claim(head=OTHER)], ["risk:T1"], HEAD
+    )
+    assert any("needs 1 distinct claimed seat(s)" in reason for reason in reasons)
+
+
+def test_a_claim_from_a_non_dispatcher_is_ignored() -> None:
+    reasons = evaluate(
+        _pr(["risk:T1"]),
+        [_review()],
+        [_claim(login="some-random-user")],
+        ["risk:T1"],
+        HEAD,
+    )
+    assert any("needs 1 distinct claimed seat(s)" in reason for reason in reasons)
+
+
+def test_t3_needs_two_distinct_claimed_seats() -> None:
+    one = evaluate(_pr(["risk:T3"]), [_review()], [_claim()], ["risk:T3"], HEAD)
+    assert any("risk:t3 needs 2 distinct claimed seat(s)" in reason for reason in one)
+
+    two = evaluate(
+        _pr(["risk:T3"]),
+        [_review(), _review(body=_body(token=TOKEN2), review_id=2)],
+        [_claim(), _claim(seat="Reviewer 2", token=TOKEN2)],
+        ["risk:T3"],
+        HEAD,
+    )
+    assert two == []
+
+
+def test_the_same_seat_writing_two_verdicts_is_one_seat() -> None:
+    """A seat counts once however many verdicts it posts at the head."""
+
+    reasons = evaluate(
+        _pr(["risk:T3"]),
+        [_review(), _review(review_id=2)],
+        [_claim(), _claim()],
+        ["risk:T3"],
+        HEAD,
+    )
+    assert any("found 1" in reason for reason in reasons)
+
+
+def test_t2_and_t1_need_one_seat() -> None:
+    """``docs/REVIEW-CHECKLIST.md``: T2 needs one compliant PASS, not two."""
+
+    for tier in ("risk:T2", "risk:T1"):
+        assert evaluate(_pr([tier]), [_review()], [_claim()], [tier], HEAD) == []
+
+
+def test_an_untiered_pr_needs_no_seat() -> None:
+    assert evaluate(_pr(), [_review()], [], [], HEAD) == []
+
+
+def test_the_newest_review_is_chosen_by_submitted_at() -> None:
+    """The API's list order is not the contract; the timestamp is."""
+
+    older = _review(submitted_at="2026-12-05T01:00:00Z")
+    newer = _review(
+        body=_body(head=OTHER), review_id=2, submitted_at="2026-12-05T02:00:00Z"
+    )
+    reasons = evaluate(_pr(), [newer, older], [_claim()], [], HEAD)
+    assert any("Verdict: PASS" in reason for reason in reasons)
+
+
+def test_the_row_failures_are_part_of_the_refusal() -> None:
+    reasons = evaluate(
+        _pr(["risk:T2"]),
+        [_review()],
+        [_claim()],
+        ["risk:T2"],
+        HEAD,
+        ["security row: stale clearance"],
+    )
+    assert reasons == ["security row: stale clearance"]
+
+
+def _completed(returncode: int, stdout: str = "", stderr: str = ""):
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def test_the_security_row_is_delegated_to_merge_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(list(argv))
+        assert kwargs["env"]["GH_REPO"] == "owner/repo"
+        return _completed(0, f"security row: comment 7 at {HEAD}\nmerge veto: clear\n")
+
+    monkeypatch.setattr(_checker.subprocess, "run", fake_run)
+    assert security_row_failures("owner/repo", 12) == []
+    assert "--veto-only" in calls[0]
+    assert "--require-security-row" in calls[0]
+    assert calls[0][-2:] == ["--pr", "12"]
+
+
+def test_a_refused_row_is_reported_by_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate's own wording is used as-is: no second ``security row:`` label."""
+
+    def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
+        return _completed(1, "security row at e62f4eff, head is 2ee56576: stale clearance\n")
+
+    monkeypatch.setattr(_checker.subprocess, "run", fake_run)
+    reasons = security_row_failures("owner/repo", 12)
+    assert reasons == ["security row at e62f4eff, head is 2ee56576: stale clearance"]
+
+
+def test_an_unrunnable_gate_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(_checker.subprocess, "run", fake_run)
+    reasons = security_row_failures("owner/repo", 12)
+    assert reasons and "cannot run" in reasons[0]
+
+
+def _paged_payloads() -> dict[str, list[dict[str, Any]]]:
+    """A T3 PR whose second seat's claim *and* verdict live on page two.
+
+    Page one is full (100 rows) in both collections, so an unpaginated read
+    sees one seat and refuses a correctly bound T3 PASS.
+    """
+
+    filler_comments = [
+        {"body": f"filler comment {index}", "user": {"login": "passer-by"}}
+        for index in range(99)
+    ]
+    filler_reviews = [
+        _review(
+            body="Reviewed, nothing to add.",
+            state="COMMENTED",
+            login="passer-by",
+            review_id=1000 + index,
+            submitted_at="2026-12-05T00:00:00Z",
+        )
+        for index in range(99)
+    ]
+    second_seat = _review(
+        body=_body(token=TOKEN2), review_id=2000, submitted_at="2026-12-05T01:30:00Z"
+    )
+    return {
+        "comments": {
+            "1": [*filler_comments, _claim()],
+            "2": [_claim(seat="Reviewer 2", token=TOKEN2)],
+        },
+        "reviews": {
+            "1": [*filler_reviews, _review()],
+            "2": [second_seat],
+        },
+    }
+
+
+def test_a_claim_and_verdict_on_page_two_still_bind(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``?per_page=100`` alone hides page two as "no seat" (#413 F3).
+
+    Past the first page, a second dispatcher token is invisible, so the
+    ``seat_token`` refusal never fires and a correctly bound T3 PASS is refused.
+    The fix reuses the paginated helpers the required gates already own.
+    """
+
+    import merge_gate
+    import review_gate
+
+    payloads = _paged_payloads()
+
+    def page_of(path: str) -> str:
+        return "2" if "page=2" in path else "1"
+
+    def serve(path: str) -> Any:
+        if "/reviews" in path:
+            return payloads["reviews"][page_of(path)]
+        if "/comments" in path:
+            return payloads["comments"][page_of(path)]
+        raise AssertionError(f"unexpected API path: {path}")
+
+    def fake_pr_api(repo: str, path: str) -> Any:
+        assert repo == "owner/repo", path
+        if path == "/pulls/1":
+            return _pr(["risk:T3"])
+        return serve(path)
+
+    def fake_gate_api(path: str) -> Any:
+        return serve(path)
+
+    monkeypatch.setattr(_checker, "_api", fake_pr_api)
+    monkeypatch.setattr(review_gate, "_api", fake_gate_api)
+    monkeypatch.setattr(merge_gate, "_api", fake_gate_api)
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 0, capsys.readouterr().out
+    assert "MERGE OK" in capsys.readouterr().out
+
+
+class _FakeResponse:
+    """The one method ``_api`` uses: ``read()`` inside a ``with`` block."""
+
+    def __init__(self, payload: Any) -> None:
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+
+def _serve_over_http(seen: list[str]) -> Any:
+    """A ``urlopen`` stand-in that records the repo the real ``_api`` asked for.
+
+    The three ``_api`` functions stay real, so this exercises the ``GH_REPO``
+    read inside ``merge_gate._reviews``/``review_gate._issue_comments`` — the
+    part the other ``main()`` test stubs away.
+    """
+
+    def urlopen(request: Any, timeout: Any = None) -> _FakeResponse:
+        url = request.full_url
+        seen.append(url)
+        assert url.startswith("https://api.github.com/repos/owner/repo/"), url
+        path = url.split("/repos/owner/repo", 1)[1]
+        if path == "/pulls/1":
+            return _FakeResponse(_pr())
+        if "/reviews" in path or "/comments" in path:
+            return _FakeResponse([])
+        raise AssertionError(f"unexpected API url: {url}")
+
+    return urlopen
+
+
+def test_main_sets_gh_repo_before_reading_anything(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The documented hand run works in a clean environment (#413 B1).
+
+    ``merge_gate._reviews`` and ``review_gate._issue_comments`` read ``GH_REPO``
+    from the environment, so ``check-verdict.py owner/repo 1`` used to raise
+    ``KeyError: 'GH_REPO'`` instead of a ``DO NOT MERGE`` line.
+    """
+
+    seen: list[str] = []
+    monkeypatch.delenv("GH_REPO", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setattr(urllib.request, "urlopen", _serve_over_http(seen))
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    out = capsys.readouterr().out
+    assert "DO NOT MERGE: no review by HugoXK-bot on this PR" in out, out
+    assert os.environ["GH_REPO"] == "owner/repo"
+    assert len(seen) == 3, seen  # the PR, then one empty page per collection
+
+
+def test_main_overrides_a_stale_gh_repo_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A leftover ``GH_REPO`` must not decide which repo is read (#413 B1).
+
+    ``setdefault`` would keep a wrong value and silently check another
+    repository's PR, so the argument has to win by assignment.
+    """
+
+    seen: list[str] = []
+    monkeypatch.setenv("GH_REPO", "someone/else")
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setattr(urllib.request, "urlopen", _serve_over_http(seen))
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    assert os.environ["GH_REPO"] == "owner/repo"
+    assert seen and all("/repos/owner/repo/" in url for url in seen), seen
+
+
+def test_a_token_that_matches_no_claim_quotes_the_reason() -> None:
+    """The seat refusal carries ``seat_token.verify``'s detail (#413 F3).
+
+    A bare "found 0" leaves the operator to guess whether the claim is missing,
+    bound to another head, or hashed from a different token.
+    """
+
+    reasons = evaluate(
+        _pr(["risk:T1"]),
+        [_review()],
+        [_claim(seat="Reviewer 2", token=TOKEN2)],
+        ["risk:T1"],
+        HEAD,
+    )
+    assert any("Seat-token does not match" in reason for reason in reasons), reasons
