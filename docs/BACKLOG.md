@@ -29,6 +29,7 @@ summary further down stays as history.
 | JAN-901 | dx | P2 | example | One backlog entry lives in one fragment file |
 | JAN-902 | docs | P2 | example | A fragment body is free Markdown |
 | JAN-903 | core | P1 | example | Ids sort numerically, JAN-9 before JAN-10 |
+| JAN-904 | interface | P2 | shipped | Panel resources take as_of; a % label is refused by name |
 <!-- backlog:end -->
 
 ## How to read this

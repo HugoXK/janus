@@ -138,6 +138,13 @@ def _parse_time(value: datetime | str) -> datetime:
 MARKET_PANEL_ENTITY = "panel:market"
 SECTOR_PANEL_ENTITY = "panel:sector"
 
+#: The bound that makes ``FeatureStore.snapshot``'s ``as_of <= ?`` clause select
+#: the newest materialization, for a panel read that names no instant (#451).
+#: A URI without a query parameter cannot say *when*, so asking the clock would
+#: make the same read answer two different questions a second apart; the newest
+#: board is the only meaning the store alone determines.
+_NEWEST_AS_OF = datetime.max.replace(tzinfo=timezone.utc)
+
 _MARKET_PANEL_REQUIRED = ("regime", "breadth", "volatility", "indices")
 _SECTOR_ROW_FIELDS = (
     "sector",
@@ -186,8 +193,20 @@ def _panel_sector_name(value: str, *, label: str) -> str:
     The same shape as :func:`_panel_entity` so both refusals read the same way;
     the difference is the space, which the rows the vector publishes really do
     contain.
+
+    A ``%`` is refused *by name* before the charset check (#451 R1): it is the
+    URI escape marker, so a label such as ``50% Growth`` cannot be addressed
+    through ``janus://sector/{name}`` without deciding whether its escape
+    sequence is decoded twice. The whole panel stays readable at
+    ``janus://sector``. ``%`` is deliberately not added to the charset.
     """
 
+    if isinstance(value, str) and "%" in value:
+        raise ValueError(
+            f"{label} {value!r} contains '%', which is the URI escape marker; "
+            "it is not addressable by name — read the whole panel at "
+            "janus://sector instead"
+        )
     if (
         not isinstance(value, str)
         or not _PANEL_SECTOR_NAME.fullmatch(value)
@@ -210,12 +229,40 @@ def materialize_hint(entity_id: str) -> str:
     return f"janus features materialize --entity-id {quoted} --as-of <iso8601> --features <file.json>"
 
 
-def _not_materialized(
-    panel: str, *, entity_id: str, as_of: datetime, **extra: Any
+def _with_requested_as_of(
+    payload: dict[str, Any], requested: datetime, selected: str
 ) -> dict[str, Any]:
-    """An explicit missing-data answer, never a blank payload."""
+    """Echo the request instant beside the selected vector stamp when they differ.
 
-    return {
+    A panel read answers with the stamp it actually used (the vector's own
+    instant), which is the only reproducible bytes; the caller's instant is a
+    separate fact and is echoed as ``requested_as_of`` so the two cannot be
+    confused (#451 AC1/AC5).
+    """
+
+    chosen = datetime.fromisoformat(selected)
+    if requested.astimezone(timezone.utc) != chosen.astimezone(timezone.utc):
+        payload["requested_as_of"] = requested.astimezone(timezone.utc).isoformat()
+    return payload
+
+
+def _not_materialized(
+    panel: str,
+    *,
+    entity_id: str,
+    as_of: datetime,
+    requested_as_of: Optional[datetime] = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """An explicit missing-data answer, never a blank payload.
+
+    ``as_of`` is the stamp the answer is about: the selected vector's instant
+    when one exists (an unknown sector), or the request instant when there is
+    no vector to echo. ``requested_as_of`` is added only when the caller named
+    a different instant.
+    """
+
+    payload: dict[str, Any] = {
         "status": "not_materialized",
         "panel": panel,
         "entity_id": entity_id,
@@ -223,6 +270,9 @@ def _not_materialized(
         "hint": materialize_hint(entity_id),
         **extra,
     }
+    if requested_as_of is not None and requested_as_of != as_of:
+        payload["requested_as_of"] = requested_as_of.astimezone(timezone.utc).isoformat()
+    return payload
 
 
 def _panel_number(panel: str, field: str, value: Any) -> float:
@@ -254,15 +304,23 @@ def _strict_time(value: datetime | str) -> datetime:
     """Point-in-time argument that refuses a naive timestamp.
 
     ``_parse_time`` coerces a naive value to UTC because historical readers are
-    lenient there. The calibration dashboard and the manual recalibration are
-    new surfaces, and a naive stamp there silently answers a different question,
-    so they fail closed instead.
+    lenient there. The calibration dashboard, the manual recalibration and the
+    panel resource templates are caller-facing surfaces, and a naive stamp there
+    silently answers a different question, so they fail closed instead. An
+    unparseable value names the argument and the expected form rather than
+    leaking ``datetime``'s own wording (#451 AC3).
     """
 
     if isinstance(value, datetime):
         stamp = value
     else:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        try:
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(
+                "as_of must be an ISO 8601 timestamp with a timezone, "
+                f"e.g. 2026-01-02T00:00:00Z; got {value!r}"
+            ) from exc
     if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
         raise ValueError("as_of must be timezone-aware")
     return stamp.astimezone(timezone.utc)
@@ -1727,10 +1785,10 @@ class JanusService:
             features_hash=snapshot["features_hash"],
             **extra,
         )
-        return _dump(dashboard)
+        return _with_requested_as_of(_dump(dashboard), stamp, snapshot["as_of"])
 
     def sector_panel(
-        self, as_of: str | datetime, *, name: Optional[str] = None
+        self, as_of: str | datetime | None, *, name: Optional[str] = None
     ) -> dict[str, Any]:
         """Read one sector (or every sector) from the materialized sector vector.
 
@@ -1739,6 +1797,11 @@ class JanusService:
         against the dashboard contract and refuses a blank, duplicated or
         non-numeric row instead of rendering a zeroed table. A sector that the
         vector does not carry is ``not_materialized`` and names the sector.
+
+        ``as_of=None`` names no instant at all — the form a resource URI takes
+        when the transport cannot carry ``?as_of=`` — and reads the newest
+        materialization (#451). Only a missing vector then falls back to the
+        read instant, as every ``not_materialized`` payload does.
         """
 
         self.require_resource(
@@ -1746,15 +1809,19 @@ class JanusService:
         )
         if name is not None:
             name = _panel_sector_name(name, label="sector name")
-        stamp = _parse_time(as_of)
-        snapshot = FeatureStore(self.store).snapshot(SECTOR_PANEL_ENTITY, stamp)
+        stamp = None if as_of is None else _parse_time(as_of)
+        snapshot = FeatureStore(self.store).snapshot(
+            SECTOR_PANEL_ENTITY, _NEWEST_AS_OF if stamp is None else stamp
+        )
         if snapshot is None:
-            return _not_materialized(
+            payload = _not_materialized(
                 "sector",
                 entity_id=SECTOR_PANEL_ENTITY,
-                as_of=stamp,
-                **({"sector": name} if name is not None else {}),
+                as_of=datetime.now(timezone.utc) if stamp is None else stamp,
             )
+            if name is not None:
+                payload["sector"] = name
+            return payload
         features = snapshot["features"]
         benchmark = features.get("benchmark")
         if not isinstance(benchmark, str) or not benchmark.strip():
@@ -1810,6 +1877,7 @@ class JanusService:
                     "sector",
                     entity_id=SECTOR_PANEL_ENTITY,
                     as_of=datetime.fromisoformat(snapshot["as_of"]),
+                    requested_as_of=stamp,
                     sector=name,
                 )
             validated = selected
@@ -1820,7 +1888,12 @@ class JanusService:
             sectors=frame,
             features_hash=snapshot["features_hash"],
         )
-        return _dump(dashboard)
+        payload = _dump(dashboard)
+        if stamp is None:
+            # Nothing was requested, so there is nothing to echo beside the
+            # selected vector's own stamp (#451 AC2/AC4).
+            return payload
+        return _with_requested_as_of(payload, stamp, snapshot["as_of"])
 
     def stock_panel(self, entity_id: str, as_of: str | datetime) -> dict[str, Any]:
         """Read one entity's stock dashboard, or say why it is missing.
@@ -1838,7 +1911,7 @@ class JanusService:
             return _not_materialized(
                 "stock", entity_id=entity_id, as_of=stamp
             )
-        return dashboard
+        return _with_requested_as_of(dashboard, stamp, dashboard["as_of"])
 
     def beliefbench(
         self, scenarios_path: str, baseline: str = "always_up"

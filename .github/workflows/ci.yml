@@ -148,6 +148,10 @@ jobs:
       - run: uv sync --extra dev --extra mcp
       - run: |
           uv run python -c "from janus.mcp.server import build_server; from janus.memory.store import JanusStore; build_server(JanusStore(':memory:')); print('mcp ok')"
+      # #451 AC11: the resource templates are the transport-level surface, so the
+      # panel tests that exercise read_resource must run against the installed
+      # SDK generation, not only in the default suite (which has no mcp extra).
+      - run: uv run pytest tests/test_mcp_dashboard_resources.py -o addopts='' -q
 
   mcp_v1:
     name: mcp-v1
@@ -160,6 +164,10 @@ jobs:
       - run: uv pip install "mcp<2"
       - run: |
           uv run python -c "from janus.mcp.server import build_server; from janus.memory.store import JanusStore; build_server(JanusStore(':memory:')); print('mcp-v1 ok')"
+      # Same tests on the other SDK generation: %20 must still reach the row and
+      # %2520 must still be refused by name; only the ?as_of tests skip, with
+      # the version in the reason (#451 AC11).
+      - run: uv run pytest tests/test_mcp_dashboard_resources.py -o addopts='' -q
 
   types:
     name: typecheck
