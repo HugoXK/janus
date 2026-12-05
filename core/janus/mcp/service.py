@@ -572,23 +572,35 @@ class JanusService:
         return _dump(thesis)
 
     def list_theses(
-        self, limit: Optional[int] = None, offset: int = 0
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: str | datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """One bounded page of theses (#422/#492).
+        """One bounded page of theses, optionally as of a cut (#422/#492/#529).
 
         The scope check runs before the bound, so a caller without ``read`` gets
         ``scope_denied`` even when the ``limit`` it sent is out of range. The
         bound is enforced here, not in the wrapper: a caller that reaches
         ``JanusService`` directly gets the same page and the same refusal.
+
+        With ``as_of`` the visibility rule comes first and the page second:
+        slicing the newest rows before filtering would drop a thesis that is
+        still visible and make ``has_more`` claim a page that does not exist
+        (#529). Without it this is the store's own page, unchanged.
         """
 
         self.require_read("janus_thesis_list")
         page = check_limit(limit)
         start = check_offset(offset)
-        return [
-            _dump(thesis)
-            for thesis in self.store.list_theses(limit=page, offset=start)
-        ]
+        if as_of is None:
+            return [
+                _dump(thesis)
+                for thesis in self.store.list_theses(limit=page, offset=start)
+            ]
+        stamp = _strict_time(as_of)
+        visible = self._theses_visible_at(stamp)
+        return visible[start : start + page]
 
     def _theses_visible_at(self, stamp: datetime) -> list[dict[str, Any]]:
         """Theses a reader at ``stamp`` could have written.

@@ -25,7 +25,7 @@ The default store is the configured SQLite database. Tests inject
 | --- | --- | --- |
 | `janus_as_of_query` | `required` | Read observations published at or before an as-of time |
 | `janus_thesis_create` | `required` | Create a thesis with falsifiers |
-| `janus_thesis_list` | `none` | List theses; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_thesis_list` | `optional` | List theses; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_thesis_transition` | `required` | Append a cited, reversible lifecycle transition |
 | `janus_thesis_status` | `required` | Lifecycle status and history visible at `as_of` |
 | `janus_thesis_verify` | `none` | Recompute a lifecycle chain and evidence hashes |
@@ -62,6 +62,11 @@ The default store is the configured SQLite database. Tests inject
 | `janus_security_resolve` | `required` | Resolve a symbol to its security master row at an as-of time |
 | `janus_universe_members` | `required` | Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*) |
 <!-- END GENERATED: mcp-tools -->
+A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
+timezone) and, when it is omitted, answers as of now. The current instant is
+not reproducible, so a caller that needs to replay a decision must pass the cut
+it is replaying; `janus_thesis_list` filters the theses visible at that cut
+before it pages, and echoes `requested_as_of` when a cut was given.
 ## Resources
 
 | URI | Payload |

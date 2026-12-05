@@ -268,22 +268,31 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_thesis_list(
-        limit: Optional[int] = None, offset: int = 0
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: Optional[str] = None,
     ) -> dict[str, Any]:
-        """List theses as one bounded page (#422/#492).
+        """List theses as one bounded page, optionally at a cut (#422/#492/#529).
 
         ``limit`` defaults to ``DEFAULT_LIMIT``; asking for more than
         ``MAX_LIMIT`` is refused rather than clamped, and the payload reports
         the bounds it applied, how many rows ``returned``, and whether
-        ``has_more`` pages exist.
+        ``has_more`` pages exist. ``as_of`` is an ISO-8601 instant with a
+        timezone: it selects the theses a reader at that cut could have written
+        and is echoed as ``requested_as_of`` so the answer names its own cut.
         """
         # The service validates the bound itself; this call also orders the
         # refusal behind the scope check, and re-derives the values for the
         # envelope once the service has accepted them.
-        rows = service.list_theses(limit=limit, offset=offset)
+        rows = service.list_theses(limit=limit, offset=offset, as_of=as_of)
         page = check_limit(limit)
         start = check_offset(offset)
-        return page_payload(rows, page, start)
+        payload = page_payload(rows, page, start)
+        if as_of is not None:
+            # The service parsed and validated it already; ``_strict_time`` is
+            # the canonical UTC form, not a second, lenient reading.
+            payload["requested_as_of"] = _strict_time(as_of).isoformat()
+        return payload
 
     @server.tool()
     @_guarded
