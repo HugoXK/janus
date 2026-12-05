@@ -10,6 +10,8 @@ from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 import httpx
+from defusedxml import ElementTree as DefusedElementTree
+from defusedxml.common import DefusedXmlException
 
 from ..memory.models import Observation, ObservationKind
 from .base import DataSource, DataUnavailable
@@ -155,9 +157,11 @@ class RSSSource(DataSource):
         for feed in self.feeds:
             text = self._get_text(feed)
             try:
-                root = ElementTree.fromstring(text)
+                root = DefusedElementTree.fromstring(text)
             except ElementTree.ParseError as exc:
                 raise DataUnavailable(f"invalid RSS/Atom feed: {feed}") from exc
+            except DefusedXmlException as exc:
+                raise DataUnavailable(f"unsafe RSS/Atom feed: {feed}") from exc
             for item in self._items(root):
                 url = _link(item)
                 if not url:

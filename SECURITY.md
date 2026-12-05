@@ -46,6 +46,15 @@ store broker credentials in V1.
   the project resolves (`uv export`) with a pinned scanner, so a finding
   fails the run; neither job is a required context yet, so neither blocks a
   merge (`#488` covers the audit's).
+- **Static analysis:** `make sast` runs the pinned `ruff` `S` rule pack
+  (flake8-bandit shapes) over `core/janus` and `scripts`, and the blocking
+  `static-analysis` job in `.github/workflows/security.yml` runs the same
+  command, so the two cannot drift. A new `S` finding is a red pull request;
+  suppressing one takes `# noqa: S<code>  # <reason>` on the line, and the
+  reason names why the input cannot be attacker-controlled
+  (`tests/test_sast_gate.py` enforces that shape). The job is visible and
+  red-on-failure, but it is not a required context in branch protection yet,
+  so it does not by itself block a merge.
 - **Inventory:** `scripts/generate_sbom.py` writes a deterministic CycloneDX
   1.5 subset (`uv run python scripts/generate_sbom.py --output sbom.json`);
   CI uploads it as the advisory `sbom-cyclonedx` artifact.

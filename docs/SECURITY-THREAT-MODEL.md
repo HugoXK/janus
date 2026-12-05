@@ -242,7 +242,7 @@ command performs it.
 | Dependency audit | `pip-audit`, `.github/workflows/security.yml:27-39` | partial | Blocking inside the `Security` workflow: the job exports the dependency set the project resolves (`uv export`) and audits it with a pinned scanner, so a finding fails the run. It does not block a merge, because `dependency audit` is not a required context (`#488`) |
 | Component inventory | `scripts/generate_sbom.py`, advisory `sbom` job | partial | CycloneDX 1.5 subset; Python entries are declared constraints, not resolved versions, because there is no lockfile |
 | Dependency updates | `.github/dependabot.yml` | implemented | Weekly for pip, npm and GitHub Actions; `open-pull-requests-limit: 5` per ecosystem is a ceiling, not the current count |
-| Static analysis / fuzzing | — | not implemented | No SAST, and no fuzzing focused on the security surfaces |
+| Static analysis / fuzzing | `ruff check --select S` over `core/janus` and `scripts`: `make sast` and the blocking `static-analysis` job | implemented (SAST) | A bandit-shaped pattern pack, not taint analysis: it cannot follow a value across functions, so it does not replace review. Every suppression carries a written per-line reason, and `tests/test_sast_gate.py` keeps the job and the make target on one pinned command. The job is red-on-failure and visible, but not a required context in branch protection yet (`#461`). Fuzzing is still not implemented. |
 | Reproducible builds | — | not implemented | No lockfile for Python and no build attestation |
 
 The dependency policy behind this table is in `SECURITY.md`.

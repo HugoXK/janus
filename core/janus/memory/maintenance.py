@@ -150,16 +150,26 @@ def _table_names(connection: Any) -> tuple[str, ...]:
           AND name NOT LIKE 'sqlite_%'
           AND name NOT IN ({placeholders})
         ORDER BY name
-        """,
+        """,  # noqa: S608  # placeholders are ? markers; CONTROL_PLANE_TABLES is a constant
         CONTROL_PLANE_TABLES,
     ).fetchall()
     return tuple(str(row[0]) for row in rows)
 
 
+def _quoted(name: str) -> str:
+    """A SQLite identifier in double quotes, with embedded quotes doubled."""
+
+    return '"' + name.replace('"', '""') + '"'
+
+
 def stats(store: JanusStore) -> dict[str, Any]:
     with store.locked():
         counts = {
-            table: int(store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+            table: int(
+                store.connection.execute(
+                    f"SELECT COUNT(*) FROM {_quoted(table)}"  # noqa: S608  # the name is double-quoted and comes from this store's sqlite_master
+                ).fetchone()[0]
+            )
             for table in _table_names(store.connection)
         }
     path = Path(store.path)

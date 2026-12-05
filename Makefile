@@ -1,4 +1,4 @@
-.PHONY: install install-hooks test lint format demo merge-pr release release-image clean backlog-check backlog-render
+.PHONY: install install-hooks test lint sast format demo merge-pr release release-image clean backlog-check backlog-render
 
 install:
 	uv sync --extra dev
@@ -21,6 +21,9 @@ schema:
 lint:
 	uv run ruff check .
 	uv run mypy core/janus || true
+
+sast:
+	uvx ruff==0.17.6 check --select S --no-fix core/janus scripts
 
 format:
 	uv run ruff format .

@@ -149,7 +149,7 @@ def apply_retention(
         placeholders = ",".join("?" for _ in expired)
         with store.connection:
             store.connection.execute(
-                f"DELETE FROM observation WHERE id IN ({placeholders})",
+                f"DELETE FROM observation WHERE id IN ({placeholders})",  # noqa: S608  # placeholders are ? markers; ids are bound parameters
                 expired,
             )
     return RetentionResult(

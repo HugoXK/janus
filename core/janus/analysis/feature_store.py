@@ -127,7 +127,7 @@ class FeatureStore:
         if names:
             placeholders = ",".join("?" for _ in names)
             sql = (
-                "DELETE FROM feature_value "
+                "DELETE FROM feature_value "  # noqa: S608  # placeholders are ? markers; names travel as bound parameters
                 "WHERE entity_id = ? AND as_of = ? AND version = ? "
                 f"AND name NOT IN ({placeholders})"
             )

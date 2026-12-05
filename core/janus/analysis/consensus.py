@@ -251,7 +251,8 @@ class ConsensusPoint:
 
         if self.value is not None:
             return self.value
-        assert self.low is not None and self.high is not None
+        if self.low is None or self.high is None:
+            raise ValueError(f"consensus point {self.id} has neither a value nor a range")
         return (self.low + self.high) / 2.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -441,7 +442,7 @@ class ConsensusStore:
             SELECT * FROM consensus_point
             WHERE {' AND '.join(clauses)}
             ORDER BY {column}, published_at, id
-            """,
+            """,  # noqa: S608  # column from _clock_column()'s closed whitelist; values are bound
             params,
         ).fetchall()
         grouped: dict[tuple[str, str, str], list[ConsensusPoint]] = {}
@@ -548,7 +549,7 @@ class ConsensusStore:
             WHERE entity_id = ? AND metric = ? AND period = ? AND kind = ?
               AND {column} <= ?
             ORDER BY {column}, published_at, id
-            """,
+            """,  # noqa: S608  # column from _clock_column()'s closed whitelist; values are bound
             (entity_id, metric, period, kind, stamp),
         ).fetchall()
         return [self._row_to_point(row) for row in rows]

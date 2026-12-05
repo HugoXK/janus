@@ -239,7 +239,7 @@ def _disable(exc: Exception) -> None:
     if current is not None:
         try:
             current.close()
-        except Exception:  # noqa: BLE001 - a dying exporter may fail to close
+        except Exception:  # noqa: S110, BLE001  # a dying exporter may fail to close
             pass
     _EXPORTER.clear()
     _EXPORTER.append(_NullExporter())

@@ -220,7 +220,8 @@ class GradientBoostedQuantileModel:
 
     def fit(self, x: Any, y: Sequence[float]) -> "GradientBoostedQuantileModel":
         rows, target = self._matrix(x, y)
-        assert target is not None
+        if target is None:  # pragma: no cover - _matrix rejects an empty y
+            raise ValueError("y must contain at least one value")
         required = 2 * self.min_samples_leaf
         if rows.shape[0] < required:
             raise ValueError(
@@ -247,7 +248,8 @@ class GradientBoostedQuantileModel:
         return self
 
     def _raw(self, rows: np.ndarray) -> np.ndarray:
-        assert self.trees_ is not None and self.baselines_ is not None
+        if self.trees_ is None or self.baselines_ is None:
+            raise RuntimeError("the model must be fitted before it can predict")
         columns = []
         for baseline, forests in zip(self.baselines_, self.trees_):
             prediction = np.full(rows.shape[0], baseline)
