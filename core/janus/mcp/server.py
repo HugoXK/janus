@@ -13,7 +13,7 @@ from .compat import SDK_DECODES_PERCENT, SDK_QUERY_TEMPLATES, decode_once
 from .errors import public_error
 from .limits import check_limit, check_offset
 from .registry import load_registry
-from .service import JanusService, _parse_time, _strict_time, materialize_hint
+from .service import JanusService, _strict_time, materialize_hint
 
 
 def _server_class() -> Any:
@@ -93,11 +93,19 @@ def _guarded_json(function: Callable[..., str]) -> Callable[..., str]:
     return wrapper
 
 
-def page_payload(rows: list[dict[str, Any]], limit: int, offset: int) -> dict[str, Any]:
+def page_payload(
+    rows: list[dict[str, Any]],
+    limit: int,
+    offset: int,
+    *,
+    has_more: Optional[bool] = None,
+) -> dict[str, Any]:
     """Wrap one bounded page with the bounds that were applied (#422).
 
     A caller cannot otherwise tell "all 200 rows" from "the first 200 of 5,000":
-    ``has_more`` is true exactly when the page came back full.
+    ``has_more`` is true exactly when the page came back full. A caller that
+    knows better passes ``has_more`` — the cut entity list reads one row past
+    the page, because a full page is not evidence of a next one (#531 B1).
     """
 
     return {
@@ -105,7 +113,7 @@ def page_payload(rows: list[dict[str, Any]], limit: int, offset: int) -> dict[st
         "limit": limit,
         "offset": offset,
         "returned": len(rows),
-        "has_more": len(rows) == limit,
+        "has_more": len(rows) == limit if has_more is None else has_more,
     }
 
 
@@ -449,7 +457,7 @@ def build_server(
         """
         payload = service.calibrate(as_of=as_of)
         if as_of is not None:
-            stamp = _parse_time(as_of).astimezone(timezone.utc)
+            stamp = _strict_time(as_of)
             payload["as_of"] = stamp.isoformat()
             payload["requested_as_of"] = stamp.isoformat()
         return payload
@@ -476,12 +484,16 @@ def build_server(
         """List entities in the graph, optionally at a cut, as one page (#492/#531).
 
         With ``as_of`` only entities with an observation published at or before
-        that instant are named; the cut is echoed as ``requested_as_of``.
+        that instant are named; the cut is echoed as ``requested_as_of``. The
+        page is dense and ``has_more`` is measured past the page, so a dangling
+        observation id cannot shorten it (#531 B1).
         """
-        rows = service.list_entities(limit=limit, offset=offset, as_of=as_of)
+        rows, more = service.list_entities_page(
+            limit=limit, offset=offset, as_of=as_of
+        )
         page = check_limit(limit)
         start = check_offset(offset)
-        payload = page_payload(rows, page, start)
+        payload = page_payload(rows, page, start, has_more=more)
         if as_of is not None:
             payload["requested_as_of"] = _strict_time(as_of).isoformat()
         return payload
@@ -790,7 +802,7 @@ def build_server(
         service.require_resource("janus://calibration")
         payload = service.calibrate(as_of=as_of)
         if as_of is not None:
-            stamp = _parse_time(as_of).astimezone(timezone.utc)
+            stamp = _strict_time(as_of)
             payload["as_of"] = stamp.isoformat()
             payload["requested_as_of"] = stamp.isoformat()
         return json.dumps(payload, default=str)

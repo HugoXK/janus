@@ -67,6 +67,10 @@ timezone) and, when it is omitted, answers as of now. The current instant is
 not reproducible, so a caller that needs to replay a decision must pass the cut
 it is replaying; `janus_thesis_list` filters the theses visible at that cut
 before it pages, and echoes `requested_as_of` when a cut was given.
+One rule for all of them: the stamp must carry a timezone. A naive
+`2026-06-01` is refused by name (`as_of must be timezone-aware`) instead of
+being read as UTC — `janus_calibrate` used to answer at a different instant
+than `janus_thesis_list` for the same argument (#538 N1).
 `janus_source_spans` refuses the spans of an observation published after
 `as_of`, and `janus_source_citation` refuses to quote that evidence at all
 (`evidence_published_after_cut`): what the cut could not see is not handed

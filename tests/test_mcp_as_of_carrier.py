@@ -449,6 +449,65 @@ def test_the_entity_page_is_cut_before_it_is_paged() -> None:
     assert payload["has_more"] is False
 
 
+def _observation_without_entity(
+    store: JanusStore, entity_id: str, published_at: datetime
+) -> None:
+    store.insert_observation(
+        Observation(
+            id=f"obs-{entity_id}",
+            entity_id=entity_id,
+            kind=ObservationKind.news,
+            source="rss",
+            published_at=published_at,
+            value={"headline": f"{entity_id} news"},
+            raw_hash=f"hash-{entity_id}",
+            raw_uri=f"https://example.com/{entity_id}",
+        )
+    )
+
+
+def test_a_dangling_observation_id_does_not_shorten_the_cut_page() -> None:
+    """#538 R1 B1: an id with observations but no entity row ate a page slot.
+
+    Observations carry no foreign key and ``import_snapshot`` imports them
+    without entities, so ``aaa`` is reachable: the cut named both ids, the page
+    spent its bound on ``aaa``, dropped it, and returned an empty page while
+    ``has_more`` said there was nothing behind it.
+    """
+
+    store = JanusStore(":memory:")
+    _observation_without_entity(store, "aaa", T - 10 * MINUTE)
+    _entity_with_observation(store, "bbb", T - 10 * MINUTE)
+    server = _server(store)
+
+    one = _call(server, "janus_entity_list", as_of=_iso(T), limit=1)
+    two = _call(server, "janus_entity_list", as_of=_iso(T), limit=2)
+
+    assert [row["id"] for row in one["rows"]] == ["bbb"]
+    assert (one["returned"], one["has_more"]) == (1, False)
+    assert [row["id"] for row in two["rows"]] == ["bbb"]
+    assert (two["returned"], two["has_more"]) == (1, False)
+
+
+def test_the_cut_page_names_a_next_page_only_when_one_exists() -> None:
+    """A full page is not evidence of a next page past the last visible row."""
+
+    store = JanusStore(":memory:")
+    for index, entity_id in enumerate(["aaa", "bbb", "ccc"]):
+        _entity_with_observation(
+            store, entity_id, T - 10 * MINUTE - timedelta(minutes=index)
+        )
+    server = _server(store)
+
+    first = _call(server, "janus_entity_list", as_of=_iso(T), limit=2)
+    last = _call(server, "janus_entity_list", as_of=_iso(T), offset=1, limit=2)
+
+    assert [row["id"] for row in first["rows"]] == ["aaa", "bbb"]
+    assert first["has_more"] is True
+    assert [row["id"] for row in last["rows"]] == ["bbb", "ccc"]
+    assert last["has_more"] is False
+
+
 def test_the_entities_resource_takes_the_cut_in_the_uri() -> None:
     _query_templates_only()
     store = JanusStore(":memory:")
@@ -816,6 +875,22 @@ def test_the_legacy_calibration_registration_does_not_answer_a_query() -> None:
     with pytest.raises(Exception) as caught:
         asyncio.run(server.read_resource(f"janus://calibration?as_of={_z(T)}"))
     assert "unknown" in str(caught.value).lower()
+
+
+def test_a_naive_cut_is_refused_by_calibrate_too() -> None:
+    """#538 N1: one rule for every `optional` tool — a naive stamp is refused.
+
+    ``janus_thesis_list`` already refused ``2026-06-01`` while ``janus_calibrate``
+    read it as UTC and echoed it back, so the same argument meant two instants
+    on two tools of the same surface.
+    """
+
+    store = _settled_store()
+
+    payload = _call(_server(store), "janus_calibrate", as_of="2026-06-01")
+
+    assert "as_of" in payload["error"]["message"]
+    assert "timezone" in payload["error"]["message"]
 
 
 def test_docs_mark_calibrate_optional_and_note_the_cli_halves() -> None:

@@ -1766,6 +1766,34 @@ class JanusService:
             "aliases": [alias.to_dict() for alias in graph.aliases(entity_id)],
         }
 
+    def list_entities_page(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: str | datetime | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """One page of entities and whether another page exists (#531 B1).
+
+        The page is dense: the observation join runs inside the store read
+        (:meth:`EntityGraph.list_visible`), so an id that has observations but
+        no entity row cannot eat a slot of the bound. ``has_more`` is measured
+        by reading one row past the page, not by "the page came back full",
+        which would claim a page past the last visible entity.
+        """
+
+        self.require_read("janus_entity_list")
+        from ..memory.entities import EntityGraph
+
+        page = check_limit(limit)  # one page, and a typed refusal past the max
+        start = check_offset(offset)
+        graph = EntityGraph(self.store)
+        if as_of is None:
+            rows = graph.list(page + 1, start)
+            return [entity.to_dict() for entity in rows[:page]], len(rows) > page
+        stamp = _strict_time(as_of)
+        rows = graph.list_visible(stamp, page + 1, start)
+        return [entity.to_dict() for entity in rows[:page]], len(rows) > page
+
     def list_entities(
         self,
         limit: Optional[int] = None,
@@ -1776,29 +1804,10 @@ class JanusService:
 
         The cut selects entities with at least one observation published at or
         before it (``entities_with_observations_as_of``), so an entity that
-        first appears later cannot be named in an earlier replay (#531). The
-        ids are filtered before the page is taken, or the page would spend its
-        bound on rows the cut hides.
+        first appears later cannot be named in an earlier replay (#531).
         """
 
-        self.require_read("janus_entity_list")
-        from ..memory.entities import EntityGraph
-
-        page = check_limit(limit)  # one page, and a typed refusal past the max
-        start = check_offset(offset)
-        graph = EntityGraph(self.store)
-        if as_of is None:
-            return [entity.to_dict() for entity in graph.list(page, start)]
-        visible_ids = self.store.entities_with_observations_as_of(_strict_time(as_of))
-        visible = [
-            entity
-            for entity in (
-                graph.get(entity_id)
-                for entity_id in visible_ids[start : start + page]
-            )
-            if entity is not None
-        ]
-        return [entity.to_dict() for entity in visible]
+        return self.list_entities_page(limit, offset, as_of)[0]
 
     def list_personas(
         self, limit: Optional[int] = None, offset: int = 0
