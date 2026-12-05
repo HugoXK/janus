@@ -701,6 +701,33 @@ MIGRATIONS: list[Migration] = [
         END;
         """,
     ),
+    Migration(
+        version=22,
+        name="mcp_audit_retention",
+        sql="""
+        CREATE TABLE IF NOT EXISTS mcp_audit_meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO mcp_audit_meta(key, value)
+            VALUES ('pruned_total', '0');
+
+        -- A row exists here only inside the prune transaction. The delete
+        -- trigger below refuses every other DELETE, so no other code path can
+        -- remove an audit row (#496 AC4).
+        CREATE TABLE IF NOT EXISTS mcp_audit_prune_guard (
+            id INTEGER PRIMARY KEY CHECK (id = 1)
+        );
+
+        DROP TRIGGER IF EXISTS trg_mcp_audit_no_delete;
+        CREATE TRIGGER trg_mcp_audit_no_delete
+        BEFORE DELETE ON mcp_audit
+        WHEN NOT EXISTS (SELECT 1 FROM mcp_audit_prune_guard)
+        BEGIN
+            SELECT RAISE(ABORT, 'mcp_audit is append-only');
+        END;
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)

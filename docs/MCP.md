@@ -289,12 +289,22 @@ one `decision="allowed"` row naming the tool or resource, written through the
 same `AuditLedger.append`, so the append-only triggers and the `(recorded_at,
 seq)` ordering apply unchanged. `JANUS_MCP_AUDIT_READS=off` suppresses the
 allowed rows only: turning off read noise must never turn off the evidence of a
-refused call. Read volume is one row per call, so the table grows with traffic;
-`retention` owns age-based deletion, not this surface.
+refused call. Read volume is one row per call, so the table is **bounded**:
+`JANUS_MCP_AUDIT_MAX_ROWS` (default `50000`, at least 1, at most 1000000) caps
+it, and an append that would exceed the cap deletes the oldest `allowed` rows —
+oldest first by `(recorded_at, seq)`, in the same transaction as the insert.
+Rows whose decision is anything else (a denial, an approval decision, an
+execution) are **never pruned**: evidence outlives the cap, so a table full of
+denials stays above it and `janus mcp audit stats` says so. `0` and `off` are
+refused rather than read as "keep everything"; pruning is destructive by design,
+so export before the cap if you need the rows. A prune writes one
+`mcp_audit prune: deleted=<n> remaining=<n> max=<n>` line at `INFO` and bumps the
+durable `pruned_total` counter in `mcp_audit_meta` (migration 22).
 
 ```bash
 janus mcp audit --decision allowed --as-of 2026-01-02T03:04:05Z --json
 janus mcp audit --decision denied   # refusals, approvals, failed executions
+janus mcp audit stats --json        # rows, allowed, other, max_rows, pruned_total
 ```
 
 `--decision` takes `allowed`, `denied`, or `all` (the default). `denied` is the
@@ -303,9 +313,13 @@ successful execution, or an approval — so a refusal cannot be filtered out by
 accident. Ordering stays `(recorded_at, seq)` and the JSON output is stable
 across runs.
 
-SQLite triggers reject `UPDATE` and `DELETE`, so the trail is append-only.
-`janus mcp audit` and `janus mcp approvals` accept `--as-of` for point-in-time
-queries and return rows in `(recorded_at, seq)` order.
+SQLite triggers reject `UPDATE` and every `DELETE` the prune did not issue
+(the prune sets a guard row for its own transaction only), so no other code path
+can remove an audit row. `janus mcp audit` and `janus mcp approvals` accept
+`--as-of` for point-in-time queries and return rows in `(recorded_at, seq)`
+order. `janus mcp audit stats` reports `rows`, `allowed`, `other`, `max_rows`
+and the durable `pruned_total`, and prints `above max: remaining=<n> > max=<n>`
+when non-allowed rows hold the table over the cap.
 
 ## Bounds on tool inputs and outputs
 
