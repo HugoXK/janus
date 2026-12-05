@@ -33,9 +33,11 @@ jobs:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
       # A bare `uvx pip-audit` audits the scanner's own tool venv, because this
       # job installs nothing: 29 packages, none of them the project's (#461).
-      # Export the locked set first, then audit that file, so a green audit is a
-      # statement about what ships inside the signed artifact.
-      - run: uv export --frozen --no-dev --all-extras --no-emit-project --no-hashes --format requirements.txt -o requirements-audit.txt
+      # Export the resolved set first, then audit that file, so a green audit is
+      # a statement about what ships inside the signed artifact. No lockfile is
+      # committed to this repository, so the export resolves from pyproject —
+      # the same resolution `uv sync` does in every other job.
+      - run: uv export --no-dev --all-extras --no-emit-project --no-hashes --format requirements.txt -o requirements-audit.txt
       - run: uvx pip-audit==2.10.1 -r requirements-audit.txt
 
   sbom:

@@ -162,9 +162,10 @@ def _audit_violations(block: str) -> list[str]:
         violations.append("the job name still says advisory while behaving as one")
     if AUDIT_PIN.search(block) is None:
         violations.append("the scanner is unpinned: 'clean' moves under the repo")
-    if "uv export" not in block or "--frozen" not in block:
+    if "uv export" not in block:
         violations.append(
-            "the job does not export the locked dependency set (uv export --frozen)"
+            "the job does not export the dependency set (uv export), so the "
+            "audit target is the runner's interpreter, not the project"
         )
     if AUDIT_TARGET.search(block) is None:
         violations.append(
@@ -191,6 +192,7 @@ def test_each_half_fix_of_the_audit_is_caught_on_its_own() -> None:
         ("name: dependency audit\n", "name: dependency audit (advisory)\n"),
         ("      - run: uvx pip-audit==2.10.1 -r requirements-audit.txt",
          "      - run: uvx pip-audit==2.10.1"),
+        ("uv export", "uv pip list"),
     ]
     for mutation in mutations:
         assert _audit_after(mutation), f"half-fix not caught: {mutation[1]!r}"

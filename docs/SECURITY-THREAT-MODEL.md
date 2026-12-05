@@ -239,7 +239,7 @@ command performs it.
 | Control | Where | Status | Note |
 | --- | --- | --- | --- |
 | Secret scanning | `gitleaks`, `.github/workflows/security.yml:15-25` | implemented | Blocking; runs on push to `main` and on pull requests |
-| Dependency audit | `pip-audit`, `.github/workflows/security.yml:27-39` | partial | Blocking inside the `Security` workflow: the job exports the locked set (`uv export --frozen`) and audits it with a pinned scanner, so a finding fails the run. It does not block a merge, because `dependency audit` is not a required context (`#488`) |
+| Dependency audit | `pip-audit`, `.github/workflows/security.yml:27-39` | partial | Blocking inside the `Security` workflow: the job exports the dependency set the project resolves (`uv export`) and audits it with a pinned scanner, so a finding fails the run. It does not block a merge, because `dependency audit` is not a required context (`#488`) |
 | Component inventory | `scripts/generate_sbom.py`, advisory `sbom` job | partial | CycloneDX 1.5 subset; Python entries are declared constraints, not resolved versions, because there is no lockfile |
 | Dependency updates | `.github/dependabot.yml` | implemented | Weekly for pip, npm and GitHub Actions; `open-pull-requests-limit: 5` per ecosystem is a ceiling, not the current count |
 | Static analysis / fuzzing | — | not implemented | No SAST, and no fuzzing focused on the security surfaces |
