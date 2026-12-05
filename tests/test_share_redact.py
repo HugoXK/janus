@@ -137,6 +137,7 @@ def test_a_configured_value_check_is_inert_without_settings() -> None:
         ("ghp_" + "a" * 36, "shape:github"),
         ("github_pat_" + "b" * 20, "shape:github"),
         ("sk-" + "c" * 20, "shape:openai"),
+        ("sk-" + "c" * 30, "shape:openai"),
         ("sk-proj-" + "A" * 40, "shape:openai"),
         ("AKIA" + "D" * 16, "shape:aws"),
         ("xoxb-" + "1" * 10, "shape:slack"),
@@ -176,6 +177,7 @@ def test_a_short_lookalike_is_not_a_shape() -> None:
         "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz",
         "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123",
         "Authorization: Bearer sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz",
+        'key="sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz"',
     ],
 )
 def test_a_hyphenated_openai_key_is_refused(value: str) -> None:
@@ -188,6 +190,20 @@ def test_a_risk_phrase_is_not_an_openai_key() -> None:
     """The greedy `sk-[A-Za-z0-9_-]{20,}` fires on prose; only a 20+ character tail counts."""
 
     assert find_credentials({"note": "risk-adjusted-returns-of-the-model"}) == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "risk-adjusted-momentum-with-quarterlyrebalancing",
+        "task-based-evaluation-with-quarterlyrebalancing",
+        "disk-io-profile-with-sustainedthroughputloads",
+    ],
+)
+def test_a_word_ending_in_sk_is_not_an_openai_key(value: str) -> None:
+    """N1: with no left boundary `sk-` matched inside `risk-`/`task-`/`disk-`."""
+
+    assert find_credentials({"note": value}) == ()
 
 
 # --- the message ------------------------------------------------------------

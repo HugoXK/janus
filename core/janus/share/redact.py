@@ -64,11 +64,16 @@ KEY_NAMES_NORMALIZED = frozenset(_normalized_name(name) for name in KEY_NAMES)
 SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("shape:github", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
     ("shape:github", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
-    # `sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}`, not `sk-[A-Za-z0-9_-]{20,}`:
-    # `sk-proj-…` and `sk-ant-api03-…` carry hyphens, but allowing a hyphen in the
-    # random tail makes `risk-adjusted-returns-of-the-model` a match. Only a 20+
-    # character final segment counts.
-    ("shape:openai", re.compile(r"sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}")),
+    # `(?<![A-Za-z0-9_])sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}`, not
+    # `sk-[A-Za-z0-9_-]{20,}`: `sk-proj-…` and `sk-ant-api03-…` carry hyphens, but
+    # allowing a hyphen in the random tail makes `risk-adjusted-returns-of-the-model`
+    # a match. Only a 20+ character final segment counts. The lookbehind keeps `sk-`
+    # from matching inside a word (`risk-`, `task-`, `disk-`); it is not `\b`,
+    # because `_` is a word character and must not open a token.
+    (
+        "shape:openai",
+        re.compile(r"(?<![A-Za-z0-9_])sk-(?:[A-Za-z0-9]+-)*[A-Za-z0-9_]{20,}"),
+    ),
     ("shape:aws", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("shape:slack", re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}")),
     ("shape:private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
