@@ -41,9 +41,11 @@ store broker credentials in V1.
   npm at `/dsh-plugin`, and GitHub Actions at `/`, weekly, with
   `open-pull-requests-limit: 5` per ecosystem. That is a ceiling, not the
   current number of open pull requests.
-- **Scanning:** `gitleaks` is a blocking job and `pip-audit` runs as an
-  advisory job (`continue-on-error: true`) in
-  `.github/workflows/security.yml`.
+- **Scanning:** `gitleaks` and `pip-audit` are blocking jobs in
+  `.github/workflows/security.yml`. The audit runs against the locked
+  dependency set (`uv export --frozen`) with a pinned scanner, so a finding
+  fails the run; neither job is a required context yet, so neither blocks a
+  merge (`#488` covers the audit's).
 - **Inventory:** `scripts/generate_sbom.py` writes a deterministic CycloneDX
   1.5 subset (`uv run python scripts/generate_sbom.py --output sbom.json`);
   CI uploads it as the advisory `sbom-cyclonedx` artifact.

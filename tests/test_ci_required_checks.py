@@ -129,3 +129,68 @@ def test_merge_gate_guards_come_from_the_python_definitions() -> None:
     assert "login not in SECURITY_LOGINS" in script
     # The no-argument branch must evaluate the row without an argv flag.
     assert 'require_row = "--require-security-row" in argv or veto_pr is None' in script
+
+
+# --- dependency audit: blocking, pinned, and scoped to the locked set (#461) ---
+#
+# The same text-not-YAML approach: the question is whether these spellings are
+# present in the `dependencies` job block of `security.yml`, and whether each
+# half-fix is caught on its own. `sbom` also carries `continue-on-error`, so the
+# block is parsed, never the file.
+
+SECURITY = ROOT / ".github" / "workflows" / "security.yml"
+AUDIT_PIN = re.compile(r"pip-audit==\d+\.\d+\.\d+")
+AUDIT_TARGET = re.compile(r"-r requirements-audit\.txt")
+
+
+def _security_job(name: str) -> str:
+    text = SECURITY.read_text(encoding="utf-8")
+    start = text.find(f"\n  {name}:")
+    assert start >= 0, f"security.yml has no {name!r} job any more"
+    rest = text[start + 1 :]
+    end = re.search(r"\n  [a-z][a-z0-9_-]*:", rest)
+    return rest if end is None else rest[: end.start()]
+
+
+def _audit_violations(block: str) -> list[str]:
+    violations: list[str] = []
+    if "continue-on-error" in block:
+        violations.append(
+            "continue-on-error still on the job: a finding cannot fail anything"
+        )
+    if "advisory" in block:
+        violations.append("the job name still says advisory while behaving as one")
+    if AUDIT_PIN.search(block) is None:
+        violations.append("the scanner is unpinned: 'clean' moves under the repo")
+    if "uv export" not in block or "--frozen" not in block:
+        violations.append(
+            "the job does not export the locked dependency set (uv export --frozen)"
+        )
+    if AUDIT_TARGET.search(block) is None:
+        violations.append(
+            "pip-audit does not read the exported file, so it audits its own venv"
+        )
+    return violations
+
+
+def test_dependency_audit_is_blocking_pinned_and_scoped() -> None:
+    assert _audit_violations(_security_job("dependencies")) == []
+
+
+def _audit_after(single_change: tuple[str, str]) -> list[str]:
+    block = _security_job("dependencies")
+    old, new = single_change
+    assert old in block, f"fixture drifted: {old!r} is not in the job block"
+    return _audit_violations(block.replace(old, new))
+
+
+def test_each_half_fix_of_the_audit_is_caught_on_its_own() -> None:
+    mutations = [
+        ("    steps:\n", "    continue-on-error: true\n    steps:\n"),
+        ("pip-audit==2.10.1", "pip-audit"),
+        ("name: dependency audit\n", "name: dependency audit (advisory)\n"),
+        ("      - run: uvx pip-audit==2.10.1 -r requirements-audit.txt",
+         "      - run: uvx pip-audit==2.10.1"),
+    ]
+    for mutation in mutations:
+        assert _audit_after(mutation), f"half-fix not caught: {mutation[1]!r}"
