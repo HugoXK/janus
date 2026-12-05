@@ -62,8 +62,8 @@ drift apart.
 1. **The verdict is a PASS on the PR's current head SHA.**
    `scripts/check-verdict.sh <repo> <pr>` (or `make merge-pr`, which runs the
    equivalent checks) must return 0.
-2. **Both required seats** for `risk:T2`/`risk:T3` have a PASS at that SHA; the
-   author is not one of them.
+2. **The required seats** have a PASS at that SHA: `risk:T3` two distinct
+   declared seats, `risk:T1` and `risk:T2` one. The author is never one of them.
 3. **All required checks are green** on that SHA: `tests-ok`, `review-gate`,
    `merge-gate`. A re-run that turns a red green counts only for the run it
    re-ran.
