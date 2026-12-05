@@ -32,7 +32,9 @@ def _reader(store: JanusStore) -> Authorizer:
 def test_bundle_verdict_carries_no_absolute_path(tmp_path) -> None:
     """A missing path is a verdict (``ok: false``), and a verdict leaks nothing."""
 
-    service = JanusService(JanusStore(":memory:"))
+    # The bundle root has to be named since #502: an unconfigured root means the
+    # store directory (here the cwd), not "any path".
+    service = JanusService(JanusStore(":memory:"), bundle_root=tmp_path)
     guarded = _guarded(service.bundle_verify)
 
     missing = tmp_path / "nowhere"

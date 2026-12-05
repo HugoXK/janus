@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import shlex
 from dataclasses import asdict
@@ -37,7 +38,7 @@ from ..memory.store import JanusStore
 from ..review.debrief import debrief_prediction
 from ..thesis.tracker import ThesisTracker
 from .auth import AuthorizationError, Authorizer
-from .limits import check_file_size, check_limit, check_offset
+from .limits import PathOutsideRoot, check_file_size, check_limit, check_offset
 
 
 def _member_key(model_version: str, horizon: str) -> str:
@@ -384,10 +385,12 @@ class JanusService:
         store: JanusStore,
         scenarios_root: Optional[Path] = None,
         authorizer: Optional[Authorizer] = None,
+        bundle_root: Optional[Path] = None,
     ) -> None:
         self.store = store
         self.scenarios_root = scenarios_root
         self.authorizer = authorizer
+        self.bundle_root = bundle_root
 
     # ------------------------------------------------------------------
     # Scoped access
@@ -886,6 +889,23 @@ class JanusService:
         self.require_read("janus_calibrate")
         return asdict(CalibrationService.from_store(self.store))
 
+    def _bundle_root(self) -> Path:
+        """The directory bundles may be read from.
+
+        An explicitly constructed ``bundle_root`` wins, then
+        ``JANUS_MCP_BUNDLE_ROOT``, then the store directory; a ``:memory:`` store
+        has no directory, so the process cwd stands in for it. "Unconfigured"
+        must never mean "any path" — that is exactly the hole #502 closes.
+        """
+
+        configured = self.bundle_root or os.environ.get("JANUS_MCP_BUNDLE_ROOT")
+        if configured:
+            return Path(configured).resolve()
+        store_path = str(getattr(self.store, "path", ""))
+        if store_path and store_path != ":memory:":
+            return Path(store_path).resolve().parent
+        return Path.cwd().resolve()
+
     def bundle_verify(self, path: str) -> dict[str, Any]:
         """Verify a research bundle's manifest, files, and embedded snapshot.
 
@@ -895,7 +915,20 @@ class JanusService:
         """
 
         self.require_read("janus_bundle_verify")
-        target = Path(path)
+        root = self._bundle_root()
+        # `Path.resolve()` inspects metadata (it stats in Python 3.12), so a path
+        # that is lexically outside the root is refused first: normalising it must
+        # not become a host-filesystem probe (#502 AC1). Only a lexically plausible
+        # path is resolved, and the resolved path is checked again, so a symlink
+        # created below the root cannot escape it.
+        lexical = Path(os.path.abspath(path))
+        if root not in lexical.parents:
+            raise PathOutsideRoot("bundle")
+        target = Path(path).resolve()
+        # A bundle is a directory *below* the root; the root itself is not a
+        # bundle any caller meant, so it is refused by the same check.
+        if root not in target.parents:
+            raise PathOutsideRoot("bundle")
         if target.exists():
             check_file_size(target, purpose="bundle")
         return verify_bundle(target).to_dict()
@@ -1927,10 +1960,13 @@ class JanusService:
     ) -> dict[str, Any]:
         self.require_read("janus_beliefbench_run")
         path = Path(scenarios_path).resolve()
-        if self.scenarios_root is not None:
-            root = self.scenarios_root.resolve()
-            if path != root and root not in path.parents:
-                raise ValueError("scenario path is outside the configured root")
+        if self.scenarios_root is None:
+            # No root configured is no capability: refuse instead of reading the
+            # host filesystem (the old code fell through to any path) #502 AC3.
+            raise PathOutsideRoot("scenario", "no scenarios root configured")
+        root = self.scenarios_root.resolve()
+        if path != root and root not in path.parents:
+            raise PathOutsideRoot("scenario")
         check_file_size(path, purpose="scenario")
         bench = BeliefBench.load(path)
         runner: Callable[[Scenario], ScenarioResult]

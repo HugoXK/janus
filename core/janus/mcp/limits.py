@@ -42,6 +42,22 @@ class LimitsConfigError(ValueError):
     """A ``JANUS_MCP_*`` bound is not a usable number; the variable is named."""
 
 
+class PathOutsideRoot(ValueError):
+    """A caller named a path outside the root that capability was configured with.
+
+    The refusal happens *before* the file is stat'ed or opened, so a read-scope
+    caller cannot use the file tools as a host-filesystem existence oracle. The
+    message names the capability, never the path (#502 AC4).
+    """
+
+    code = "path_outside_root"
+
+    def __init__(self, capability: str, detail: str = "") -> None:
+        message = f"{capability} path is outside the configured root"
+        super().__init__(f"{message}: {detail}" if detail else message)
+        self.capability = capability
+
+
 class InputBoundsError(Exception):
     """A caller asked for more than the host allows.
 
