@@ -10,7 +10,9 @@ date the data cannot answer is `unknown`, which is not the same answer as
 One file per venue per knowledge date: `calendars/<MIC>/<retrieved-at>.json`
 (the default directory is `$JANUS_CALENDAR_DIR`, else `./calendars`; override
 with `--calendar-dir`). `examples/calendars/` ships three files that pin the
-format, not authoritative market data.
+format, not authoritative market data — they leave out the optional
+`"authoritative"` flag on purpose, so every answer computed from them is a
+sample and says so in the CLI.
 
 ```json
 {
@@ -20,6 +22,7 @@ format, not authoritative market data.
   "timezone": "Asia/Hong_Kong",
   "retrieved_at": "2025-11-20T00:00:00Z",
   "source_uri": "https://www.hkex.com.hk/Market-Data/Trading-Calendar",
+  "authoritative": true,
   "covered_years": [2026],
   "default_session": {"open": "09:30", "close": "16:00", "breaks": [["12:00", "13:00"]]},
   "holidays": [{"date": "2026-02-17", "name": "Lunar New Year Day 1"}],
@@ -36,12 +39,37 @@ outside the session would be silently dropped and render a continuous session.
 A malformed file is a usage error (exit 2) naming the file and the offending
 field, never a traceback.
 
+### Authoritative or sample
+
+`"authoritative"` is optional and defaults to `false`; it accepts JSON booleans
+only, so `"true"`, `1` and `null` are usage errors naming the field. Write
+`true` only when the rows were checked against the notice in `source_uri`.
+
+A file that does not declare it is a **sample**: `source_uri` is where the
+format came from, not a transcription of that notice, and the answer says so
+rather than reading as provenance. The human line carries `sample` between the
+retrieval date and the source:
+
+```
+XHKG 2026-02-17 closed — Lunar New Year Day 1 (retrieved 2025-11-20, sample, source https://...)
+```
+
+`--json` reports the same fact as `"authoritative": false`; a declared-true
+file omits the word in the text and reports `true`. Machine-readable callers
+should branch on that key, not on the word. Shipping samples instead of a
+transcribed year is deliberate: a hand-copied schedule cannot be audited against
+the notice it claims, and it goes stale every January.
+
 ## Resolution rule (ordered, deterministic)
 
 For `(MIC, date, as_of)`:
 
 1. Newest file with `retrieved_at <= as_of`. None → insufficient data, and the
    message names the earliest `retrieved_at`; the newest file is never used.
+   `retrieved_at` is the knowledge time the file declares: it is not checked
+   against the reader's clock, and a stamp in the future is not an error. Such a
+   file is simply not eligible for an earlier `as_of` — that read is
+   insufficient data, never a downgrade to an older file and never an error.
 2. `date.year` must be in `covered_years` → otherwise insufficient data, naming
    the covered years.
 3. Saturday/Sunday → `closed`, reason `weekend`.
@@ -61,7 +89,7 @@ half-day at `2026-01-15`. With `--as-of 2025-12-01` the answer is
 
 ```sh
 janus calendar session --mic XHKG --date 2026-02-17
-# XHKG 2026-02-17 closed — Lunar New Year Day 1 (retrieved 2025-11-20, source https://...)
+# XHKG 2026-02-17 closed — Lunar New Year Day 1 (retrieved 2025-11-20, sample, source https://...)
 
 janus calendar sessions --mic XHKG --from 2026-02-13 --to 2026-02-24 [--json]
 ```
@@ -69,7 +97,8 @@ janus calendar sessions --mic XHKG --from 2026-02-13 --to 2026-02-24 [--json]
 `--exchange HKEX` resolves through `exchange_aliases`, case-insensitively; an
 alias claimed by two different venues is a usage error naming both files.
 `--json` emits the same values as objects (`mic`, `date`, `status`, `reason`,
-`open`, `close`, `breaks`, `timezone`, `retrieved_at`, `source_uri`).
+`open`, `close`, `breaks`, `timezone`, `retrieved_at`, `source_uri`,
+`authoritative`).
 
 Exit codes: `0` answered, `2` bad input (unknown MIC/alias, malformed date or
 file, range over 731 days), `3` insufficient data (no version at or before
@@ -79,7 +108,8 @@ range, ascending, and exits 3 if any row is `unknown`.
 ## Adding a venue
 
 1. Create `calendars/<MIC>/` and a file named for the retrieval date.
-2. Fill `mic`, `timezone`, `source_uri`, `covered_years` and `default_session`.
+2. Fill `mic`, `timezone`, `source_uri`, `covered_years` and `default_session`;
+   add `"authoritative": true` only once the rows match the cited notice.
 3. Add only the exceptions: holidays and half-days, each with its own
    `source_uri` when it comes from a separate notice.
 4. Run `janus calendar session --mic <MIC> --date <known-holiday>` and one

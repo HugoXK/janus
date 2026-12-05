@@ -14,7 +14,7 @@
   "default_session": {
     "open": "09:30",
     "close": "16:00",
-    "breaks": []
+    "breaks": [["12:00", "13:00"]]
   },
   "holidays": [
     {
