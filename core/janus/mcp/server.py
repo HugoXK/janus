@@ -109,6 +109,37 @@ def page_payload(rows: list[dict[str, Any]], limit: int, offset: int) -> dict[st
     }
 
 
+#: Which tool continues each row-list resource (#493). A resource URI takes no
+#: arguments, so a body that hits the bound has to name the tool that can page.
+_RESOURCE_PAGE_TOOLS = {
+    "janus://theses": "janus_thesis_list",
+    "janus://forecasts": "janus_forecast_list",
+}
+
+
+def _paged_resource(uri: str, rows: list[dict[str, Any]], limit: int) -> str:
+    """Serialise one bounded resource page that says it is a page (#493).
+
+    The tools answer :func:`page_payload`; a resource body is not a tool
+    response, so it carries its own ``uri`` and drops ``offset`` — a resource has
+    no offset argument, and printing ``0`` would imply it had one. ``has_more``
+    is true exactly when the page came back full, and only then do
+    ``truncated``/``hint`` appear: a caller tests for the key, so a missing key
+    must mean "nothing was cut", never "false".
+    """
+
+    page = page_payload(rows[:limit], limit=limit, offset=0)
+    page.pop("offset")
+    page["uri"] = uri
+    if page["has_more"]:
+        page["truncated"] = True
+        page["hint"] = (
+            f"call the {_RESOURCE_PAGE_TOOLS[uri]} tool with "
+            f"offset={page['returned']} for the next page"
+        )
+    return json.dumps(page, default=str, sort_keys=True)
+
+
 def build_server(
     store: Optional[JanusStore] = None,
     scenarios_root: Optional[Path] = None,
@@ -623,13 +654,17 @@ def build_server(
     @_guarded_json
     def theses_resource() -> str:
         service.require_resource("janus://theses")
-        return json.dumps(service.list_theses(), default=str)
+        return _paged_resource(
+            "janus://theses", service.list_theses(), check_limit(None)
+        )
 
     @server.resource("janus://forecasts")
     @_guarded_json
     def forecasts_resource() -> str:
         service.require_resource("janus://forecasts")
-        return json.dumps(service.list_forecasts(), default=str)
+        return _paged_resource(
+            "janus://forecasts", service.list_forecasts(), check_limit(None)
+        )
 
     @server.resource("janus://calibration")
     @_guarded_json

@@ -66,8 +66,8 @@ The default store is the configured SQLite database. Tests inject
 
 | URI | Payload |
 | --- | --- |
-| `janus://theses` | All theses |
-| `janus://forecasts` | All forecasts |
+| `janus://theses` | First page (bounded, `JANUS_MCP_DEFAULT_LIMIT`) |
+| `janus://forecasts` | First page (bounded, `JANUS_MCP_DEFAULT_LIMIT`) |
 | `janus://calibration` | Calibration report |
 | `janus://entities` | Entity graph catalog |
 | `janus://provenance` | Citation catalog for known observations |
@@ -82,6 +82,15 @@ live computations: the vector is written by
 `janus features materialize --entity-id <id> --as-of <iso8601> --features
 <file.json>` and the resource validates it against the dashboard contract in
 `core/janus/analysis/dashboards.py`.
+
+The two row-list resources are pages, and they say so. A resource URI takes no
+arguments, so the body carries the page envelope — `rows`, `limit`, `returned`,
+`has_more`, `uri` — and a body that came back full (`has_more: true`) also
+carries `truncated: true` and a `hint` naming the tool that continues it
+(`janus_thesis_list` / `janus_forecast_list`) with the `offset` to pass. When
+`has_more` is false the `truncated` key is **absent**, so test for the key
+rather than for a truthiness value. `JANUS_MCP_DEFAULT_LIMIT` moves the bound
+(200 rows by default, `JANUS_MCP_MAX_LIMIT` as the ceiling).
 
 | Resource | Materialized entity id | Required features |
 | --- | --- | --- |
