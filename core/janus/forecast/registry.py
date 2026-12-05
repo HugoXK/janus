@@ -20,6 +20,7 @@ import re
 import tempfile
 import warnings
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Mapping, Optional, Union
 
@@ -32,6 +33,22 @@ from .baseline import LogisticDirectionModel
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX12 = re.compile(r"^[0-9a-f]{12}$")
 _ID_PREFIX = re.compile(r"^[0-9a-f]{4,64}$")
+
+
+def _artifact_stamp(value: str) -> datetime:
+    """Parse an artifact ``created_at`` into an aware UTC instant.
+
+    Artifacts are written as ``utcnow().isoformat()`` today, but a store can
+    hold older files with an explicit offset; comparing strings would put
+    ``+00:00`` and ``Z`` in the wrong order, so the value is parsed. A value
+    that cannot be parsed is a corrupt artifact, not an artifact outside the
+    cut: the cut must never hide a file by accident (#522).
+    """
+
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+        return stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
 
 class ArtifactNotFoundError(LookupError):
     """Raised when a reference does not resolve to exactly one artifact."""
@@ -266,16 +283,45 @@ class ModelRegistry:
             warnings.warn(f"artifact corrupt: {path}", stacklevel=2)
         return artifacts
 
-    def list_with_skipped(self) -> tuple[List[ModelArtifact], tuple[Path, ...]]:
+    def list_with_skipped(
+        self, *, as_of: Optional[datetime] = None
+    ) -> tuple[List[ModelArtifact], tuple[Path, ...]]:
         """Every readable artifact, plus the paths that could not be read.
 
         ``list`` keeps the availability-first behaviour (a corrupt file is
         warned about and left out). A caller that turns this into a
         machine-readable payload needs the paths too, so it can refuse to
         present an incomplete list as complete.
+
+        With ``as_of`` the readable list is the prefix that already existed at
+        that instant, and a corrupt file is reported only when it was already
+        on disk: a file written after the cut is not part of the view, and
+        naming it would make the view look larger than it was (#522). The file
+        stamp is the only evidence a corrupt file still has, so it is used
+        deliberately; a stamp that cannot be read keeps the file in the report
+        rather than hiding it.
         """
 
         artifacts, skipped = self._read_all()
+        if as_of is not None:
+            cut = as_of.astimezone(timezone.utc)
+            artifacts = [
+                artifact
+                for artifact in artifacts
+                if _artifact_stamp(artifact.created_at) <= cut
+            ]
+            kept: list[Path] = []
+            for path in skipped:
+                try:
+                    written = datetime.fromtimestamp(
+                        path.stat().st_mtime, tz=timezone.utc
+                    )
+                except OSError:
+                    kept.append(path)
+                    continue
+                if written <= cut:
+                    kept.append(path)
+            skipped = kept
         artifacts.sort(key=lambda artifact: (artifact.created_at, artifact.artifact_id))
         return artifacts, tuple(skipped)
 
@@ -292,10 +338,14 @@ class ModelRegistry:
     def _read(self, path: Path) -> ModelArtifact:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
+            created_at = str(payload["created_at"])
+            # Parse now, inside the guard: a value the cut could not order is
+            # corrupt, so it must surface through `skipped`, not vanish (#522).
+            _artifact_stamp(created_at)
             artifact = ModelArtifact(
                 artifact_id=str(payload["artifact_id"]),
                 version=str(payload["version"]),
-                created_at=str(payload["created_at"]),
+                created_at=created_at,
                 features={
                     str(name): float(value)
                     for name, value in dict(payload["features"]).items()
