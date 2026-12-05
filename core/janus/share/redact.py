@@ -31,6 +31,11 @@ KEY_NAMES = frozenset(
         "password",
         "passwd",
         "private_key",
+        "secret_key",
+        "access_key",
+        "aws_secret_access_key",
+        "bearer",
+        "x-amz-security-token",
         "authorization",
         "cookie",
         "set-cookie",
@@ -91,9 +96,9 @@ def _walk(node: Any, path: str, findings: list[tuple[str, str]], values: Iterabl
     for secret in values:
         if secret in node:
             findings.append(("configured-value", path))
-            break
+            return  # one rule per path, so a path is never listed twice
     for rule, pattern in SHAPES:
-        if pattern.match(node):
+        if pattern.search(node):
             findings.append((rule, path))
             break
 
@@ -101,7 +106,12 @@ def _walk(node: Any, path: str, findings: list[tuple[str, str]], values: Iterabl
 def scan_credentials(
     payload: Any, settings: Optional[Settings] = None
 ) -> list[tuple[str, str]]:
-    """Every ``(rule, path)`` finding, deterministic and sorted by path."""
+    """Every ``(rule, path)`` finding, deterministic and sorted by path.
+
+    One rule per path, by design: a value that is both a `sk-…` shape and a
+    configured provider value reports the first rule that matched. The list is a
+    refusal driver, not an exhaustive diagnosis of a single path.
+    """
 
     findings: list[tuple[str, str]] = []
     _walk(payload, "", findings, _configured_values(settings))

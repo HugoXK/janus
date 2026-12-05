@@ -66,6 +66,16 @@ def test_a_credential_key_name_is_refused(key: str) -> None:
     assert find_credentials({key: "irrelevant"}) == (key,)
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["aws_secret_access_key", "secret_key", "access_key", "bearer", "x-amz-security-token"],
+)
+def test_a_raw_credential_field_is_refused_by_name(key: str) -> None:
+    """F2: an AWS secret sits in its own field; no shape catches it, so the name must."""
+
+    assert find_credentials({key: "9f8e"}) == (key,)
+
+
 @pytest.mark.parametrize("key", ["max_tokens", "tokenizer", "token_count", "token_budget"])
 def test_names_that_only_contain_token_are_not_credentials(key: str) -> None:
     """Substring matching would refuse the briefs we ship; only exact + suffix count."""
@@ -114,6 +124,21 @@ def test_a_known_credential_shape_is_refused(value: str, rule: str) -> None:
     assert caught.value.paths == ("anything",)
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "paste this: ghp_" + "a" * 36,
+        "see below\nAKIA" + "D" * 16,
+        "x -----BEGIN RSA PRIVATE KEY-----",
+        "key=sk-" + "c" * 20 + ";",
+    ],
+)
+def test_a_shape_is_found_inside_prose_not_only_at_the_start(value: str) -> None:
+    """F1: `match` anchored at 0, so a key pasted into a sentence passed."""
+
+    assert find_credentials({"note": value}) == ("note",)
+
+
 def test_a_short_lookalike_is_not_a_shape() -> None:
     assert find_credentials({"note": "sk-short"}) == ()
 
@@ -132,6 +157,16 @@ def test_the_refusal_names_paths_and_never_the_value() -> None:
     )
     assert value not in message
     assert "AKIA" not in message
+
+
+def test_scan_reports_one_rule_per_path() -> None:
+    """F3: documented, so a caller does not read the list as exhaustive per path."""
+
+    from janus.share.redact import scan_credentials
+
+    findings = scan_credentials({"key": "sk-" + "c" * 20}, _settings(openai_api_key="sk-" + "c" * 20))
+
+    assert findings == [("configured-value", "key")]
 
 
 def test_two_runs_on_one_payload_print_the_same_line() -> None:
