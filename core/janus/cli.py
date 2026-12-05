@@ -1053,6 +1053,44 @@ def _as_of_option(value: str) -> datetime:
     return _stamp_option(value, "--as-of")
 
 
+def _as_of_callback(value: Optional[str]) -> Optional[str]:
+    """Validate ``--as-of`` while the option is parsed, not in the body.
+
+    Click formats a callback's :class:`BadParameter` as ``Invalid value for
+    '--as-of': ...`` and exits 2 before the command body can open a store. The
+    raw string is returned so the body keeps its ``_as_of_option`` call and the
+    type stays unchanged; a value that reaches the body has already parsed.
+    """
+
+    if value is not None:
+        _as_of_option(value)
+    return value
+
+
+def _audit_as_of_callback(ctx: typer.Context, value: Optional[str]) -> Optional[str]:
+    """Refuse a prefix cut combined with whole-store flags during parsing.
+
+    ``--checkpoint`` and ``--require-complete`` are eager, so their values are
+    already in ``ctx.params`` when this runs. Raising here keeps the refusal in
+    Click's usage-error path (exit 2) instead of a body exception whose message
+    can be reflowed away from the option names.
+    """
+
+    value = _as_of_callback(value)
+    if value is not None:
+        if ctx.params.get("require_complete"):
+            raise typer.BadParameter(
+                "--as-of and --require-complete cannot be combined: "
+                "completeness on a prefix is not defined"
+            )
+        if ctx.params.get("checkpoint") is not None:
+            raise typer.BadParameter(
+                "--as-of and --checkpoint cannot be combined: "
+                "a checkpoint commits a head, not a prefix"
+            )
+    return value
+
+
 def _utc_stamp(stamp: datetime) -> str:
     """Render one instant as ISO-8601 UTC ending in ``Z``.
 
@@ -1117,7 +1155,10 @@ def security_history(
     symbol: str = typer.Argument(..., help="Ticker or symbol"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_of: Optional[str] = typer.Option(
-        None, "--as-of", help="Point-in-time timestamp (default: now)"
+        None,
+        "--as-of",
+        help="Point-in-time timestamp (default: now)",
+        callback=_as_of_callback,
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -1132,10 +1173,10 @@ def security_history(
     # Parse before anything opens the store (tests/test_cli_timestamps.py): a
     # naive value must be the typed usage error, not an unrelated store failure.
     stamp = _as_of_option(as_of) if as_of else None
+    load_settings()
     # Without the flag the view stays unbounded exactly as before (#521 AC5);
     # the echoed instant is then the read clock, not a filter.
     echoed = stamp if stamp is not None else datetime.now(timezone.utc)
-    load_settings()
     master = SecurityMaster(_open_store(db))
     rows = master.history(symbol, as_of=stamp)
     if not rows:
@@ -1264,15 +1305,22 @@ def citation(
 def audit_verify(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     checkpoint: Optional[str] = typer.Option(
-        None, "--checkpoint", help="Exported audit JSON to compare against"
+        None,
+        "--checkpoint",
+        help="Exported audit JSON to compare against",
+        is_eager=True,
     ),
     require_complete: bool = typer.Option(
         False,
         "--require-complete",
         help="Also fail when a prediction/outcome has no audit entry",
+        is_eager=True,
     ),
     as_of: Optional[str] = typer.Option(
-        None, "--as-of", help="Verify only the prefix recorded at or before this instant"
+        None,
+        "--as-of",
+        help="Verify only the prefix recorded at or before this instant",
+        callback=_audit_as_of_callback,
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -1285,16 +1333,6 @@ def audit_verify(
     prefix.
     """
 
-    if as_of is not None and require_complete:
-        raise typer.BadParameter(
-            "--as-of and --require-complete cannot be combined: "
-            "completeness on a prefix is not defined"
-        )
-    if as_of is not None and checkpoint is not None:
-        raise typer.BadParameter(
-            "--as-of and --checkpoint cannot be combined: "
-            "a checkpoint commits a head, not a prefix"
-        )
     stamp = _as_of_option(as_of) if as_of else None
     load_settings()
     chain = AuditChain(_open_store(db))
@@ -2525,7 +2563,10 @@ def review_debrief(
 def review_calibration(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_of: Optional[str] = typer.Option(
-        None, "--as-of", help="Point-in-time timestamp (default: now)"
+        None,
+        "--as-of",
+        help="Point-in-time timestamp (default: now)",
+        callback=_as_of_callback,
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -3272,7 +3313,10 @@ def provenance(
     observation_id: str = typer.Argument(..., help="Observation id"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_of: Optional[str] = typer.Option(
-        None, "--as-of", help="Refuse evidence published after this instant"
+        None,
+        "--as-of",
+        help="Refuse evidence published after this instant",
+        callback=_as_of_callback,
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -3483,7 +3527,10 @@ def migrate(
 @model_app.command("list")
 def model_list(
     as_of: Optional[str] = typer.Option(
-        None, "--as-of", help="Point-in-time timestamp (default: now)"
+        None,
+        "--as-of",
+        help="Point-in-time timestamp (default: now)",
+        callback=_as_of_callback,
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
