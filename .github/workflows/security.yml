@@ -25,14 +25,28 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   dependencies:
-    name: dependency audit (advisory)
+    name: dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
-      - run: uvx pip-audit
+      # A bare `uvx pip-audit` audits the scanner's own tool venv, because this
+      # job installs nothing: 29 packages, none of them the project's (#461).
+      # Export the resolved set first, then audit that file, so a green audit is
+      # a statement about what ships inside the signed artifact. No lockfile is
+      # committed to this repository, so the export resolves from pyproject —
+      # the same resolution `uv sync` does in every other job. The file is
+      # written under $RUNNER_TEMP: it is this job's artefact, not a file the
+      # repository gains, and nothing adds it to .gitignore. `bash -e` fails the
+      # step on a failed export, and `test -s` fails it on an empty one, so the
+      # audit cannot pass by auditing nothing.
+      - name: Export the resolved dependency set
+        run: |
+          uv export --no-dev --all-extras --no-emit-project --no-hashes --format requirements.txt -o "$RUNNER_TEMP/requirements-audit.txt"
+          test -s "$RUNNER_TEMP/requirements-audit.txt"
+      - name: Audit the exported dependency set
+        run: uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements-audit.txt"
 
   sbom:
     name: sbom (CycloneDX, advisory)
