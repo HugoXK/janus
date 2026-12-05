@@ -466,7 +466,7 @@ def load_temporal_rows(path: str | Path) -> list[TemporalRow]:
 
     target = Path(path)
     try:
-        payload = json.loads(target.read_text())
+        payload = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise InvalidTemporalRow(f"fixture not found: {target}") from exc
     except json.JSONDecodeError as exc:

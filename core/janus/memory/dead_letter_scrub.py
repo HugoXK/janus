@@ -506,9 +506,11 @@ def write_report(report: ScrubReport, path: Path) -> Path:
 
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n")
+    target.write_text(
+        json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     return target
 
 
 def load_report(path: Path) -> ScrubReport:
-    return ScrubReport.from_dict(json.loads(Path(path).read_text()))
+    return ScrubReport.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))

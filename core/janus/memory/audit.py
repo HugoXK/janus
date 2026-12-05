@@ -837,7 +837,7 @@ class AuditChain:
         }
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return checkpoint
 
     @classmethod
@@ -984,7 +984,7 @@ class AuditChain:
         """
 
         try:
-            data = json.loads(Path(path).read_text())
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
             raw = data.get("checkpoint", data)
             return AuditCheckpoint(
                 count=int(raw["count"]),

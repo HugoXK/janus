@@ -52,7 +52,7 @@ class HttpCache:
         if not path.exists():
             return None
         try:
-            payload = json.loads(path.read_text())
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             return None
         if isinstance(payload, dict) and payload.get(_ENVELOPE) == 1:
@@ -92,7 +92,7 @@ class HttpCache:
             "etag": etag,
             "last_modified": last_modified,
         }
-        self._path(key).write_text(json.dumps(payload, sort_keys=True))
+        self._path(key).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
 
     def touch(self, key: str) -> None:
         """Refresh the freshness stamp without rewriting the stored body."""
