@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import random
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -659,3 +662,73 @@ def test_two_as_of_values_produce_different_payloads() -> None:
 
     assert early["as_of"] != late["as_of"]
     assert datetime.fromisoformat(late["as_of"]) == later
+
+
+def test_reading_a_fixture_asks_for_utf8_explicitly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#381: the codec is named, never inherited from the host locale."""
+
+    seen: list[dict[str, object]] = []
+    real_read_text = Path.read_text
+
+    def recording_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        seen.append(dict(kwargs))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", recording_read_text)
+    fixture = tmp_path / "items.json"
+    fixture.write_text("[]", encoding="utf-8")
+
+    assert load_sentiment_items(fixture, as_of=AS_OF) == []
+    assert seen, "read_text was never called"
+    assert seen[0].get("encoding") == "utf-8"
+
+
+def test_a_utf8_fixture_loads_under_an_ascii_locale(tmp_path: Path) -> None:
+    """#381 AC2: the same fixture must load when the preferred encoding is ASCII.
+
+    Loading ``café`` on this host proves nothing: the host's preferred encoding
+    is UTF-8, so a bare ``read_text()`` decodes the fixture correctly and the
+    bug stays hidden. Only a subprocess with an ASCII locale separates the two.
+    """
+
+    fixture = tmp_path / "ascii-locale.json"
+    fixture.write_text(
+        json.dumps(
+            [
+                {
+                    "source": "café",
+                    "published_at": "2026-01-01T00:00:00+00:00",
+                    "score": 0.5,
+                    "credibility": "primary",
+                }
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    script = (
+        "from datetime import datetime, timezone\n"
+        "from janus.analysis.sentiment import load_sentiment_items\n"
+        f"items = load_sentiment_items({str(fixture)!r}, "
+        "as_of=datetime(2026, 1, 2, tzinfo=timezone.utc))\n"
+        "assert len(items) == 1, len(items)\n"
+        "assert items[0].source == 'caf\\u00e9', items[0].source\n"
+        "print('ok')\n"
+    )
+    env = {
+        **os.environ,
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONUTF8": "0",
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "core"),
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=env
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
