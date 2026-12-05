@@ -47,15 +47,32 @@ _SCHEDULE_KEYS = {
     "backoff_seconds",
     "targets",
     "job",
+    "drift_window_days",
+    "drift_baseline_days",
+    "drift_min_samples",
+    "drift_threshold",
 }
 RETRY_MAX = 5
 BACKOFF_MAX = 60.0
 GRACE_MAX = 3600
 TARGET_KINDS = ("file",)
 #: The job a run renders. ``brief`` is the default, and the only kind that reads
-#: ``entities``; ``quality-report`` is the scheduled report of #433.
-JOB_KINDS = ("brief", "quality-report")
-JOB_OUTPUT_PREFIX = {"brief": "brief", "quality-report": "quality"}
+#: ``entities``; the other two are the scheduled reports of #433 and #434.
+JOB_KINDS = ("brief", "quality-report", "drift-check")
+JOB_OUTPUT_PREFIX = {"brief": "brief", "quality-report": "quality", "drift-check": "drift"}
+DRIFT_WINDOW_MAX = 365
+DRIFT_BASELINE_MAX = 730
+DRIFT_MIN_SAMPLES_MAX = 10000
+DRIFT_WINDOW_DEFAULT = 30
+DRIFT_BASELINE_DEFAULT = 90
+DRIFT_MIN_SAMPLES_DEFAULT = 20
+DRIFT_THRESHOLD_DEFAULT = 0.05
+DRIFT_KEYS = (
+    "drift_window_days",
+    "drift_baseline_days",
+    "drift_min_samples",
+    "drift_threshold",
+)
 
 Render = Callable[[str, datetime], dict[str, Any]]
 
@@ -103,10 +120,24 @@ class BriefSchedule:
     backoff_seconds: float = 0.0
     targets: tuple[BriefTarget, ...] = ()
     job: str = "brief"
+    drift_window_days: int = DRIFT_WINDOW_DEFAULT
+    drift_baseline_days: int = DRIFT_BASELINE_DEFAULT
+    drift_min_samples: int = DRIFT_MIN_SAMPLES_DEFAULT
+    drift_threshold: float = DRIFT_THRESHOLD_DEFAULT
 
     def __post_init__(self) -> None:
         origin = self.source
         _check_job(self.job, origin)
+        if self.job == "drift-check":
+            window = _check_drift_days(
+                self.drift_window_days, "drift_window_days", DRIFT_WINDOW_MAX, origin
+            )
+            baseline = _check_drift_days(
+                self.drift_baseline_days, "drift_baseline_days", DRIFT_BASELINE_MAX, origin
+            )
+            _check_min_samples(self.drift_min_samples, origin)
+            _check_threshold(self.drift_threshold, origin)
+            _check_baseline(window, baseline, origin)
         if not _AT_RE.match(str(self.at)):
             raise BriefScheduleError(f"brief.at must be HH:MM in 24-hour form, got {self.at!r}")
         if not str(self.timezone).strip():
@@ -161,6 +192,11 @@ class BriefSchedule:
             data["entities"] = list(self.entities)
         else:
             data["job"] = self.job
+        if self.job == "drift-check":
+            data["drift_window_days"] = self.drift_window_days
+            data["drift_baseline_days"] = self.drift_baseline_days
+            data["drift_min_samples"] = self.drift_min_samples
+            data["drift_threshold"] = self.drift_threshold
         # Additive keys stay out of the default summary so a run that configures
         # neither retries nor targets writes the same payload bytes as before.
         if self.retries:
@@ -245,6 +281,52 @@ def _check_job(value: object, origin: Optional[str] = None) -> str:
     return value
 
 
+def _check_drift_days(
+    value: object, key: str, maximum: int, origin: Optional[str]
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.{key} must be an integer in 1..{maximum}, got {value!r}"
+        )
+    return value
+
+
+def _check_min_samples(value: object, origin: Optional[str]) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= DRIFT_MIN_SAMPLES_MAX
+    ):
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.drift_min_samples must be an integer in "
+            f"1..{DRIFT_MIN_SAMPLES_MAX}, got {value!r}"
+        )
+    return value
+
+
+def _check_threshold(value: object, origin: Optional[str]) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or not 0 < float(value) <= 1
+    ):
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.drift_threshold must be a number in (0, 1], got {value!r}"
+        )
+    return float(value)
+
+
+def _check_baseline(window: int, baseline: int, origin: Optional[str]) -> None:
+    """A baseline shorter than the recent window would score the same days twice."""
+
+    if baseline < window:
+        raise BriefScheduleError(
+            f"{_where(origin)}brief.drift_baseline_days ({baseline}) must be at least "
+            f"brief.drift_window_days ({window})"
+        )
+
+
 def _parse_targets(section: dict[str, Any], origin: str) -> tuple[BriefTarget, ...]:
     raw_targets = section.get("targets", [])
     if not isinstance(raw_targets, list):
@@ -325,6 +407,11 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
         # Refused by name rather than ignored: a file that names entities for a
         # job that renders none is a mistake, and silently dropping it hides it.
         raise BriefScheduleError(f"{origin}: brief.entities is not used by job {declared}")
+    unused = sorted(set(section) & set(DRIFT_KEYS))
+    if unused and declared != "drift-check":
+        raise BriefScheduleError(
+            f"{origin}: brief.{unused[0]} is not used by job {declared}"
+        )
 
     entities = section.get("entities", [])
     if not isinstance(entities, list):
@@ -351,6 +438,12 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
         backoff_seconds=_check_backoff(section.get("backoff_seconds", 0.0), origin),
         targets=_parse_targets(section, origin),
         job=declared,
+        # Left unvalidated here: ``__post_init__`` runs the same checks with the
+        # file path as origin, so the message is identical and there is one gate.
+        drift_window_days=section.get("drift_window_days", DRIFT_WINDOW_DEFAULT),
+        drift_baseline_days=section.get("drift_baseline_days", DRIFT_BASELINE_DEFAULT),
+        drift_min_samples=section.get("drift_min_samples", DRIFT_MIN_SAMPLES_DEFAULT),
+        drift_threshold=section.get("drift_threshold", DRIFT_THRESHOLD_DEFAULT),
     )
 
 
@@ -488,6 +581,8 @@ def _log_line(
     targets: int = 0,
     job: str = "brief",
     sources: Optional[int] = None,
+    drift: Optional[bool] = None,
+    cohorts: Optional[int] = None,
 ) -> str:
     record: dict[str, Any] = {"at": _iso_z(stamp), "status": status}
     if record_attempt:
@@ -502,8 +597,9 @@ def _log_line(
     # same reader and a new brief run appends the line it appended before.
     if job != "brief":
         record["job"] = job
-    if sources is not None:
-        record["sources"] = sources
+    for key, value in (("sources", sources), ("drift", drift), ("cohorts", cohorts)):
+        if value is not None:
+            record[key] = value
     return json.dumps(record, sort_keys=True)
 
 
@@ -520,6 +616,8 @@ def _record_attempt(
     entities: Optional[int] = None,
     targets: int = 0,
     sources: Optional[int] = None,
+    drift: Optional[bool] = None,
+    cohorts: Optional[int] = None,
 ) -> None:
     """Write this attempt's one run-log line and its structured event."""
 
@@ -536,6 +634,8 @@ def _record_attempt(
             targets=targets,
             job=job,
             sources=sources,
+            drift=drift,
+            cohorts=cohorts,
         ),
         max_log_lines,
     )
@@ -552,6 +652,8 @@ def _record_attempt(
         ("output", output),
         ("entities", entities),
         ("sources", sources),
+        ("drift", drift),
+        ("cohorts", cohorts),
     ):
         if value is not None:
             fields[key] = value
@@ -695,9 +797,13 @@ def _build_document(
 
         payload = build_quality_document(store, schedule, as_of=as_of)
         return payload, {"sources": len(payload["sources"])}
-    raise BriefScheduleError(  # pragma: no cover - JOB_KINDS is validated on load
-        f"brief.job {schedule.job!r} has no renderer"
-    )
+    from .drift_job import build_drift_document
+
+    payload = build_drift_document(store, schedule, as_of=as_of)
+    return payload, {
+        "drift": payload["status"] == "drift",
+        "cohorts": len(payload["by_horizon"]),
+    }
 
 
 def run_scheduled_brief(
@@ -713,7 +819,7 @@ def run_scheduled_brief(
 
     Every attempt appends exactly one typed run-log line; the wait between
     attempts goes through the injected ``sleep`` so a test never waits. The
-    retry, delivery and log pipeline is the same for both jobs — only the
+    retry, delivery and log pipeline is the same for all three jobs — only the
     document and the counts on the line differ.
     """
 
