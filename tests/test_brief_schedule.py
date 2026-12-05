@@ -1199,7 +1199,7 @@ def test_an_unknown_job_is_refused_naming_the_file_and_the_whole_set(
         load_brief_schedule(config)
 
     assert str(caught.value) == (
-        f"{config}: brief.job must be one of brief, quality-report, drift-check, got 'quality'"
+        f"{config}: brief.job must be one of brief, quality-report, drift-check, thesis-alert, got 'quality'"
     )
 
 
@@ -1484,7 +1484,7 @@ def test_the_cli_overrides_the_job_and_refuses_an_unknown_one(tmp_path: Path) ->
         env=_RUNNER_ENV,
     )
     assert refused.exit_code == 2, refused.output
-    assert _says(refused, "must be one of brief, quality-report, drift-check")
+    assert _says(refused, "must be one of brief, quality-report, drift-check, thesis-alert")
 
 
 def test_targets_deliver_a_quality_report_too(tmp_path: Path) -> None:

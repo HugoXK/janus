@@ -45,25 +45,27 @@ bytes and run-log lines are unchanged.
 | `brief` (default) | one brief per entity | yes | `brief-<stamp>.json` |
 | `quality-report` | the per-source data-quality report | no | `quality-<stamp>.json` |
 | `drift-check` | calibration drift against the configured knobs | no | `drift-<stamp>.json` |
+| `thesis-alert` | the alert engine at the run instant, recorded idempotently | yes | `alerts-<stamp>.json` |
 
 Any other value is refused with exit 2 (CLI `--job`) or a `BriefScheduleError`
-naming the file and the three accepted kinds. There is no silent fallback to
+naming the file and the four accepted kinds. There is no silent fallback to
 `brief`: a typo must not turn a report into a brief.
 
 The file contract is checked against the job the file *declares*:
 
-- `entities` is required for `job = "brief"` and refused for the other two
-  (`brief.entities is not used by job quality-report`), rather than silently
-  ignored.
+- `entities` is required for `job = "brief"` and `job = "thesis-alert"`, and
+  refused for the other two (`brief.entities is not used by job
+  quality-report`), rather than silently ignored.
 - The four `drift_*` keys are accepted only by `job = "drift-check"`; any other
-  job that carries one is refused by name.
+  job that carries one is refused by name. The three `alert_*` keys are accepted
+  only by `job = "thesis-alert"`, on the same rule.
 
 `janus briefs run --job <kind>` overrides the declared job for one invocation
 without editing the file. Because the override is a run-time choice, a config
 that declares `job = "brief"` with `entities` can still be run as
 `quality-report` or `drift-check` from a second cron entry; the override does
-not re-run the file's unused-key check, and the other two jobs ignore
-`entities`. `--json` adds `job` for a non-brief run, and the text
+not re-run the file's unused-key check, and `quality-report`/`drift-check`
+ignore `entities`. `--json` adds `job` for a non-brief run, and the text
 output says `<job> run as_of=<stamp>`.
 
 ### `quality-report`
@@ -103,9 +105,53 @@ in drift and `ok` otherwise; a breach exits 0, because a reported breach is a
 result. An empty ledger yields empty `by_horizon`/`by_regime` and `status: "ok"`
 with `insufficient_sample` cohorts where the module reports them.
 
-Both reports pin `as_of` to the run instant (`--as-of` for a replay) and never
-read the wall clock, so the same store at the same `as_of` produces the same
-bytes.
+### `thesis-alert`
+
+`job = "thesis-alert"` runs the alert engine at the run instant: a thesis that
+went non-active, a filing, an earnings marker, a drift flag or a conflict is
+written to a document and recorded, instead of waiting for someone to open the
+dashboard. The engine is the contract — `ALERT_KINDS`, `evaluate_alerts` and
+`record_alerts` are called, not reimplemented — so this job adds no alert kind,
+no severity rule and no ordering of its own.
+
+| key | range | default | meaning |
+| --- | --- | --- | --- |
+| `alert_kinds` | non-empty, distinct values of `ALERT_KINDS` | every kind | one rule per kind, in the order written |
+| `alert_cooldown_minutes` | `0..10080` integer | `1440` | how long a fired alert holds its `(kind, entity_id)` down |
+| `alert_min_severity` | `[0, 1]` finite float | `0.0` | candidates below this severity do not fire |
+
+The kinds list is validated against the engine's own `ALERT_KINDS` (imported, not
+copied), so a kind the engine gains is runnable here without a second list to
+edit, and a kind it does not know is refused by name. `entities` is required and
+becomes the `entity_ids` of every rule: the job never invents entities from the
+store, so a thesis about an entity nobody listed is not alerted on.
+
+The document has exactly `as_of`, `job`, `rules`, `alerts` and `counts`:
+
+- `rules` follows the config order; each entry is
+  `{kind, entities, cooldown_seconds, min_severity}`, and `cooldown_seconds` is
+  the configured minutes `* 60` — the engine's unit, not a second knob.
+- `alerts` is the engine's order, unchanged (`(fired_at desc, kind, entity_id)`);
+  re-sorting here would make the document disagree with the batch that was
+  recorded. Each entry is `{kind, entity_id, fired_at, citations, explain}`.
+- `counts` is `{alerts, skipped_no_citation, suppressed_by_cooldown}`, the
+  engine's own counters. An empty batch is a result: `alerts: []`, every count
+  zero, exit 0.
+
+After the document is built, `record_alerts(store, batch, recorded_at=as_of)`
+appends to `alert_state`. The run instant is the stamp, never the wall clock, so
+replaying the same `as_of` inserts `0` rows and leaves the document
+byte-identical. The number of inserted rows is `recorded`, and it lives only on
+the run-log line (`job`, `alerts`, `suppressed`, `recorded`): it describes what
+the store did, which legitimately differs between replays, and the document is
+kept a pure function of `(store, as_of, knobs)`.
+
+Delivery is `#418` — this job's output is the file, the log line and the state
+row; it adds no transport, no retry of its own and no run history.
+
+All three reports pin `as_of` to the run instant (`--as-of` for a replay) and
+never read the wall clock, so the same store at the same `as_of` produces the
+same bytes.
 
 ## Retries
 
