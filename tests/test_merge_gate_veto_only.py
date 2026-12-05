@@ -12,9 +12,6 @@ harness, not a second copy.
 
 from __future__ import annotations
 
-import json
-import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -23,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_merge_gate_veto import HEAD, _comment, _install, merge_gate
+from tests import merge_pr_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -129,101 +127,29 @@ def _write_executable(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _wrapper_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Real merge-pr.sh + merge_gate_status.py, fake gh/python3, one log."""
+def _run_wrapper(
+    tmp_path: Path, *, fail_match: str = ""
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Real merge-pr.sh over the shared five-script fixture (#413)."""
 
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    shutil.copy(ROOT / "scripts" / "merge-pr.sh", scripts / "merge-pr.sh")
-    shutil.copy(ROOT / "scripts" / "merge_gate_status.py", scripts / "merge_gate_status.py")
-    github_scripts = tmp_path / ".github" / "scripts"
-    github_scripts.mkdir(parents=True)
-    # Never executed: the fake python3 intercepts it by argv.
-    (github_scripts / "merge_gate.py").write_text("# stub\n", encoding="utf-8")
-
-    checks = tmp_path / "checks.json"
-    checks.write_text(
-        json.dumps(
-            {
-                "check_runs": [
-                    {
-                        "name": name,
-                        "status": "completed",
-                        "conclusion": "success",
-                        "completed_at": f"2026-11-30T0{index}:00:00Z",
-                    }
-                    for index, name in enumerate(
-                        ("tests-ok", "review-gate", "merge-gate"), start=1
-                    )
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    log = tmp_path / "gh.log"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-
-    _write_executable(
-        bin_dir / "gh",
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        'printf "%s\\n" "$*" >> "$GH_LOG"\n'
-        'case "$*" in\n'
-        '  "pr view "*) echo "$GH_HEAD" ;;\n'
-        '  api*check-runs*) cat "$GH_CHECKS" ;;\n'
-        '  "pr merge "*) ;;\n'
-        '  *) echo "unexpected gh: $*" >&2; exit 2 ;;\n'
-        "esac\n",
-    )
-    _write_executable(
-        bin_dir / "python3",
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        'case "$*" in\n'
-        '  *merge_gate.py*--veto-only*) exit "${VETO_RC:-0}" ;;\n'
-        "esac\n"
-        'exec "$REAL_PYTHON" "$@"\n',
-    )
-    return bin_dir, log, checks
-
-
-def _run_wrapper(tmp_path: Path, veto_rc: int) -> tuple[subprocess.CompletedProcess[str], str]:
-    bin_dir, log, checks = _wrapper_fixture(tmp_path)
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "REPO": "owner/repo",
-        "GH_TOKEN": "token",
-        "GH_LOG": str(log),
-        "GH_HEAD": HEAD,
-        "GH_CHECKS": str(checks),
-        "VETO_RC": str(veto_rc),
-        "REAL_PYTHON": sys.executable,
-    }
-    result = subprocess.run(
-        ["bash", str(tmp_path / "scripts" / "merge-pr.sh"), "12"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    return result, log.read_text(encoding="utf-8") if log.exists() else ""
+    return merge_pr_fixture.run(tmp_path, fail_match=fail_match, head=HEAD)
 
 
 def test_wrapper_does_not_merge_when_the_veto_fails(tmp_path: Path) -> None:
-    result, log = _run_wrapper(tmp_path, veto_rc=1)
+    result, log = _run_wrapper(tmp_path, fail_match="--veto-only")
 
     assert result.returncode != 0
+    assert "security veto refused" in result.stderr
     assert "pr merge" not in log
     assert "check-runs" in log
 
 
 def test_wrapper_merges_only_after_a_clear_veto(tmp_path: Path) -> None:
-    result, log = _run_wrapper(tmp_path, veto_rc=0)
+    result, log = _run_wrapper(tmp_path)
 
     assert result.returncode == 0, result.stderr
     lines = log.splitlines()
     check_index = next(i for i, line in enumerate(lines) if "check-runs" in line)
     merge_index = next(i for i, line in enumerate(lines) if line.startswith("pr merge"))
     assert merge_index > check_index
+    assert "security row: comment 7426738468 at " + HEAD in result.stdout

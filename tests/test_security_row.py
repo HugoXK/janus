@@ -14,14 +14,11 @@ other guard's input absent.
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 from tests.test_merge_gate_veto import HEAD, _comment, merge_gate
-from tests.test_merge_gate_veto_only import _write_executable
+from tests import merge_pr_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "1111111111111111111111111111111111111111"
@@ -489,79 +486,25 @@ def test_a_declared_t3_with_a_floor_path_still_needs_its_row(monkeypatch, capsys
 
 def test_merge_pr_passes_the_flag_before_the_merge() -> None:
     script = (ROOT / "scripts" / "merge-pr.sh").read_text(encoding="utf-8")
-    gate = next(
-        line
-        for line in script.splitlines()
-        if "merge_gate.py" in line and "--veto-only" in line
-    )
-    assert "--require-security-row" in gate
+    # The veto runs the verified copy with both flags on one command line, and
+    # it runs before the merge command is built.
+    assert "--veto-only --require-security-row --pr" in script
     assert script.index("--require-security-row") < script.index("gh pr merge")
 
 
 def test_wrapper_does_not_merge_when_the_row_gate_fails(tmp_path: Path) -> None:
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    log = tmp_path / "gh.log"
-    checks = tmp_path / "checks.json"
-    checks.write_text(
-        '{"check_runs": [{"name": "tests-ok", "status": "completed", '
-        '"conclusion": "success", "completed_at": "2026-12-04T02:00:00Z"}]}',
-        encoding="utf-8",
-    )
-    _write_executable(
-        bindir / "gh",
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        'printf "%s\\n" "$*" >> "$GH_LOG"\n'
-        'case "$*" in\n'
-        '  "pr view "*) echo "$GH_HEAD" ;;\n'
-        '  api*check-runs*) cat "$GH_CHECKS" ;;\n'
-        '  "pr merge "*) ;;\n'
-        '  *) echo "unexpected gh: $*" >&2; exit 2 ;;\n'
-        "esac\n",
-    )
     # Fail only when the row gate is actually invoked, so this run proves the
-    # wrapper propagates *that* failure rather than the veto's.
-    _write_executable(
-        bindir / "python3",
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        'case "$*" in\n'
-        '  *--require-security-row*) echo "security row: missing" >&2; exit 9 ;;\n'
-        "esac\n"
-        'exec "$REAL_PYTHON" "$@"\n',
-    )
-    env = {
-        **os.environ,
-        "PATH": f"{bindir}:{os.environ['PATH']}",
-        "REPO": "owner/repo",
-        "GH_TOKEN": "token",
-        "GH_LOG": str(log),
-        "GH_HEAD": HEAD,
-        "GH_CHECKS": str(checks),
-        "REAL_PYTHON": sys.executable,
-    }
-    script = ROOT / "scripts" / "merge-pr.sh"
-    target = tmp_path / "scripts"
-    target.mkdir()
-    shutil.copy(script, target / "merge-pr.sh")
-    shutil.copy(ROOT / "scripts" / "merge_gate_status.py", target / "merge_gate_status.py")
-
-    result = subprocess.run(
-        ["bash", str(target / "merge-pr.sh"), "12"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    # wrapper propagates *that* failure rather than the veto's or the rollup's.
+    result, log = merge_pr_fixture.run(tmp_path, fail_match="--require-security-row")
 
     assert result.returncode != 0
-    assert "pr merge" not in log.read_text(encoding="utf-8")
+    assert "security veto refused" in result.stderr
+    assert "pr merge" not in log
 
 
 def test_the_merge_record_template_names_the_row() -> None:
     checklist = (ROOT / "docs" / "REVIEW-CHECKLIST.md").read_text(encoding="utf-8")
-    assert "Security-row:" in checklist
+    assert "security row: comment" in checklist
     assert "risk:T2`/`risk:T3" in checklist
     adr = (ROOT / "docs" / "adr" / "0004-merge-decision.md").read_text(encoding="utf-8")
     assert "require-security-row" in adr

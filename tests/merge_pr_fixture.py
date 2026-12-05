@@ -1,0 +1,196 @@
+"""Shared fixture for the ``scripts/merge-pr.sh`` wrapper tests (#413).
+
+The merge path is bash and now verifies five gate scripts against ``main``
+before it runs them, so a wrapper test needs all five files in a throwaway
+checkout plus a ``gh`` that can serve the contents API. This module builds that
+checkout, a fake ``gh`` that reads the contents it is asked for out of the same
+checkout (so identity passes unless the test edits a file), and a fake
+``python3`` that can fail on a chosen argv pattern or hand over to the real
+interpreter.
+
+Nothing here touches the network.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+HEAD = "a" * 40
+
+GATE_PATHS = (
+    "scripts/merge_gate_status.py",
+    "scripts/check-verdict.py",
+    ".github/scripts/merge_gate.py",
+    ".github/scripts/review_gate.py",
+    ".github/scripts/seat_token.py",
+)
+
+GATE_STUB = (
+    "#!/usr/bin/env python3\n"
+    '"""Veto stub: implements --require-security-row for the merge path."""\n'
+    "import os\n"
+    "import sys\n"
+    "\n"
+    "from review_gate import CLEAR\n"
+    "\n"
+    "\n"
+    "def main() -> int:\n"
+    "    if not CLEAR:\n"
+    '        print("merge veto: blocked")\n'
+    "        return 1\n"
+    "    head = os.environ.get('STUB_HEAD', '')\n"
+    "    print('security row: comment 7426738468 at ' + head)\n"
+    '    print("merge veto: clear")\n'
+    "    return 0\n"
+    "\n"
+    "\n"
+    'if __name__ == "__main__":\n'
+    "    raise SystemExit(main())\n"
+)
+
+CHECKER_STUB = (
+    "#!/usr/bin/env python3\n"
+    '"""Verdict stub: prints the line the merge path quotes."""\n'
+    "import sys\n"
+    "\n"
+    "repo, pr = sys.argv[1], sys.argv[2]\n"
+    "head = sys.argv[sys.argv.index('--head') + 1]\n"
+    "print('MERGE OK: ' + repo + ' #' + pr + ' at ' + head[:12])\n"
+    "raise SystemExit(0)\n"
+)
+
+REVIEW_STUB = '"""Sibling stub: resolves only when the copy keeps its directory."""\nCLEAR = True\n'
+SEAT_STUB = '"""Seat stub."""\nSEATS_BY_TIER = {"risk:t3": 2, "risk:t2": 1, "risk:t1": 1}\n'
+
+
+def write_executable(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def _fake_gh() -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'printf "%s\\n" "$*" >> "$GH_LOG"\n'
+        'case "$*" in\n'
+        '  "pr view "*) echo "$GH_HEAD" ;;\n'
+        '  api*check-runs*) cat "$GH_CHECKS" ;;\n'
+        '  api*"/contents/"*)\n'
+        '    url="$2"\n'
+        '    path="${url#*/contents/}"\n'
+        '    path="${path%?ref=main}"\n'
+        '    blob="$(git -C "$GH_CHECKOUT" hash-object -- "$path")"\n'
+        '    printf \'{"sha":"%s","content":"%s"}\\n\' "$blob" \\\n'
+        '      "$(base64 -w0 "$GH_CHECKOUT/$path")"\n'
+        "    ;;\n"
+        '  "pr merge "*) ;;\n'
+        '  *) echo "unexpected gh: $*" >&2; exit 2 ;;\n'
+        "esac\n"
+    )
+
+
+def _fake_python() -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'if [ -n "${PY_FAIL_MATCH:-}" ]; then\n'
+        '  case "$*" in\n'
+        '    *"$PY_FAIL_MATCH"*) echo "python3 stub: refusing on purpose" >&2; '
+        'exit "${PY_FAIL_RC:-9}" ;;\n'
+        "  esac\n"
+        "fi\n"
+        'exec "$REAL_PYTHON" "$@"\n'
+    )
+
+
+def build(tmp_path: Path, *, conclusion: str = "success") -> tuple[Path, Path, Path]:
+    """Build the throwaway checkout; return (checkout, bin_dir, log_path)."""
+
+    checkout = tmp_path / "checkout"
+    (checkout / "scripts").mkdir(parents=True)
+    (checkout / ".github" / "scripts").mkdir(parents=True)
+    (checkout / "scripts" / "merge-pr.sh").write_text(
+        (ROOT / "scripts" / "merge-pr.sh").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (checkout / "scripts" / "merge_gate_status.py").write_text(
+        (ROOT / "scripts" / "merge_gate_status.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (checkout / "scripts" / "check-verdict.py").write_text(CHECKER_STUB, encoding="utf-8")
+    (checkout / ".github" / "scripts" / "merge_gate.py").write_text(GATE_STUB, encoding="utf-8")
+    (checkout / ".github" / "scripts" / "review_gate.py").write_text(REVIEW_STUB, encoding="utf-8")
+    (checkout / ".github" / "scripts" / "seat_token.py").write_text(SEAT_STUB, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+
+    checks = tmp_path / "checks.json"
+    checks.write_text(
+        json.dumps(
+            {
+                "check_runs": [
+                    {
+                        "name": name,
+                        "status": "completed",
+                        "conclusion": conclusion,
+                        "completed_at": f"2026-11-30T0{index}:00:00Z",
+                    }
+                    for index, name in enumerate(
+                        ("tests-ok", "review-gate", "merge-gate"), start=1
+                    )
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_executable(bin_dir / "gh", _fake_gh())
+    write_executable(bin_dir / "python3", _fake_python())
+    return checkout, bin_dir, tmp_path / "gh.log"
+
+
+def run(
+    tmp_path: Path,
+    *,
+    fail_match: str = "",
+    head: str = HEAD,
+    conclusion: str = "success",
+    extra_env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    checkout, bin_dir, log = build(tmp_path, conclusion=conclusion)
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "REPO": "owner/repo",
+        "GH_TOKEN": "token",
+        "GH_LOG": str(log),
+        "GH_HEAD": head,
+        "GH_CHECKS": str(tmp_path / "checks.json"),
+        "GH_CHECKOUT": str(checkout),
+        "TMPDIR": str(scratch),
+        "REAL_PYTHON": sys.executable,
+        "STUB_HEAD": head,
+        "PY_FAIL_MATCH": fail_match,
+        **(extra_env or {}),
+    }
+    env.pop("MERGE_PR_DRY_RUN", None)
+    result = subprocess.run(
+        ["bash", str(checkout / "scripts" / "merge-pr.sh"), "12"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    log_text = log.read_text(encoding="utf-8") if log.exists() else ""
+    return result, log_text

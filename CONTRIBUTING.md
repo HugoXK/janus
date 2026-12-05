@@ -54,13 +54,49 @@ a docs card worth filing after the issue freeze.
 
 ## Merging
 
-Use `make merge-pr PR=<number>` (or `scripts/merge-pr.sh <number>`). It selects
-the latest run per required check for the PR head and refuses to merge unless
-`tests-ok`, `review-gate`, and `merge-gate` are green. After that check and
-immediately before merging, it re-runs the security veto
-(`merge_gate.py --veto-only`) so a `security-block` label or comment posted
-after the last gate run still stops the merge. Do not use `gh pr merge`
-directly.
+Use `make merge-pr PR=<number>` (or `scripts/merge-pr.sh <number>`).
+`gh pr merge` and `--admin` are forbidden: the script is the only path that
+runs the gates and the merge as one step.
+
+The script runs five gate scripts, and only ever the copies whose bytes it
+verified against `main`:
+
+- `scripts/merge_gate_status.py` — the required-check rollup (`tests-ok`,
+  `review-gate`, `merge-gate`);
+- `scripts/check-verdict.py` — the PASS verdict, bound to the full 40-character
+  head sha, 800 characters or longer, with the seats the risk tier asks for;
+- `.github/scripts/merge_gate.py` — the security veto and the `security row:`
+  delegate;
+- `.github/scripts/review_gate.py` and `.github/scripts/seat_token.py` — the
+  import closure `merge_gate.py` loads.
+
+Each script is read from the contents API at `main`, compared with
+`git hash-object` of the local file, written to a private `mktemp -d` directory
+and executed from there with `env -u PYTHONPATH python3 -s`. A copy that drifted
+from `main` is refused (`refusing to gate with a stale copy`), and so is a copy
+that lost the capability the merge path needs. The run prints one line per
+script:
+
+```
+gate script <path> blob <api-blob> sha256 <64-hex>
+```
+
+a merge record quotes all five. It also quotes the row line the veto prints,
+`security row: comment <id> at <head>`, and that sha must equal the merged head.
+
+A head that moves after gating aborts with
+`merge-pr: head moved from <first-12> to <second-12>; re-run the gate`, in
+addition to `gh pr merge --match-head-commit <head>`; the two are belt and
+braces, not alternatives. `MERGE_PR_DRY_RUN=1` prints the exact merge command
+(`would run: gh pr merge … --match-head-commit <head>`) and exits without
+merging, but it still gates.
+
+One expected refusal: `scripts/check-verdict.py` does not exist on `main` until
+the PR that adds it merges, so running the new script before that merge prints
+`merge-pr: cannot read scripts/check-verdict.py at <repo>@main (404); refusing
+to gate`. That is correct — not a regression, and not to be worked around with a
+path whitelist, which would let any copy of the checker run. After that merge
+the file is on `main` and the five digest lines print.
 
 ## Pull requests
 
