@@ -28,9 +28,11 @@ On `429` and `5xx`, an integer `Retry-After` (delta-seconds) replaces the local
 `0.5 * 2**attempt` pause, capped at 60 seconds. Known limits: only the
 delta-seconds form is read — an HTTP-date `Retry-After` needs the client clock
 to interpret, so it is treated as missing and falls back to the exponential
-pause; a value above the cap, a negative number or a non-integer is treated the
-same way, so a hostile header cannot park a CLI for a day; and the header changes
-the wait only, never the three-attempt limit.
+pause; a value above the cap, a negative number, a non-integer or a non-ASCII
+digit is treated the same way, so a hostile header cannot park a CLI for a day;
+and the header changes the wait only, never the three-attempt limit. Falling
+back over the cap is deliberately *shorter* than the server asked for: honouring
+`86400` is the bug, not the fix.
 
 Adapters return `Observation` objects. They never write to the store directly;
 the scheduler owns persistence.

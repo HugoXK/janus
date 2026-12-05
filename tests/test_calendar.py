@@ -471,3 +471,5 @@ def test_ingestion_docs_record_the_retry_after_limits() -> None:
     flat = " ".join(text.split())
     assert "Retry-After" in text
     assert "HTTP-date" in flat
+    assert "non-ASCII digit" in flat
+    assert "deliberately *shorter*" in flat

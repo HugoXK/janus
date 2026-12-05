@@ -219,7 +219,13 @@ def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
         _fetch(source)
 
 
-def _retry_handler(status: int, headers: dict[str, str], calls: list[httpx.Request], *, succeed_on: int = 2):
+def _retry_handler(
+    status: int,
+    headers: dict[str, str] | list[tuple[bytes, bytes]],
+    calls: list[httpx.Request],
+    *,
+    succeed_on: int = 2,
+):
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if len(calls) >= succeed_on:
@@ -259,6 +265,26 @@ def _delays_for(status: int, retry_after: str | None, monkeypatch) -> list[float
     return clock.delays
 
 
+def _delays_for_raw_header(
+    status: int,
+    raw_headers: list[tuple[bytes, bytes]],
+    monkeypatch,
+) -> list[float]:
+    """As ``_delays_for``, but the headers are wire bytes rather than ``str``."""
+
+    import janus.data.rss as rss_module
+
+    clock = _Clock()
+    monkeypatch.setattr(rss_module, "time", clock)
+    calls: list[httpx.Request] = []
+    source = rss_module.RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(_retry_handler(status, raw_headers, calls))),
+    )
+    assert _fetch(source)
+    return clock.delays
+
+
 def test_retry_after_seconds_is_honoured_on_429_and_503(monkeypatch) -> None:
     """AC9: the server's delta-seconds wins over exponential backoff."""
 
@@ -284,6 +310,40 @@ def test_unusable_retry_after_falls_back_to_exponential_backoff(
     """AC9/AC10: bad shapes fall back; HTTP-date is 'missing', not parsed."""
 
     assert _delays_for(429, retry_after, monkeypatch) == [expected]
+
+
+@pytest.mark.parametrize("raw", [b"\xb2", b"\xc2\xb2", b"\xd9\xa1\xd9\xa2"])
+def test_non_ascii_retry_after_is_missing_and_never_crashes(monkeypatch, raw) -> None:
+    """A header that decodes to a Unicode digit is 'missing', not a ValueError.
+
+    ``str.isdigit()`` is true for characters ``int()`` refuses (``²``), and it is
+    also true for non-ASCII digits ``int()`` accepts (``١٢``); both must fall
+    back to the local backoff. The header is built from wire bytes because
+    ``headers={"Retry-After": "²"}`` cannot be encoded.
+    """
+
+    assert _delays_for_raw_header(429, [(b"Retry-After", raw)], monkeypatch) == [0.5]
+
+
+def test_non_ascii_retry_after_still_ends_as_data_unavailable(monkeypatch) -> None:
+    """The typed-failure contract survives an untrusted header on every attempt."""
+
+    import janus.data.rss as rss_module
+    from janus.data.base import DataUnavailable
+
+    clock = _Clock()
+    monkeypatch.setattr(rss_module, "time", clock)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers=[(b"Retry-After", b"\xb2")])
+
+    source = rss_module.RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(DataUnavailable, match="after retries"):
+        _fetch(source)
+    assert clock.delays == [0.5, 1.0, 2.0]
 
 
 def test_retry_after_does_not_add_attempts(monkeypatch) -> None:

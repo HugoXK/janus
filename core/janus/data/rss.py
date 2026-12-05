@@ -35,14 +35,15 @@ def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
     Only the delta-seconds form is read: an HTTP-date is a valid ABNF form but
     needs the client clock to interpret, so it is treated as missing and the
     caller keeps its exponential backoff. Anything that is not a plain run of
-    digits (``-3``, ``abc``, ``1.5``, ``+7``) is likewise missing.
+    ASCII digits (``-3``, ``abc``, ``1.5``, ``+7``, and the non-ASCII digits
+    ``str.isdigit`` also admits) is likewise missing.
     """
 
     raw = response.headers.get("Retry-After")
     if raw is None:
         return None
     text = raw.strip()
-    if not text.isdigit():
+    if not (text.isascii() and text.isdigit()):
         return None
     seconds = int(text)
     if seconds > RETRY_AFTER_LIMIT:
