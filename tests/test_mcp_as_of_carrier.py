@@ -14,15 +14,17 @@ modules in this directory assert without knowing about the cut.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from janus.mcp.auth import Authorizer, TokenRegistry
+from janus.mcp.compat import SDK_QUERY_TEMPLATES
 from janus.mcp.server import build_server
 from janus.mcp.service import JanusService
-from janus.memory.models import Thesis
+from janus.memory.models import Prediction, Thesis
 from janus.memory.store import JanusStore
 
 #: One fixed instant: nothing here may depend on the wall clock.
@@ -170,3 +172,157 @@ def test_docs_mark_the_thesis_list_optional_and_say_the_default_is_now() -> None
 
     assert "| `janus_thesis_list` | `optional` |" in docs
     assert "A tool declared `optional` accepts `as_of`" in docs
+
+
+# --- #530: the theses and forecasts resources take the cut in the URI --------
+
+
+def _prediction(
+    store: JanusStore,
+    prediction_id: str,
+    *,
+    as_of: datetime,
+    created_at: datetime,
+    thesis_id: str = "thesis-0000",
+) -> None:
+    store.insert_prediction(
+        Prediction(
+            id=prediction_id,
+            thesis_id=thesis_id,
+            target="direction",
+            horizon="1M",
+            probability=0.5,
+            model_version="logit-v1",
+            features_hash=f"features-{prediction_id}",
+            created_at=created_at,
+            as_of=as_of,
+        )
+    )
+
+
+def _read_text(server, uri: str) -> str:
+    contents = asyncio.run(server.read_resource(uri))
+    return next(iter(contents)).content
+
+
+def _read(server, uri: str) -> dict:
+    return json.loads(_read_text(server, uri))
+
+
+def _z(stamp: datetime) -> str:
+    return stamp.isoformat().replace("+00:00", "Z")
+
+
+def _query_templates_only() -> None:
+    if not SDK_QUERY_TEMPLATES:
+        pytest.skip("mcp 1.x: no query templates; this is the 2.x read")
+
+
+def _no_query_templates_only() -> None:
+    if SDK_QUERY_TEMPLATES:
+        pytest.skip("mcp 2.x: query templates exist; this is the 1.x read")
+
+
+def test_the_theses_resource_takes_the_cut_in_the_uri() -> None:
+    _query_templates_only()
+    store = JanusStore(":memory:")
+    _thesis(store, "visible", as_of=T - HOUR, created_at=T - HOUR)
+    _thesis(store, "future", as_of=T + HOUR, created_at=T)
+    server = _server(store)
+
+    payload = _read(server, f"janus://theses?as_of={_z(T)}")
+    tool = _call(server, "janus_thesis_list", as_of=_iso(T))
+
+    assert [row["id"] for row in payload["rows"]] == ["visible"]
+    assert [row["id"] for row in payload["rows"]] == [
+        row["id"] for row in tool["rows"]
+    ]
+    assert payload["uri"] == "janus://theses"
+    assert payload["requested_as_of"] == _iso(T)
+
+
+def test_the_forecasts_resource_takes_the_cut_in_the_uri() -> None:
+    _query_templates_only()
+    store = JanusStore(":memory:")
+    _thesis(store, "thesis-0000", as_of=T - 2 * HOUR, created_at=T - 2 * HOUR)
+    _prediction(store, "visible", as_of=T - HOUR, created_at=T - HOUR)
+    _prediction(store, "future", as_of=T + HOUR, created_at=T)
+    server = _server(store)
+
+    payload = _read(server, f"janus://forecasts?as_of={_z(T)}")
+    tool = _call(server, "janus_forecast_list", as_of=_iso(T))
+
+    assert [row["id"] for row in payload["rows"]] == ["visible"]
+    assert [row["id"] for row in payload["rows"]] == [
+        row["id"] for row in tool["rows"]
+    ]
+    assert payload["requested_as_of"] == _iso(T)
+
+
+def test_a_bare_resource_read_stays_the_old_payload() -> None:
+    _query_templates_only()
+    store = JanusStore(":memory:")
+    _thesis(store, "one", as_of=T, created_at=T)
+    server = _server(store)
+
+    payload = _read(server, "janus://theses")
+
+    assert set(payload) == {"rows", "limit", "returned", "has_more", "uri"}
+    assert "requested_as_of" not in payload
+    assert [row["id"] for row in payload["rows"]] == ["one"]
+
+
+@pytest.mark.parametrize("bad", ["2026-06-01T12:00:00", "yesterday"])
+def test_a_bad_resource_cut_is_refused_by_name(bad: str) -> None:
+    _query_templates_only()
+    payload = _read(_server(JanusStore(":memory:")), f"janus://theses?as_of={bad}")
+
+    assert "as_of" in payload["error"]["message"]
+
+
+def test_the_resource_filters_before_it_pages() -> None:
+    """250 later theses must not push the 3 visible ones out of the first page."""
+
+    _query_templates_only()
+    store = JanusStore(":memory:")
+    for index in range(3):
+        _thesis(
+            store,
+            f"visible-{index}",
+            as_of=T - timedelta(days=1 + index),
+            created_at=T - timedelta(days=1 + index),
+        )
+    for index in range(220):
+        _thesis(store, f"future-{index}", as_of=T + HOUR, created_at=T)
+
+    payload = _read(_server(store), f"janus://theses?as_of={_z(T)}")
+
+    assert payload["returned"] == 3
+    assert payload["has_more"] is False
+    assert {row["id"] for row in payload["rows"]} == {
+        "visible-0",
+        "visible-1",
+        "visible-2",
+    }
+
+
+def test_the_legacy_registration_does_not_answer_a_query() -> None:
+    """1.x has no query templates: the bare URI stays, a query must not match."""
+
+    _no_query_templates_only()
+    store = JanusStore(":memory:")
+    _thesis(store, "one", as_of=T, created_at=T)
+    server = _server(store)
+
+    with pytest.raises(Exception) as caught:
+        asyncio.run(server.read_resource(f"janus://theses?as_of={_z(T)}"))
+    assert "unknown" in str(caught.value).lower()
+
+
+def test_docs_list_the_query_templates_for_both_row_lists() -> None:
+    docs = (Path("docs") / "MCP.md").read_text(encoding="utf-8")
+    table = docs[docs.index("## Resources") :]
+
+    assert "`janus://theses{?as_of}`" in table
+    assert "`janus://forecasts{?as_of}`" in table
+    assert "1.x" in table

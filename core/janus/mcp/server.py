@@ -117,7 +117,13 @@ _RESOURCE_PAGE_TOOLS = {
 }
 
 
-def _paged_resource(uri: str, rows: list[dict[str, Any]], limit: int) -> str:
+def _paged_resource(
+    uri: str,
+    rows: list[dict[str, Any]],
+    limit: int,
+    *,
+    requested_as_of: Optional[str] = None,
+) -> str:
     """Serialise one bounded resource page that says it is a page (#493).
 
     The tools answer :func:`page_payload`; a resource body is not a tool
@@ -126,10 +132,15 @@ def _paged_resource(uri: str, rows: list[dict[str, Any]], limit: int) -> str:
     is true exactly when the page came back full, and only then do
     ``truncated``/``hint`` appear: a caller tests for the key, so a missing key
     must mean "nothing was cut", never "false".
+
+    ``requested_as_of`` is echoed only when the URI named a cut (#530): a bare
+    read has no request to report and must keep yesterday's bytes exactly.
     """
 
     page = page_payload(rows[:limit], limit=limit, offset=0)
     page.pop("offset")
+    if requested_as_of is not None:
+        page["requested_as_of"] = requested_as_of
     page["uri"] = uri
     if page["has_more"]:
         page["truncated"] = True
@@ -704,20 +715,25 @@ def build_server(
         service.require_resource("janus://entities")
         return json.dumps(service.list_entities(), default=str)
 
-    @server.resource("janus://theses")
-    @_guarded_json
-    def theses_resource() -> str:
+    def _theses_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://theses")
+        # The service applies the cut before its page (#529); the echo names the
+        # request, never the store's clock.
+        rows = service.list_theses(as_of=as_of)
+        requested = None if as_of is None else _strict_time(as_of).isoformat()
         return _paged_resource(
-            "janus://theses", service.list_theses(), check_limit(None)
+            "janus://theses", rows, check_limit(None), requested_as_of=requested
         )
 
-    @server.resource("janus://forecasts")
-    @_guarded_json
-    def forecasts_resource() -> str:
+    def _forecasts_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://forecasts")
+        stamp = None if as_of is None else _strict_time(as_of)
+        rows = service.list_forecasts(as_of=stamp)
         return _paged_resource(
-            "janus://forecasts", service.list_forecasts(), check_limit(None)
+            "janus://forecasts",
+            rows,
+            check_limit(None),
+            requested_as_of=None if stamp is None else stamp.isoformat(),
         )
 
     @server.resource("janus://calibration")
@@ -792,7 +808,17 @@ def build_server(
 
     if SDK_QUERY_TEMPLATES:
         # ``mcp`` 2.x: the instant rides in the query, and the template matcher
-        # still matches the bare URI, so the classic three reads are unchanged.
+        # still matches the bare URI, so the classic reads are unchanged.
+        @server.resource("janus://theses{?as_of}")
+        @_guarded_json
+        def theses_resource(as_of: Optional[str] = None) -> str:
+            return _theses_page(as_of)
+
+        @server.resource("janus://forecasts{?as_of}")
+        @_guarded_json
+        def forecasts_resource(as_of: Optional[str] = None) -> str:
+            return _forecasts_page(as_of)
+
         @server.resource("janus://market{?as_of}")
         @_guarded_json
         def market_resource(as_of: Optional[str] = None) -> str:
@@ -816,6 +842,16 @@ def build_server(
         # 1.x cannot compile ``{?as_of}``: these stay queryless, and a client
         # that appends one gets an unknown-resource error rather than a page
         # that silently ignores the instant (docs/MCP.md says so).
+        @server.resource("janus://theses")
+        @_guarded_json
+        def theses_resource_v1() -> str:
+            return _theses_page(None)
+
+        @server.resource("janus://forecasts")
+        @_guarded_json
+        def forecasts_resource_v1() -> str:
+            return _forecasts_page(None)
+
         @server.resource("janus://market")
         @_guarded_json
         def market_resource_v1() -> str:

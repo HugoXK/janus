@@ -72,7 +72,9 @@ before it pages, and echoes `requested_as_of` when a cut was given.
 | URI | Payload |
 | --- | --- |
 | `janus://theses` | First page (bounded, `JANUS_MCP_DEFAULT_LIMIT`) |
+| `janus://theses{?as_of}` | That first page cut at `as_of`; echoes `requested_as_of` |
 | `janus://forecasts` | First page (bounded, `JANUS_MCP_DEFAULT_LIMIT`) |
+| `janus://forecasts{?as_of}` | That first page cut at `as_of`; echoes `requested_as_of` |
 | `janus://calibration` | Calibration report |
 | `janus://entities` | Entity graph catalog |
 | `janus://provenance` | Citation catalog for known observations |
@@ -81,6 +83,10 @@ before it pages, and echoes `requested_as_of` when a cut was given.
 | `janus://sector/{name}{?as_of}` | Sector dashboard with the named sector row at `as_of` |
 | `janus://stock` | Says which template answers a stock read |
 | `janus://stock/{entity}{?as_of}` | Stock dashboard for one entity at `as_of`; `{entity}` must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` |
+
+On `mcp` 1.x the `{?as_of}` templates do not compile, so the bare URIs stay and
+a client that appends `?as_of=` gets an unknown-resource error rather than a
+page that silently answers with now.
 
 The three dashboard resources are **reads over materialized features**, not
 live computations: the vector is written by
