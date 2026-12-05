@@ -77,7 +77,12 @@ def test_the_tool_returns_exactly_the_report_payload() -> None:
         forecasts=FORECASTS,
     )
 
-    assert payload == _module_payload()
+    # The served record carries its provenance marker beside the report
+    # payload (#495); everything else is the module's own document.
+    assert {key: value for key, value in payload.items() if key != "provenance"} == (
+        _module_payload()
+    )
+    assert payload["provenance"] == "computed"
     # Strict JSON: a NaN would come out as a bare token and read as valid.
     assert "NaN" not in json.dumps(payload, allow_nan=False)
 

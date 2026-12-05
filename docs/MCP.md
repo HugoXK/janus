@@ -417,6 +417,59 @@ anything.
 persisted bucket state; `docs/SECURITY-THREAT-MODEL.md` keeps the concurrency
 quota as residual risk.
 
+## How served text is shaped
+
+Every tool and resource serves text the caller did not write. `core/janus/mcp/text.py`
+does two mechanical things on the way out, and one marker, so a reader can see
+what happened:
+
+**Removed format controls.** Each removed code point becomes `U+FFFD`, never
+disappears, so the loss is visible and offsets stay stable. Removed: C0 controls
+except `\n` and `\t`, `DEL` (`U+007F`), C1 controls (`U+0080`–`U+009F`),
+`U+2028`/`U+2029`, the bidi controls `U+200E`/`U+200F`/`U+202A`–`U+202E`/
+`U+2066`–`U+2069`, the zero-width set `U+200B`–`U+200D`, and `U+FEFF`. Kept:
+every printable character, emoji, combining mark, CJK character and Arabic or
+Hebrew *letter*, plus newline and tab. One code point at a time — no regular
+expression — so a substring such as `system:` in an observation is data and
+survives.
+
+**A capped field.** A single string field keeps at most
+`MAX_SERVED_FIELD_CHARS` (`8192`) code points, measured after scrubbing. A
+longer value becomes its first 8192 code points plus the literal suffix
+`… [truncated <n> chars]`, and the record names the field in
+`truncated_fields`. A field at the cap exactly is not truncated; a nested field
+is named by its dotted path (`items.0.lesson`).
+
+**A provenance word.** Each served record gains `"provenance"`: `"stored"` for
+a record read back as saved (theses, predictions, personas, entities,
+observations), `"computed"` for a document this process calculated
+(calibration, drift, risk budget, panel documents), `"mixed"` when both
+contribute (a debrief's stored lessons plus computed attribution). The marker is
+set by the serving method, never stored inside a field, and `provenance_trace`
+keeps its lineage document unchanged: "where did this observation come from" is
+a different question from "is this record stored or computed".
+
+A document that already owns a `provenance` of its own is not overwritten: the
+online calibration report keeps `provenance.prediction_ids`, and the word goes
+to `provenance_kind` instead, so a caller can read both. A record already
+serving one of the three words is not re-marked.
+
+```json
+{"id": "th-1", "statement": "AAPL…won", "horizon": "1M",
+ "provenance": "stored"}
+```
+
+**What this cannot do.** It is not prompt-injection detection. Ordinary prose
+that argues for a wrong conclusion survives intact, because the control is
+mechanical; the rule that keeps the model honest is that indicators, features,
+calibration and settlement are computed by deterministic software and the model
+only reasons over returned data (`CONTRIBUTING.md`, "Principles"). Read the
+marker as "where this text came from", not as "this text is safe to obey".
+Stored bytes are untouched: a thesis saved with a bidi override keeps that byte
+in SQLite, and the audit chain still verifies over the stored payload. This is
+the MCP surface only: the CLI `--json` lists read the store directly and keep
+their shape (their golden key sets are unchanged).
+
 ## Error payloads
 
 Every failure that reaches a caller is reshaped by `core/janus/mcp/errors.py`

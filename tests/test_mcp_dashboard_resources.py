@@ -62,7 +62,9 @@ def _canonical(payload: dict) -> str:
 def test_market_panel_matches_the_dashboard_contract() -> None:
     payload = _service().market_panel(AS_OF)
 
-    assert set(payload) == set(MarketDashboard.model_fields)
+    # The contract's own fields plus the served-record marker (#495).
+    assert set(payload) - {"provenance"} == set(MarketDashboard.model_fields)
+    assert payload["provenance"] == "computed"
     assert payload["regime"] == "risk-on"
     assert payload["breadth"]["percent_above_ma"] == pytest.approx(0.62)
     assert payload["volatility"]["vix"] == pytest.approx(16.8)
@@ -100,7 +102,9 @@ def test_market_panel_reports_missing_data_as_an_explicit_error() -> None:
 def test_sector_panel_returns_the_named_sector() -> None:
     payload = _service().sector_panel(AS_OF, name="Technology")
 
-    assert set(payload) == set(SectorDashboard.model_fields)
+    # The contract's own fields plus the served-record marker (#495).
+    assert set(payload) - {"provenance"} == set(SectorDashboard.model_fields)
+    assert payload["provenance"] == "computed"
     assert payload["benchmark"] == "SPX"
     assert [row["sector"] for row in payload["sectors"]] == ["Technology"]
     assert payload["sectors"][0]["quadrant"] == "leading"
@@ -142,7 +146,9 @@ def test_sector_error_string_names_the_sector_and_the_command() -> None:
 def test_stock_panel_returns_the_materialized_entity() -> None:
     payload = _service().stock_panel("NVDA", AS_OF)
 
-    assert set(payload) == set(StockDashboard.model_fields)
+    # The contract's own fields plus the served-record marker (#495).
+    assert set(payload) - {"provenance"} == set(StockDashboard.model_fields)
+    assert payload["provenance"] == "computed"
     assert payload["entity_id"] == "NVDA"
     assert payload["close"] == pytest.approx(232.5)
     assert payload["as_of"].startswith("2026-01-02")
