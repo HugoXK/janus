@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import click
+import typer
 import typer.main
+from typer.core import TyperGroup
+from typer.main import get_command
 
 from janus.cli import app
 from janus.dx.asof_manifest import (
@@ -50,16 +52,32 @@ def test_every_as_of_entry_points_at_a_real_option() -> None:
             assert AS_OF_OPTION in {opt for param in params for opt in getattr(param, "opts", ())}
 
 
-def _group(*commands: click.Command) -> click.Group:
-    group = click.Group("root")
-    for command in commands:
-        group.add_command(command)
-    return group
+def _command(name: str, *, with_as_of: bool) -> object:
+    """A real Typer command object, built through the public Typer API.
+
+    Deliberately not ``click.Command(...)``: ``click`` is not a declared
+    dependency of this package (Typer inlines its own copy), so importing it
+    here fails on a clean CI install with ModuleNotFoundError.
+    """
+
+    sub = typer.Typer()
+    if with_as_of:
+
+        @sub.command(name)
+        def with_cut(as_of: str = typer.Option("", AS_OF_OPTION)) -> None:
+            """A synthetic command that honours the cut."""
+
+    else:
+
+        @sub.command(name)
+        def without_cut() -> None:
+            """A synthetic command that takes no cut."""
+
+    return get_command(sub)
 
 
-def _command(name: str, *, with_as_of: bool) -> click.Command:
-    params = [click.Option([AS_OF_OPTION])] if with_as_of else []
-    return click.Command(name, params=params)
+def _group(*commands: object) -> TyperGroup:
+    return TyperGroup(name="root", commands=list(commands))  # type: ignore[arg-type]
 
 
 def test_a_missing_entry_is_reported() -> None:
@@ -99,7 +117,7 @@ def test_a_short_or_placeholder_reason_is_reported() -> None:
 
 
 def test_a_group_is_walked_to_its_leaves_and_paths_are_space_joined() -> None:
-    tree = command_tree(_group(_command("one", with_as_of=False), click.Command("two")))
+    tree = command_tree(_group(_command("one", with_as_of=False), _command("two", with_as_of=False)))
     assert set(tree) == {"one", "two"}
 
 
