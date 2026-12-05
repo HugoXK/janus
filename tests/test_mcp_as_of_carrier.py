@@ -25,6 +25,7 @@ from janus.mcp.compat import SDK_QUERY_TEMPLATES
 from janus.mcp.server import build_server
 from janus.mcp.service import JanusService
 from janus.memory.entities import Entity, EntityGraph
+from janus.forecast.ledger import PredictionLedger
 from janus.memory.models import Observation, ObservationKind, Prediction, Thesis
 from janus.memory.spans import SourceSpan, SpanStore
 from janus.memory.store import JanusStore
@@ -658,3 +659,102 @@ def test_docs_mark_source_citation_optional() -> None:
     docs = (Path("docs") / "MCP.md").read_text(encoding="utf-8")
 
     assert "| `janus_source_citation` | `optional` |" in docs
+
+
+# --- #534: calibration at the MCP surface takes the cut ----------------------
+
+
+def _settled_store() -> JanusStore:
+    """One prediction settled before T, one settled after T but before T+1d."""
+
+    store = JanusStore(":memory:")
+    _thesis(store, "thesis-a", as_of=T - 2 * timedelta(days=1), created_at=T - 2 * timedelta(days=1))
+    ledger = PredictionLedger(store)
+    before = ledger.record(
+        thesis_id="thesis-a",
+        target="direction",
+        horizon="1M",
+        as_of=T - 2 * timedelta(days=1),
+        model_version="logit-v1",
+        features_hash="features-before",
+        probability=0.9,
+    )
+    after = ledger.record(
+        thesis_id="thesis-a",
+        target="direction",
+        horizon="1M",
+        as_of=T - timedelta(days=1),
+        model_version="logit-v1",
+        features_hash="features-after",
+        probability=0.2,
+    )
+    ledger.settle(
+        before.id,
+        realized_value={"direction": "up"},
+        source="test",
+        realized_at=T - HOUR,
+        score=1.0,
+    )
+    ledger.settle(
+        after.id,
+        realized_value={"direction": "down"},
+        source="test",
+        realized_at=T + HOUR,
+        score=0.0,
+    )
+    return store
+
+
+def test_calibration_at_a_cut_does_not_count_a_later_settlement() -> None:
+    server = _server(_settled_store())
+
+    early = _call(server, "janus_calibrate", as_of=_iso(T))
+    late = _call(server, "janus_calibrate", as_of=_iso(T + 2 * timedelta(days=1)))
+
+    assert early["n"] == 1
+    assert late["n"] == 2
+    assert early["as_of"] == _iso(T)
+    assert early["requested_as_of"] == _iso(T)
+
+
+def test_a_default_calibration_read_is_unchanged() -> None:
+    store = _settled_store()
+    server = _server(store)
+
+    payload = _call(server, "janus_calibrate")
+    direct = _service(store).calibrate()
+
+    assert payload == direct
+    assert "requested_as_of" not in payload
+    assert set(payload) == set(direct)
+
+
+def test_the_calibration_resource_takes_the_cut_in_the_uri() -> None:
+    _query_templates_only()
+    server = _server(_settled_store())
+
+    payload = _read(server, f"janus://calibration?as_of={_z(T)}")
+    tool = _call(server, "janus_calibrate", as_of=_iso(T))
+
+    assert payload["n"] == 1
+    assert payload["as_of"] == _iso(T)
+    assert payload["requested_as_of"] == _iso(T)
+    assert payload == tool
+
+
+def test_the_legacy_calibration_registration_does_not_answer_a_query() -> None:
+    _no_query_templates_only()
+    server = _server(_settled_store())
+
+    with pytest.raises(Exception) as caught:
+        asyncio.run(server.read_resource(f"janus://calibration?as_of={_z(T)}"))
+    assert "unknown" in str(caught.value).lower()
+
+
+def test_docs_mark_calibrate_optional_and_note_the_cli_halves() -> None:
+    docs = (Path("docs") / "MCP.md").read_text(encoding="utf-8")
+
+    assert "| `janus_calibrate` | `optional` |" in docs
+    resources = docs[docs.index("## Resources") :]
+    assert "`janus://calibration{?as_of}`" in resources
+    assert "#520" in resources

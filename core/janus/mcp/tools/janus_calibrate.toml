@@ -1,6 +1,5 @@
 name = "janus_calibrate"
 scope = "read"
-as_of = "none"
-as_of_note = "aggregates every settled prediction; the wrapper exposes no cut today (recorded, not changed here)"
+as_of = "optional"
 description = "Calibration report over settled predictions"
 order = 11

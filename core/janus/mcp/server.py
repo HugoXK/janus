@@ -13,7 +13,7 @@ from .compat import SDK_DECODES_PERCENT, SDK_QUERY_TEMPLATES, decode_once
 from .errors import public_error
 from .limits import check_limit, check_offset
 from .registry import load_registry
-from .service import JanusService, _strict_time, materialize_hint
+from .service import JanusService, _parse_time, _strict_time, materialize_hint
 
 
 def _server_class() -> Any:
@@ -439,9 +439,20 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_calibrate() -> dict[str, Any]:
-        """Calibration report over settled predictions."""
-        return service.calibrate()
+    def janus_calibrate(as_of: Optional[str] = None) -> dict[str, Any]:
+        """Calibration report over settled predictions, optionally at a cut.
+
+        ``service.calibrate`` already cuts at ``as_of``; this wrapper names the
+        instant it answered at (``as_of``) and echoes the request
+        (``requested_as_of``), so two reads of the same report cannot disagree
+        about which moment they describe (#534).
+        """
+        payload = service.calibrate(as_of=as_of)
+        if as_of is not None:
+            stamp = _parse_time(as_of).astimezone(timezone.utc)
+            payload["as_of"] = stamp.isoformat()
+            payload["requested_as_of"] = stamp.isoformat()
+        return payload
 
     @server.tool()
     @_guarded
@@ -775,11 +786,14 @@ def build_server(
             requested_as_of=None if stamp is None else stamp.isoformat(),
         )
 
-    @server.resource("janus://calibration")
-    @_guarded_json
-    def calibration_resource() -> str:
+    def _calibration_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://calibration")
-        return json.dumps(service.calibrate(), default=str)
+        payload = service.calibrate(as_of=as_of)
+        if as_of is not None:
+            stamp = _parse_time(as_of).astimezone(timezone.utc)
+            payload["as_of"] = stamp.isoformat()
+            payload["requested_as_of"] = stamp.isoformat()
+        return json.dumps(payload, default=str)
 
     def _panel_stamp(as_of: Optional[str]) -> datetime:
         """The caller's instant on a panel read, or now when the URI had none.
@@ -863,6 +877,11 @@ def build_server(
         def entities_resource(as_of: Optional[str] = None) -> str:
             return _entities_page(as_of)
 
+        @server.resource("janus://calibration{?as_of}")
+        @_guarded_json
+        def calibration_resource(as_of: Optional[str] = None) -> str:
+            return _calibration_page(as_of)
+
         @server.resource("janus://market{?as_of}")
         @_guarded_json
         def market_resource(as_of: Optional[str] = None) -> str:
@@ -900,6 +919,11 @@ def build_server(
         @_guarded_json
         def entities_resource_v1() -> str:
             return _entities_page(None)
+
+        @server.resource("janus://calibration")
+        @_guarded_json
+        def calibration_resource_v1() -> str:
+            return _calibration_page(None)
 
         @server.resource("janus://market")
         @_guarded_json

@@ -35,7 +35,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_forecast_settle` | `none` | Resolve a P(up) forecast against prices |
 | `janus_portfolio_budget` | `required` | Budget Kelly weights against one drawdown budget and return the risk-budget report |
 | `janus_review_debrief` | `none` | Attribution, calibration, and lessons |
-| `janus_calibrate` | `none` | Calibration report over settled predictions |
+| `janus_calibrate` | `optional` | Calibration report over settled predictions |
 | `janus_entity_resolve` | `none` | Resolve a ticker, CIK, or name alias |
 | `janus_entity_show` | `none` | Show an entity with its aliases |
 | `janus_entity_list` | `optional` | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
@@ -80,6 +80,7 @@ back, not even as an excerpt.
 | `janus://forecasts` | First page (bounded, `JANUS_MCP_DEFAULT_LIMIT`) |
 | `janus://forecasts{?as_of}` | That first page cut at `as_of`; echoes `requested_as_of` |
 | `janus://calibration` | Calibration report |
+| `janus://calibration{?as_of}` | That report cut at `as_of`; echoes `as_of` and `requested_as_of` |
 | `janus://entities` | Entity graph catalog |
 | `janus://entities{?as_of}` | Entities with an observation published at or before `as_of`; echoes `requested_as_of` |
 | `janus://provenance` | Citation catalog for known observations |
@@ -88,6 +89,10 @@ back, not even as an excerpt.
 | `janus://sector/{name}{?as_of}` | Sector dashboard with the named sector row at `as_of` |
 | `janus://stock` | Says which template answers a stock read |
 | `janus://stock/{entity}{?as_of}` | Stock dashboard for one entity at `as_of`; `{entity}` must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` |
+
+`janus_calibrate` and `janus://calibration` are the MCP half of the cut (#534);
+the CLI half — `janus review calibration --as-of` — is #520, and the two cards
+can land separately.
 
 On `mcp` 1.x the `{?as_of}` templates do not compile, so the bare URIs stay and
 a client that appends `?as_of=` gets an unknown-resource error rather than a
