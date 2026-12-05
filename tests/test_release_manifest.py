@@ -294,7 +294,9 @@ def test_verify_refuses_artifact_paths_outside_dist(tmp_path: Path, escape: str)
 
 
 def test_verify_reports_unreadable_file_as_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import janus.release as release
+    # ``verify_dist`` lives in the stdlib-only signer module so the key-holding
+    # job can import it without the dependency tree (#453); patch it there.
+    import janus.release_sign as release
 
     root, dist = build(tmp_path)
     out = dist / MANIFEST_NAME

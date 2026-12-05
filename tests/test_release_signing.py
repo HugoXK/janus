@@ -9,6 +9,9 @@ changed manifest, and a missing key fails closed before anything is written.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -376,3 +379,84 @@ def test_cli_verify_reports_a_crafted_digest_as_bad_input(
     assert "digest is not a 64-character lowercase hex sha256" in result.output
     assert "Traceback" not in result.output
     assert "TypeError" not in result.output
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SIGN_SCRIPT = REPO_ROOT / "scripts" / "sign-manifest.py"
+
+
+def run_sign_script(args: list[str], key: str | None = KEY) -> subprocess.CompletedProcess[str]:
+    """Run the workflow's signing script the way the workflow does: isolated."""
+
+    environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    if key is not None:
+        environment[KEY_ENV] = key
+    return subprocess.run(
+        [sys.executable, "-I", str(SIGN_SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        env=environment,
+        cwd=REPO_ROOT,
+    )
+
+
+def test_the_signing_script_signs_then_verifies_and_never_echoes_the_key(
+    tmp_path: Path,
+) -> None:
+    """#453: the key-holding job's entry point, end to end."""
+
+    root = make_root(tmp_path)
+    dist = make_dist(tmp_path)
+    manifest = dist / MANIFEST_NAME
+    write_manifest(dist, manifest, root=root)
+    signature = dist / SIGNATURE_NAME
+    args = [
+        "--dist", str(dist),
+        "--manifest", str(manifest),
+        "--sig", str(signature),
+        "--expect-tag", "v0.2.0",
+        "--sign",
+    ]
+
+    first = run_sign_script(args)
+    assert first.returncode == 0, first.stderr
+    assert KEY not in first.stdout + first.stderr
+    assert signature.is_file()
+    written = signature.read_bytes()
+    assert run_sign_script(args).returncode == 0
+    assert signature.read_bytes() == written, "a second sign over one manifest is byte-identical"
+
+    verify = [arg for arg in args if arg != "--sign"]
+    assert run_sign_script(verify).returncode == 0
+
+    # A changed artifact is a verdict (1), not a crash and not a pass.
+    (dist / "janus-0.2.0-py3-none-any.whl").write_bytes(b"PK\x03\x04tampered")
+    verdict = run_sign_script(verify)
+    assert verdict.returncode == 1
+    assert "mismatch" in verdict.stderr
+
+    # A missing key fails closed (2) and writes nothing.
+    signature.unlink()
+    failed = run_sign_script(args, key=None)
+    assert failed.returncode == 2
+    assert f"{KEY_ENV} is not set" in failed.stderr
+    assert not signature.exists()
+
+
+def test_the_stdlib_signer_imports_no_dependency_tree() -> None:
+    """The sign job must not load third-party packages at all (#453 AC3)."""
+
+    probe = (
+        "import sys; sys.path.insert(0, 'core'); import janus.release_sign; "
+        "print(sorted(name for name in ('pydantic', 'typer', 'pandas', 'numpy', 'httpx') "
+        "if name in sys.modules))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
