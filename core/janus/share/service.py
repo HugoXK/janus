@@ -12,6 +12,7 @@ from ..data.licensing import guard_outbound, sources_for_as_of, sources_in_paylo
 from ..memory.audit import AuditChain
 from ..memory.models import utcnow
 from ..memory.store import JanusStore
+from .redact import refuse_credentials
 from .signing import ShareSigner, Verdict, canonical_json, payload_hash
 
 DISCLAIMER = "Janus is research tooling, not investment advice."
@@ -107,6 +108,10 @@ class ShareService:
         if not isinstance(payload, dict):
             raise ValueError("payload must be an object")
         canonical_json(payload)  # reject NaN/Infinity before anything is stored
+        # Before the INSERT and before guard_outbound(): a refused payload must
+        # leave no row and no audit event, because the event would hash the value
+        # it is refusing (redact.py, #490).
+        refuse_credentials(payload, self.settings)
         if not kind:
             raise ValueError("kind must not be empty")
         if not snapshot_hash:
@@ -206,6 +211,9 @@ class ShareService:
                 )
             if request.status == "rejected":
                 raise ValueError(f"share request was rejected: {request_id}")
+            # A row created before this check existed is still pending; it must
+            # not become a signature. The row stays pending and `reject` clears it.
+            refuse_credentials(request.payload, self.settings)
             approved_at = utcnow().isoformat()
             envelope = signer.build_envelope(
                 kind=request.kind,
