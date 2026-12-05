@@ -141,7 +141,10 @@ The document has exactly `as_of`, `job`, `rules`, `alerts` and `counts`:
 After the document is built, `record_alerts(store, batch, recorded_at=as_of)`
 appends to `alert_state`. The run instant is the stamp, never the wall clock, so
 replaying the same `as_of` inserts `0` rows and leaves the document
-byte-identical. The number of inserted rows is `recorded`, and it lives only on
+byte-identical — inside the cooldown too. The cooldown only counts rows recorded
+*strictly before* the instant being rendered: a row whose `recorded_at` equals
+this `as_of` is the run's own earlier attempt, so it cannot suppress the batch
+that wrote it. A genuinely later instant still sees it and suppresses. The number of inserted rows is `recorded`, and it lives only on
 the run-log line (`job`, `alerts`, `suppressed`, `recorded`): it describes what
 the store did, which legitimately differs between replays, and the document is
 kept a pure function of `(store, as_of, knobs)`.

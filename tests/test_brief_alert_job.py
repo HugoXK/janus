@@ -7,10 +7,11 @@ below check the three seams that are actually the job's: the config contract, th
 document shape (the engine's counters, not this job's), and the store effect
 (`recorded`, which never enters the document).
 
-The fixture's filing is three days old so a replay at the same instant is
-outside the default one-day cooldown: the document is then a pure function of
-`(store, as_of, knobs)` and byte-identical on the second run, while the cooldown
-case gets its own test rather than being hidden inside this one.
+The fixture's filing is three days old so these tests exercise the document
+shape without the cooldown arguing with them; the replay cases that matter are
+in `tests/test_brief_alert_replay.py`, which puts the event *inside* the
+default one-day cooldown on purpose (`#535`) and pins both the byte-identical
+replay and the cooldown that still applies one minute later.
 """
 
 from __future__ import annotations
