@@ -1,4 +1,4 @@
-.PHONY: install install-hooks test lint sast format demo merge-pr release release-image clean backlog-check backlog-render
+.PHONY: install install-hooks test lint sast fuzz format demo merge-pr release release-image clean backlog-check backlog-render
 
 install:
 	uv sync --extra dev
@@ -24,6 +24,11 @@ lint:
 
 sast:
 	uvx ruff==0.17.6 check --select S --no-fix core/janus scripts
+
+# A larger example count for the generated-input checks; the same file the
+# suite runs, so a counterexample found here is reproducible by `pytest`.
+fuzz:
+	JANUS_FUZZ_EXAMPLES=500 uv run pytest tests/test_mcp_fuzz.py -q
 
 format:
 	uv run ruff format .
