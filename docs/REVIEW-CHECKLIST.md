@@ -80,13 +80,22 @@ drift apart.
 5. **For the effective `risk:T2`/`risk:T3` tier, a Security clearance row is
    bound to that SHA:** a comment whose first line is
    `Security: no blocker at <40-hex>` by a login in `SECURITY_LOGINS`.
-   `scripts/merge-pr.sh` enforces it (`merge_gate.py --require-security-row`);
-   the merge record must cite `Security-row: <comment id>`. The row follows the
-   effective tier, not the label: the path floor raises a declared T1, and a
-   `risk:T2`/`T3` label replaced by `risk:T1` after the newest review on the
-   live head is refused unless the row covers that head (the timeline braces).
-   A marker or a `Security-clear:` header lifts a veto but never satisfies this
-   row — it names no head.
+   For that tier the row is merge-blocking **by construction**: the required
+   `merge-gate` check evaluates it with no arguments, and a clearance-row
+   comment re-runs the PR-attached `pull_request` run so the check on the head
+   can turn green without a second check appearing. `scripts/merge-pr.sh`
+   re-reads the row immediately before merging as belt-and-braces, and the merge
+   record must cite `Security-row: <comment id>`. The row follows the effective
+   tier, not the label: the path floor raises a declared T1, and a `risk:T2`/`T3`
+   label replaced by `risk:T1` after the newest review on the live head is
+   refused unless the row covers that head (the timeline braces). A `risk:T1` PR
+   needs no row. A marker or a `Security-clear:` header lifts a veto but never
+   satisfies this row — it names no head.
+
+   The re-run is not a re-evaluation against current `main`: it reuses the
+   original run's `GITHUB_SHA`/`GITHUB_REF` and re-checks out that event's
+   `base.sha`, so green means green on the commit and base the run was created
+   with. A new commit is what creates a new run; a comment does not.
 6. **Merge only through the script:**
 
    ```

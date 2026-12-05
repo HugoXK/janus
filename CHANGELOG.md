@@ -8,6 +8,15 @@ Release v0.2.0
 
 ### Security
 
+- Merge gate: the required `merge-gate` check now evaluates the Security
+  clearance row with no arguments (#454), so a `risk:T2`/`risk:T3` merge
+  through the UI or `gh pr merge` can no longer pass on a stale or absent row;
+  the local `--require-security-row` flag is accepted but no longer the only
+  source. Posting a clearance row (or a security block/clear line) by a login
+  in `SECURITY_LOGINS` re-runs the PR-attached `pull_request` run on the same
+  head, so the required context advances without a second same-named check.
+  The re-run reuses the original run's commit and base: it is not a
+  re-evaluation against current `main`.
 - MCP: bound tool inputs and outputs (#422). List results default to one page of
   200 rows, a `limit` above 1000 (or a negative one) is refused with
   `limit_out_of_range` naming the ceiling instead of being clamped silently, and

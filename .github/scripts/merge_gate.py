@@ -31,9 +31,12 @@ covers that head.
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from typing import Any, Optional
 
 from review_gate import _api, evaluate
@@ -113,6 +116,39 @@ RISK_FLOOR: tuple[str, ...] = (
     "tests/test_review_gate*.py",
     "tests/test_check_verdict*.py",
 )
+
+def _post(path: str) -> Any:
+    """POST one API path as the workflow token; return the decoded body.
+
+    ``review_gate._api`` is GET-only and read-only by design, so the one write
+    this gate needs (the re-run request, #454) lives here instead of widening
+    the reviewer module's surface. An empty body (204/201 with no content) is
+    normal for re-run and decodes to ``{}``.
+    """
+
+    repo = os.environ["GH_REPO"]
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise RuntimeError("GH_TOKEN is required")
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}{path}",
+        data=b"",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "janus-merge-gate",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read().decode()
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")[:200]
+        raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}: {detail}") from exc
+
 
 NEGATED_AFTER_RE = re.compile(
     r"security-clear[^.;!?\n]{0,40}?\b(?:not|never|isn't|wasn't|doesn't|"
@@ -608,10 +644,80 @@ def _veto_only_pr(argv: list[str]) -> Optional[str]:
     return value
 
 
+def _is_security_comment(body: str) -> bool:
+    """First non-empty line names a security row, clear or block (#454).
+
+    The patterns are the gate's own (`BLOCK_SENTENCE_RE`, `CLEAR_SENTENCE_RE`,
+    `SECURITY_ROW_RE`, `CLEAR_HEADER_RE`), so a comment that lifts a veto and a
+    comment that is allowed to trigger the re-run cannot drift apart.
+    """
+
+    first = next((line.strip() for line in (body or "").splitlines() if line.strip()), "")
+    if not first:
+        return False
+    return bool(
+        BLOCK_SENTENCE_RE.match(first)
+        or CLEAR_SENTENCE_RE.match(first)
+        or SECURITY_ROW_RE.match(first)
+        or CLEAR_HEADER_RE.match(first)
+    )
+
+
+def rerun_on_comment() -> None:
+    """Re-run the PR-attached `pull_request` gate for a security-row comment.
+
+    A comment event is attached to the default-branch tip and carries no
+    `pull_requests` entry, so a check produced here would land off the PR head
+    and the required context would stay red. The comment path therefore resolves
+    the real head, selects the existing `pull_request` run for it and re-runs
+    that run: a re-run keeps the run's own `GITHUB_SHA`/`GITHUB_REF`, so the
+    `merge-gate` check on the head advances without a second check appearing.
+    """
+
+    login = os.environ.get("COMMENT_LOGIN", "")
+    body = os.environ.get("COMMENT_BODY", "")
+    if login not in SECURITY_LOGINS:
+        print(f"merge-gate rerun: skipped: {login or '<unknown>'} is not in SECURITY_LOGINS")
+        return
+    if not _is_security_comment(body):
+        print("merge-gate rerun: skipped: first line is not a security row, clear or block")
+        return
+
+    pr_number = os.environ["PR"]
+    head = _api(f"/pulls/{pr_number}")["head"]["sha"]
+    runs = _api(
+        "/actions/workflows/merge-gate.yml/runs"
+        f"?head_sha={head}&event=pull_request&per_page=1"
+    )
+    items = runs.get("workflow_runs") or []
+    if not items:
+        raise RuntimeError(f"no pull_request merge-gate run exists for head {head}")
+    run = items[0]
+    if run.get("head_sha") != head:
+        raise RuntimeError(
+            f"selected run {run.get('id')} has head_sha {run.get('head_sha')}, "
+            f"expected {head}"
+        )
+    print(f"merge-gate rerun: head {head} run {run['id']}")
+    _post(f"/actions/runs/{run['id']}/rerun")
+    print(f"merge-gate rerun: requested for run {run['id']} on {head}")
+
+
 def main() -> None:
     argv = sys.argv[1:]
+    if "--rerun-on-comment" in argv:
+        try:
+            rerun_on_comment()
+        except Exception as exc:  # noqa: BLE001 - a missing re-run must fail closed
+            print(f"merge-gate rerun: {exc}", file=sys.stderr)
+            sys.exit(1)
+        return
     veto_pr = _veto_only_pr(argv)
-    require_row = "--require-security-row" in argv
+    # The required check runs with no arguments, so the row has to be evaluated
+    # there too (#454): one `gh pr merge` / UI merge used to pass a stale row
+    # because only the local wrapper asked for it. The flag stays accepted for
+    # that wrapper, but it can no longer switch the row off.
+    require_row = True
     if veto_pr is not None:
         try:
             pull = _api(f"/pulls/{veto_pr}")

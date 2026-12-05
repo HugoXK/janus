@@ -565,3 +565,169 @@ def test_the_merge_record_template_names_the_row() -> None:
     assert "risk:T2`/`risk:T3" in checklist
     adr = (ROOT / "docs" / "adr" / "0004-merge-decision.md").read_text(encoding="utf-8")
     assert "require-security-row" in adr
+
+
+# --- #454: the required check runs with no arguments -------------------------
+#
+# `merge-gate` in branch protection runs `python3 .github/scripts/merge_gate.py`
+# with no flags, and the old boolean made that path skip `security_row()`; only
+# the local wrapper passed `--require-security-row`. These tests drive `main()`
+# with no arguments so re-introducing the argv-only switch turns them red.
+
+
+def _install_no_arg(monkeypatch, **kwargs) -> None:
+    _install(monkeypatch, **kwargs)
+    monkeypatch.setattr(merge_gate, "evaluate", lambda: (True, "tests-ok: green"))
+    monkeypatch.setattr(merge_gate, "_tests_ok", lambda head: True)
+    monkeypatch.setenv("PR", "13")
+
+
+def test_no_argument_run_requires_the_row(monkeypatch, capsys) -> None:
+    _install_no_arg(monkeypatch, labels=["risk:T2"], comments=[])
+
+    code, out, _err = _run(monkeypatch, capsys)
+
+    assert code == 1
+    assert "security row: missing for head" in out
+
+
+def test_no_argument_run_passes_with_a_row_at_the_head(monkeypatch, capsys) -> None:
+    _install_no_arg(monkeypatch, labels=["risk:T2"], comments=[_row(HEAD)])
+
+    code, out, _err = _run(monkeypatch, capsys)
+
+    assert code == 0
+    assert f"security row: comment 7001 at {HEAD}" in out
+
+
+def test_no_argument_run_refuses_a_row_at_another_head(monkeypatch, capsys) -> None:
+    _install_no_arg(monkeypatch, labels=["risk:T2"], comments=[_row(OLD)])
+
+    code, out, _err = _run(monkeypatch, capsys)
+
+    assert code == 1
+    assert "stale clearance" in out
+
+
+def test_no_argument_run_leaves_an_ordinary_pr_alone(monkeypatch, capsys) -> None:
+    _install_no_arg(monkeypatch, labels=["risk:T1"], comments=[])
+
+    code, out, _err = _run(monkeypatch, capsys)
+
+    assert code == 0
+    assert "security row: not required" in out
+
+
+def test_no_argument_run_treats_t3_like_t2(monkeypatch, capsys) -> None:
+    _install_no_arg(monkeypatch, labels=["risk:T3"], comments=[])
+
+    code, out, _err = _run(monkeypatch, capsys)
+
+    assert code == 1
+    assert "security row: missing for head" in out
+
+
+def test_no_argument_run_ignores_a_row_from_outside_security_logins(
+    monkeypatch, capsys
+) -> None:
+    _install_no_arg(
+        monkeypatch,
+        labels=["risk:T2"],
+        comments=[_row(HEAD, login="someone-else")],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys)
+
+    assert code == 1
+    assert "security row: missing for head" in out
+
+
+def test_required_check_does_not_gate_the_row_on_argv() -> None:
+    """The no-arg path must not be switchable by a flag (#454)."""
+
+    source = (ROOT / ".github" / "scripts" / "merge_gate.py").read_text(encoding="utf-8")
+    assert '"--require-security-row" in argv' not in source
+    assert "require_row = True" in source
+
+
+# --- #454: a security-row comment re-runs the PR-attached run ----------------
+
+ROW_BODY = f"Security: no blocker at {HEAD}"
+
+
+def _install_rerun(monkeypatch, *, login="HugoXK", body=ROW_BODY, runs=None, head=HEAD):
+    calls: dict[str, list[str]] = {"get": [], "post": []}
+
+    def fake_api(path: str):
+        calls["get"].append(path)
+        if path.startswith("/pulls/"):
+            return {"head": {"sha": head}, "user": {"login": "HugoXK"}, "labels": []}
+        if path.startswith("/actions/workflows/merge-gate.yml/runs"):
+            rows = [{"id": 4242, "head_sha": head}] if runs is None else runs
+            return {"workflow_runs": rows}
+        raise AssertionError(f"unexpected path: {path}")
+
+    def fake_post(path: str):
+        calls["post"].append(path)
+        return {}
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+    monkeypatch.setattr(merge_gate, "_post", fake_post)
+    monkeypatch.setenv("PR", "77")
+    monkeypatch.setenv("COMMENT_LOGIN", login)
+    monkeypatch.setenv("COMMENT_BODY", body)
+    return calls
+
+
+def test_row_comment_reruns_the_pr_attached_run(monkeypatch, capsys) -> None:
+    calls = _install_rerun(monkeypatch)
+
+    code, out, _err = _run(monkeypatch, capsys, "--rerun-on-comment")
+
+    assert code == 0
+    assert f"merge-gate rerun: head {HEAD} run 4242" in out
+    assert calls["post"] == ["/actions/runs/4242/rerun"]
+    query = next(path for path in calls["get"] if "/actions/workflows/" in path)
+    assert "event=pull_request" in query
+    assert f"head_sha={HEAD}" in query
+
+
+def test_comment_from_outside_security_logins_does_not_rerun(monkeypatch, capsys) -> None:
+    calls = _install_rerun(monkeypatch, login="drive-by")
+
+    code, out, _err = _run(monkeypatch, capsys, "--rerun-on-comment")
+
+    assert code == 0
+    assert "skipped" in out and "SECURITY_LOGINS" in out
+    assert calls["post"] == []
+
+
+def test_prose_comment_does_not_rerun(monkeypatch, capsys) -> None:
+    calls = _install_rerun(monkeypatch, body="looks good to me\n\nSecurity: no blocker")
+
+    code, out, _err = _run(monkeypatch, capsys, "--rerun-on-comment")
+
+    assert code == 0
+    assert "skipped" in out
+    assert calls["post"] == []
+
+
+def test_rerun_fails_when_no_pull_request_run_exists(monkeypatch, capsys) -> None:
+    calls = _install_rerun(monkeypatch, runs=[])
+
+    code, _out, err = _run(monkeypatch, capsys, "--rerun-on-comment")
+
+    assert code == 1
+    assert "no pull_request merge-gate run" in err
+    assert calls["post"] == []
+
+
+def test_rerun_refuses_a_run_for_another_head(monkeypatch, capsys) -> None:
+    other = "2" * 40
+    calls = _install_rerun(monkeypatch, runs=[{"id": 7, "head_sha": other}])
+
+    code, _out, err = _run(monkeypatch, capsys, "--rerun-on-comment")
+
+    assert code == 1
+    assert "expected" in err
+    assert calls["post"] == []

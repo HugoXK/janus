@@ -62,6 +62,14 @@ immediately before merging, it re-runs the security veto
 after the last gate run still stops the merge. Do not use `gh pr merge`
 directly.
 
+For `risk:T2`/`risk:T3` the Security clearance row and `security-block` are
+merge-blocking by construction, not by operator diligence: the required
+`merge-gate` check evaluates the row with no arguments, and posting a
+clearance row re-runs the PR-attached `pull_request` run (same commit, same
+base) so the required context can advance without a second check. The row must
+name the full 40-hex head; `scripts/merge-pr.sh` re-reads it immediately before
+merging as a second guard. A `risk:T1` PR needs no row.
+
 ## Pull requests
 
 - Never push directly to `main`; every change goes through a PR.

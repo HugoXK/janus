@@ -4,26 +4,38 @@ on:
   pull_request:
   pull_request_review:
     types: [submitted, edited, dismissed]
+  # A clearance row is a comment, so posting one must reach the required check
+  # on the PR head; without this trigger the check keeps its old conclusion
+  # forever (#454).
+  issue_comment:
+    types: [created, edited]
 
 permissions:
   contents: read
   issues: read
   pull-requests: read
   checks: read
+  # Run list + re-run of the PR-attached run; nothing else (#454).
+  actions: write
 
 concurrency:
-  group: merge-gate-${{ github.event.pull_request.number }}
+  group: merge-gate-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
   merge-gate:
     name: merge-gate
+    # A comment on a plain issue must not run the merge gate.
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request != null
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # On `issue_comment` there is no PR payload and `github.sha` is the
+          # default-branch tip, so the gate still executes the base copy, never
+          # the PR's own (#454 AC6).
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: base
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -31,11 +43,32 @@ jobs:
         with:
           path: pr
           persist-credentials: false
-      - name: Require approval and green tests-ok
+      # A comment event is attached to the default-branch tip, not to the PR:
+      # its checks land off the head and its `github.sha` is `main`, so this
+      # path resolves the head in the job and re-runs the existing
+      # `pull_request` run (same run, same GITHUB_SHA) instead of producing a
+      # second check. Guarded in merge_gate.py by SECURITY_LOGINS and the
+      # gate's own first-line patterns.
+      - name: Re-run the PR-attached gate for a security-row comment
+        if: github.event_name == 'issue_comment'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ github.event.issue.number }}
+          COMMENT_LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          dir="base"
+          if [ ! -f base/.github/scripts/merge_gate.py ]; then
+            dir="pr"
+          fi
+          python3 "$dir/.github/scripts/merge_gate.py" --rerun-on-comment
+      - name: Require approval and green tests-ok
+        if: github.event_name != 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           REVIEWER_LOGIN: HugoXK-bot
         run: |
           dir="base"

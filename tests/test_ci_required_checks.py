@@ -65,3 +65,35 @@ def _run_chain(backlog: str) -> int:
 def test_tests_ok_chain_fails_when_backlog_fails() -> None:
     assert _run_chain("failure") != 0, "tests-ok exits 0 when backlog fails"
     assert _run_chain("success") == 0
+
+
+# --- #454: the row comment reaches the required check ------------------------
+
+MERGE_GATE = ROOT / ".github" / "workflows" / "merge-gate.yml"
+
+
+def _merge_gate_text() -> str:
+    return MERGE_GATE.read_text(encoding="utf-8")
+
+
+def test_merge_gate_reruns_on_a_row_comment() -> None:
+    text = _merge_gate_text()
+    assert re.search(r"^  issue_comment:\n    types: \[created, edited\]$", text, re.M)
+    assert "github.event.issue.pull_request != null" in text
+    assert "--rerun-on-comment" in text
+
+
+def test_merge_gate_comment_path_names_the_pr_and_stays_on_the_base() -> None:
+    text = _merge_gate_text()
+    assert "github.event.pull_request.number || github.event.issue.number" in text
+    assert "github.event.pull_request.base.sha || github.sha" in text
+    assert "github.event.issue.number" in text
+
+
+def test_merge_gate_comment_path_can_rerun_and_creates_no_check() -> None:
+    text = _merge_gate_text()
+    assert "actions: write" in text
+    assert "/check-runs" not in text
+    # The row is no longer flag-conditional, so the workflow must not rely on
+    # the old flag (#454).
+    assert "--require-security-row" not in text
