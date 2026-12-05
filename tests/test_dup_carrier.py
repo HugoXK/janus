@@ -2,11 +2,14 @@
 
 Every test injects a fetcher, so nothing here touches the network or the real
 repository: the five rows of the card's test matrix are fixtures shaped like
-the two collisions that motivated the card.
+the two collisions that motivated the card. The default fetcher is exercised
+through a monkeypatched ``urlopen``: the HTTPError, timeout, truncated-body,
+non-UTF-8 and missing-token paths all have to end at exit 2.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 
@@ -26,6 +29,35 @@ def _fetch(*pulls: dict):
         return list(pulls)
 
     return fetch
+
+
+class _FakeResponse:
+    """The slice of a ``urlopen`` response ``_get_json`` uses: ``with`` and ``read``."""
+
+    def __init__(self, payload: bytes = b"", error: BaseException | None = None) -> None:
+        self._payload = payload
+        self._error = error
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
+
+    def read(self) -> bytes:
+        if self._error is not None:
+            raise self._error
+        return self._payload
+
+
+def _serve(monkeypatch, *, payload: bytes = b"", read_error: BaseException | None = None):
+    """Make ``urlopen`` return a body that is *payload* or raises *read_error* on read."""
+    monkeypatch.setenv("GH_TOKEN", "not-used")
+    monkeypatch.setattr(
+        check_dup_carrier.urllib.request,
+        "urlopen",
+        lambda request, timeout=None: _FakeResponse(payload, read_error),
+    )
 
 
 _UNSET = object()
@@ -190,6 +222,26 @@ def test_parse_fixes_does_not_swallow_a_bare_mention_after_the_run() -> None:
     assert parse_fixes(body) == {12, 13}
 
 
+def test_parse_fixes_ignores_fenced_indented_and_commented_examples() -> None:
+    # F1: a template or a quoted example must not read as a claim.
+    body = (
+        "Fixes #1\n"
+        "```\nFixes #2\n```\n"
+        "~~~markdown\nFixes #3\n~~~\n"
+        "    Fixes #4\n"
+        "<!-- Fixes #5 -->\n"
+        "Fixes #6\n"
+    )
+
+    assert parse_fixes(body) == {1, 6}
+
+
+def test_parse_fixes_reads_the_serial_comma_pack_form() -> None:
+    # F2: "Fixes #1, #2, and #3" lost #3 because "and" did not admit a comma.
+    assert parse_fixes("Fixes #1, #2, and #3\n") == {1, 2, 3}
+    assert parse_fixes("Fixes #1 and #2, and #3\n") == {1, 2, 3}
+
+
 def test_collisions_helper_accepts_missing_bodies() -> None:
     assert collisions([{"number": 1, "body": None}, {"number": 2}]) == []
 
@@ -213,6 +265,54 @@ def test_default_fetcher_maps_an_http_error_to_exit_two(monkeypatch, capsys) -> 
     assert status == 2
     assert out == ""
     assert "403" in err
+
+
+def test_default_fetcher_maps_a_slow_header_to_exit_two(monkeypatch, capsys) -> None:
+    # B1: urlopen waiting for headers raises a bare TimeoutError, not URLError.
+    def slow_headers(request, timeout=None):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setenv("GH_TOKEN", "not-used")
+    monkeypatch.setattr(check_dup_carrier.urllib.request, "urlopen", slow_headers)
+
+    status, out, err = _run(capsys, fetch=None)
+
+    assert status == 2
+    assert out == ""
+    assert "timed out" in err
+
+
+def test_default_fetcher_maps_a_slow_body_to_exit_two(monkeypatch, capsys) -> None:
+    # B1: the read happens outside urlopen, so its TimeoutError escaped both handlers.
+    _serve(monkeypatch, read_error=TimeoutError("timed out"))
+
+    status, out, err = _run(capsys, fetch=None)
+
+    assert status == 2
+    assert out == ""
+    assert "timed out" in err
+
+
+def test_default_fetcher_maps_a_truncated_body_to_exit_two(monkeypatch, capsys) -> None:
+    # B1b: IncompleteRead is not an OSError, so it needs its own handler.
+    _serve(monkeypatch, read_error=http.client.IncompleteRead(b"[]", 10))
+
+    status, out, err = _run(capsys, fetch=None)
+
+    assert status == 2
+    assert out == ""
+    assert "truncated" in err
+
+
+def test_default_fetcher_maps_an_invalid_utf8_body_to_exit_two(monkeypatch, capsys) -> None:
+    # B1b: .decode() sat outside the JSONDecodeError handler and exited 1.
+    _serve(monkeypatch, payload=b"\xff\xfe[]")
+
+    status, out, err = _run(capsys, fetch=None)
+
+    assert status == 2
+    assert out == ""
+    assert "UTF-8" in err
 
 
 def test_default_fetcher_refuses_a_missing_token(monkeypatch, capsys) -> None:

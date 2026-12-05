@@ -14,10 +14,14 @@ This script reads the open PR list and prints one line per collision::
 
 The line names every PR that claims the card, in ascending order, and the card
 the claims share. ``Refs #N`` is deliberately ignored: a stacked slice is a
-legitimate use of ``Refs``.
+legitimate use of ``Refs``. A ``Fixes`` line inside a fenced code block, an
+indented code block or an HTML comment is an example, not a claim, and is
+ignored too; the continuation form accepts a serial comma
+(``Fixes #1, #2, and #3``) as well as ``and``/``&``/``+``.
 
 Exit codes: ``0`` no collision, ``1`` at least one collision, ``2`` the open-PR
-list could not be read or understood (a failed lookup never reports ``0``).
+list could not be read or understood — including a timeout, a truncated body or
+a body that is not UTF-8 — so a failed lookup never reports ``0``.
 
 This script is **not** a gate. It is not wired into ``merge-pr.sh``,
 ``merge_gate.py``, ``review_gate.py`` or any CI workflow; making it one is a
@@ -32,6 +36,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -45,12 +50,21 @@ PER_PAGE = 100
 
 #: One ``Fixes`` keyword and the ``#n`` run that follows it: the repo's pack
 #: format writes ``Fixes #413, #353 and #411``, so the continuation is part of
-#: the claim. ``Refs`` never matches because the keyword is required.
+#: the claim. ``Refs`` never matches because the keyword is required. The
+#: separator admits the serial comma (``Fixes #1, #2, and #3``) as well as the
+#: bare ``and``/``&``/``+`` forms.
 FIXES_RE = re.compile(
-    r"\bfixes\b\s*(#\d+(?:\s*(?:,|and|&|\+)\s*#\d+)*)",
+    r"\bfixes\b\s*(#\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|\+\s*)#\d+)*)",
     re.IGNORECASE,
 )
 NUMBER_RE = re.compile(r"#(\d+)")
+
+#: Regions where a ``Fixes`` line is an example, not a claim: an HTML comment, a
+#: fenced code block (``` or ~~~) and an indented code block. The first is
+#: dropped textually; the other two are dropped line by line in ``claim_text``.
+COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+FENCE_OPEN_RE = re.compile(r"^\s{0,3}(?P<fence>`{3,}|~{3,})")
+FENCE_CLOSE_RE = re.compile(r"^\s{0,3}(?P<fence>`{3,}|~{3,})\s*$")
 
 NOT_A_GATE = (
     "Exit codes: 0 no collision, 1 collision(s), 2 the open-PR list could not be "
@@ -64,16 +78,45 @@ class ApiError(RuntimeError):
     """The open-PR list could not be read or understood."""
 
 
+def claim_text(body: str) -> str:
+    """Return the part of *body* where a ``Fixes`` line is a claim.
+
+    Fenced code blocks, indented code blocks and HTML comments are dropped: a
+    template, a diff or a quoted example would otherwise manufacture a claim,
+    and two such examples would manufacture a collision.
+    """
+    text = COMMENT_RE.sub("", body)
+    kept: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        if fence is not None:
+            closing = FENCE_CLOSE_RE.match(line)
+            if closing and closing.group("fence")[0] == fence[0] and len(
+                closing.group("fence")
+            ) >= len(fence):
+                fence = None
+            continue
+        opening = FENCE_OPEN_RE.match(line)
+        if opening:
+            fence = opening.group("fence")
+            continue
+        if line.startswith("    ") or line.startswith("\t"):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def parse_fixes(body: str | None) -> set[int]:
     """Return the card numbers *body* claims with ``Fixes #n``, in any case.
 
     A number repeated in one body is one claim; ``Refs #n`` and a bare ``#n``
-    are not claims and are ignored.
+    are not claims and are ignored, and so is a ``Fixes`` line inside a fenced
+    or indented code block or an HTML comment (see ``claim_text``).
     """
     if not body:
         return set()
     cards: set[int] = set()
-    for match in FIXES_RE.finditer(body):
+    for match in FIXES_RE.finditer(claim_text(body)):
         cards.update(int(number) for number in NUMBER_RE.findall(match.group(1)))
     return cards
 
@@ -118,11 +161,26 @@ def _get_json(url: str, token: str) -> Any:
     )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # fixed https://api.github.com URL, never a caller-chosen scheme
-            return json.loads(response.read().decode())
+            raw = response.read()
     except urllib.error.HTTPError as exc:
         raise ApiError(f"GitHub API {exc.code}: {exc.reason}") from exc
     except urllib.error.URLError as exc:
         raise ApiError(f"GitHub API unreachable: {exc.reason}") from exc
+    except TimeoutError as exc:
+        # urlopen waiting for headers and response.read() waiting for the body
+        # both raise a bare TimeoutError, which is neither HTTPError nor URLError.
+        raise ApiError(f"GitHub API timed out: {exc}") from exc
+    except http.client.IncompleteRead as exc:
+        raise ApiError(f"unexpected payload: truncated body ({exc!r})") from exc
+    except OSError as exc:
+        raise ApiError(f"GitHub API transport error: {exc}") from exc
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ApiError(f"unexpected payload: body is not UTF-8 ({exc})") from exc
+    try:
+        return json.loads(text)
     except json.JSONDecodeError as exc:
         raise ApiError(f"unexpected payload: {exc}") from exc
 
