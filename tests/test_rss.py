@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 
 from janus.data.rss import RSSSource, canonical_url
 from janus.data.scheduler import IngestionScheduler
@@ -216,3 +217,151 @@ def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
     )
     with pytest.raises(DataUnavailable, match="304 without a cached body"):
         _fetch(source)
+
+
+def _retry_handler(
+    status: int,
+    headers: dict[str, str] | list[tuple[bytes, bytes]],
+    calls: list[httpx.Request],
+    *,
+    succeed_on: int = 2,
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) >= succeed_on:
+            return httpx.Response(200, text=RSS)
+        return httpx.Response(status, headers=headers)
+
+    return handler
+
+
+class _Clock:
+    """Stands in for `time` inside the RSS module: records, never sleeps."""
+
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+        self.now = 0.0
+
+    def sleep(self, seconds: float) -> None:
+        self.delays.append(seconds)
+        self.now += seconds
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _delays_for(status: int, retry_after: str | None, monkeypatch) -> list[float]:
+    import janus.data.rss as rss_module
+
+    clock = _Clock()
+    monkeypatch.setattr(rss_module, "time", clock)
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
+    calls: list[httpx.Request] = []
+    source = rss_module.RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(_retry_handler(status, headers, calls))),
+    )
+    assert _fetch(source)
+    return clock.delays
+
+
+def _delays_for_raw_header(
+    status: int,
+    raw_headers: list[tuple[bytes, bytes]],
+    monkeypatch,
+) -> list[float]:
+    """As ``_delays_for``, but the headers are wire bytes rather than ``str``."""
+
+    import janus.data.rss as rss_module
+
+    clock = _Clock()
+    monkeypatch.setattr(rss_module, "time", clock)
+    calls: list[httpx.Request] = []
+    source = rss_module.RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(_retry_handler(status, raw_headers, calls))),
+    )
+    assert _fetch(source)
+    return clock.delays
+
+
+def test_retry_after_seconds_is_honoured_on_429_and_503(monkeypatch) -> None:
+    """AC9: the server's delta-seconds wins over exponential backoff."""
+
+    assert _delays_for(429, "7", monkeypatch) == [7.0]
+    assert _delays_for(503, "2", monkeypatch) == [2.0]
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "expected"),
+    [
+        (None, 0.5),          # missing
+        ("abc", 0.5),         # not delta-seconds
+        ("-3", 0.5),          # negative
+        ("86400", 0.5),       # over the cap: a hostile value must not stall the CLI
+        ("61", 0.5),          # one second over the cap
+        ("Fri, 02 Jan 2026 12:00:00 GMT", 0.5),  # HTTP-date: treated as missing
+        ("60", 60.0),         # the cap itself is allowed
+    ],
+)
+def test_unusable_retry_after_falls_back_to_exponential_backoff(
+    monkeypatch, retry_after, expected
+) -> None:
+    """AC9/AC10: bad shapes fall back; HTTP-date is 'missing', not parsed."""
+
+    assert _delays_for(429, retry_after, monkeypatch) == [expected]
+
+
+@pytest.mark.parametrize("raw", [b"\xb2", b"\xc2\xb2", b"\xd9\xa1\xd9\xa2"])
+def test_non_ascii_retry_after_is_missing_and_never_crashes(monkeypatch, raw) -> None:
+    """A header that decodes to a Unicode digit is 'missing', not a ValueError.
+
+    ``str.isdigit()`` is true for characters ``int()`` refuses (``²``), and it is
+    also true for non-ASCII digits ``int()`` accepts (``١٢``); both must fall
+    back to the local backoff. The header is built from wire bytes because
+    ``headers={"Retry-After": "²"}`` cannot be encoded.
+    """
+
+    assert _delays_for_raw_header(429, [(b"Retry-After", raw)], monkeypatch) == [0.5]
+
+
+def test_non_ascii_retry_after_still_ends_as_data_unavailable(monkeypatch) -> None:
+    """The typed-failure contract survives an untrusted header on every attempt."""
+
+    import janus.data.rss as rss_module
+    from janus.data.base import DataUnavailable
+
+    clock = _Clock()
+    monkeypatch.setattr(rss_module, "time", clock)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers=[(b"Retry-After", b"\xb2")])
+
+    source = rss_module.RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(DataUnavailable, match="after retries"):
+        _fetch(source)
+    assert clock.delays == [0.5, 1.0, 2.0]
+
+
+def test_retry_after_does_not_add_attempts(monkeypatch) -> None:
+    """AC9: honouring the delay does not extend the existing three-attempt cap."""
+
+    import janus.data.rss as rss_module
+    from janus.data.base import DataUnavailable
+
+    clock = _Clock()
+    monkeypatch.setattr(rss_module, "time", clock)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    source = rss_module.RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(DataUnavailable, match="after retries"):
+        _fetch(source)
+    assert clock.delays == [1.0, 1.0, 1.0]

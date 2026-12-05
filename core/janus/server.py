@@ -154,6 +154,20 @@ def _fixture(panel: str) -> dict[str, Any]:
     return dashboard.model_dump(mode="json")
 
 
+# The per-path counter is client-keyed: `/metrics` is public and the path is
+# whatever the client sent, so an unbounded map is a memory DoS and its own
+# reflection (#319 item 3). Distinct keys are capped; once the cap is reached a
+# new path lands in one overflow bucket instead of growing the map. Paths are
+# also truncated, because one request line can be very long.
+METRICS_PATH_CAP = 64
+METRICS_PATH_MAX_LEN = 200
+METRICS_OVERFLOW_KEY = "<other>"
+
+# A failing request answers with one of these, never `str(exc)`: local file and
+# SQLite errors carry filesystem paths into a response (#319 item 2).
+INVALID_REQUEST_ERRORS = (ValueError, TypeError, KeyError, IndexError)
+
+
 class _Metrics:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -165,7 +179,10 @@ class _Metrics:
     def record(self, path: str) -> None:
         with self._lock:
             self.requests += 1
-            self.by_path[path] = self.by_path.get(path, 0) + 1
+            key = path[:METRICS_PATH_MAX_LEN]
+            if key not in self.by_path and len(self.by_path) >= METRICS_PATH_CAP:
+                key = METRICS_OVERFLOW_KEY
+            self.by_path[key] = self.by_path.get(key, 0) + 1
 
     def record_error(self) -> None:
         with self._lock:
@@ -399,7 +416,14 @@ class JanusHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not_found", "path": parsed.path})
         except Exception as exc:  # noqa: BLE001 - local HTTP boundary
             self.metrics.record_error()
-            self._json(400, {"error": type(exc).__name__, "message": str(exc)})
+            code = (
+                "invalid_request"
+                if isinstance(exc, INVALID_REQUEST_ERRORS)
+                else "request_failed"
+            )
+            # Stable code plus the id the client can quote; the exception text
+            # stays local because it can name filesystem paths.
+            self._json(400, {"error": code, "request_id": self.request_id})
 
     def _json(
         self,

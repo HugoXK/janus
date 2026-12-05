@@ -88,3 +88,35 @@ old clearance would report the new head. A short sha is refused rather than
 prefix-matched for the same reason. A `<!-- security-clear -->` marker or a
 `Security-clear:` header still lifts a veto, but neither can satisfy the row
 because neither names a head.
+
+## Decision (2026-12-04): the clearance tier is `max(declared, floor(paths))`
+
+`#409`. `#403` edited `merge_gate.py`, `review_gate.py`, `ci.yml` and
+`merge-pr.sh` — the enforcement points — under `risk:T1` and merged without a
+row. The label was the only input, and the label is author-writable, so the gate
+now computes the effective tier as `max(declared label, floor(changed paths))`.
+
+The floor is a table of globs next to `TIERED` in `merge_gate.py`:
+`.github/scripts/**`, `.github/workflows/**`, `scripts/merge-pr.sh`,
+`scripts/merge_gate_status.py`, `scripts/secret_canary.sh`,
+`.github/CODEOWNERS`, `Makefile`, and the gate tests that would have to be
+weakened to hide a regression. Globs rather than an enumerated list: a new gate
+module or workflow defaults to T2. Matching is repo-root-relative and
+case-sensitive; a rename counts on both paths; an unclassifiable path never
+lowers a tier. When the floor exceeds the label the gate enforces the floor and
+the message says both numbers and the path (`risk floor: T2 > declared T1
+(.github/scripts/merge_gate.py)`) instead of returning "not required".
+
+The floor cannot see a `core/janus/**` change to the auth path, a key path or the
+audit chain, and outside the floor the label stays author-writable, so a second
+guard reads `issues/<n>/timeline` once at gate time: a `risk:T2`/`risk:T3`
+**unlabeled** event, then a later `risk:T1` **labeled** event newer than the
+newest review's `submitted_at` on the live head, and no row covering that head,
+is refused. A review on an older head pins nothing; a row at the live head
+clears it. The two guards are independent — the floor reads paths, the braces
+read the timeline and reviews — so removing either fails a test rather than
+opening a silent hole.
+
+The floor is a lower bound, never a ceiling: a declared `risk:T3` stays T3, an
+ordinary `risk:T1` PR touching only non-enforcement paths still needs no row,
+and merged PRs are not re-tiered.

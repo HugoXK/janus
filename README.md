@@ -311,16 +311,24 @@ uv run janus serve --port 8801
 # open http://127.0.0.1:8801/
 ```
 
+`janus serve` never starts the API open. With no credential configured it
+generates a random token, prints it once on the startup line, and every `/api/*`
+request without `Authorization: Bearer <token>` answers `401`. To choose the
+token yourself, export `JANUS_API_TOKEN`; for scoped reviewer/team seats use
+`--team-tokens <file>`. `/health`, `/metrics`, `/openapi.json` and the static
+console stay reachable without the token, and the `/metrics` per-path counter is
+capped (extra paths fold into one overflow bucket) so it cannot be grown without
+bound. Binding stays loopback-only: none of this makes the server safe to expose.
+
 The design is one ledger read at one instant. The masthead carries the `as of`
 time; the left page is what was believed then, the right page is what the ledger
 expected next. Choosing a ticker re-reads both pages at that instant, so the
 date is part of the question rather than chrome around it.
 
-It calls only the documented `/api/*` routes and is read-only. When the API is
-gated by `JANUS_API_TOKEN`, a same-origin deployment can inject the bearer token
-at its proxy and the browser never sees it; a local instance instead asks for
-the token once and keeps it in the tab, with an opt-in "remember on this
-device". The page sends a strict `default-src 'self'` policy, needs no network
+It calls only the documented `/api/*` routes and is read-only. With the token
+generated at startup, a same-origin deployment can inject the bearer token at
+its proxy and the browser never sees it; a local instance instead asks for the
+token once and keeps it in the tab, with an opt-in "remember on this device". The page sends a strict `default-src 'self'` policy, needs no network
 beyond its own origin, is keyboard-navigable, and holds at 375 px with
 `prefers-reduced-motion` respected.
 

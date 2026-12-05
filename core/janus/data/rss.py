@@ -23,6 +23,43 @@ def canonical_url(url: str) -> str:
     )
 
 
+# Longest server-requested pause, in seconds. A feed that answers
+# ``Retry-After: 86400`` must not park a CLI for a day, so a value above this
+# falls back to the local backoff instead of being honoured.
+RETRY_AFTER_LIMIT = 60
+
+
+def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
+    """The server's delta-seconds pause, or ``None`` when the value is unusable.
+
+    Only the delta-seconds form is read: an HTTP-date is a valid ABNF form but
+    needs the client clock to interpret, so it is treated as missing and the
+    caller keeps its exponential backoff. Anything that is not a plain run of
+    ASCII digits (``-3``, ``abc``, ``1.5``, ``+7``, and the non-ASCII digits
+    ``str.isdigit`` also admits) is likewise missing.
+    """
+
+    raw = response.headers.get("Retry-After")
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not (text.isascii() and text.isdigit()):
+        return None
+    seconds = int(text)
+    if seconds > RETRY_AFTER_LIMIT:
+        return None
+    return float(seconds)
+
+
+def _retry_wait(response: httpx.Response, attempt: int) -> float:
+    """Honour a usable ``Retry-After``; otherwise keep the local backoff."""
+
+    honoured = _retry_after_seconds(response)
+    if honoured is None:
+        return 0.5 * (2**attempt)
+    return honoured
+
+
 def _child_text(element: ElementTree.Element, names: tuple[str, ...]) -> str:
     for child in element:
         tag = child.tag.split("}")[-1].lower()
@@ -199,7 +236,7 @@ class RSSSource(DataSource):
                 return cached_body
             if response.status_code == 429 or 500 <= response.status_code < 600:
                 last_error = f"HTTP {response.status_code}"
-                time.sleep(0.5 * (2**attempt))
+                time.sleep(_retry_wait(response, attempt))
                 continue
             if response.status_code in (404, 410):
                 if self.cache is not None:
