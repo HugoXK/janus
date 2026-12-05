@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from time import sleep as _sleep
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python 3.11+
@@ -58,8 +58,13 @@ GRACE_MAX = 3600
 TARGET_KINDS = ("file",)
 #: The job a run renders. ``brief`` is the default, and the only kind that reads
 #: ``entities``; the other two are the scheduled reports of #433 and #434.
-JOB_KINDS = ("brief", "quality-report", "drift-check")
-JOB_OUTPUT_PREFIX = {"brief": "brief", "quality-report": "quality", "drift-check": "drift"}
+JobKind = Literal["brief", "quality-report", "drift-check"]
+JOB_KINDS: tuple[JobKind, ...] = ("brief", "quality-report", "drift-check")
+JOB_OUTPUT_PREFIX: dict[JobKind, str] = {
+    "brief": "brief",
+    "quality-report": "quality",
+    "drift-check": "drift",
+}
 DRIFT_WINDOW_MAX = 365
 DRIFT_BASELINE_MAX = 730
 DRIFT_MIN_SAMPLES_MAX = 10000
@@ -119,7 +124,7 @@ class BriefSchedule:
     retries: int = 0
     backoff_seconds: float = 0.0
     targets: tuple[BriefTarget, ...] = ()
-    job: str = "brief"
+    job: JobKind = "brief"
     drift_window_days: int = DRIFT_WINDOW_DEFAULT
     drift_baseline_days: int = DRIFT_BASELINE_DEFAULT
     drift_min_samples: int = DRIFT_MIN_SAMPLES_DEFAULT
@@ -215,7 +220,7 @@ class BriefRun:
     log_path: Path
     entities: tuple[str, ...]
     attempts: int = 1
-    job: str = "brief"
+    job: JobKind = "brief"
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -273,12 +278,12 @@ def _where(origin: Optional[str]) -> str:
     return f"{origin}: " if origin else ""
 
 
-def _check_job(value: object, origin: Optional[str] = None) -> str:
+def _check_job(value: object, origin: Optional[str] = None) -> JobKind:
     if not isinstance(value, str) or value not in JOB_KINDS:
         raise BriefScheduleError(
             f"{_where(origin)}brief.job must be one of {', '.join(JOB_KINDS)}, got {value!r}"
         )
-    return value
+    return cast(JobKind, value)
 
 
 def _check_drift_days(
@@ -579,7 +584,7 @@ def _log_line(
     error: Optional[str] = None,
     output: Optional[str] = None,
     targets: int = 0,
-    job: str = "brief",
+    job: JobKind = "brief",
     sources: Optional[int] = None,
     drift: Optional[bool] = None,
     cohorts: Optional[int] = None,
@@ -732,8 +737,8 @@ def read_run_status(
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in records:
         grouped.setdefault(str(record.get("job", "brief")), []).append(record)
-    known = set(grouped) | {schedule.job}
-    kinds = [kind for kind in JOB_KINDS if kind in known]
+    known: set[str] = set(grouped) | {schedule.job}
+    kinds: list[str] = [kind for kind in JOB_KINDS if kind in known]
     kinds.extend(sorted(known - set(kinds)))
     by_job: dict[str, dict[str, Any]] = {}
     for kind in kinds:
@@ -797,13 +802,18 @@ def _build_document(
 
         payload = build_quality_document(store, schedule, as_of=as_of)
         return payload, {"sources": len(payload["sources"])}
-    from .drift_job import build_drift_document
+    if schedule.job == "drift-check":
+        from .drift_job import build_drift_document
 
-    payload = build_drift_document(store, schedule, as_of=as_of)
-    return payload, {
-        "drift": payload["status"] == "drift",
-        "cohorts": len(payload["by_horizon"]),
-    }
+        payload = build_drift_document(store, schedule, as_of=as_of)
+        return payload, {
+            "drift": payload["status"] == "drift",
+            "cohorts": len(payload["by_horizon"]),
+        }
+    # A fourth kind added to ``JOB_KINDS`` must add a branch here. This used to
+    # be an unconditional drift fallback: a forgotten branch then emitted a drift
+    # document labelled with the new kind instead of failing.
+    raise ValueError(f"unknown job kind: {schedule.job!r}")
 
 
 def run_scheduled_brief(
@@ -827,9 +837,12 @@ def run_scheduled_brief(
     _require_aware(as_of, "now")
     stamp = as_of.astimezone(timezone.utc)
     job = schedule.job
+    prefix = JOB_OUTPUT_PREFIX.get(job)
+    if prefix is None:  # pragma: no cover - only a forged schedule reaches this
+        raise BriefRunError(f"unknown job kind: {job!r}")
     entities = tuple(sorted(schedule.entities))
     output = schedule.output_dir / (
-        f"{JOB_OUTPUT_PREFIX[job]}-{stamp.strftime('%Y%m%dT%H%M%SZ')}.json"
+        f"{prefix}-{stamp.strftime('%Y%m%dT%H%M%SZ')}.json"
     )
     _refuse_output_target(schedule, output)
     draw: Optional[Render] = None

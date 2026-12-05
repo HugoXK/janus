@@ -32,12 +32,7 @@ JOB = "quality-report"
 def _entities_as_of(store: JanusStore, as_of: datetime) -> list[str]:
     """The entities with at least one row published at or before the run instant."""
 
-    rows = store.connection.execute(
-        "SELECT DISTINCT entity_id FROM observation WHERE published_at <= ? "
-        "ORDER BY entity_id",
-        (as_of.isoformat(),),
-    ).fetchall()
-    return [str(row[0]) for row in rows]
+    return store.entities_with_observations_as_of(as_of)
 
 
 def _issues_for(report: QualityReport) -> dict[str, list[dict[str, Any]]]:

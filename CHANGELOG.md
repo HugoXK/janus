@@ -35,7 +35,27 @@ Release v0.2.0
   keeping `--as-of` and `(recorded_at, seq)` ordering.
 
 ### Fixed
-
+- Store: an as-of read compares the instant, not the ISO text (#464). An
+  `as_of` carrying a non-UTC offset (`2026-01-02T01:00:00+08:00`) is normalized
+  to UTC before it is compared with the stored `...+00:00` columns, so the same
+  instant spelled `Z`, `+00:00` or `+08:00` returns the same rows instead of
+  reading future rows. The cut covers `query_observations_as_of` (both
+  `published` and `observed` modes and the validity window),
+  `search_observations`, the macro read, and the quality report's entity list,
+  which now goes through the store's single as-of entry instead of its own
+  `published_at <= ?`. A naive timestamp is still passed through as written: the
+  store does not guess a zone. The other readers that compare stored timestamps
+  (source health, threads, security master, MCP approvals, transcripts,
+  persona evidence, portfolio ledger, review casefile) already normalized to UTC
+  and are unchanged.
+- Briefs: the scheduled-run dispatcher refuses an unknown job kind (#465). The
+  last branch used to be an unconditional drift build, so a fourth kind added to
+  `JOB_KINDS` without a matching branch would have emitted a drift document
+  labelled with the new kind instead of failing. It is now
+  `if schedule.job == "drift-check":` followed by
+  `raise ValueError("unknown job kind: ...")`, and `job` is a `Literal` so
+  `mypy` catches a missing branch. An unknown kind writes no document and no
+  successful run-log line.
 - Feature history ordering is documented as what it is (#402 N5):
   `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
   key `(entity_id, as_of, name, version)` and the query's fixed entity/name/

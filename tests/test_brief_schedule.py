@@ -1429,6 +1429,10 @@ def test_a_quality_report_failure_is_typed_and_leaves_no_document(
             def execute(*_args, **_kwargs):
                 raise RuntimeError("store is locked")
 
+        @staticmethod
+        def entities_with_observations_as_of(_as_of):
+            raise RuntimeError("store is locked")
+
     schedule = _run_schedule(tmp_path, job="quality-report")
 
     with pytest.raises(BriefRunError, match="quality-report run failed"):
@@ -1768,3 +1772,71 @@ def test_status_reports_one_group_per_job_and_the_cli_prints_them(
     assert result.exit_code == 0, result.output
     assert _says(result, "job quality-report:")
     assert _says(result, "job brief:")
+
+
+# --- #464: the quality report crosses the as-of cut on the instant ----------
+
+
+def test_a_quality_report_at_a_non_utc_offset_excludes_future_rows(
+    tmp_path: Path,
+) -> None:
+    from janus.brief.quality_job import build_quality_document
+
+    schedule = _run_schedule(tmp_path, job="quality-report")
+    store = JanusStore(":memory:")
+    _insert_price(
+        store,
+        observation_id="past",
+        source="price-past",
+        published=_JOB_AS_OF - timedelta(hours=2),
+    )
+    _insert_price(
+        store,
+        observation_id="future",
+        source="price-future",
+        published=_JOB_AS_OF + timedelta(hours=6),
+        entity="BETA",
+    )
+
+    utc_document = build_quality_document(store, schedule, as_of=_JOB_AS_OF)
+
+    cst_now = _JOB_AS_OF.astimezone(timezone(timedelta(hours=8)))
+    assert cst_now.utcoffset() == timedelta(hours=8)
+    cst_document = build_quality_document(store, schedule, as_of=cst_now)
+
+    assert cst_document == utc_document
+    assert [source["source"] for source in cst_document["sources"]] == ["price-past"]
+
+
+# --- #465: the dispatcher refuses an unknown kind instead of emitting drift --
+
+
+def test_an_unknown_job_kind_raises_instead_of_building_a_drift_document(
+    tmp_path: Path,
+) -> None:
+    from janus.brief.schedule import _build_document
+
+    schedule = _run_schedule(tmp_path)
+    object.__setattr__(schedule, "job", "fourth-kind")
+
+    with pytest.raises(ValueError, match="unknown job kind: 'fourth-kind'"):
+        _build_document(
+            JanusStore(":memory:"), schedule, _clock(10), ("ACME",), _render
+        )
+
+    assert not list((tmp_path / "out").glob("*.json"))
+
+
+def test_an_unknown_job_kind_fails_the_run_without_a_success_record(
+    tmp_path: Path,
+) -> None:
+    schedule = _run_schedule(tmp_path)
+    object.__setattr__(schedule, "job", "fourth-kind")
+
+    with pytest.raises(BriefRunError, match="unknown job kind: 'fourth-kind'"):
+        run_scheduled_brief(
+            JanusStore(":memory:"), schedule=schedule, now=_clock(10), render=_render
+        )
+
+    assert not list((tmp_path / "out").glob("*.json"))
+    assert not schedule.log_path.exists()
