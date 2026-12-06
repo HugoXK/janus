@@ -7,8 +7,9 @@ criteria.
 
 ## Fragment workflow (generated table)
 
-New entries are one file per entry under [`docs/backlog/`](backlog/), named
-`JAN-XXX.md`, whose first line is the table row:
+New entries are one file per entry under `docs/backlog/`, named
+`JAN-XXX.md` — for example
+[`JAN-901.md`](backlog/JAN-901.md) — whose first line is the table row:
 
     | JAN-123 | dx | P2 | planned | A one-line title |
 

@@ -1,6 +1,10 @@
 site_name: Janus
 site_description: A market agent with memory and foresight.
 docs_dir: docs
+# The gate is this file, not the flag in ci.yml: a build without `--strict` on the
+# command line still refuses warnings here, so a dropped flag cannot silently
+# return the site to warning-and-continue.
+strict: true
 
 theme:
   name: material
