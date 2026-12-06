@@ -14,6 +14,7 @@ from janus.data.blob import (
     BlobReferencedError,
     EncryptedBlobStore,
     LocalBlobStore,
+    _is_blob_path,
 )
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
@@ -316,3 +317,57 @@ def test_rejects_non_hex_digest(tmp_path) -> None:
     after = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
     assert after == before
     assert outside.read_text(encoding="utf-8") == "not a blob"
+
+
+def _root_with_a_newline_suffixed_name(tmp_path: Path) -> tuple[Path, str]:
+    """One valid blob plus a file whose name is its digest plus a newline."""
+
+    root = tmp_path / "blobs"
+    store = LocalBlobStore(root)
+    digest = store.put(b"real payload")
+    (root / digest[:2] / (digest + "\n")).write_bytes(b"stray")
+    return root, digest
+
+
+def test_iter_digests_skips_a_newline_suffixed_name(tmp_path) -> None:
+    root, digest = _root_with_a_newline_suffixed_name(tmp_path)
+
+    assert LocalBlobStore(root).iter_digests() == [digest]
+
+
+def test_metrics_and_gc_ignore_a_newline_suffixed_name(tmp_path) -> None:
+    root, digest = _root_with_a_newline_suffixed_name(tmp_path)
+    store = LocalBlobStore(root)
+    size = store.path(digest).stat().st_size
+
+    assert store.metrics() == {"blobs": 1, "bytes": size}
+    result = store.gc(JanusStore(":memory:"), dry_run=True, grace=timedelta(0))
+    assert result.scanned == 1
+
+
+def test_both_scanners_accept_the_same_names(tmp_path) -> None:
+    names = ["a" * 64, "a" * 64 + "\n", "A" * 64, "g" * 64, "a" * 63, "a" * 65]
+    root = tmp_path / "blobs"
+    store = EncryptedBlobStore(
+        root, JanusStore(":memory:", master_key=b"m" * 32).sealer
+    )
+    for name in names:
+        path = root / name[:2] / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"stray")
+
+    listed = {digest for digest, _path in store._iter_blobs()}
+    accepted = [name for name in names if _is_blob_path(root / name[:2] / name)]
+
+    assert accepted == ["a" * 64]
+    assert listed == {"a" * 64}
+    for name in names:
+        assert _is_blob_path(root / name[:2] / name) == (name in listed)
+
+
+def test_every_listed_digest_is_addressable(tmp_path) -> None:
+    root, _digest = _root_with_a_newline_suffixed_name(tmp_path)
+
+    store = LocalBlobStore(root)
+
+    assert all(store.path(digest) for digest in store.iter_digests())
