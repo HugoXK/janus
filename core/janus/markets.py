@@ -18,19 +18,25 @@ Contract
 - Currency is never inferred from a ticker string: ``unit`` comes from
   :class:`Market`.
 
-Operational cost: one lru_cached scan of ``examples/calendars`` per process.
+- The calendar root is ``$JANUS_CALENDAR_DIR`` when set, else the fixtures in
+  the source tree. A wheel install has no ``examples/``, so an absent root is a
+  valid empty store: the registry rows still resolve, and nothing reads the
+  clock or the source checkout implicitly.
+
+Operational cost: one lru_cached scan of the calendar root per process.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+from os import environ
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .data.calendars import CalendarError, CalendarStore
 
-_CALENDAR_ROOT = Path(__file__).resolve().parents[2] / "examples" / "calendars"
+_FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "examples" / "calendars"
 
 
 @dataclass(frozen=True)
@@ -78,17 +84,42 @@ MARKETS: dict[str, Market] = {
 }
 
 
-@lru_cache(maxsize=1)
-def _calendar_store() -> CalendarStore:
-    return CalendarStore(_CALENDAR_ROOT)
+def _calendar_root() -> Path:
+    """``$JANUS_CALENDAR_DIR``, else the fixtures beside the source tree."""
+
+    configured = environ.get("JANUS_CALENDAR_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return _FIXTURE_ROOT
+
+
+@lru_cache(maxsize=8)
+def _calendar_store(root: Path) -> CalendarStore:
+    return CalendarStore(root)
+
+
+def _default_store() -> CalendarStore:
+    return _calendar_store(_calendar_root())
 
 
 def known_codes(calendars: CalendarStore | None = None) -> tuple[str, ...]:
-    """Every code this registry can resolve: MICs first, then aliases."""
+    """Every code this registry can resolve: MICs first, then aliases.
 
-    store = calendars if calendars is not None else _calendar_store()
+    The list is exactly the resolvable set: a venue with a calendar fixture but
+    no registry row (``XNAS``) is not advertised, and neither is an alias that
+    resolves to it. ``resolve_market`` accepts every code returned here, and
+    nothing else — ``known_codes`` must never name a code it would refuse.
+    """
+
+    store = calendars if calendars is not None else _default_store()
+    resolvable = [*MARKETS]
+    resolvable.extend(
+        alias
+        for alias, owners in store.aliases().items()
+        if len(owners) == 1 and owners[0] in MARKETS
+    )
     chosen: dict[str, str] = {}
-    for code in [*MARKETS, *store.mics(), *store.aliases()]:
+    for code in resolvable:
         key = code.casefold()
         current = chosen.get(key)
         if current is None or (code.isupper() and not current.isupper()):
@@ -101,9 +132,10 @@ def known_codes(calendars: CalendarStore | None = None) -> tuple[str, ...]:
 def resolve_market(code: str, *, calendars: CalendarStore | None = None) -> Market:
     """Resolve a MIC or exchange alias to its :class:`Market` row.
 
-    ``calendars`` is injected by tests; the default reads the checked-in
-    fixtures under ``examples/calendars``. An unknown code is refused with the
-    full list of known codes; it is never defaulted to XNYS.
+    ``calendars`` is injected by tests; the default reads the calendar root
+    (``$JANUS_CALENDAR_DIR`` or the checked-in fixtures). An unknown code is
+    refused with the full list of codes that would have resolved; it is never
+    defaulted to XNYS.
     """
 
     text = str(code or "").strip()
@@ -112,7 +144,7 @@ def resolve_market(code: str, *, calendars: CalendarStore | None = None) -> Mark
             "market code must not be empty; known codes: "
             + ", ".join(known_codes(calendars))
         )
-    store = calendars if calendars is not None else _calendar_store()
+    store = calendars if calendars is not None else _default_store()
     try:
         mic = store.resolve_mic(text)
     except CalendarError:
