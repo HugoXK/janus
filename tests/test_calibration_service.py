@@ -4,7 +4,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from janus.forecast.calibration import brier_score
+from janus.forecast.calibration import (
+    brier_score,
+    expected_calibration_error,
+    reliability_curve,
+)
 from janus.forecast.calibration_service import (
     CalibrationService,
     IsotonicCalibrator,
@@ -97,3 +101,44 @@ def test_report_from_store() -> None:
     assert report.by_horizon["1M"]["n"] == 1.0
     assert report.by_persona["buffett"]["n"] == 1.0
     assert report.by_regime["risk-on"]["n"] == 1.0
+
+
+@pytest.mark.parametrize("bins", [0, -1, 2.5, True, "10"])
+def test_bins_must_be_positive_int(bins: object) -> None:
+    probabilities = [0.9, 0.1]
+    outcomes = [1.0, 0.0]
+
+    with pytest.raises(ValueError, match="bins"):
+        reliability_curve(probabilities, outcomes, bins=bins)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"bins.*>= 1"):
+        expected_calibration_error(probabilities, outcomes, bins=bins)  # type: ignore[arg-type]
+
+
+def test_default_bins_curve_and_ece_stay_bit_identical() -> None:
+    probabilities = [0.9, 0.1, 0.55, 0.4, 0.8]
+    outcomes = [1.0, 0.0, 1.0, 0.0, 1.0]
+
+    curve = reliability_curve(probabilities, outcomes, bins=10)
+
+    assert [
+        (
+            bucket["bin_lower"],
+            bucket["bin_upper"],
+            bucket["count"],
+            bucket["mean_predicted"],
+            bucket["observed_frequency"],
+        )
+        for bucket in curve
+    ] == [
+        (0.0, 0.1, 0, None, None),
+        (0.1, 0.2, 1, 0.1, 0.0),
+        (0.2, 0.30000000000000004, 0, None, None),
+        (0.30000000000000004, 0.4, 0, None, None),
+        (0.4, 0.5, 1, 0.4, 0.0),
+        (0.5, 0.6000000000000001, 1, 0.55, 1.0),
+        (0.6000000000000001, 0.7000000000000001, 0, None, None),
+        (0.7000000000000001, 0.8, 0, None, None),
+        (0.8, 0.9, 1, 0.8, 1.0),
+        (0.9, 1.0, 1, 0.9, 1.0),
+    ]
+    assert expected_calibration_error(probabilities, outcomes, bins=10) == 0.24999999999999997
