@@ -105,8 +105,14 @@ jobs:
           set -euo pipefail
           base="${{ github.event.pull_request.base.sha }}"
           if [ -z "$base" ]; then base="origin/main"; fi
+          # One class per line, matched as an author|committer *pair*: a known
+          # author with an unknown committer is still refused. `--no-merges`
+          # stays, because the branch population is non-merge commits; the
+          # `merger` class below only matters if a squash or rebase merge ever
+          # lands one, and those are authored by the merger, committed by GitHub.
           bad=$(git log --no-merges --format='%an <%ae>|%cn <%ce>' "$base"..HEAD \
             | grep -v '^HugoXK <ke.xu@zju.edu.cn>|HugoXK <ke.xu@zju.edu.cn>$' \
+            | grep -v '^Day Dreamer <87640074+HugoXK@users.noreply.github.com>|GitHub <noreply@github.com>$' \
             | grep -v 'dependabot' || true)
           if [ -n "$bad" ]; then
             echo "::error::Unexpected commit author or committer:"
