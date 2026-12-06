@@ -9,7 +9,12 @@ import pytest
 from typer.testing import CliRunner
 
 from janus.cli import app
-from janus.data.blob import BLOB_GC_GRACE, BlobReferencedError, LocalBlobStore
+from janus.data.blob import (
+    BLOB_GC_GRACE,
+    BlobReferencedError,
+    EncryptedBlobStore,
+    LocalBlobStore,
+)
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 
@@ -256,3 +261,58 @@ def test_cli_dry_run_and_real_run_are_distinguishable(tmp_path) -> None:
     assert real_payload["deleted"] == 1
     assert real_payload["would_delete"] == 1
     assert not store.path(orphan).exists()
+
+
+def test_rejects_non_hex_digest(tmp_path) -> None:
+    """A digest is an address, not a path (#610).
+
+    ``../outside.txt`` used to climb out of the blob root and ``get()``
+    returned the file; the wrong-length and uppercase cases pin the exact
+    shape the entry check must accept.
+    """
+
+    store = LocalBlobStore(tmp_path / "blobs")
+    janus = JanusStore(":memory:")
+    sealed = EncryptedBlobStore(
+        tmp_path / "sealed", JanusStore(":memory:", master_key=b"m" * 32).sealer
+    )
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not a blob", encoding="utf-8")
+    before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
+
+    bad = [
+        f"../{outside.name}",
+        "",
+        "a" * 63,
+        "a" * 65,
+        "G" * 64,
+        "A" * 64,
+    ]
+    for digest in bad:
+        calls = (
+            lambda d=digest: store.path(d),
+            lambda d=digest: store.get(d),
+            lambda d=digest: store.verify(d),
+            lambda d=digest: store.delete(d, janus),
+        )
+        for call in calls:
+            with pytest.raises(ValueError) as excinfo:
+                call()
+            message = str(excinfo.value)
+            assert "digest" in message
+            assert "^[0-9a-f]{64}$" in message
+
+    # The same guard backs EncryptedBlobStore.path(): its get()/verify() read
+    # through the same root, so an unguarded sibling would keep the traversal.
+    for digest in bad:
+        for call in (
+            lambda d=digest: sealed.path(d),
+            lambda d=digest: sealed.get(d),
+            lambda d=digest: sealed.verify(d),
+        ):
+            with pytest.raises(ValueError):
+                call()
+
+    after = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
+    assert after == before
+    assert outside.read_text(encoding="utf-8") == "not a blob"
