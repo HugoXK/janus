@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Union
 
+from .backends import resolve_backend
 from .encryption import KeyManager, KeyMissingError, Sealer, field_context, load_master_key
 from .migrations import apply_migrations, current_version
 from .models import (
@@ -114,9 +115,12 @@ class JanusStore:
     ) -> None:
         self.path = str(path)
         self._lock = threading.RLock()
-        raw = sqlite3.connect(self.path, check_same_thread=False)
-        raw.row_factory = sqlite3.Row
-        raw.execute("PRAGMA foreign_keys = ON")
+        # #577: the engine is chosen here, not by a bare sqlite3.connect, so a
+        # later backend only appends to the registry in ``memory.backends``.
+        backend = resolve_backend(self.path)
+        self.backend = backend.name
+        self.path = backend.normalize(self.path)
+        raw = backend.connect(self.path)
         self._conn = _LockedConnection(raw, self._lock)
         self.init_schema()
         self._master_key = master_key
