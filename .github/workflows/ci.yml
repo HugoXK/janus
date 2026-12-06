@@ -60,6 +60,18 @@ jobs:
       - run: uv run janus schema check
       - run: uv run janus demo
 
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+      # The site builder is an extra: the same checkout that `uv sync --extra
+      # dev` installs stays small, and this job is the only place mkdocs exists.
+      - run: uv sync --extra docs
+      - run: uv run mkdocs build --strict
+
   build:
     name: build
     runs-on: ubuntu-latest
