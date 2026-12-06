@@ -431,3 +431,46 @@ def test_the_operator_bare_body_path_still_binds() -> None:
         [body], f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}", HEAD
     )
     assert seat == "Reviewer 1", detail
+
+
+def test_a_draft_review_does_not_shadow_a_submitted_pass(monkeypatch) -> None:
+    """#554: a PENDING review sorts on `created_at`, so it can sit ahead of the
+    submitted PASS it was drafted after; reading it as a verdict refuses a gate
+    that should pass."""
+
+    _install(
+        monkeypatch,
+        reviews=[
+            {**_review(f"Verdict: PASS at {HEAD}"), "id": 1},
+            {
+                **_review(f"Verdict: PASS at {HEAD}", state="PENDING"),
+                "id": 2,
+                "submitted_at": None,
+                "created_at": "2026-11-30T00:00:00Z",
+            },
+        ],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_drafts_are_named_when_no_verdict_is_found(monkeypatch) -> None:
+    """The refusal has to name the action: `submit the draft`, not `re-post`."""
+
+    _install(
+        monkeypatch,
+        reviews=[
+            {
+                **_review(f"Verdict: PASS at {HEAD}", state="PENDING"),
+                "id": 77,
+                "submitted_at": None,
+                "created_at": "2026-11-30T00:00:00Z",
+            }
+        ],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is False
+    assert "#77" in detail
+    assert "drafts" in detail
+    assert "submitted_at: null" in detail
+    assert "submit it" in detail
