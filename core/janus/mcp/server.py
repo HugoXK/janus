@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import importlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,11 +18,18 @@ from .service import JanusService, _strict_time, materialize_hint
 
 
 def _server_class() -> Any:
+    # Resolve the class at import time of the SDK, not at type-check time: mcp
+    # 2.x keeps ``mcp.server.fastmcp`` as a stub that raises on import and
+    # renames the class to ``MCPServer``, so a static
+    # ``from mcp.server.fastmcp import FastMCP`` is an attr-defined error under
+    # mypy once the dev extra carries mcp (#538 B2), and the obvious
+    # ``type: ignore`` is an unused-ignore on a 1.x install. Both generations
+    # are supported install paths; the probe has to answer whichever is
+    # installed.
     try:
-        from mcp.server.fastmcp import FastMCP
-
-        return FastMCP
-    except ImportError:
+        fastmcp = importlib.import_module("mcp.server.fastmcp")
+        FastMCP = fastmcp.__dict__["FastMCP"]
+    except (ImportError, KeyError):
         try:
             from mcp.server.mcpserver import MCPServer
         except ImportError as exc:  # pragma: no cover - optional extra
@@ -29,6 +37,7 @@ def _server_class() -> Any:
                 "MCP support is optional. Install it with: uv sync --extra mcp"
             ) from exc
         return MCPServer
+    return FastMCP
 
 
 TOOLS = list(load_registry().names)
@@ -93,11 +102,19 @@ def _guarded_json(function: Callable[..., str]) -> Callable[..., str]:
     return wrapper
 
 
-def page_payload(rows: list[dict[str, Any]], limit: int, offset: int) -> dict[str, Any]:
+def page_payload(
+    rows: list[dict[str, Any]],
+    limit: int,
+    offset: int,
+    *,
+    has_more: Optional[bool] = None,
+) -> dict[str, Any]:
     """Wrap one bounded page with the bounds that were applied (#422).
 
     A caller cannot otherwise tell "all 200 rows" from "the first 200 of 5,000":
-    ``has_more`` is true exactly when the page came back full.
+    ``has_more`` is true exactly when the page came back full. A caller that
+    knows better passes ``has_more`` — the cut entity list reads one row past
+    the page, because a full page is not evidence of a next one (#531 B1).
     """
 
     return {
@@ -105,7 +122,7 @@ def page_payload(rows: list[dict[str, Any]], limit: int, offset: int) -> dict[st
         "limit": limit,
         "offset": offset,
         "returned": len(rows),
-        "has_more": len(rows) == limit,
+        "has_more": len(rows) == limit if has_more is None else has_more,
     }
 
 
@@ -117,7 +134,13 @@ _RESOURCE_PAGE_TOOLS = {
 }
 
 
-def _paged_resource(uri: str, rows: list[dict[str, Any]], limit: int) -> str:
+def _paged_resource(
+    uri: str,
+    rows: list[dict[str, Any]],
+    limit: int,
+    *,
+    requested_as_of: Optional[str] = None,
+) -> str:
     """Serialise one bounded resource page that says it is a page (#493).
 
     The tools answer :func:`page_payload`; a resource body is not a tool
@@ -126,10 +149,15 @@ def _paged_resource(uri: str, rows: list[dict[str, Any]], limit: int) -> str:
     is true exactly when the page came back full, and only then do
     ``truncated``/``hint`` appear: a caller tests for the key, so a missing key
     must mean "nothing was cut", never "false".
+
+    ``requested_as_of`` is echoed only when the URI named a cut (#530): a bare
+    read has no request to report and must keep yesterday's bytes exactly.
     """
 
     page = page_payload(rows[:limit], limit=limit, offset=0)
     page.pop("offset")
+    if requested_as_of is not None:
+        page["requested_as_of"] = requested_as_of
     page["uri"] = uri
     if page["has_more"]:
         page["truncated"] = True
@@ -268,22 +296,31 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_thesis_list(
-        limit: Optional[int] = None, offset: int = 0
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: Optional[str] = None,
     ) -> dict[str, Any]:
-        """List theses as one bounded page (#422/#492).
+        """List theses as one bounded page, optionally at a cut (#422/#492/#529).
 
         ``limit`` defaults to ``DEFAULT_LIMIT``; asking for more than
         ``MAX_LIMIT`` is refused rather than clamped, and the payload reports
         the bounds it applied, how many rows ``returned``, and whether
-        ``has_more`` pages exist.
+        ``has_more`` pages exist. ``as_of`` is an ISO-8601 instant with a
+        timezone: it selects the theses a reader at that cut could have written
+        and is echoed as ``requested_as_of`` so the answer names its own cut.
         """
         # The service validates the bound itself; this call also orders the
         # refusal behind the scope check, and re-derives the values for the
         # envelope once the service has accepted them.
-        rows = service.list_theses(limit=limit, offset=offset)
+        rows = service.list_theses(limit=limit, offset=offset, as_of=as_of)
         page = check_limit(limit)
         start = check_offset(offset)
-        return page_payload(rows, page, start)
+        payload = page_payload(rows, page, start)
+        if as_of is not None:
+            # The service parsed and validated it already; ``_strict_time`` is
+            # the canonical UTC form, not a second, lenient reading.
+            payload["requested_as_of"] = _strict_time(as_of).isoformat()
+        return payload
 
     @server.tool()
     @_guarded
@@ -419,9 +456,20 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_calibrate() -> dict[str, Any]:
-        """Calibration report over settled predictions."""
-        return service.calibrate()
+    def janus_calibrate(as_of: Optional[str] = None) -> dict[str, Any]:
+        """Calibration report over settled predictions, optionally at a cut.
+
+        ``service.calibrate`` already cuts at ``as_of``; this wrapper names the
+        instant it answered at (``as_of``) and echoes the request
+        (``requested_as_of``), so two reads of the same report cannot disagree
+        about which moment they describe (#534).
+        """
+        payload = service.calibrate(as_of=as_of)
+        if as_of is not None:
+            stamp = _strict_time(as_of)
+            payload["as_of"] = stamp.isoformat()
+            payload["requested_as_of"] = stamp.isoformat()
+        return payload
 
     @server.tool()
     @_guarded
@@ -438,13 +486,26 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_entity_list(
-        limit: Optional[int] = None, offset: int = 0
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: Optional[str] = None,
     ) -> dict[str, Any]:
-        """List entities in the graph as one bounded page (#492)."""
-        rows = service.list_entities(limit=limit, offset=offset)
+        """List entities in the graph, optionally at a cut, as one page (#492/#531).
+
+        With ``as_of`` only entities with an observation published at or before
+        that instant are named; the cut is echoed as ``requested_as_of``. The
+        page is dense and ``has_more`` is measured past the page, so a dangling
+        observation id cannot shorten it (#531 B1).
+        """
+        rows, more = service.list_entities_page(
+            limit=limit, offset=offset, as_of=as_of
+        )
         page = check_limit(limit)
         start = check_offset(offset)
-        return page_payload(rows, page, start)
+        payload = page_payload(rows, page, start, has_more=more)
+        if as_of is not None:
+            payload["requested_as_of"] = _strict_time(as_of).isoformat()
+        return payload
 
     @server.tool()
     @_guarded
@@ -578,17 +639,39 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_source_spans(observation_id: str) -> list[dict[str, Any]]:
-        """List exact source spans attached to one observation."""
-        return service.source_spans(observation_id)
+    def janus_source_spans(
+        observation_id: str, as_of: Optional[str] = None
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        """List exact source spans attached to one observation, optionally at a cut.
+
+        With ``as_of`` the observation must have been published at or before the
+        cut; the answer names the cut as ``requested_as_of`` rather than a bare
+        list, because a list has nowhere to report it (#532).
+        """
+        rows = service.source_spans(observation_id, as_of=as_of)
+        if as_of is None:
+            return rows
+        stamp = _strict_time(as_of)
+        return {
+            "observation_id": observation_id,
+            "spans": rows,
+            "requested_as_of": stamp.isoformat(),
+        }
 
     @server.tool()
     @_guarded
     def janus_source_citation(
-        observation_id: str, span_id: Optional[str] = None
+        observation_id: str,
+        span_id: Optional[str] = None,
+        as_of: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Return a citation with the source span, locator, and excerpt."""
-        return service.source_citation(observation_id, span_id)
+        """Return a citation, optionally refusing evidence published after ``as_of``.
+
+        The cut is checked before the citation is built, and echoed as
+        ``requested_as_of``; without it the payload is the old one, byte for
+        byte (#533).
+        """
+        return service.source_citation(observation_id, span_id, as_of=as_of)
 
     @server.tool()
     @_guarded
@@ -689,33 +772,49 @@ def build_server(
             max_staleness_days=max_staleness_days,
         )
 
-    @server.resource("janus://entities")
-    @_guarded_json
-    def entities_resource() -> str:
+    def _entities_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://entities")
-        return json.dumps(service.list_entities(), default=str)
+        if as_of is None:
+            return json.dumps(service.list_entities(), default=str)
+        stamp = _strict_time(as_of)
+        # A bare read has always been a list; a cut names itself, so it answers
+        # with the list plus its request rather than a bare array (#531).
+        return service.dump_json(
+            {
+                "entities": service.list_entities(as_of=stamp),
+                "requested_as_of": stamp.isoformat(),
+            }
+        )
 
-    @server.resource("janus://theses")
-    @_guarded_json
-    def theses_resource() -> str:
+    def _theses_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://theses")
+        # The service applies the cut before its page (#529); the echo names the
+        # request, never the store's clock.
+        rows = service.list_theses(as_of=as_of)
+        requested = None if as_of is None else _strict_time(as_of).isoformat()
         return _paged_resource(
-            "janus://theses", service.list_theses(), check_limit(None)
+            "janus://theses", rows, check_limit(None), requested_as_of=requested
         )
 
-    @server.resource("janus://forecasts")
-    @_guarded_json
-    def forecasts_resource() -> str:
+    def _forecasts_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://forecasts")
+        stamp = None if as_of is None else _strict_time(as_of)
+        rows = service.list_forecasts(as_of=stamp)
         return _paged_resource(
-            "janus://forecasts", service.list_forecasts(), check_limit(None)
+            "janus://forecasts",
+            rows,
+            check_limit(None),
+            requested_as_of=None if stamp is None else stamp.isoformat(),
         )
 
-    @server.resource("janus://calibration")
-    @_guarded_json
-    def calibration_resource() -> str:
+    def _calibration_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://calibration")
-        return json.dumps(service.calibrate(), default=str)
+        payload = service.calibrate(as_of=as_of)
+        if as_of is not None:
+            stamp = _strict_time(as_of)
+            payload["as_of"] = stamp.isoformat()
+            payload["requested_as_of"] = stamp.isoformat()
+        return json.dumps(payload, default=str)
 
     def _panel_stamp(as_of: Optional[str]) -> datetime:
         """The caller's instant on a panel read, or now when the URI had none.
@@ -783,7 +882,27 @@ def build_server(
 
     if SDK_QUERY_TEMPLATES:
         # ``mcp`` 2.x: the instant rides in the query, and the template matcher
-        # still matches the bare URI, so the classic three reads are unchanged.
+        # still matches the bare URI, so the classic reads are unchanged.
+        @server.resource("janus://theses{?as_of}")
+        @_guarded_json
+        def theses_resource(as_of: Optional[str] = None) -> str:
+            return _theses_page(as_of)
+
+        @server.resource("janus://forecasts{?as_of}")
+        @_guarded_json
+        def forecasts_resource(as_of: Optional[str] = None) -> str:
+            return _forecasts_page(as_of)
+
+        @server.resource("janus://entities{?as_of}")
+        @_guarded_json
+        def entities_resource(as_of: Optional[str] = None) -> str:
+            return _entities_page(as_of)
+
+        @server.resource("janus://calibration{?as_of}")
+        @_guarded_json
+        def calibration_resource(as_of: Optional[str] = None) -> str:
+            return _calibration_page(as_of)
+
         @server.resource("janus://market{?as_of}")
         @_guarded_json
         def market_resource(as_of: Optional[str] = None) -> str:
@@ -807,6 +926,26 @@ def build_server(
         # 1.x cannot compile ``{?as_of}``: these stay queryless, and a client
         # that appends one gets an unknown-resource error rather than a page
         # that silently ignores the instant (docs/MCP.md says so).
+        @server.resource("janus://theses")
+        @_guarded_json
+        def theses_resource_v1() -> str:
+            return _theses_page(None)
+
+        @server.resource("janus://forecasts")
+        @_guarded_json
+        def forecasts_resource_v1() -> str:
+            return _forecasts_page(None)
+
+        @server.resource("janus://entities")
+        @_guarded_json
+        def entities_resource_v1() -> str:
+            return _entities_page(None)
+
+        @server.resource("janus://calibration")
+        @_guarded_json
+        def calibration_resource_v1() -> str:
+            return _calibration_page(None)
+
         @server.resource("janus://market")
         @_guarded_json
         def market_resource_v1() -> str:

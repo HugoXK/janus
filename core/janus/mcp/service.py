@@ -33,7 +33,7 @@ from ..forecast.calibration_service import CalibrationService
 from ..forecast.ledger import PredictionLedger
 from ..forecast.quantile_coverage import validate_quantiles
 from ..forecast.settlement import DirectionOutcomeResolver, SettlementService
-from ..memory.models import ObservationKind
+from ..memory.models import Observation, ObservationKind
 from ..memory.store import JanusStore
 from ..review.debrief import debrief_prediction
 from ..thesis.tracker import ThesisTracker
@@ -334,6 +334,19 @@ def _strict_time(value: datetime | str) -> datetime:
     return stamp.astimezone(timezone.utc)
 
 
+class TemporalVisibilityError(ValueError):
+    """A read named a cut before the evidence it would hand back.
+
+    Carries a stable ``code`` so the MCP error payload says which rule refused
+    (``observation_not_visible_at_cut`` for spans, ``evidence_published_after_cut``
+    for citations) instead of a generic ``internal_error`` (#532/#533).
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def _dump(model: Any) -> dict[str, Any]:
     """A model as JSON, with each string leaf scrubbed of format controls.
 
@@ -582,23 +595,43 @@ class JanusService:
         return _dump(thesis)
 
     def list_theses(
-        self, limit: Optional[int] = None, offset: int = 0
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: str | datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """One bounded page of theses (#422/#492).
+        """One bounded page of theses, optionally as of a cut (#422/#492/#529).
 
         The scope check runs before the bound, so a caller without ``read`` gets
         ``scope_denied`` even when the ``limit`` it sent is out of range. The
         bound is enforced here, not in the wrapper: a caller that reaches
         ``JanusService`` directly gets the same page and the same refusal.
+
+        With ``as_of`` the visibility rule comes first and the page second:
+        slicing the newest rows before filtering would drop a thesis that is
+        still visible and make ``has_more`` claim a page that does not exist
+        (#529). The comparison runs inside the store's statement so ``WHERE``
+        precedes ``LIMIT``; filtering a full read here would cost the whole
+        table again. Without a cut this is the store's own page, unchanged.
         """
 
         self.require_read("janus_thesis_list")
         page = check_limit(limit)
         start = check_offset(offset)
+        if as_of is None:
+            return serve(
+                [
+                    _dump(thesis)
+                    for thesis in self.store.list_theses(limit=page, offset=start)
+                ],
+                "stored",
+            )
         return serve(
             [
                 _dump(thesis)
-                for thesis in self.store.list_theses(limit=page, offset=start)
+                for thesis in self.store.list_theses(
+                    limit=page, offset=start, as_of=_strict_time(as_of)
+                )
             ],
             "stored",
         )
@@ -611,13 +644,12 @@ class JanusService:
         row whose ``as_of`` claims an earlier instant but was recorded later is
         not visible, and neither is one written earlier for a later instant —
         the brief must not hand a reader a thesis the world did not have (#509).
+        The check belongs to the caller: this helper must not record a second
+        ``allowed`` audit row for one read (#538 R1 finding 2).
         """
 
-        self.require_read("janus_thesis_list")
         return [
-            _dump(thesis)
-            for thesis in self.store.list_theses()
-            if thesis.as_of <= stamp and thesis.created_at <= stamp
+            _dump(thesis) for thesis in self.store.list_theses(as_of=stamp)
         ]
 
     def _forecasts_visible_at(self, stamp: datetime) -> list[dict[str, Any]]:
@@ -1666,21 +1698,75 @@ class JanusService:
             security_id, raw_price, _parse_time(as_of)
         )
 
-    def source_spans(self, observation_id: str) -> list[dict[str, Any]]:
+    def _refuse_evidence_after_cut(
+        self, observation: Observation, as_of: datetime, *, code: str
+    ) -> None:
+        """Refuse evidence whose ``published_at`` is later than the cut.
+
+        ``published_at`` is when the world could know the observation;
+        ``observed_at`` is when Janus ingested it and is not the rule (#532).
+        The boundary is ``<=``: an observation published exactly at the cut is
+        visible, the same boundary #524 gives the CLI.
+        """
+
+        if observation.published_at > as_of:
+            raise TemporalVisibilityError(
+                code,
+                f"observation {observation.id} was published at "
+                f"{observation.published_at.isoformat()}, after as_of "
+                f"{as_of.isoformat()}",
+            )
+
+    def source_spans(
+        self, observation_id: str, as_of: str | datetime | None = None
+    ) -> list[dict[str, Any]]:
         self.require_read("janus_source_spans")
         from ..memory.spans import SpanStore
 
+        if as_of is not None:
+            stamp = _strict_time(as_of)
+            observation = self.store.get_observation(observation_id)
+            # An unknown id keeps today's answer (an empty list) instead of
+            # becoming a new error just because a cut was passed (#532 AC5).
+            if observation is not None:
+                self._refuse_evidence_after_cut(
+                    observation, stamp, code="observation_not_visible_at_cut"
+                )
         return [span.to_dict() for span in SpanStore(self.store).list(observation_id)]
 
     def source_citation(
-        self, observation_id: str, span_id: Optional[str] = None
+        self,
+        observation_id: str,
+        span_id: Optional[str] = None,
+        as_of: str | datetime | None = None,
     ) -> dict[str, Any]:
+        """One citable span, optionally refusing evidence published after a cut.
+
+        The citation carries its own ``published_at``, so the cut is checked on
+        the observation before the span is read: a citation is a paste-ready
+        claim, and one built from later evidence would launder lookahead into a
+        decision record (#533). ``published_at == as_of`` is visible, the same
+        boundary #524 gives the CLI.
+        """
+
         self.require_read("janus_source_citation")
         from ..memory.spans import SpanStore
 
-        return SpanStore(self.store).citation(
-            observation_id, span_id=span_id
-        ).to_dict()
+        spans = SpanStore(self.store)
+        if as_of is None:
+            return spans.citation(observation_id, span_id=span_id).to_dict()
+        stamp = _strict_time(as_of)
+        observation = self.store.get_observation(observation_id)
+        if observation is None:
+            # The same not-found text ``SpanStore.citation`` raises, so the new
+            # argument cannot turn a missing id into a different error (#533).
+            raise KeyError(f"unknown observation: {observation_id}")
+        self._refuse_evidence_after_cut(
+            observation, stamp, code="evidence_published_after_cut"
+        )
+        citation = spans.citation(observation_id, span_id=span_id).to_dict()
+        citation["requested_as_of"] = stamp.isoformat()
+        return citation
 
     def resolve_entity(self, alias: str) -> dict[str, Any]:
         self.require_read("janus_entity_resolve")
@@ -1707,18 +1793,48 @@ class JanusService:
             "stored",
         )
 
-    def list_entities(
-        self, limit: Optional[int] = None, offset: int = 0
-    ) -> list[dict[str, Any]]:
+    def list_entities_page(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: str | datetime | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """One page of entities and whether another page exists (#531 B1).
+
+        The page is dense: the observation join runs inside the store read
+        (:meth:`EntityGraph.list_visible`), so an id that has observations but
+        no entity row cannot eat a slot of the bound. ``has_more`` is measured
+        by reading one row past the page, not by "the page came back full",
+        which would claim a page past the last visible entity.
+        """
+
         self.require_read("janus_entity_list")
         from ..memory.entities import EntityGraph
 
         page = check_limit(limit)  # one page, and a typed refusal past the max
         start = check_offset(offset)
-        return serve(
-            [entity.to_dict() for entity in EntityGraph(self.store).list(page, start)],
-            "stored",
-        )
+        graph = EntityGraph(self.store)
+        if as_of is None:
+            rows = graph.list(page + 1, start)
+        else:
+            rows = graph.list_visible(_strict_time(as_of), page + 1, start)
+        page_rows = serve([entity.to_dict() for entity in rows[:page]], "stored")
+        return page_rows, len(rows) > page
+
+    def list_entities(
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        as_of: str | datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """One page of entities, optionally the ones a reader at ``as_of`` sees.
+
+        The cut selects entities with at least one observation published at or
+        before it (``entities_with_observations_as_of``), so an entity that
+        first appears later cannot be named in an earlier replay (#531).
+        """
+
+        return self.list_entities_page(limit, offset, as_of)[0]
 
     def list_personas(
         self, limit: Optional[int] = None, offset: int = 0

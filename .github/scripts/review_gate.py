@@ -276,19 +276,34 @@ def evaluate() -> tuple[bool, str]:
     # and a claim-shaped comment from anyone else must be ignored rather than
     # allowed to refuse the PR. `seat_token` decides which logins may claim.
     claim_comments = [
-        ((row.get("user") or {}).get("login") or "", row.get("body") or "")
+        (
+            (row.get("user") or {}).get("login") or "",
+            row.get("body") or "",
+            row.get("created_at"),
+        )
         for row in comments
     ]
 
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
-    for review in _newest([row for row in reviews if row["user"]["login"] == reviewer]):
+    mine = [row for row in reviews if row["user"]["login"] == reviewer]
+    # A draft is not a verdict (#554). A PENDING review carries
+    # `submitted_at: null` but a real `created_at`, so `_newest` — which sorts on
+    # either field — would sort the draft ahead of an already submitted PASS and
+    # the gate would refuse it for a field it can never have, shadowing the
+    # verdict that is actually there. Order only what was submitted; a submitted
+    # review that somehow lacks the field is still refused by `_ordering_failure`.
+    drafts = [row for row in mine if not row.get("submitted_at")]
+    for review in _newest([row for row in mine if row.get("submitted_at")]):
         verdict = bound_verdict(review.get("body") or "", head)
         if verdict == "PASS":
             bad, notes = check_refs(review.get("body") or "", head)
             if bad:
                 return False, _ref_failure(head, bad, notes)
             seat, seat_detail = seat_token.verify(
-                claim_comments, review.get("body") or "", head
+                claim_comments,
+                review.get("body") or "",
+                head,
+                verdict_at=review.get("submitted_at"),
             )
             if seat is None:
                 return False, seat_detail
@@ -305,7 +320,10 @@ def evaluate() -> tuple[bool, str]:
             if bad:
                 return False, _ref_failure(head, bad, notes)
             seat, seat_detail = seat_token.verify(
-                claim_comments, comment.get("body") or "", head
+                claim_comments,
+                comment.get("body") or "",
+                head,
+                verdict_at=comment.get("created_at"),
             )
             if seat is None:
                 return False, seat_detail
@@ -313,11 +331,18 @@ def evaluate() -> tuple[bool, str]:
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
-    return (
-        False,
+    waiting = (
         f"waiting for 'Verdict: PASS at {head}' from {reviewer} "
-        "(the adjacent token must be the full head SHA)",
+        "(the adjacent token must be the full head SHA)"
     )
+    if drafts:
+        ids = ", ".join(f"#{row.get('id')}" for row in drafts)
+        waiting += (
+            f"; {len(drafts)} review(s) from {reviewer} are still drafts ({ids})"
+            " with `submitted_at: null`, and a draft is not a verdict — submit it"
+            " so it counts"
+        )
+    return False, waiting
 
 
 def main() -> None:

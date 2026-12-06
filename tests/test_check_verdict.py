@@ -34,6 +34,7 @@ def _load_checker():
 
 
 _checker = _load_checker()
+seat_token = _checker.seat_token
 evaluate = _checker.evaluate
 security_row_failures = _checker.security_row_failures
 HEAD = "a" * 40
@@ -99,12 +100,16 @@ def _claim(
     head: str = HEAD,
     token: str = TOKEN,
     login: str = "HugoXK",
+    created_at: str | None = "2026-12-05T00:59:00Z",
 ) -> dict[str, Any]:
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
-    return {
+    row: dict[str, Any] = {
         "body": f"claim: {seat} at {head}\nSeat-token-sha256: {digest}",
         "user": {"login": login},
     }
+    if created_at is not None:
+        row["created_at"] = created_at
+    return row
 
 
 def test_a_bound_pass_is_mergeable() -> None:
@@ -449,3 +454,77 @@ def test_a_token_that_matches_no_claim_quotes_the_reason() -> None:
         HEAD,
     )
     assert any("Seat-token does not match" in reason for reason in reasons), reasons
+
+
+# --- a claim taken after the verdict does not bind it (#545) ---------------
+#
+# A claim says "I am taking this seat", a verdict says "I am done". Until this
+# card the gate compared hashes only, so a PASS whose claim was posted
+# afterwards was byte-identical to one whose claim came first — the `#506`
+# shape, where the claim landed 77 seconds after the review it authorized.
+
+
+def test_a_claim_one_second_after_the_verdict_is_refused() -> None:
+    reasons = evaluate(
+        _pr(),
+        [_review(submitted_at="2026-12-05T01:00:00Z")],
+        [_claim(created_at="2026-12-05T01:00:01Z")],
+        ["risk:T1"],
+        HEAD,
+    )
+    joined = " ".join(reasons)
+    assert "after the verdict" in joined, reasons
+    # Both instants travel with the refusal: an operator has to know which
+    # comment to re-post, not just that something is late.
+    assert "2026-12-05T01:00:01Z" in joined, reasons
+    assert "2026-12-05T01:00:00Z" in joined, reasons
+
+
+def test_a_claim_in_the_same_second_as_the_verdict_binds() -> None:
+    """GitHub timestamps are whole seconds; the tie rule is "not later"."""
+
+    reasons = evaluate(
+        _pr(),
+        [_review(submitted_at="2026-12-05T01:00:00Z")],
+        [_claim(created_at="2026-12-05T01:00:00Z")],
+        ["risk:T1"],
+        HEAD,
+    )
+    assert reasons == [], reasons
+
+
+def test_a_claim_one_second_before_the_verdict_binds() -> None:
+    reasons = evaluate(
+        _pr(),
+        [_review(submitted_at="2026-12-05T01:00:00Z")],
+        [_claim(created_at="2026-12-05T00:59:59Z")],
+        ["risk:T1"],
+        HEAD,
+    )
+    assert reasons == [], reasons
+
+
+def test_a_claim_without_a_time_from_a_real_login_is_refused() -> None:
+    """Unknown is not "early enough": the API always reports created_at."""
+
+    reasons = evaluate(
+        _pr(),
+        [_review(submitted_at="2026-12-05T01:00:00Z")],
+        [_claim(created_at=None)],
+        ["risk:T1"],
+        HEAD,
+    )
+    joined = " ".join(reasons)
+    assert "no created_at" in joined, reasons
+    assert "cannot tell whether it predates" in joined, reasons
+
+
+def test_the_operator_bare_body_path_still_binds() -> None:
+    """Files have no comment time; that path is exempt and stays usable."""
+
+    body = (
+        f"claim: Reviewer 1 at {HEAD}\n"
+        f"Seat-token-sha256: {hashlib.sha256(TOKEN.encode('ascii')).hexdigest()}"
+    )
+    seat, detail = seat_token.verify([body], PASS_BODY, HEAD)
+    assert seat == "Reviewer 1", detail

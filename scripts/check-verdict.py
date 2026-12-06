@@ -84,10 +84,20 @@ def _login(row: dict[str, Any]) -> str:
     return ((row.get("user") or {}).get("login") or "").strip()
 
 
-def claim_comments(comments: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """``(login, body)`` pairs: only a dispatcher comment can be a claim."""
+def claim_comments(
+    comments: list[dict[str, Any]],
+) -> list[tuple[str, str, Optional[str]]]:
+    """``(login, body, created_at)`` rows: only a dispatcher comment can be a claim.
 
-    return [(_login(comment), comment.get("body") or "") for comment in comments]
+    The timestamp travels with the body so that ``seat_token.verify()`` can
+    refuse a claim posted after the verdict it authorizes (#545). Dropping it
+    here was half of the defect: the gate then had nothing to compare.
+    """
+
+    return [
+        (_login(comment), comment.get("body") or "", comment.get("created_at"))
+        for comment in comments
+    ]
 
 
 def seat_verdicts(
@@ -110,7 +120,11 @@ def seat_verdicts(
         body = review.get("body") or ""
         if review_gate.bound_verdict(body, head) != "PASS":
             continue
-        results.append(seat_token.verify(claims, body, head))
+        results.append(
+            seat_token.verify(
+                claims, body, head, verdict_at=review.get("submitted_at")
+            )
+        )
     return results
 
 

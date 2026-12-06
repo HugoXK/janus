@@ -25,7 +25,7 @@ The default store is the configured SQLite database. Tests inject
 | --- | --- | --- |
 | `janus_as_of_query` | `required` | Read observations published at or before an as-of time |
 | `janus_thesis_create` | `required` | Create a thesis with falsifiers |
-| `janus_thesis_list` | `none` | List theses; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_thesis_list` | `optional` | List theses; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_thesis_transition` | `required` | Append a cited, reversible lifecycle transition |
 | `janus_thesis_status` | `required` | Lifecycle status and history visible at `as_of` |
 | `janus_thesis_verify` | `none` | Recompute a lifecycle chain and evidence hashes |
@@ -35,10 +35,10 @@ The default store is the configured SQLite database. Tests inject
 | `janus_forecast_settle` | `none` | Resolve a P(up) forecast against prices |
 | `janus_portfolio_budget` | `required` | Budget Kelly weights against one drawdown budget and return the risk-budget report |
 | `janus_review_debrief` | `none` | Attribution, calibration, and lessons |
-| `janus_calibrate` | `none` | Calibration report over settled predictions |
+| `janus_calibrate` | `optional` | Calibration report over settled predictions |
 | `janus_entity_resolve` | `none` | Resolve a ticker, CIK, or name alias |
 | `janus_entity_show` | `none` | Show an entity with its aliases |
-| `janus_entity_list` | `none` | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_entity_list` | `optional` | List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_persona_list` | `none` | List stored personas and weights; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_beliefbench_run` | `none` | Run a baseline over a scenario file |
 | `janus_counterfactual_replay` | `none` | Replay a prediction with swapped evidence or persona |
@@ -46,8 +46,8 @@ The default store is the configured SQLite database. Tests inject
 | `janus_provenance_trace` | `none` | Resolve an observation to its citation and raw source |
 | `janus_corporate_actions` | `optional` | List corporate actions, bounded by security and as-of |
 | `janus_adjust_price` | `required` | Split-adjusted price with an explicit basis |
-| `janus_source_spans` | `none` | Source spans attached to one observation |
-| `janus_source_citation` | `none` | Citation with span, locator, and excerpt |
+| `janus_source_spans` | `optional` | Source spans attached to one observation |
+| `janus_source_citation` | `optional` | Citation with span, locator, and excerpt |
 | `janus_mcp_approval_list` | `optional` | List write approvals, as of a point in time (admin scope) |
 | `janus_mcp_approval_decide` | `none` | Approve or deny a pending write (admin scope) |
 | `janus_scenario_tree` | `required` | Generate an up/base/down tree with falsifiers |
@@ -62,20 +62,45 @@ The default store is the configured SQLite database. Tests inject
 | `janus_security_resolve` | `required` | Resolve a symbol to its security master row at an as-of time |
 | `janus_universe_members` | `required` | Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*) |
 <!-- END GENERATED: mcp-tools -->
+A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
+timezone) and, when it is omitted, answers as of now. The current instant is
+not reproducible, so a caller that needs to replay a decision must pass the cut
+it is replaying; `janus_thesis_list` filters the theses visible at that cut
+before it pages, and echoes `requested_as_of` when a cut was given.
+One rule for all of them: the stamp must carry a timezone. A naive
+`2026-06-01` is refused by name (`as_of must be timezone-aware`) instead of
+being read as UTC — `janus_calibrate` used to answer at a different instant
+than `janus_thesis_list` for the same argument (#538 N1).
+`janus_source_spans` refuses the spans of an observation published after
+`as_of`, and `janus_source_citation` refuses to quote that evidence at all
+(`evidence_published_after_cut`): what the cut could not see is not handed
+back, not even as an excerpt.
 ## Resources
 
 | URI | Payload |
 | --- | --- |
 | `janus://theses` | First page (bounded, `JANUS_MCP_DEFAULT_LIMIT`) |
+| `janus://theses{?as_of}` | That first page cut at `as_of`; echoes `requested_as_of` |
 | `janus://forecasts` | First page (bounded, `JANUS_MCP_DEFAULT_LIMIT`) |
+| `janus://forecasts{?as_of}` | That first page cut at `as_of`; echoes `requested_as_of` |
 | `janus://calibration` | Calibration report |
+| `janus://calibration{?as_of}` | That report cut at `as_of`; echoes `as_of` and `requested_as_of` |
 | `janus://entities` | Entity graph catalog |
+| `janus://entities{?as_of}` | Entities with an observation published at or before `as_of`; echoes `requested_as_of` |
 | `janus://provenance` | Citation catalog for known observations |
 | `janus://market{?as_of}` | Market dashboard at `as_of`, or an explicit `not_materialized` payload |
 | `janus://sector{?as_of}` | Sector dashboard with every sector row at `as_of` |
 | `janus://sector/{name}{?as_of}` | Sector dashboard with the named sector row at `as_of` |
 | `janus://stock` | Says which template answers a stock read |
 | `janus://stock/{entity}{?as_of}` | Stock dashboard for one entity at `as_of`; `{entity}` must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` |
+
+`janus_calibrate` and `janus://calibration` are the MCP half of the cut (#534);
+the CLI half — `janus review calibration --as-of` — is #520, and the two cards
+can land separately.
+
+On `mcp` 1.x the `{?as_of}` templates do not compile, so the bare URIs stay and
+a client that appends `?as_of=` gets an unknown-resource error rather than a
+page that silently answers with now.
 
 The three dashboard resources are **reads over materialized features**, not
 live computations: the vector is written by

@@ -13,6 +13,7 @@ SPEC = importlib.util.spec_from_file_location(
 assert SPEC is not None and SPEC.loader is not None
 review_gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(review_gate)
+seat_token = review_gate.seat_token
 
 HEAD = "abcdef1234567890abcdef1234567890abcdef12"
 OLD = "1111111111111111111111111111111111111111"
@@ -150,6 +151,9 @@ def test_pass_comment_must_be_a_bound_verdict(monkeypatch) -> None:
             {
                 "user": {"login": "HugoXK-bot"},
                 "body": f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}",
+                # A comment verdict is timestamped too: the claim has to be
+                # shown to precede it (#545), and the API always reports one.
+                "created_at": "2026-11-29T00:00:00Z",
             }
         ],
     )
@@ -343,3 +347,130 @@ def test_this_gate_no_longer_owns_a_veto() -> None:
 
     assert not hasattr(review_gate, "security_veto")
     assert not hasattr(review_gate, "_lifts_veto")
+
+
+# --- a claim posted after the verdict does not bind it (#545) --------------
+#
+# `review_gate` used to pass `(login, body)` pairs, so the issue-comment API's
+# `created_at` never reached `seat_token.verify()`. The fixture claim is stamped
+# `2026-11-28T23:00:00Z`; each verdict below is placed relative to that.
+
+_LATE = "2026-11-28T23:00:01Z"
+_SAME = "2026-11-28T23:00:00Z"
+_EARLY = "2026-11-28T22:59:59Z"
+PASS_LINE = f"Verdict: PASS at {HEAD}"
+
+
+def _review_raw(body: str, *, submitted_at: str) -> dict:
+    """An APPROVED review at a chosen instant, with its seat token attached."""
+
+    return {
+        "user": {"login": "HugoXK-bot"},
+        "state": "APPROVED",
+        "body": f"{body}\nSeat-token: {SEAT_TOKEN}",
+        "commit_id": HEAD,
+        "submitted_at": submitted_at,
+    }
+
+
+def _late_claim(created_at: str | None) -> dict:
+    """A second claim comment for the same token and head, at a chosen time."""
+
+    row: dict = {
+        "user": {"login": "HugoXK"},
+        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+    }
+    if created_at is not None:
+        row["created_at"] = created_at
+    return row
+
+
+def test_a_claim_after_the_verdict_refuses_the_pass(monkeypatch) -> None:
+    # The fixture claim ties the verdict; the second claim for the same token and
+    # head arrives a second later and is the one refused.
+    _install(
+        monkeypatch,
+        reviews=[_review_raw(PASS_LINE, submitted_at=_SAME)],
+        comments=[_late_claim(_LATE)],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is False
+    assert "after the verdict" in detail, detail
+    assert _LATE in detail and _SAME in detail, detail
+
+
+def test_a_claim_in_the_same_second_as_the_verdict_binds(monkeypatch) -> None:
+    _install(monkeypatch, reviews=[_review_raw(PASS_LINE, submitted_at=_SAME)])
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_a_claim_before_the_verdict_binds(monkeypatch) -> None:
+    _install(monkeypatch, reviews=[_review_raw(PASS_LINE, submitted_at=_LATE)])
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_a_timestampless_claim_from_a_login_is_refused(monkeypatch) -> None:
+    _install(
+        monkeypatch,
+        reviews=[_review_raw(PASS_LINE, submitted_at=_LATE)],
+        comments=[_late_claim(None)],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is False
+    assert "no created_at" in detail, detail
+
+
+def test_the_operator_bare_body_path_still_binds() -> None:
+    body = (
+        f"claim: Reviewer 1 at {HEAD}\n"
+        f"Seat-token-sha256: {hashlib.sha256(SEAT_TOKEN.encode()).hexdigest()}"
+    )
+    seat, detail = seat_token.verify(
+        [body], f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}", HEAD
+    )
+    assert seat == "Reviewer 1", detail
+
+
+def test_a_draft_review_does_not_shadow_a_submitted_pass(monkeypatch) -> None:
+    """#554: a PENDING review sorts on `created_at`, so it can sit ahead of the
+    submitted PASS it was drafted after; reading it as a verdict refuses a gate
+    that should pass."""
+
+    _install(
+        monkeypatch,
+        reviews=[
+            {**_review(f"Verdict: PASS at {HEAD}"), "id": 1},
+            {
+                **_review(f"Verdict: PASS at {HEAD}", state="PENDING"),
+                "id": 2,
+                "submitted_at": None,
+                "created_at": "2026-11-30T00:00:00Z",
+            },
+        ],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_drafts_are_named_when_no_verdict_is_found(monkeypatch) -> None:
+    """The refusal has to name the action: `submit the draft`, not `re-post`."""
+
+    _install(
+        monkeypatch,
+        reviews=[
+            {
+                **_review(f"Verdict: PASS at {HEAD}", state="PENDING"),
+                "id": 77,
+                "submitted_at": None,
+                "created_at": "2026-11-30T00:00:00Z",
+            }
+        ],
+    )
+    ok, detail = review_gate.evaluate()
+    assert ok is False
+    assert "#77" in detail
+    assert "drafts" in detail
+    assert "submitted_at: null" in detail
+    assert "submit it" in detail

@@ -61,8 +61,9 @@ import hashlib
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Sequence
 
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 CLAIM_RE = re.compile(
@@ -102,6 +103,12 @@ class Claim(NamedTuple):
     seat: str
     head: str
     token_sha256: str
+    # When the comment was created, as the API reports it. A claim is "I am
+    # taking this seat", a verdict is "I am done", so a claim later than the
+    # verdict it binds is a ticket bought after the race (#545). ``None`` means
+    # the caller could not supply a time: refused for a real login, allowed for
+    # the operator CLI, whose bodies are files.
+    created_at: Optional[str] = None
 
 
 def strip_noise(body: str) -> str:
@@ -158,7 +165,7 @@ def is_legacy_claim(body: str) -> bool:
 
 
 def parse_claim(
-    body: str, *, author: Optional[str] = None
+    body: str, *, author: Optional[str] = None, created_at: Optional[str] = None
 ) -> tuple[Optional[Claim], Optional[str]]:
     """Parse one claim comment; ``(None, None)`` when it is not a claim at all.
 
@@ -169,6 +176,10 @@ def parse_claim(
     the claim they are checked against. When it is ``None`` the caller supplied
     the body without an author (the operator CLI), and the body is treated as
     dispatcher-authored.
+
+    ``created_at`` is the comment's creation time as the API reports it. It is
+    carried on the claim so that :func:`verify` can refuse a claim posted after
+    the verdict it authorizes (#545); the tie rule lives there.
 
     A dispatcher comment that is claim-shaped but carries no hash line is a
     pre-protocol claim and is ignored (see :func:`is_legacy_claim`). A
@@ -219,9 +230,28 @@ def parse_claim(
             seat=seat,
             head=claim_match.group("head").lower(),
             token_sha256=hash_lines[0].group("value").lower(),
+            created_at=(created_at or "").strip() or None,
         ),
         None,
     )
+
+
+def instant(value: Optional[str]) -> Optional[datetime]:
+    """Parse an API timestamp into an aware UTC instant; ``None`` when unusable.
+
+    GitHub reports seconds since the epoch as ``2026-12-05T12:33:18Z``. Anything
+    that does not parse is "no time", never "the beginning of time": an
+    unreadable timestamp must not silently lose an ordering refusal.
+    """
+
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 def parse_verdict(body: str) -> tuple[Optional[str], Optional[str]]:
@@ -254,42 +284,127 @@ def parse_verdict(body: str) -> tuple[Optional[str], Optional[str]]:
 
 
 def _as_comments(
-    entries: "list[object]",
-) -> "list[tuple[Optional[str], str]]":
-    """Normalize ``(login, body)`` pairs, ``{"login","body"}`` dicts and bodies.
+    entries: "Sequence[object]",
+) -> "list[tuple[Optional[str], str, Optional[str]]]":
+    """Normalize comment entries into ``(login, body, created_at)`` triples.
 
-    ``review_gate`` passes ``(login, body)`` pairs straight from the issue-comments
-    API, so a stranger's comment keeps its author. A bare body has no author: it
-    comes from the operator CLI, which reads bodies it selected itself. An API
-    row whose login is missing or empty stays ``""`` rather than becoming ``None``:
-    ``None`` is the trusted operator path, and a comment nobody is attributed to
-    must not inherit it. ``""`` is not a dispatcher login, so it is not a claim.
+    ``review_gate`` and ``check-verdict`` pass triples straight from the
+    issue-comments API, so a stranger's comment keeps its author and every claim
+    keeps the time it was posted. A ``(login, body)`` pair and a bare body are
+    still accepted: the operator CLI reads bodies it selected itself, and a
+    caller that has no timestamp must not be silently given one. A bare body has
+    no author: ``None`` is the trusted operator path, and a comment nobody is
+    attributed to must not inherit it. An API row whose login is missing or
+    empty stays ``""`` rather than becoming ``None``; ``""`` is not a dispatcher
+    login, so it is not a claim.
     """
 
-    comments: list[tuple[Optional[str], str]] = []
+    comments: list[tuple[Optional[str], str, Optional[str]]] = []
     for entry in entries:
         if isinstance(entry, str):
-            comments.append((None, entry))
+            comments.append((None, entry, None))
         elif isinstance(entry, dict):
             login = entry.get("login")
             comments.append(
-                ("" if login is None else str(login), str(entry.get("body") or ""))
+                (
+                    "" if login is None else str(login),
+                    str(entry.get("body") or ""),
+                    _text(entry.get("created_at")),
+                )
             )
         else:
-            login, body = entry  # a (login, body) pair
-            comments.append(("" if login is None else str(login), str(body or "")))
+            # A (login, body) or (login, body, created_at) row.
+            parts = [part for part in entry] if isinstance(entry, (tuple, list)) else []
+            login = parts[0] if parts else None
+            body = parts[1] if len(parts) > 1 else ""
+            comments.append(
+                (
+                    "" if login is None else str(login),
+                    str(body or ""),
+                    _text(parts[2]) if len(parts) > 2 else None,
+                )
+            )
     return comments
 
 
+def _text(value: object) -> Optional[str]:
+    """A ``created_at`` as a stripped string, or ``None`` when absent."""
+
+    text = "" if value is None else str(value).strip()
+    return text or None
+
+
+def _ordering_failure(
+    at_head: "list[tuple[Claim, Optional[str]]]",
+    verdict_at: Optional[str],
+    head: str,
+) -> Optional[str]:
+    """The named reason a claim does not precede its verdict, or ``None``.
+
+    Two refusals, both mechanical, both reviewer-side to fix:
+
+    * a claim whose ``created_at`` is missing when it came from a real login —
+      the API always reports it, so a claim without one cannot be shown to
+      predate anything, and "unknown" must not read as "early enough";
+    * a claim strictly later than the verdict it authorizes. Equal timestamps
+      pass: GitHub reports whole seconds and both comments can land in one.
+
+    The operator CLI's bare bodies (``author is None``) carry no time because
+    they are files, not comments; that path is exempt and its behaviour stays
+    exactly as it was.
+    """
+
+    when = instant(verdict_at)
+    for claim, author in at_head:
+        claim_at = instant(claim.created_at)
+        name = f"comment by {author}" if author else "operator-supplied claim"
+        if claim_at is None:
+            if author is None:
+                continue
+            return (
+                f"seat: the claim at {head[:7]} from {name} has no created_at, so "
+                "the gate cannot tell whether it predates the verdict; a claim "
+                "must be a comment the API timestamps"
+            )
+        if when is None:
+            return (
+                f"seat: the verdict has no submitted_at, so the claim at "
+                f"{head[:7]} from {name} (created {claim.created_at}) cannot be "
+                "shown to precede it; the gate needs the verdict's timestamp"
+            )
+        if claim_at > when:
+            return (
+                f"seat: the claim at {head[:7]} from {name} was created "
+                f"{claim.created_at}, after the verdict was submitted "
+                f"{verdict_at}; a claim says 'I am taking this seat' and must "
+                "exist before the PASS it authorizes. Post the claim first, then "
+                "the verdict"
+            )
+    return None
+
+
 def verify(
-    claim_comments: "list[object]", verdict_body: str, head: str
+    claim_comments: "Sequence[object]",
+    verdict_body: str,
+    head: str,
+    *,
+    verdict_at: Optional[str] = None,
 ) -> tuple[Optional[str], str]:
     """Return ``(seat, message)``; a ``None`` seat means the verdict is refused.
 
-    ``claim_comments`` are the PR's issue comments as ``(login, body)`` pairs (or
-    ``{"login", "body"}`` dicts, or bare bodies from the operator CLI). Only a
-    claim written by a dispatcher login is read: anyone can post a claim-shaped
-    comment on a public PR, and one of those must not be able to refuse a merge.
+    ``claim_comments`` are the PR's issue comments as ``(login, body,
+    created_at)`` triples (or ``{"login", "body", "created_at"}`` dicts, or bare
+    bodies from the operator CLI). Only a claim written by a dispatcher login is
+    read: anyone can post a claim-shaped comment on a public PR, and one of
+    those must not be able to refuse a merge.
+
+    ``verdict_at`` is when the verdict was submitted (a review's
+    ``submitted_at``, a comment verdict's ``created_at``). A claim is "I am
+    taking this seat" and a verdict is "I am done", so a claim posted strictly
+    after its verdict is refused instead of authorizing it (#545): without this,
+    a PASS could be made legitimate by posting a claim afterwards. Two
+    timestamps equal on the second are accepted, because GitHub reports whole
+    seconds and there is no finer evidence to appeal to.
     """
 
     token, error = parse_verdict(verdict_body)
@@ -297,25 +412,25 @@ def verify(
         return None, error
     assert token is not None  # parse_verdict returns a token or an error
 
-    claims: list[Claim] = []
+    claims: list[tuple[Claim, Optional[str]]] = []
     legacy = 0
-    for author, body in _as_comments(claim_comments):
-        claim, claim_error = parse_claim(body, author=author)
+    for author, body, created_at in _as_comments(claim_comments):
+        claim, claim_error = parse_claim(body, author=author, created_at=created_at)
         if claim_error is not None:
             return None, claim_error
         if claim is not None:
-            claims.append(claim)
+            claims.append((claim, author))
         elif (author is None or author.strip().casefold() in DISPATCHER_LOGINS) and (
             is_legacy_claim(body)
         ):
             legacy += 1
 
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
-    matching = [claim for claim in claims if claim.token_sha256 == digest]
+    matching = [pair for pair in claims if pair[0].token_sha256 == digest]
     if not matching:
-        if any(claim.head == head for claim in claims):
+        if any(claim.head == head for claim, _ in claims):
             claimed = sorted(
-                {claim.token_sha256 for claim in claims if claim.head == head}
+                {claim.token_sha256 for claim, _ in claims if claim.head == head}
             )
             return None, (
                 f"seat: Seat-token does not match the claim's "
@@ -332,7 +447,7 @@ def verify(
         # comment" alone reads as "the reviewer forgot": twice in one afternoon
         # the claim existed at an older head, and the operator had to hash the
         # token by hand to discover the digest the gate wanted.
-        stale = sorted({claim.head for claim in claims})
+        stale = sorted({claim.head for claim, _ in claims})
         where = (
             f"; claims exist at {', '.join(h[:7] for h in stale)}, not here"
             if stale
@@ -345,23 +460,27 @@ def verify(
             f"the bare token line in the verdict, not of the whole comment"
         )
 
-    at_head = [claim for claim in matching if claim.head == head]
+    at_head = [pair for pair in matching if pair[0].head == head]
     if not at_head:
         return None, (
-            f"seat: the token was issued for {matching[0].head}, not the current "
+            f"seat: the token was issued for {matching[0][0].head}, not the current "
             f"head {head}; a token is void when the head moves"
         )
 
-    seats = sorted({claim.seat.casefold() for claim in at_head})
+    ordering = _ordering_failure(at_head, verdict_at, head)
+    if ordering is not None:
+        return None, ordering
+
+    seats = sorted({claim.seat.casefold() for claim, _ in at_head})
     if len(seats) > 1:
         return None, (
             f"seat: the same token is claimed by {len(seats)} seats "
             f"({', '.join(seats)}); one token belongs to one seat"
         )
-    seat = at_head[0].seat
+    seat = at_head[0][0].seat
     same_seat = [
         claim
-        for claim in claims
+        for claim, _ in claims
         if claim.head == head and claim.seat.casefold() == seat.casefold()
     ]
     hashes = {claim.token_sha256 for claim in same_seat}

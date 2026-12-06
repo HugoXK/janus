@@ -1,6 +1,5 @@
 name = "janus_entity_list"
 scope = "read"
-as_of = "none"
-as_of_note = "lists canonical entities, which are identity rows without an observation timeline"
+as_of = "optional"
 description = "List entities in the graph; one bounded page (see *Bounds on tool inputs and outputs*)"
 order = 14
