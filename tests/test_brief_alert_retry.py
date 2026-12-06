@@ -9,6 +9,7 @@ because a test that passes before and after proves nothing about the fix.
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -35,8 +36,8 @@ def _schedule(tmp_path: Path, *, retries: int) -> BriefSchedule:
     )
 
 
-def _store(*, published_at: datetime | None = None) -> JanusStore:
-    store = JanusStore(":memory:")
+def _store(*, published_at: datetime | None = None, path: str = ":memory:") -> JanusStore:
+    store = JanusStore(path)
     store.insert_observation(
         Observation(
             id="filing-1",
@@ -203,3 +204,116 @@ def test_a_store_failure_is_retried_and_the_second_attempt_records(
     assert lines[1]["output"] == str(run.output)
     document = json.loads(run.output.read_text(encoding="utf-8"))
     assert document["counts"]["alerts"] == 1
+
+
+# --- #591: the failed commit must not leave a pending row behind ----------------
+
+
+class _FailingCommit(sqlite3.Connection):
+    """The driver's own `commit()` raises once, after the INSERTs executed."""
+
+    fails = 0
+
+    def commit(self):  # type: ignore[override]
+        if _FailingCommit.fails > 0:
+            _FailingCommit.fails -= 1
+            raise sqlite3.OperationalError("disk I/O error")
+        return super().commit()
+
+
+class _FailingRollback(_FailingCommit):
+    """The commit and the rollback both raise; the commit error must win."""
+
+    def rollback(self):  # type: ignore[override]
+        raise sqlite3.OperationalError("rollback failed too")
+
+
+def _inject_connection_factory(
+    monkeypatch: pytest.MonkeyPatch, factory: type[sqlite3.Connection]
+) -> None:
+    """Make every `sqlite3.connect` return `factory`, so the store's own does."""
+
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):  # type: ignore[no-untyped-def]
+        kwargs.setdefault("factory", factory)
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+
+def _failed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[JanusStore, BriefSchedule]:
+    """One run whose deferred commit raises, over an event inside the cooldown."""
+
+    _inject_connection_factory(monkeypatch, _FailingCommit)
+    schedule = _schedule(tmp_path, retries=0)
+    store = _store(published_at=NOW - timedelta(minutes=10))
+    _FailingCommit.fails = 1
+    with pytest.raises(BriefRunError, match=r"disk I/O error"):
+        run_scheduled_brief(store, schedule=schedule, now=NOW, sleep=lambda _s: None)
+    return store, schedule
+
+
+def test_a_failed_commit_rollback_leaves_no_pending_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC1: the failed INSERT is gone from the same connection, and never committed."""
+
+    _inject_connection_factory(monkeypatch, _FailingCommit)
+    store_path = str(tmp_path / "store.db")
+    schedule = _schedule(tmp_path, retries=0)
+    store = _store(published_at=NOW - timedelta(minutes=10), path=store_path)
+    _FailingCommit.fails = 1
+
+    with pytest.raises(BriefRunError, match=r"disk I/O error"):
+        run_scheduled_brief(store, schedule=schedule, now=NOW, sleep=lambda _s: None)
+
+    # Red signal: on the unfixed tree the pending INSERT is still visible here.
+    assert _alert_rows(store) == []
+    # Guard only (green before and after): the failed INSERT never reached the file.
+    fresh = sqlite3.connect(store_path)
+    try:
+        assert fresh.execute("SELECT COUNT(*) FROM alert_state").fetchone()[0] == 0
+    finally:
+        fresh.close()
+
+
+def test_a_failed_commit_rollback_cannot_suppress_a_later_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC2: a cooldown-window event still fires on the next run of the same store."""
+
+    store, schedule = _failed_run(tmp_path, monkeypatch)
+
+    scheduled = run_scheduled_brief(
+        store, schedule=schedule, now=NOW + timedelta(minutes=1), sleep=lambda _s: None
+    )
+
+    document = json.loads(scheduled.output.read_text(encoding="utf-8"))
+    assert document["counts"] == {
+        "alerts": 1,
+        "skipped_no_citation": 0,
+        "suppressed_by_cooldown": 0,
+    }
+    assert [alert["kind"] for alert in document["alerts"]] == ["filing"]
+    assert len(_alert_rows(store)) == 1
+    assert _lines(schedule)[-1]["recorded"] == 1
+
+
+def test_a_rollback_that_also_raises_does_not_mask_the_commit_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC4: a store that also fails to roll back still surfaces the commit error."""
+
+    _inject_connection_factory(monkeypatch, _FailingRollback)
+    schedule = _schedule(tmp_path, retries=0)
+    store = _store(published_at=NOW - timedelta(minutes=10))
+    _FailingCommit.fails = 1
+
+    with pytest.raises(BriefRunError) as excinfo:
+        run_scheduled_brief(store, schedule=schedule, now=NOW, sleep=lambda _s: None)
+
+    assert "disk I/O error" in str(excinfo.value)
+    assert "rollback failed too" not in str(excinfo.value)

@@ -1092,6 +1092,16 @@ def run_scheduled_brief(
                 # left to escape, it arrives untyped, with no log line and no
                 # retry, because this call sits outside the attempt's `try`
                 # (#546). The order is unchanged — the write still came first.
+                #
+                # The failed commit can still have left its INSERTs pending in
+                # the connection; roll them back so the next attempt or the
+                # next run on this store does not see an alert that no
+                # document records (#591). A rollback that fails must not
+                # mask the commit error, so it is swallowed.
+                try:
+                    store.connection.rollback()
+                except Exception:  # noqa: S110 - a failing rollback must not mask the commit error
+                    pass
                 _failed(exc, attempt)
                 continue
 
