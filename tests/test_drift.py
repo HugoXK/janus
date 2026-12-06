@@ -4,6 +4,10 @@ import csv
 import hashlib
 import json
 import math
+import os
+import subprocess
+import sys
+import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +18,9 @@ from janus.analysis.drift import (
     DriftDataError,
     DriftInputError,
     DriftPolicyError,
+    FeatureSlo,
+    MetricResult,
+    SloReport,
     coverage,
     drift_hash,
     evaluate,
@@ -291,3 +298,136 @@ def test_json_output_carries_the_verdict() -> None:
         False,
     ]
     assert len(payload["drift_hash"]) == 64
+
+
+def _metric(name: str, value: float) -> MetricResult:
+    return MetricResult(
+        name=name, value=value, threshold=0.5, breached=False, comparison="<="
+    )
+
+
+def _pair(feature: str, metrics: tuple[MetricResult, ...]) -> FeatureSlo:
+    return FeatureSlo(
+        feature=feature,
+        version="v1",
+        baseline_as_of=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        current_as_of=datetime(2026, 1, 2, tzinfo=timezone.utc),
+        baseline_count=10,
+        current_count=10,
+        metrics=metrics,
+    )
+
+
+def _report(pairs: tuple[FeatureSlo, ...]) -> SloReport:
+    return SloReport(
+        as_of=datetime(2026, 1, 3, tzinfo=timezone.utc), pairs=pairs
+    )
+
+
+def test_drift_hash_is_order_independent() -> None:
+    """The same logical report must fingerprint the same (#611)."""
+
+    forward = _report(
+        (
+            _pair("a", (_metric("psi", 0.1), _metric("ks", 0.2))),
+            _pair("b", (_metric("psi", 0.3), _metric("ks", 0.4))),
+        )
+    )
+    reverse = _report(
+        (
+            _pair("b", (_metric("ks", 0.4), _metric("psi", 0.3))),
+            _pair("a", (_metric("ks", 0.2), _metric("psi", 0.1))),
+        )
+    )
+
+    assert drift_hash(forward) == drift_hash(reverse)
+    assert forward.to_dict()["drift_hash"] == reverse.to_dict()["drift_hash"]
+
+
+def test_drift_hash_still_separates_different_content() -> None:
+    """Sorting must not collapse distinct reports onto one fingerprint (#611)."""
+
+    base = _report(
+        (
+            _pair("a", (_metric("psi", 0.1), _metric("ks", 0.2))),
+            _pair("b", (_metric("psi", 0.3), _metric("ks", 0.4))),
+        )
+    )
+    changed_value = _report(
+        (
+            _pair("a", (_metric("psi", 0.1), _metric("ks", 0.2))),
+            _pair("b", (_metric("psi", 0.3), _metric("ks", 0.5))),
+        )
+    )
+    added_pair = _report(
+        (
+            _pair("a", (_metric("psi", 0.1), _metric("ks", 0.2))),
+            _pair("b", (_metric("psi", 0.3), _metric("ks", 0.4))),
+            _pair("c", (_metric("psi", 0.5),)),
+        )
+    )
+
+    fingerprints = {
+        drift_hash(base),
+        drift_hash(changed_value),
+        drift_hash(added_pair),
+    }
+    assert len(fingerprints) == 3
+
+
+def test_drift_hash_is_hashseed_stable() -> None:
+    """Two processes with different ``PYTHONHASHSEED`` must agree (#611)."""
+
+    script = textwrap.dedent(
+        """
+        from datetime import datetime, timezone
+
+        from janus.analysis.drift import FeatureSlo, MetricResult, SloReport
+
+        def metric(name, value):
+            return MetricResult(name, value, 0.5, False, "<=")
+
+        def pair(feature, metrics):
+            return FeatureSlo(
+                feature,
+                "v1",
+                datetime(2026, 1, 1, tzinfo=timezone.utc),
+                datetime(2026, 1, 2, tzinfo=timezone.utc),
+                10,
+                10,
+                metrics,
+            )
+
+        report = SloReport(
+            datetime(2026, 1, 3, tzinfo=timezone.utc),
+            (
+                pair("b", (metric("ks", 0.4), metric("psi", 0.3))),
+                pair("a", (metric("psi", 0.1), metric("ks", 0.2))),
+            ),
+        )
+        print(report.to_dict()["drift_hash"])
+        """
+    )
+
+    import janus
+
+    source_root = str(Path(janus.__file__).resolve().parents[1])
+    outputs = []
+    for seed in ("0", "1"):
+        env = dict(os.environ)
+        env["PYTHONHASHSEED"] = seed
+        env["PYTHONPATH"] = os.pathsep.join(
+            [source_root, *filter(None, [env.get("PYTHONPATH")])]
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        outputs.append(result.stdout.strip())
+
+    assert outputs[0] == outputs[1]
+    assert len(outputs[0]) == 64
