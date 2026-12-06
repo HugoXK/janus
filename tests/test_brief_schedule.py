@@ -16,6 +16,7 @@ from janus.brief.schedule import (
     BriefTarget,
     load_brief_schedule,
     next_run,
+    previous_run,
     read_run_status,
     run_scheduled_brief,
 )
@@ -1840,3 +1841,39 @@ def test_an_unknown_job_kind_fails_the_run_without_a_success_record(
 
     assert not list((tmp_path / "out").glob("*.json"))
     assert not schedule.log_path.exists()
+
+
+def test_next_run_takes_the_second_occurrence_on_a_fall_back_day(tmp_path: Path) -> None:
+    schedule = BriefSchedule(
+        at="01:30",
+        timezone="America/New_York",
+        entities=("ACME",),
+        output_dir=tmp_path / "out",
+        log_path=tmp_path / "out" / "run.log",
+    )
+    # 2026-11-01: New York reaches 01:30 twice — 05:30Z (EDT) and 06:30Z (EST).
+    # By 05:45Z the first has passed and the second is still due.
+    now = datetime(2026, 11, 1, 5, 45, tzinfo=timezone.utc)
+    upcoming = next_run(schedule, now=now)
+    previous = previous_run(schedule, now=now)
+
+    assert upcoming == datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc)
+    assert previous == datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
+    assert previous <= now < upcoming
+
+
+def test_spring_forward_nonexistent_time_still_resolves_after_now(tmp_path: Path) -> None:
+    schedule = BriefSchedule(
+        at="02:30",
+        timezone="America/New_York",
+        entities=("ACME",),
+        output_dir=tmp_path / "out",
+        log_path=tmp_path / "out" / "run.log",
+    )
+    # 02:30 does not exist on 2026-03-08; the fold=0 resolution (07:30Z) is the
+    # pre-existing behaviour and this card does not re-interpret that day.
+    now = datetime(2026, 3, 8, 5, 0, tzinfo=timezone.utc)
+    upcoming = next_run(schedule, now=now)
+
+    assert upcoming > now
+    assert upcoming == datetime(2026, 3, 8, 7, 30, tzinfo=timezone.utc)
