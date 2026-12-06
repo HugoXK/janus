@@ -20,12 +20,16 @@ EXAMPLES = REPO_ROOT / "examples"
 #: forecast ids are uuid4, so the brief body itself is not byte-stable; the brief
 #: case therefore prints whether the after-``as_of`` row reached the artifact,
 #: a boolean computed from the written JSON rather than a sentence about it.
+#:
+#: ``lines`` moved 166 -> 173 with #495: the six served observations and the
+#: calibration sub-document each carry one ``provenance`` line now. The count is
+#: still a constant, which is what this assertion is for.
 CASES = {
     "case_study_brief.py": (
         "Janus case study: brief",
         "as_of=2026-01-05T00:00:00+00:00",
         "entity=ACME observations=6 theses=1 forecasts=1",
-        "brief-ACME.json lines=166",
+        "brief-ACME.json lines=173",
         "post_as_of_row_present=false",
     ),
     "case_study_forecast.py": (
