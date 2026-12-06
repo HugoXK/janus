@@ -55,3 +55,56 @@ def test_mcclellan_is_positive_when_more_names_advance() -> None:
     prices = _prices()
     values = mcclellan_oscillator(prices)
     assert float(values.iloc[-1]) > 0.0
+
+
+def _flat_prices(periods: int = 40, value: float = 100.0) -> pd.DataFrame:
+    index = pd.date_range("2025-01-01", periods=periods, freq="D")
+    return pd.DataFrame(
+        {"A": [value] * periods, "B": [value] * periods, "C": [value] * periods},
+        index=index,
+    )
+
+
+def test_flat_prices_are_not_new_highs_or_lows() -> None:
+    """A row cannot be its own window (#623).
+
+    The window used to include the row being counted, and the comparison was
+    ``>=``/``<=``, so a flat tape made all three names a new high *and* a new low
+    on the last day and ``net_new_highs`` cancelled the two errors into 0.
+    """
+
+    last = new_highs_lows(_flat_prices(), window=20).iloc[-1]
+    summary = breadth_summary(_flat_prices(), window=20)
+
+    assert last["new_highs"] == 0
+    assert last["new_lows"] == 0
+    assert last["net_new_highs"] == 0
+    assert summary["new_highs"] == 0.0
+    assert summary["new_lows"] == 0.0
+    assert summary["net_new_highs"] == 0.0
+
+
+def test_a_tie_with_the_prior_high_is_not_a_new_high() -> None:
+    """Equal to the previous window's high is a tie, not a breakout (#623)."""
+
+    flat = _flat_prices()
+    tie = pd.concat(
+        [
+            flat,
+            pd.DataFrame(
+                {"A": [100.0], "B": [100.0], "C": [100.0]},
+                index=pd.date_range("2025-02-10", periods=1, freq="D"),
+            ),
+        ]
+    )
+    above = tie.copy()
+    above.iloc[-1] = [100.01, 100.01, 100.01]
+
+    tie_row = new_highs_lows(tie, window=20).iloc[-1]
+    above_row = new_highs_lows(above, window=20).iloc[-1]
+
+    assert tie_row["new_highs"] == 0
+    assert tie_row["new_lows"] == 0
+    assert above_row["new_highs"] == 3
+    assert above_row["new_lows"] == 0
+    assert above_row["net_new_highs"] == 3
