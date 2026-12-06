@@ -149,6 +149,13 @@ Release v0.2.0
 
 ### Added
 
+- Memory: the store names its backend seam (#577). `core/janus/memory/backends/`
+  holds `BackendError`, `resolve_backend(dsn)` and `available_backends()`, with
+  the moved `sqlite3.connect` in `backends/sqlite.py`; `JanusStore` opens its
+  connection through the registry, keeps `check_same_thread=False`,
+  `sqlite3.Row`, foreign keys and WAL on file databases, and refuses an unknown
+  scheme by name (`backend_unsupported`, listing `["sqlite"]`) instead of
+  degrading into a `sqlite3` traceback. SQLite is the only registered engine.
 - MCP: every tool declares its temporal contract, and a read tool that cannot
   honour `as_of` fails the build (#511). Each `core/janus/mcp/tools/*.toml`
   carries `as_of` — one of `required`, `optional`, or `none` with an
