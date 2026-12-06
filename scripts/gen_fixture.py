@@ -138,21 +138,27 @@ def _settled_rows(
     return predictions, outcomes
 
 
-def _checksum(store: JanusStore, table: str, key_columns: str) -> str:
+def _checksum(store: JanusStore, sql: str) -> str:
+    """Digest one table's primary keys; ``sql`` is spelled out, never interpolated."""
+
     digest = hashlib.sha256()
-    cursor = store.connection.execute(f"SELECT {key_columns} FROM {table} ORDER BY {key_columns}")
-    for row in cursor:
+    for row in store.connection.execute(sql):
         digest.update("|".join(str(value) for value in row).encode("utf-8"))
         digest.update(b"\n")
     return digest.hexdigest()
 
 
-CHECKSUMS = (
-    ("observation", "id"),
-    ("feature_value", "entity_id, as_of, name, version"),
-    ("prediction", "id"),
-    ("outcome", "id"),
-)
+# One literal statement per table: the columns are chosen in the SQL itself, so
+# no table or column name is ever formatted into a query.
+CHECKSUMS = {
+    "observation": "SELECT id FROM observation ORDER BY id",
+    "feature_value": (
+        "SELECT entity_id, as_of, name, version FROM feature_value"
+        " ORDER BY entity_id, as_of, name, version"
+    ),
+    "prediction": "SELECT id FROM prediction ORDER BY id",
+    "outcome": "SELECT id FROM outcome ORDER BY id",
+}
 
 
 def build_fixture(
@@ -216,7 +222,7 @@ def build_fixture(
 def fixture_checksums(store: JanusStore) -> dict[str, str]:
     """One digest per table over the sorted primary keys (fixture identity)."""
 
-    return {table: _checksum(store, table, columns) for table, columns in CHECKSUMS}
+    return {table: _checksum(store, sql) for table, sql in CHECKSUMS.items()}
 
 
 def main(argv: list[str] | None = None) -> int:
