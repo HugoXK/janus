@@ -32,6 +32,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from .ratelimit import RateLimit, TokenBucket, load_rate_limit
 from .registry import load_registry
 
 READ = "read"
@@ -77,6 +78,7 @@ class AuthorizationError(Exception):
         argument_hash: Optional[str] = None,
         expires_at: Optional[str] = None,
         extra: Optional[Mapping[str, Any]] = None,
+        retry_after_seconds: Optional[int] = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -88,6 +90,7 @@ class AuthorizationError(Exception):
         #: ``caller_id``, the replacement approval). Never a token or a hash of
         #: one; the reserved keys above cannot be overwritten from here.
         self.extra = dict(extra or {})
+        self.retry_after_seconds = retry_after_seconds
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"code": self.code, "message": self.message}
@@ -99,6 +102,8 @@ class AuthorizationError(Exception):
             payload["expires_at"] = self.expires_at
         for key, value in self.extra.items():
             payload.setdefault(key, value)
+        if self.retry_after_seconds is not None:
+            payload["retry_after_seconds"] = self.retry_after_seconds
         return payload
 
     def __str__(self) -> str:  # keep tokens out of tracebacks too
@@ -508,6 +513,7 @@ class Authorizer:
         clock: Optional[Callable[[], datetime]] = None,
         audit_reads: bool = True,
         require_separate_approver: bool = True,
+        rate_limit: Optional[RateLimit] = None,
     ) -> None:
         if approval_ttl_seconds <= 0:
             raise ValueError("approval_ttl_seconds must be > 0")
@@ -525,6 +531,14 @@ class Authorizer:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._audit = AuditLedger(store)
         self._approvals = ApprovalLedger(store)
+        # None means "no budget": the trusted local path has no caller identity
+        # to limit, and service.py passes no authorizer there at all (#494 AC6).
+        self.rate_limit = rate_limit
+        # Caller id -> token bucket. A plain dict is safe only because this
+        # authorizer is confined to one thread today: a threaded transport must
+        # put a lock around the read-modify-write in ``_check_rate`` (review
+        # follow-up 4 at 8fdc9492).
+        self._buckets: dict[str, TokenBucket] = {}
 
     def now(self) -> datetime:
         stamp = self._clock()
@@ -580,6 +594,7 @@ class Authorizer:
         expires_at: Optional[str] = None,
         decision: str = "denied",
         extra: Optional[Mapping[str, Any]] = None,
+        retry_after_seconds: Optional[int] = None,
     ) -> None:
         self._record(
             caller_id=caller.id,
@@ -597,6 +612,36 @@ class Authorizer:
             argument_hash=argument_hash,
             expires_at=expires_at,
             extra=extra,
+            retry_after_seconds=retry_after_seconds,
+        )
+
+    def _check_rate(self, caller: Caller, name: str) -> None:
+        """Spend one call from the caller's budget, or refuse with ``rate_limited``.
+
+        Consulted before the scope checks so a throttled caller learns the real
+        reason; the refusal is still audited through :meth:`_deny`, because a
+        throttled call is evidence like any other denial.
+        """
+
+        if self.rate_limit is None:
+            return
+        now = self.now()
+        bucket = self._buckets.get(caller.id)
+        if bucket is None:
+            bucket = TokenBucket(self.rate_limit, now=now)
+            self._buckets[caller.id] = bucket
+        allowed, retry_after = bucket.take(now)
+        if allowed:
+            return
+        self._deny(
+            caller=caller,
+            name=name,
+            code="rate_limited",
+            message=(
+                f"caller {caller.id} is limited to {self.rate_limit.calls} calls "
+                f"per {self.rate_limit.window_seconds}s; retry in {retry_after}s"
+            ),
+            retry_after_seconds=retry_after,
         )
 
     # -- read side ------------------------------------------------------
@@ -615,6 +660,7 @@ class Authorizer:
 
     def require_tool(self, tool: str, required: Optional[str] = None) -> Caller:
         caller = self._authenticate(tool)
+        self._check_rate(caller, tool)
         declared = TOOL_SCOPES.get(tool)
         if declared is None:
             self._deny(
@@ -643,6 +689,7 @@ class Authorizer:
 
     def require_resource(self, uri: str) -> Caller:
         caller = self._authenticate(uri)
+        self._check_rate(caller, uri)
         if RESOURCE_SCOPES.get(uri) is None:
             self._deny(
                 caller=caller,
@@ -665,6 +712,7 @@ class Authorizer:
         self, tool: str, arguments: Mapping[str, Any], action: Callable[[], Any]
     ) -> Any:
         caller = self._authenticate(tool)
+        self._check_rate(caller, tool)
         declared = TOOL_SCOPES.get(tool)
         if declared is None:
             self._deny(
@@ -963,4 +1011,5 @@ def authorizer_from_env(
         clock=clock,
         audit_reads=audit_reads,
         require_separate_approver=separate_approver,
+        rate_limit=load_rate_limit(source),
     )

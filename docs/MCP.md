@@ -363,6 +363,46 @@ so a caller can tell "200 of 5,000" (`has_more: true`) from "all 200". The
 default bound is a page, not a loss: pass `offset=DEFAULT_LIMIT` for the next
 one.
 
+## Rate limit
+
+A bound on one call is not a bound on how many calls arrive, so the authorizer
+keeps one token bucket per **caller id** (`core/janus/mcp/ratelimit.py`). It is
+consulted in `require_read`, `require_resource` and `authorize_write`
+immediately after authentication and **before** the scope check, so a throttled
+caller is told the real reason.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `JANUS_MCP_RATE_LIMIT_CALLS` | `120` | calls per window, at least 1, at most 100000 |
+| `JANUS_MCP_RATE_LIMIT_WINDOW_SECONDS` | `60` | seconds in the window, same bounds |
+
+The bucket starts **full**, so a cold caller may issue `calls` requests back to
+back and is limited after that; there is no separate burst parameter. Refill is
+`calls / window` tokens per **whole** second of the injected clock with the
+remainder carried, so a caller polling faster than the refill interval still
+earns tokens and a test can advance a fake clock instead of sleeping.
+
+A refusal is `{"error": {"code": "rate_limited", "retry_after_seconds": 20,
+"message": "caller reader is limited to 3 calls per 60s; retry in 20s"}}`:
+`retry_after_seconds` is an integer ceiling (`ceil(window / calls)`, at least 1),
+never a float and never a timestamp. The throttled call still appends its
+`mcp_audit` row with `decision = "denied"` and `code = "rate_limited"` — a
+refusal is evidence. Setting a value of `0` is refused at startup rather than
+read as "unlimited"; there is no off switch, only a number the operator can
+defend.
+
+The budget is **per caller and per process**: two callers with different tokens
+are isolated, a restart refills every bucket, and a second process sharing the
+token has its own buckets. The pre-auth local path (`JanusService` without an
+authorizer, which is what `janus demo` and direct Python use take) is not
+limited at all: an unauthenticated local process is outside the token model,
+and giving it a fake budget would change existing behaviour without protecting
+anything.
+
+**Not included.** No global limiter, no concurrency semaphore, no queue and no
+persisted bucket state; `docs/SECURITY-THREAT-MODEL.md` keeps the concurrency
+quota as residual risk.
+
 ## Error payloads
 
 Every failure that reaches a caller is reshaped by `core/janus/mcp/errors.py`
