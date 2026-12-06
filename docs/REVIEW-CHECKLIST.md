@@ -95,7 +95,9 @@ drift apart.
 3. **All required checks are green** on that SHA: `tests-ok`, `review-gate`,
    `merge-gate`. A re-run that turns a red green counts only for the run it
    re-ran.
-4. **No `security-block`** label or comment is open on the PR.
+4. **No `security-block`** label or comment is open on the PR. `merge-pr.sh`
+   also refuses `state:hold` and `needs-owner` labels, and refuses the merge
+   when the label set cannot be read (#557).
 5. **For the effective `risk:T2`/`risk:T3` tier, a Security clearance row is
    bound to that SHA:** a comment whose first line is
    `Security: no blocker at <40-hex>` by a login in `SECURITY_LOGINS`.

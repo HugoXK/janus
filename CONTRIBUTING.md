@@ -99,6 +99,15 @@ braces, not alternatives. `MERGE_PR_DRY_RUN=1` prints the exact merge command
 (`would run: gh pr merge … --match-head-commit <head>`) and exits without
 merging, but it still gates.
 
+The script also refuses a PR that carries a blocking label — `state:hold`,
+`needs-owner` or `security-block` — before it runs any gate script (#557). The
+label set is read from the PR itself, a set that cannot be read is a refusal
+rather than a pass, and the message names the label:
+`merge-pr: refusing to merge #<n> at <head>: the <label> label is set`. The
+wording deliberately avoids the three strings `auto-merge.sh` upgrades to
+`--admin` (`is expected`, `base branch policy prohibits`, `add the .--auto.
+flag`), so a correct refusal is never mistaken for a branch-policy bypass.
+
 One expected refusal: `scripts/check-verdict.py` does not exist on `main` until
 the PR that adds it merges, so running the new script before that merge prints
 `merge-pr: cannot read scripts/check-verdict.py at <repo>@main (404); refusing
