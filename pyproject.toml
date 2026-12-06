@@ -37,6 +37,10 @@ mcp = [
 data = [
   "yfinance>=0.2",
 ]
+docs = [
+  "mkdocs>=1.6",
+  "mkdocs-material>=9.5",
+]
 otel = [
   "opentelemetry-api>=1.24",
 ]
