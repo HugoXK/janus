@@ -81,7 +81,16 @@ def _fake_gh() -> str:
         "set -euo pipefail\n"
         'printf "%s\\n" "$*" >> "$GH_LOG"\n'
         'case "$*" in\n'
-        '  "pr view "*) echo "$GH_HEAD" ;;\n'
+        '  "pr view "*)\n'
+        '    case "$*" in\n'
+        '      *"--json labels"*)\n'
+        '        if [ -n "${GH_LABELS_FAIL:-}" ]; then\n'
+        '          echo "gh: could not read labels for the PR" >&2\n'
+        "          exit 1\n"
+        "        fi\n"
+        '        cat "$GH_LABELS" ;;\n'
+        '      *) echo "$GH_HEAD" ;;\n'
+        "    esac ;;\n"
         '  api*check-runs*) cat "$GH_CHECKS" ;;\n'
         '  api*"/contents/"*)\n'
         '    url="$2"\n'
@@ -164,11 +173,18 @@ def run(
     fail_match: str = "",
     head: str = HEAD,
     conclusion: str = "success",
+    labels: tuple[str, ...] = (),
+    labels_fail: bool = False,
     extra_env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     checkout, bin_dir, log = build(tmp_path, conclusion=conclusion)
     scratch = tmp_path / "tmp"
     scratch.mkdir()
+    labels_path = tmp_path / "labels.json"
+    labels_path.write_text(
+        json.dumps({"labels": [{"name": name} for name in labels]}),
+        encoding="utf-8",
+    )
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -176,6 +192,8 @@ def run(
         "GH_TOKEN": "token",
         "GH_LOG": str(log),
         "GH_HEAD": head,
+        "GH_LABELS": str(labels_path),
+        "GH_LABELS_FAIL": "1" if labels_fail else "",
         "GH_CHECKS": str(tmp_path / "checks.json"),
         "GH_CHECKOUT": str(checkout),
         "TMPDIR": str(scratch),

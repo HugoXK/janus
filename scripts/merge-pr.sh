@@ -53,6 +53,40 @@ trap 'rm -rf "$TMP"' EXIT
 GATE="$TMP/gate"
 mkdir -p "$GATE"
 
+# 0. Labels are a precondition of the merge itself, not a discovery filter
+#    (#557). `auto-merge.sh` refuses to look at a PR carrying one of these, but
+#    a direct `scripts/merge-pr.sh <n>` read no label at all — which is how
+#    #506 merged 1m45s after a `state:hold` landed. The refusal is issued
+#    before any gate script runs, so it cannot be a side effect of the head or
+#    of the verdict, and its wording must not match the three strings
+#    `auto-merge.sh` upgrades to `--admin` (`is expected` / `base branch policy
+#    prohibits` / `add the .--auto. flag`): a refusal that looks like one of
+#    those becomes a protected-branch bypass. A label set that cannot be read
+#    is a refusal, not a pass: `.labels[]?.name` is not enough, because a
+#    parseable response without a `.labels` array (`{"message": "Not Found"}`,
+#    `{"labels": null}`, `{"labels": "state:hold"}`, `{"labels": [{"id": 7}]}`)
+#    makes jq exit 0 with no output and the hold would be invisible.
+BLOCKED_LABELS=(state:hold needs-owner security-block)
+if ! labels_json="$(gh pr view "$PR" -R "$REPO" --json labels 2>"$TMP/labels.err")"; then
+  reason="$(tr '\n' ' ' <"$TMP/labels.err" | sed 's/  */ /g;s/^ //;s/ $//')"
+  die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
+fi
+if ! labels="$(printf '%s' "$labels_json" | jq -r '
+    if (.labels | type) != "array" then
+      error("response carries no .labels array")
+    else
+      .labels[] | if (type == "object") and ((.name | type) == "string") then .name
+                 else error("a .labels entry is not an object with a string .name") end
+    end' 2>"$TMP/labels.jq.err")"; then
+  reason="$(tr '\n' ' ' <"$TMP/labels.jq.err" | sed 's/  */ /g;s/^ //;s/ $//')"
+  die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
+fi
+for label in "${BLOCKED_LABELS[@]}"; do
+  if printf '%s\n' "$labels" | grep -Fxq -- "$label"; then
+    die "refusing to merge #$PR at $HEAD: the $label label is set"
+  fi
+done
+
 # 1. Verify every gate script against `main`, then materialize the bytes that
 #    were hashed. Nothing runs from the checkout.
 for path in "${GATE_SCRIPTS[@]}"; do

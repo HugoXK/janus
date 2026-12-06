@@ -160,6 +160,9 @@ if ARGS[:2] == ["repo", "view"]:
     emit("owner/repo\\n")
 
 if ARGS[:2] == ["pr", "view"]:
+    if "labels" in ARGS:
+        path = os.path.join(STATE, "labels.json")
+        emit(open(path).read() if os.path.exists(path) else '{"labels": []}')
     heads = json.load(open(os.path.join(STATE, "heads.json")))
     index_path = os.path.join(STATE, "heads.index")
     index = int(open(index_path).read()) if os.path.exists(index_path) else 0
@@ -242,6 +245,7 @@ class Lane:
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
         self.publish_all()
         self.set_heads([HEAD_A, HEAD_A])
+        self.set_labels([])
         self.set_check_runs()
 
     # -- fixture plumbing -------------------------------------------------
@@ -271,6 +275,11 @@ class Lane:
         index = self.state / "heads.index"
         if index.exists():
             index.unlink()
+
+    def set_labels(self, labels: list[str]) -> None:
+        (self.state / "labels.json").write_text(
+            json.dumps({"labels": [{"name": name} for name in labels]})
+        )
 
     def set_check_runs(self, conclusion: str = "success") -> None:
         runs = [
