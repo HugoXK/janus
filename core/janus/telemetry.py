@@ -50,7 +50,24 @@ _SPAN_STACK: ContextVar[tuple[dict[str, Any], ...]] = ContextVar(
 )
 _TRACE_ID: ContextVar[Optional[str]] = ContextVar("janus_trace_id", default=None)
 _EXPORTER: list[Optional["_Exporter"]] = []
-_WARNED: list[bool] = []
+# One warning per *cause*, not per process (#411 AC2). A long-lived host that
+# mistypes two different values must hear both; the same failure twice stays one
+# line. The set holds the rendered message, so a reworded cause is a new warning.
+_WARNED: set[str] = set()
+
+#: The spellings ``JANUS_TRACES`` accepts, as the doc sentence lists them (#411
+#: AC3). ``file://`` carries a path; ``otel`` is the in-process SDK. A bare
+#: ``otel://`` is not one of these and is refused by the branch below.
+ACCEPTED_FORMS: tuple[str, ...] = ("file:///path", "otel")
+
+
+class _SinkUnavailable(RuntimeError):
+    """A documented sink this install cannot provide (#411 AC6).
+
+    Distinct from an invalid value: the operator named a form that is correct on
+    a full install, so the warning must say "install the extra", never "invalid
+    value".
+    """
 
 
 class _Exporter:
@@ -97,8 +114,9 @@ class _OtelExporter(_Exporter):
         try:
             from opentelemetry import trace as otel_trace
         except ImportError as exc:
-            raise ValueError(
-                "otel sink requested but the janus-market[otel] extra is not installed"
+            raise _SinkUnavailable(
+                "otel is accepted but this install cannot provide it: the "
+                "janus-market[otel] extra is not installed"
             ) from exc
         self._trace = otel_trace
         self.tracer = otel_trace.get_tracer("janus")
@@ -128,19 +146,27 @@ class _OtelExporter(_Exporter):
             self._open.pop().end()
 
 
-def _refuse(detail: str) -> _Exporter:
-    """Warn once, in one line, and hand back the null sink (#400 AC1/AC2).
+def _refuse(detail: str, *, invalid: bool = True) -> _Exporter:
+    """Warn once per cause, in one line, and hand back the null sink (#400 AC1/AC2).
 
     A misconfiguration is not allowed to end the run the telemetry observes, so
-    every invalid value degrades here instead of raising out of the CLI.
+    every invalid value degrades here instead of raising out of the CLI. The latch
+    is keyed by the rendered message (#411 AC2): in a long-lived host the first
+    warning must not swallow a later, different failure, while the same failure
+    twice is still one line.
     """
 
-    if not _WARNED:
-        _WARNED.append(True)
-        logging.getLogger(LOGGER_NAME).warning(
-            "invalid JANUS_TRACES value: %s; accepted forms are file:///path and otel",
-            detail,
+    if invalid:
+        message = (
+            f"invalid JANUS_TRACES value: {detail}; accepted forms are "
+            + " and ".join(ACCEPTED_FORMS)
         )
+    else:
+        message = f"JANUS_TRACES: {detail}"
+    if message in _WARNED:
+        return _NullExporter()
+    _WARNED.add(message)
+    logging.getLogger(LOGGER_NAME).warning(message)
     return _NullExporter()
 
 
@@ -155,11 +181,11 @@ def _exporter_from(value: Optional[str]) -> _Exporter:
         if not path:
             return _refuse("file:// needs a path")
         return _FileExporter(Path(path))
-    if text in {"otel", "otel://"}:
+    if text == "otel":
         try:
             return _OtelExporter()
-        except ValueError as exc:
-            return _refuse(str(exc))
+        except _SinkUnavailable as exc:
+            return _refuse(str(exc), invalid=False)
     if text.startswith("otel://"):
         return _refuse(
             "otel stays in-process; configure the exporter in the host application "
@@ -228,11 +254,10 @@ def _emit(record: dict[str, Any]) -> None:
 
 
 def _disable(exc: Exception) -> None:
-    if not _WARNED:
-        _WARNED.append(True)
-        logging.getLogger(LOGGER_NAME).warning(
-            "trace exporter disabled after an error: %s", exc
-        )
+    message = f"trace exporter disabled after an error: {exc}"
+    if message not in _WARNED:
+        _WARNED.add(message)
+        logging.getLogger(LOGGER_NAME).warning(message)
     # End whatever the failing exporter already opened; the OTel host sees a
     # closed span instead of one that started and never finished (#400 AC5).
     current = _EXPORTER[0] if _EXPORTER else None
@@ -246,11 +271,15 @@ def _disable(exc: Exception) -> None:
 
 
 def _stamp_as_of(value: Any) -> Any:
-    """One sortable spelling for every `as_of` shape (#400 AC8).
+    """One sortable spelling for every accepted `as_of` shape (#400 AC8, #411 AC5).
 
-    An aware datetime, or an ISO-8601 string that carries an offset, is stamped
-    in UTC so spans for one instant never sort apart. A naive value is refused
-    rather than coerced: guessing the zone would invent an instant.
+    The accepted set is exactly two shapes: an aware ``datetime``, or an ISO-8601
+    string that carries an offset. Both are stamped in UTC so spans for one
+    instant never sort apart. Everything else — a naive datetime, a string with
+    no offset, a string that is not a date, or a non-datetime object such as a
+    ``date`` — is refused rather than coerced: guessing the zone would invent an
+    instant, and returning the value verbatim would text-sort it against a UTC
+    stamp.
     """
 
     if value is None:
@@ -262,7 +291,10 @@ def _stamp_as_of(value: Any) -> Any:
         try:
             parsed = datetime.fromisoformat(text)
         except ValueError:
-            return value
+            raise ValueError(
+                f"as_of {value!r} is not an ISO-8601 instant; use an aware "
+                "datetime or a string with an offset"
+            ) from None
         return _stamp_as_of(parsed)
     if isinstance(value, datetime):
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
@@ -270,7 +302,10 @@ def _stamp_as_of(value: Any) -> Any:
             # other boundary in the tree refuses it (Lead ruling on #400/#408).
             raise ValueError("as_of must be timezone-aware")
         return value.astimezone(timezone.utc).isoformat()
-    return value
+    raise ValueError(
+        f"as_of {type(value).__name__} is not an instant; use an aware datetime "
+        "or a string with an offset"
+    )
 
 
 def _now() -> datetime:
