@@ -218,6 +218,23 @@ write_merge_record() {
   echo "merge record: $REPO#$PR at $merge_sha"
 }
 
+# The record pairs the gated head with the merge commit, so the commit has to
+# descend from that head. Both record paths used to trust the sha the API
+# answered with (#641 D1), which a wrong PR or a force-push can make false.
+require_gated_head_ancestor() {
+  local merge_sha="$1"
+  if ! git -C "$ROOT" cat-file -e "$merge_sha^{commit}" 2>/dev/null; then
+    # A shallow clone may not carry it yet; one fetch, so the refusal is actionable.
+    git -C "$ROOT" fetch --quiet --no-tags origin "$merge_sha" >/dev/null 2>&1 || true
+    if ! git -C "$ROOT" cat-file -e "$merge_sha^{commit}" 2>/dev/null; then
+      die "merge commit ${merge_sha:0:12} is not available in $ROOT (shallow clone?) so gated head ${HEAD:0:12} cannot be checked against it; the merge record was not written"
+    fi
+  fi
+  if ! git -C "$ROOT" merge-base --is-ancestor "$HEAD" "$merge_sha" 2>/dev/null; then
+    die "merge commit ${merge_sha:0:12} is not an ancestor of gated head ${HEAD:0:12} for #$PR; the merge record was not written"
+  fi
+}
+
 MERGE_COMMAND=(gh pr merge "$PR" -R "$REPO" --merge --delete-branch --match-head-commit "$HEAD")
 if [ "$DRY_RUN" = "1" ]; then
   echo "would run: ${MERGE_COMMAND[*]}"
@@ -235,15 +252,29 @@ if [ "$PR_STATE" = "MERGED" ]; then
   [ -n "$MERGE_SHA" ] \
     || die "#$PR is already merged but its merge commit sha cannot be read; the merge record was not written"
   echo "PR #$PR is already merged at $MERGE_SHA; not merging again"
+  require_gated_head_ancestor "$MERGE_SHA"
   write_merge_record "$MERGE_SHA"
   exit 0
 fi
 
 # Pin the merge to the sha the gates above checked.
 echo "Matching head $HEAD"
-"${MERGE_COMMAND[@]}"
+MERGE_RC=0
+"${MERGE_COMMAND[@]}" || MERGE_RC=$?
+if [ "$MERGE_RC" -ne 0 ]; then
+  # `gh pr merge` merges first and deletes the branch second (#641 D2): with
+  # `delete_branch_on_merge=true` the delete can 404 after a successful merge,
+  # so that failure costs the exit code, not the record. A merge that did not
+  # land stays a failure with no record.
+  STATE_AFTER="$(gh pr view "$PR" -R "$REPO" --json state -q .state 2>/dev/null || true)"
+  if [ "$STATE_AFTER" != "MERGED" ]; then
+    die "merge of #$PR at $HEAD failed (gh exit $MERGE_RC, state ${STATE_AFTER:-unknown}); the merge record was not written"
+  fi
+  printf 'merge-pr: warning: gh exited %s after the merge landed (branch delete); the merge record will still be written\n' "$MERGE_RC" >&2
+fi
 
 MERGE_SHA="$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q '.mergeCommit.oid // empty')"
 [ -n "$MERGE_SHA" ] \
   || die "merged #$PR at $HEAD but cannot read the merge commit sha; the merge record was not written"
+require_gated_head_ancestor "$MERGE_SHA"
 write_merge_record "$MERGE_SHA"

@@ -23,7 +23,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
-HEAD = "a" * 40
+# Real commits, so the merge path's ancestry check (#641) has objects to walk:
+# `HEAD` is an empty-tree commit the gated head can be bound to, and the orphan
+# is an unrelated commit that exists but does not descend from it.
+HEAD = "03f38b2e92a7d2d56daec443dd103f3fe38d8ff5"
+ORPHAN_HEAD = "f0ca9ccc8097951a6ec0f3bf41602d2669f0b72b"
 OTHER_HEAD = "b" * 40
 
 GATE_PATHS = (
@@ -77,6 +81,45 @@ def write_executable(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
+def _commit_empty(checkout: Path, date: str, message: str) -> str:
+    """One empty-tree commit with a fixed identity, so its sha never drifts.
+
+    ``merge-pr.sh`` refuses the merge record when the merge commit is not a
+    descendant of the gated head (#641), so the gated head has to be a commit
+    that exists in the checkout. The orphan commit exists too, but is not
+    reachable from it.
+    """
+
+    ident = {
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Janus Fixture",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_AUTHOR_DATE": date,
+        "GIT_COMMITTER_NAME": "Janus Fixture",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_DATE": date,
+    }
+    env = {**os.environ, **ident}
+    tree = subprocess.run(
+        ["git", "mktree"],
+        cwd=checkout,
+        input="",
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    ).stdout.strip()
+    return subprocess.run(
+        ["git", "commit-tree", tree, "-m", message],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    ).stdout.strip()
+
+
 def _fake_gh() -> str:
     return (
         "#!/usr/bin/env bash\n"
@@ -100,7 +143,11 @@ def _fake_gh() -> str:
         "        fi\n"
         '        cat "$GH_LABELS" ;;\n'
         '      *"--json state"*)\n'
-        '        printf \'%s\\n\' "${GH_STATE:-OPEN}" ;;\n'
+        # Merge state lives in a file so `pr merge` can flip it to MERGED, the
+        # way the real API does before the branch delete fails (#641).
+        '        if [ -n "${GH_STATE:-}" ]; then printf \'%s\\n\' "$GH_STATE"\n'
+        '        elif [ -f "$GH_STATE_FILE" ]; then cat "$GH_STATE_FILE"\n'
+        "        else printf 'OPEN\\n'; fi ;;\n"
         '      *"--json mergeCommit"*)\n'
         '        printf \'%s\\n\' "$GH_MERGE_SHA" ;;\n'
         '      *) echo "$GH_HEAD" ;;\n'
@@ -123,8 +170,17 @@ def _fake_gh() -> str:
         '      "$(base64 -w0 "$GH_CHECKOUT/$path")"\n'
         "    ;;\n"
         '  "pr merge "*)\n'
-        '    if [ -n "${GH_STATE_MERGED:-}" ]; then\n'
+        '    if [ -n "${GH_STATE_MERGED:-}" ] || [ "$(cat "$GH_STATE_FILE" 2>/dev/null)" = "MERGED" ]; then\n'
         '      echo "gh: PR 12 is already merged" >&2\n'
+        "      exit 1\n"
+        "    fi\n"
+        '    if [ -n "${GH_MERGE_EXIT:-}" ]; then\n'
+        '      echo "gh: merge failed" >&2\n'
+        '      exit "$GH_MERGE_EXIT"\n'
+        "    fi\n"
+        '    printf \'MERGED\\n\' >"$GH_STATE_FILE"\n'
+        '    if [ -n "${GH_MERGE_DELETE_FAIL:-}" ]; then\n'
+        '      echo "failed to delete remote branch fixture: HTTP 404: Reference does not exist" >&2\n'
         "      exit 1\n"
         "    fi ;;\n"
         '  *) echo "unexpected gh: $*" >&2; exit 2 ;;\n'
@@ -179,14 +235,33 @@ def default_check_runs(
     ]
 
 
+def _head_commit(checkout: Path, head: str) -> str:
+    """The head the script and the fake ``gh`` are bound to.
+
+    The record path refuses a merge commit that does not descend from the gated
+    head (#641), so a head has to be a real commit. A wrapper test may name a
+    synthetic 40-hex head that exists in no repository; that value still drives
+    ``STUB_HEAD`` so the security-row assertion can name it, but the merge path
+    is bound to the fixture commit.
+    """
+
+    if subprocess.run(
+        ["git", "cat-file", "-e", f"{head}^{{commit}}"],
+        cwd=checkout,
+        capture_output=True,
+    ).returncode == 0:
+        return head
+    return HEAD
+
+
 def build(
     tmp_path: Path,
     *,
     conclusion: str = "success",
     check_runs: list[dict[str, Any]] | None = None,
     head: str = HEAD,
-) -> tuple[Path, Path, Path]:
-    """Build the throwaway checkout; return (checkout, bin_dir, log_path)."""
+) -> tuple[Path, Path, Path, str]:
+    """Build the throwaway checkout; return (checkout, bin_dir, log, head)."""
 
     checkout = tmp_path / "checkout"
     (checkout / "scripts").mkdir(parents=True, exist_ok=True)
@@ -204,12 +279,20 @@ def build(
     (checkout / ".github" / "scripts" / "review_gate.py").write_text(REVIEW_STUB, encoding="utf-8")
     (checkout / ".github" / "scripts" / "seat_token.py").write_text(SEAT_STUB, encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    assert (
+        _commit_empty(checkout, "2026-01-01T00:00:00+0000", "fixture base") == HEAD
+    )
+    assert (
+        _commit_empty(checkout, "2026-01-02T00:00:00+0000", "fixture orphan")
+        == ORPHAN_HEAD
+    )
 
+    script_head = _head_commit(checkout, head)
     checks = tmp_path / "checks.json"
     runs = (
         check_runs
         if check_runs is not None
-        else default_check_runs(conclusion=conclusion, head=head)
+        else default_check_runs(conclusion=conclusion, head=script_head)
     )
     checks.write_text(json.dumps({"check_runs": runs}), encoding="utf-8")
 
@@ -217,7 +300,7 @@ def build(
     bin_dir.mkdir(exist_ok=True)
     write_executable(bin_dir / "gh", _fake_gh())
     write_executable(bin_dir / "python3", _fake_python())
-    return checkout, bin_dir, tmp_path / "gh.log"
+    return checkout, bin_dir, tmp_path / "gh.log", script_head
 
 
 def run(
@@ -231,7 +314,7 @@ def run(
     check_runs: list[dict[str, Any]] | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
-    checkout, bin_dir, log = build(
+    checkout, bin_dir, log, script_head = build(
         tmp_path, conclusion=conclusion, check_runs=check_runs, head=head
     )
     scratch = tmp_path / "tmp"
@@ -250,7 +333,7 @@ def run(
         "REPO": "owner/repo",
         "GH_TOKEN": "token",
         "GH_LOG": str(log),
-        "GH_HEAD": head,
+        "GH_HEAD": script_head,
         "GH_LABELS": str(labels_path),
         "GH_LABELS_FAIL": "1" if labels_fail else "",
         "GH_CHECKS": str(tmp_path / "checks.json"),
@@ -258,10 +341,13 @@ def run(
         "TMPDIR": str(scratch),
         "REAL_PYTHON": sys.executable,
         "STUB_HEAD": head,
-        "GH_MERGE_SHA": head,
+        "GH_MERGE_SHA": script_head,
         "GH_COMMENTS": str(tmp_path / "comments.json"),
         "GH_COMMENT_FAIL": "",
         "GH_POSTED": str(tmp_path / "posted.jsonl"),
+        "GH_STATE_FILE": str(tmp_path / "state"),
+        "GH_MERGE_EXIT": "",
+        "GH_MERGE_DELETE_FAIL": "",
         "PY_FAIL_MATCH": fail_match,
         **(extra_env or {}),
     }
