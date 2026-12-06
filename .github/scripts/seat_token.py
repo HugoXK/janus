@@ -74,6 +74,7 @@ TOKEN_LINE_RE = re.compile(r"^Seat-token:\s*(?P<value>\S*)\s*$", re.IGNORECASE)
 WRITTEN_BY_RE = re.compile(
     r"^Written-by:\s*(?P<value>.+?)\s*$", re.IGNORECASE | re.MULTILINE
 )
+REVIEWER_LINE_RE = re.compile(r"^Reviewer:\s*(?P<value>.*?)\s*$", re.IGNORECASE)
 SEAT_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 ._/-]{0,63}$")
 
 HEAD_HEX_LEN = 40
@@ -83,6 +84,12 @@ HASH_HEX_LEN = 64
 # The review-side and developer logins this repo has used. `Written-by:` naming
 # one of them is the #393 failure mode: an account is not a seat.
 ACCOUNT_LOGINS = frozenset({"hugoxk", "hugoxk-bot"})
+
+# The reviewer seats this repo recognises (#557 AC9). One in-repo list, imported
+# by both callers; the merge path never reads a tree-external roster, so a seat
+# that exists only in a chat note has no authority here. The two names are the
+# ones production claims have used (`#491`'s T3 pair, `#506`).
+REVIEWER_SEATS = ("Janus Reviewer 1", "Janus Reviewer 2")
 
 # Who may publish a seat claim: the main account the Lead already posts handoff
 # comments from. It must stay disjoint from the account that signs verdicts
@@ -261,6 +268,14 @@ def parse_claim(
         # also name the seat, or the label is a second way to be the #393
         # writer with a green gate.
         return None, f"seat: {seat!r} is an account login, not a seat"
+    if seat.casefold() not in {name.casefold() for name in REVIEWER_SEATS}:
+        # #557 AC9: a seat label was a free string, so `#498`'s `Janus Reviewer A`
+        # was a seat the dispatcher could mint by typing it. The roster is the
+        # authority, and an unknown name is refused with the names that would work.
+        return None, (
+            f"seat: {seat!r} is not a registered reviewer seat; the roster is "
+            f"{', '.join(REVIEWER_SEATS)} — a claim must name one of them"
+        )
     return (
         Claim(
             seat=seat,
@@ -317,6 +332,32 @@ def parse_verdict(body: str) -> tuple[Optional[str], Optional[str]]:
             f"seat: `Seat-token:` must be {TOKEN_HEX_LEN} hex characters, got {token!r}"
         )
     return token.lower(), None
+
+
+def parse_reviewer(body: str) -> tuple[Optional[str], Optional[str]]:
+    """The verdict's declared ``Reviewer:`` name, or why it cannot be read.
+
+    ``#506`` is the instance this exists for: the verdict said
+    ``Reviewer: Janus Reviewer 2`` while the claim named ``Janus Reviewer 1``, the
+    token matched the claim's digest, and the merge went through because nothing
+    compared the two names. The declaration is optional (older verdicts carry
+    none), but when it is present it must agree with the seat that claimed the
+    head.
+    """
+
+    matches = [
+        match
+        for line in strip_noise(body).splitlines()
+        if (match := REVIEWER_LINE_RE.match(line.strip()))
+    ]
+    if not matches:
+        return None, None
+    if len(matches) > 1:
+        return None, (
+            f"seat: verdict carries {len(matches)} `Reviewer:` lines; exactly one "
+            "declares the seat that signs it"
+        )
+    return matches[0].group("value").strip(), None
 
 
 def _as_comments(
@@ -524,6 +565,15 @@ def verify(
         return None, (
             f"seat: seat {seat} has {len(hashes)} Seat-token-sha256 values at "
             f"{head}; a second token for the same seat and head is refused"
+        )
+    declared, declared_error = parse_reviewer(verdict_body)
+    if declared_error is not None:
+        return None, declared_error
+    if declared is not None and declared.casefold() != seat.casefold():
+        return None, (
+            f"seat: the verdict declares `Reviewer: {declared}`, but the claim at "
+            f"{head} is for {seat}; a PASS must be posted under the seat that "
+            "claimed the head"
         )
     return seat, f"seat: PASS bound to {seat} at {head[:7]}"
 

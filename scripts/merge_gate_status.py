@@ -77,6 +77,27 @@ def evaluate(
     return missing, failed
 
 
+def foreign_head(
+    check_runs: list[dict[str, Any]], head: str
+) -> list[dict[str, Any]]:
+    """Runs the payload attributes to a head other than *head* (#557 AC10).
+
+    The call is scoped to the commit, so a run carrying another ``head_sha`` is
+    an inconsistent payload: counting it would let a green result from an older
+    head stand in for this one. A run with no ``head_sha`` is left alone rather
+    than assumed foreign, because the operator path and older fixtures supply
+    rows without one.
+    """
+
+    if not head:
+        return []
+    return [
+        run
+        for run in check_runs
+        if str(run.get("head_sha") or "") not in ("", head)
+    ]
+
+
 def main() -> None:
     payload = json.load(sys.stdin)
     if isinstance(payload, list):
@@ -84,6 +105,15 @@ def main() -> None:
     else:
         check_runs = payload.get("check_runs", [])
     head = sys.argv[1] if len(sys.argv) > 1 else ""
+    foreign = foreign_head(check_runs, head)
+    if foreign:
+        for run in foreign:
+            print(
+                f"{run.get('name')}: check run is at head "
+                f"{str(run.get('head_sha'))[:12]}, not {head[:12]}; a result from "
+                "another head does not count"
+            )
+        raise SystemExit(1)
     missing, failed = evaluate(check_runs)
     if missing:
         print("missing required checks: " + ", ".join(missing))

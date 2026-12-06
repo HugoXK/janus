@@ -67,25 +67,36 @@ mkdir -p "$GATE"
 #    `{"labels": null}`, `{"labels": "state:hold"}`, `{"labels": [{"id": 7}]}`)
 #    makes jq exit 0 with no output and the hold would be invisible.
 BLOCKED_LABELS=(state:hold needs-owner security-block)
-if ! labels_json="$(gh pr view "$PR" -R "$REPO" --json labels 2>"$TMP/labels.err")"; then
-  reason="$(tr '\n' ' ' <"$TMP/labels.err" | sed 's/  */ /g;s/^ //;s/ $//')"
-  die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
-fi
-if ! labels="$(printf '%s' "$labels_json" | jq -r '
+
+# Read the label set and refuse by name. Called twice: before any gate script
+# runs, and again immediately before the merge argv (#561 R1), because the gate
+# run takes minutes and a `state:hold` added in that window would otherwise be
+# visible only to the next caller. Both calls are reads, so the second one costs
+# one API call and cannot itself change the outcome of the gates.
+check_labels() {
+  local labels_json labels reason
+  if ! labels_json="$(gh pr view "$PR" -R "$REPO" --json labels 2>"$TMP/labels.err")"; then
+    reason="$(tr '\n' ' ' <"$TMP/labels.err" | sed 's/  */ /g;s/^ //;s/ $//')"
+    die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
+  fi
+  if ! labels="$(printf '%s' "$labels_json" | jq -r '
     if (.labels | type) != "array" then
       error("response carries no .labels array")
     else
       .labels[] | if (type == "object") and ((.name | type) == "string") then .name
                  else error("a .labels entry is not an object with a string .name") end
     end' 2>"$TMP/labels.jq.err")"; then
-  reason="$(tr '\n' ' ' <"$TMP/labels.jq.err" | sed 's/  */ /g;s/^ //;s/ $//')"
-  die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
-fi
-for label in "${BLOCKED_LABELS[@]}"; do
-  if printf '%s\n' "$labels" | grep -Fxq -- "$label"; then
-    die "refusing to merge #$PR at $HEAD: the $label label is set"
+    reason="$(tr '\n' ' ' <"$TMP/labels.jq.err" | sed 's/  */ /g;s/^ //;s/ $//')"
+    die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
   fi
-done
+  for label in "${BLOCKED_LABELS[@]}"; do
+    if printf '%s\n' "$labels" | grep -Fxq -- "$label"; then
+      die "refusing to merge #$PR at $HEAD: the $label label is set"
+    fi
+  done
+}
+
+check_labels
 
 # 1. Verify every gate script against `main`, then materialize the bytes that
 #    were hashed. Nothing runs from the checkout.
@@ -158,6 +169,11 @@ NEW_HEAD="$(gh pr view "$PR" -R "$REPO" --json headRefOid -q .headRefOid)"
 if [ "$NEW_HEAD" != "$HEAD" ]; then
   die "head moved from ${HEAD:0:12} to ${NEW_HEAD:0:12}; re-run the gate"
 fi
+
+# The gates above take minutes; a hold added in that window must not be outrun
+# by a merge that read the labels once at the start (#561 R1). This is a plain
+# re-read, so a label already present is refused with the same message as step 0.
+check_labels
 
 MERGE_COMMAND=(gh pr merge "$PR" -R "$REPO" --merge --delete-branch --match-head-commit "$HEAD")
 if [ "$DRY_RUN" = "1" ]; then

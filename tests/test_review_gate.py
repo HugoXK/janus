@@ -27,7 +27,7 @@ def _claim(head: str = HEAD) -> dict:
     # use `HugoXK-bot`.
     return {
         "user": {"login": "HugoXK"},
-        "body": f"claim: Reviewer 1 at {head}\nSeat-token-sha256: {SEAT_HASH}\n",
+        "body": f"claim: Janus Reviewer 1 at {head}\nSeat-token-sha256: {SEAT_HASH}\n",
         "created_at": "2026-11-28T23:00:00Z",
     }
 
@@ -378,7 +378,7 @@ def _late_claim(created_at: str | None) -> dict:
 
     row: dict = {
         "user": {"login": "HugoXK"},
-        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+        "body": f"claim: Janus Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
     }
     if created_at is not None:
         row["created_at"] = created_at
@@ -424,13 +424,13 @@ def test_a_timestampless_claim_from_a_login_is_refused(monkeypatch) -> None:
 
 def test_the_operator_bare_body_path_still_binds() -> None:
     body = (
-        f"claim: Reviewer 1 at {HEAD}\n"
+        f"claim: Janus Reviewer 1 at {HEAD}\n"
         f"Seat-token-sha256: {hashlib.sha256(SEAT_TOKEN.encode()).hexdigest()}"
     )
     seat, detail = seat_token.verify(
         [body], f"Verdict: PASS at {HEAD}\nSeat-token: {SEAT_TOKEN}", HEAD
     )
-    assert seat == "Reviewer 1", detail
+    assert seat == "Janus Reviewer 1", detail
 
 
 def test_a_draft_review_does_not_shadow_a_submitted_pass(monkeypatch) -> None:
@@ -486,7 +486,7 @@ def _install_seats(monkeypatch, *, labels: list[str], tokens: list[str]) -> None
         {
             "user": {"login": "HugoXK"},
             "body": (
-                f"claim: Reviewer {index + 1} at {HEAD}\n"
+                f"claim: Janus Reviewer {index + 1} at {HEAD}\n"
                 f"Seat-token-sha256: {hashlib.sha256(token.encode()).hexdigest()}\n"
             ),
             "created_at": "2026-11-28T23:00:00Z",
@@ -532,7 +532,7 @@ def test_a_t3_head_with_one_seat_is_refused(monkeypatch) -> None:
     ok, detail = review_gate.evaluate()
     assert ok is False
     assert "risk:t3 needs 2 seats" in detail
-    assert "found Reviewer 1" in detail
+    assert "found Janus Reviewer 1" in detail
     assert "second seat must claim" in detail
 
 

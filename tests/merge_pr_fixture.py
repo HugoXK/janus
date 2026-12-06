@@ -19,10 +19,12 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
 HEAD = "a" * 40
+OTHER_HEAD = "b" * 40
 
 GATE_PATHS = (
     "scripts/merge_gate_status.py",
@@ -88,6 +90,14 @@ def _fake_gh() -> str:
         '          echo "gh: could not read labels for the PR" >&2\n'
         "          exit 1\n"
         "        fi\n"
+        '        if [ -n "${GH_LABELS_HOLD:-}" ]; then\n'
+        '          count=$(( $(cat "$GH_LABELS_COUNT" 2>/dev/null || echo 0) + 1 ))\n'
+        '          printf \'%s\' "$count" >"$GH_LABELS_COUNT"\n'
+        '          if [ "$count" -gt "${GH_LABELS_FLIP_AFTER:-0}" ]; then\n'
+        '            cat "$GH_LABELS_HOLD"\n'
+        "            exit 0\n"
+        "          fi\n"
+        "        fi\n"
         '        cat "$GH_LABELS" ;;\n'
         '      *) echo "$GH_HEAD" ;;\n'
         "    esac ;;\n"
@@ -120,7 +130,46 @@ def _fake_python() -> str:
     )
 
 
-def build(tmp_path: Path, *, conclusion: str = "success") -> tuple[Path, Path, Path]:
+def check_run(
+    name: str,
+    conclusion: str,
+    stamp: str,
+    *,
+    head: str = HEAD,
+) -> dict[str, Any]:
+    """One check-run row: the shape `gh api .../check-runs` returns.
+
+    ``head`` is carried because the merge path must bind each run to the head it
+    asked about (#557 AC10, case (c)); a success for another head must not count.
+    """
+
+    return {
+        "name": name,
+        "status": "completed",
+        "conclusion": conclusion,
+        "completed_at": stamp,
+        "head_sha": head,
+    }
+
+
+def default_check_runs(
+    *, conclusion: str = "success", head: str = HEAD
+) -> list[dict[str, Any]]:
+    return [
+        check_run(name, conclusion, f"2026-11-30T0{index}:00:00Z", head=head)
+        for index, name in enumerate(
+            ("tests-ok", "review-gate", "merge-gate"), start=1
+        )
+    ]
+
+
+def build(
+    tmp_path: Path,
+    *,
+    conclusion: str = "success",
+    check_runs: list[dict[str, Any]] | None = None,
+    head: str = HEAD,
+) -> tuple[Path, Path, Path]:
     """Build the throwaway checkout; return (checkout, bin_dir, log_path)."""
 
     checkout = tmp_path / "checkout"
@@ -141,24 +190,12 @@ def build(tmp_path: Path, *, conclusion: str = "success") -> tuple[Path, Path, P
     subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
 
     checks = tmp_path / "checks.json"
-    checks.write_text(
-        json.dumps(
-            {
-                "check_runs": [
-                    {
-                        "name": name,
-                        "status": "completed",
-                        "conclusion": conclusion,
-                        "completed_at": f"2026-11-30T0{index}:00:00Z",
-                    }
-                    for index, name in enumerate(
-                        ("tests-ok", "review-gate", "merge-gate"), start=1
-                    )
-                ]
-            }
-        ),
-        encoding="utf-8",
+    runs = (
+        check_runs
+        if check_runs is not None
+        else default_check_runs(conclusion=conclusion, head=head)
     )
+    checks.write_text(json.dumps({"check_runs": runs}), encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -175,9 +212,12 @@ def run(
     conclusion: str = "success",
     labels: tuple[str, ...] = (),
     labels_fail: bool = False,
+    check_runs: list[dict[str, Any]] | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
-    checkout, bin_dir, log = build(tmp_path, conclusion=conclusion)
+    checkout, bin_dir, log = build(
+        tmp_path, conclusion=conclusion, check_runs=check_runs, head=head
+    )
     scratch = tmp_path / "tmp"
     scratch.mkdir()
     labels_path = tmp_path / "labels.json"

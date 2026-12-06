@@ -19,8 +19,16 @@ claim: <seat> at <40-hex head>
 Seat-token-sha256: <64 hex>
 ```
 
-- `<seat>` is the reviewer seat label (`Reviewer 1`, `Reviewer 2`, …), not a
-  GitHub login. A login is refused (`Written-by:` and claim seats name seats).
+- `<seat>` is a reviewer seat from the roster in `.github/scripts/seat_token.py`
+  (`REVIEWER_SEATS`: `Janus Reviewer 1`, `Janus Reviewer 2`), not a GitHub login
+  and not a free string (#557 AC9). A login is refused (`Written-by:` and claim
+  seats name seats), and a name outside the roster is refused with the roster
+  listed, because a seat the dispatcher can mint by typing it is no roster at
+  all. The list lives in the module both callers import; no gate reads a
+  tree-external roster. A verdict may carry `Reviewer: <seat>` to declare the
+  seat signing it, and when it does, that name must `casefold()`-equal the claim's
+  seat — otherwise the merge is refused naming both (#506: the verdict declared
+  `Janus Reviewer 2` while the claim named `Janus Reviewer 1`).
 - `<40-hex head>` is the full head sha the token was issued for.
 - `<64 hex>` is `sha256(<raw token>)`. Only the hash is public.
 - The claim comment must be the *first non-empty line* of the comment; quoting

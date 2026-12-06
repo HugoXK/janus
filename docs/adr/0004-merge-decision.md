@@ -139,3 +139,29 @@ A label read that fails, or that returns a shape with no array of
 `{"labels": null}` or `{"labels": [{"id": 7}]}`, which would hide a hold behind
 a parseable error body. An empty `labels` array stays a pass, because a PR with
 no labels still merges.
+
+## Decision (2026-12-06): a run counts for its own head and by its newest attempt
+
+`#557` AC10. Decision 1 selects the latest run per required context, but "latest"
+was the newest by timestamp among every attempt the API returned, and the head
+the run belonged to was never read. Two ways to be wrong followed: an older
+green attempt could outvote a newer red one, and a green run for another head
+could stand in for this one. `scripts/merge_gate_status.py` now reads
+`head_sha`: a run that names a head other than the one asked about refuses the
+merge with the two heads named, and the newest attempt at this head decides.
+Rows without `head_sha` keep their old meaning, because the operator path and
+the fixtures supply them without one.
+
+## Decision (2026-12-06): reviewer seats come from an in-repo roster
+
+`#557` AC9. A claim's seat used to be a free string validated only for syntax:
+`#498`'s `Janus Reviewer A` was a seat the dispatcher could mint by typing it,
+and `#506` merged a verdict that declared `Janus Reviewer 2` while the claim
+named `Janus Reviewer 1`, because nothing compared the two names. The roster is
+`REVIEWER_SEATS` in `.github/scripts/seat_token.py` — the module both
+`review_gate.py` and `scripts/check-verdict.py` import, so one list decides for
+both paths. A claim outside it is refused with the seat named and the roster
+listed. A verdict may declare `Reviewer: <seat>`; when it does, the name must
+`casefold()`-equal the claiming seat, or the merge is refused naming both.
+Absence of the line stays valid, because older verdicts carry none; the card's
+two instances are the cases where a declaration existed and disagreed.
