@@ -93,3 +93,214 @@ def test_fitness_is_deterministic() -> None:
     first = _digest(fitness(_scenarios(), _persona(), AS_OF))
     second = _digest(fitness(_scenarios(), _persona(), AS_OF))
     assert first == second
+
+
+# ---------------------------------------------------------------------------
+# Promotion gate (#572): a candidate is promoted only on held-out evidence and
+# only on a strict improvement; the decision never writes to the store.
+# ---------------------------------------------------------------------------
+from janus.memory.models import Persona  # noqa: E402
+from janus.memory.store import JanusStore  # noqa: E402
+from janus.persona.evolution import Promotion, evaluate_promotion  # noqa: E402
+from janus.persona.lineage import persona_digest  # noqa: E402
+
+CUT = datetime(2026, 1, 10, tzinfo=timezone.utc)
+PROMOTION_AS_OF = datetime(2026, 1, 31, tzinfo=timezone.utc)
+
+
+def _holdout_rows() -> list[TournamentScenario]:
+    """Two rows that resolve between the fitness cut and the promotion as_of."""
+
+    return [
+        TournamentScenario(
+            id="ho-up",
+            entity_id="ACME",
+            as_of=datetime(2025, 12, 20, tzinfo=timezone.utc),
+            resolved_at=datetime(2026, 1, 20, tzinfo=timezone.utc),
+            outcome=1.0,
+            features={"rsi_14": 90.0, "return_21d": 0.2, "breadth": 0.9},
+            realized_return=0.1,
+        ),
+        TournamentScenario(
+            id="ho-down",
+            entity_id="ACME",
+            as_of=datetime(2025, 12, 27, tzinfo=timezone.utc),
+            resolved_at=datetime(2026, 1, 27, tzinfo=timezone.utc),
+            outcome=0.0,
+            features={"rsi_14": 10.0, "return_21d": -0.2, "breadth": 0.1},
+            realized_return=-0.1,
+        ),
+    ]
+
+
+def _profile(**overrides: float) -> dict[str, float]:
+    profile = {dimension: 0.5 for dimension in DIMENSIONS}
+    profile.update(overrides)
+    return profile
+
+
+def _store_with(incumbent: Persona) -> JanusStore:
+    store = JanusStore(":memory:")
+    store.insert_persona(incumbent)
+    return store
+
+
+def test_promotion_shape_and_candidate_digest() -> None:
+    incumbent = build_persona(profile=_profile(), name="Incumbent", persona_id="p1")
+    candidate = build_persona(
+        profile=_profile(contrarian=1.0), name="Candidate", persona_id="p2"
+    )
+    promotion = evaluate_promotion(
+        incumbent,
+        candidate,
+        _holdout_rows(),
+        7,
+        fitness_cut=CUT,
+        as_of=PROMOTION_AS_OF,
+    )
+    assert isinstance(promotion, Promotion)
+    payload = promotion.as_dict()
+    assert set(
+        {
+            "winner",
+            "incumbent_id",
+            "candidate_id",
+            "heldout_delta",
+            "seed",
+            "persona_digest",
+            "decision",
+        }
+    ) <= set(payload)
+    assert promotion.incumbent_id == "p1"
+    assert promotion.candidate_id == "p2"
+    assert promotion.seed == 7
+    assert promotion.persona_digest == persona_digest(candidate)
+    assert promotion.persona_digest == promotion.persona_digest.lower()
+    int(promotion.persona_digest, 16)
+    assert promotion.holdout_n == 2
+    assert promotion.fitness_cut == CUT.isoformat()
+    assert promotion.as_of == PROMOTION_AS_OF.isoformat()
+
+
+def test_a_strictly_better_candidate_is_promoted() -> None:
+    incumbent = build_persona(profile=_profile(), name="Incumbent", persona_id="p1")
+    candidate = build_persona(
+        profile=_profile(contrarian=1.0), name="Candidate", persona_id="p2"
+    )
+    promotion = evaluate_promotion(
+        incumbent,
+        candidate,
+        _holdout_rows(),
+        11,
+        fitness_cut=CUT,
+        as_of=PROMOTION_AS_OF,
+    )
+    assert promotion.decision == "promote"
+    assert promotion.winner == "p2"
+    assert promotion.heldout_delta > 0
+    assert promotion.candidate_score > promotion.incumbent_score
+
+
+def test_a_worse_candidate_gets_no_promotion_and_leaves_the_store_untouched() -> None:
+    incumbent = build_persona(profile=_profile(), name="Incumbent", persona_id="p1")
+    candidate = build_persona(
+        profile=_profile(contrarian=0.0), name="Candidate", persona_id="p2"
+    )
+    store = _store_with(incumbent)
+    before_count = len(store.list_personas())
+    before_digest = persona_digest(store.get_persona("p1"))
+    promotion = evaluate_promotion(
+        incumbent,
+        candidate,
+        _holdout_rows(),
+        3,
+        fitness_cut=CUT,
+        as_of=PROMOTION_AS_OF,
+    )
+    assert promotion.decision == "no_promotion"
+    assert promotion.winner == "p1"
+    assert promotion.heldout_delta < 0
+    assert len(store.list_personas()) == before_count
+    assert persona_digest(store.get_persona("p1")) == before_digest
+
+
+def test_an_exact_tie_gets_no_promotion() -> None:
+    incumbent = build_persona(profile=_profile(), name="Incumbent", persona_id="p1")
+    candidate = build_persona(profile=_profile(), name="Lookalike", persona_id="p2")
+    promotion = evaluate_promotion(
+        incumbent,
+        candidate,
+        _holdout_rows(),
+        0,
+        fitness_cut=CUT,
+        as_of=PROMOTION_AS_OF,
+    )
+    assert promotion.decision == "no_promotion"
+    assert promotion.winner == "p1"
+    assert promotion.heldout_delta == 0.0
+
+
+def test_promotion_deterministic_over_the_same_fixture_seed_and_as_of() -> None:
+    incumbent = build_persona(profile=_profile(), name="Incumbent", persona_id="p1")
+    candidate = build_persona(
+        profile=_profile(contrarian=1.0), name="Candidate", persona_id="p2"
+    )
+    first = evaluate_promotion(
+        incumbent, candidate, _holdout_rows(), 5, fitness_cut=CUT, as_of=PROMOTION_AS_OF
+    )
+    second = evaluate_promotion(
+        incumbent, candidate, _holdout_rows(), 5, fitness_cut=CUT, as_of=PROMOTION_AS_OF
+    )
+    assert first.to_json() == second.to_json()
+    assert _digest(first.as_dict()) == _digest(second.as_dict())
+
+
+def test_empty_holdout_names_both_cuts() -> None:
+    incumbent = build_persona(profile=_profile(), name="Incumbent", persona_id="p1")
+    candidate = build_persona(profile=_profile(), name="Candidate", persona_id="p2")
+    train_only = [scenario for scenario in _holdout_rows() if scenario.resolved_at <= CUT]
+    with pytest.raises(EvolutionError) as raised:
+        evaluate_promotion(
+            incumbent,
+            candidate,
+            train_only,
+            1,
+            fitness_cut=CUT,
+            as_of=PROMOTION_AS_OF,
+        )
+    assert raised.value.code == "holdout_empty"
+    assert CUT.isoformat() in str(raised.value)
+    assert PROMOTION_AS_OF.isoformat() in str(raised.value)
+
+
+def test_missing_incumbent_digest_names_the_input() -> None:
+    candidate = build_persona(profile=_profile(), name="Candidate", persona_id="p2")
+    broken = Persona.model_construct(id="p1", name="Broken", profile=None)
+    with pytest.raises(EvolutionError) as raised:
+        evaluate_promotion(
+            broken,
+            candidate,
+            _holdout_rows(),
+            1,
+            fitness_cut=CUT,
+            as_of=PROMOTION_AS_OF,
+        )
+    assert raised.value.code == "promotion_invalid"
+    assert "incumbent" in str(raised.value)
+    assert "profile" in str(raised.value)
+
+
+def test_a_cut_at_or_after_the_promotion_instant_is_refused() -> None:
+    incumbent = build_persona(profile=_profile(), name="Incumbent", persona_id="p1")
+    candidate = build_persona(profile=_profile(), name="Candidate", persona_id="p2")
+    with pytest.raises(EvolutionError) as raised:
+        evaluate_promotion(
+            incumbent,
+            candidate,
+            _holdout_rows(),
+            1,
+            fitness_cut=PROMOTION_AS_OF,
+            as_of=PROMOTION_AS_OF,
+        )
+    assert raised.value.code == "window_invalid"
+    assert PROMOTION_AS_OF.isoformat() in str(raised.value)

@@ -30,11 +30,14 @@ Operational cost: one probability evaluation per row in the window, in memory.
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Sequence
 
 from ..forecast.calibration import brier_score, log_loss
 from ..memory.models import Persona
+from .lineage import persona_digest
 from .tournament import TournamentScenario, persona_probability
 
 
@@ -147,3 +150,142 @@ def fitness(
         "log_loss": float(log_loss(probabilities, outcomes)),
         "score": float(1.0 - brier),
     }
+
+
+@dataclass(frozen=True)
+class Promotion:
+    """The decision a held-out comparison of two personas produced.
+
+    ``decision`` is ``"promote"`` only on a strict improvement (``heldout_delta
+    > 0``); a tie or a loss is ``"no_promotion"`` and leaves the incumbent as
+    ``winner``. Every field is a pure function of the inputs, so two runs over
+    the same fixture, seed and ``as_of`` serialise byte-identically through
+    :meth:`to_json` — no RNG, no wall clock, no store read.
+    """
+
+    decision: str
+    winner: str
+    incumbent_id: str
+    candidate_id: str
+    heldout_delta: float
+    seed: int
+    persona_digest: str
+    incumbent_digest: str
+    incumbent_score: float
+    candidate_score: float
+    holdout_n: int
+    fitness_cut: str
+    as_of: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "decision": self.decision,
+            "winner": self.winner,
+            "incumbent_id": self.incumbent_id,
+            "candidate_id": self.candidate_id,
+            "heldout_delta": self.heldout_delta,
+            "seed": self.seed,
+            "persona_digest": self.persona_digest,
+            "incumbent_digest": self.incumbent_digest,
+            "incumbent_score": self.incumbent_score,
+            "candidate_score": self.candidate_score,
+            "holdout_n": self.holdout_n,
+            "fitness_cut": self.fitness_cut,
+            "as_of": self.as_of,
+        }
+
+    def to_json(self) -> str:
+        """Canonical JSON: sorted keys, no spaces, no wall clock."""
+
+        return json.dumps(
+            self.as_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+
+
+def _persona_digest_for(persona: Any, name: str) -> str:
+    """``persona_digest`` with an :class:`EvolutionError` that names the input."""
+
+    if not isinstance(persona, Persona):
+        raise EvolutionError(
+            "promotion_invalid",
+            f"{name} must be a Persona, got {type(persona).__name__}",
+        )
+    try:
+        return persona_digest(persona)
+    except ValueError as exc:
+        raise EvolutionError(
+            "promotion_invalid", f"{name} has no digest: {exc}"
+        ) from exc
+
+
+def evaluate_promotion(
+    incumbent: Persona,
+    candidate: Persona,
+    holdout: Sequence[TournamentScenario],
+    seed: int,
+    *,
+    fitness_cut: datetime,
+    as_of: datetime,
+) -> Promotion:
+    """Decide whether ``candidate`` beats ``incumbent`` on held-out evidence.
+
+    Only rows resolved strictly after ``fitness_cut`` and at or before ``as_of``
+    are scored, so the comparison cannot read the rows the candidate was fitted
+    on. Promotion needs a strict improvement: a tie is ``no_promotion``.
+
+    The decision is computed before anything else happens — this function takes
+    no store and writes nothing, so a caller that persists a promotion must do
+    it after this returns.
+    """
+
+    _require_aware(fitness_cut, "fitness_cut")
+    _require_aware(as_of, "as_of")
+    if fitness_cut >= as_of:
+        raise EvolutionError(
+            "window_invalid",
+            f"fitness_cut {fitness_cut.isoformat()} must be before as_of "
+            f"{as_of.isoformat()}",
+        )
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise EvolutionError(
+            "promotion_invalid", f"seed must be an int, got {type(seed).__name__}"
+        )
+
+    incumbent_digest = _persona_digest_for(incumbent, "incumbent")
+    candidate_digest = _persona_digest_for(candidate, "candidate")
+
+    window = sorted(
+        (
+            scenario
+            for scenario in holdout
+            if fitness_cut < scenario.resolved_at <= as_of
+        ),
+        key=lambda scenario: (scenario.resolved_at, scenario.id),
+    )
+    if not window:
+        raise EvolutionError(
+            "holdout_empty",
+            f"no scenario resolves after fitness_cut "
+            f"{fitness_cut.isoformat()} and at or before as_of "
+            f"{as_of.isoformat()}",
+        )
+
+    incumbent_score = float(fitness(window, incumbent, as_of)["score"])
+    candidate_score = float(fitness(window, candidate, as_of)["score"])
+    delta = candidate_score - incumbent_score
+    decision = "promote" if delta > 0 else "no_promotion"
+    return Promotion(
+        decision=decision,
+        winner=candidate.id if decision == "promote" else incumbent.id,
+        incumbent_id=incumbent.id,
+        candidate_id=candidate.id,
+        heldout_delta=delta,
+        seed=seed,
+        persona_digest=candidate_digest,
+        incumbent_digest=incumbent_digest,
+        incumbent_score=incumbent_score,
+        candidate_score=candidate_score,
+        holdout_n=len(window),
+        fitness_cut=fitness_cut.isoformat(),
+        as_of=as_of.isoformat(),
+    )
