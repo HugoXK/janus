@@ -50,8 +50,10 @@ REVIEWER_ENV = "MERGE_VERDICT_REVIEWER"
 DEFAULT_REVIEWER = "HugoXK-bot"
 
 #: Declared seats per tier, from ``docs/REVIEW-CHECKLIST.md``: a ``risk:T3`` PR
-#: needs two distinct claimed seats, a ``risk:T1``/``risk:T2`` PR one.
-SEATS_BY_TIER = {"risk:t3": 2, "risk:t2": 1, "risk:t1": 1}
+#: needs two distinct claimed seats, a ``risk:T1``/``risk:T2`` PR one. The table
+#: and its lookup live in ``seat_token`` (#556) so the merge script and the
+#: branch-protected gate cannot drift; these names stay as the local contract.
+SEATS_BY_TIER = seat_token.SEATS_BY_TIER
 
 MIN_VERDICT_CHARS = 800
 DEFAULT_MERGE_GATE = _SCRIPTS / "merge_gate.py"
@@ -66,18 +68,13 @@ def reviewer_login() -> str:
 def declared_tier(labels: list[str]) -> Optional[str]:
     """The highest ``risk:`` tier declared on the PR, or ``None``."""
 
-    dense = {label.casefold() for label in labels}
-    for tier in ("risk:t3", "risk:t2", "risk:t1"):
-        if tier in dense:
-            return tier
-    return None
+    return seat_token.declared_tier(labels)
 
 
 def seats_required(labels: list[str]) -> int:
     """How many claimed seats the declared tier needs."""
 
-    tier = declared_tier(labels)
-    return SEATS_BY_TIER.get(tier, 0) if tier else 0
+    return seat_token.seats_required(labels)
 
 
 def _login(row: dict[str, Any]) -> str:

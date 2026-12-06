@@ -267,6 +267,16 @@ def evaluate() -> tuple[bool, str]:
     pull = _api(f"/pulls/{pr_number}")
     author = pull["user"]["login"]
     head = pull["head"]["sha"]
+    # The tier decides how many seats a PASS needs (#556). The table lives in
+    # `seat_token` so this gate and `scripts/check-verdict.py` cannot disagree;
+    # only a declared `risk:T3` raises the count, because the path floor tops out
+    # at T2 and T2 asks for one seat.
+    labels = [
+        str((row or {}).get("name") or "") for row in (pull.get("labels") or [])
+    ]
+    required = seat_token.seats_required(labels)
+    tier = seat_token.declared_tier(labels) or "no risk label"
+    verified_seats: dict[str, str] = {}
 
     if author == reviewer:
         return False, f"reviewer {reviewer} is the PR author; identities must be separate"
@@ -307,7 +317,11 @@ def evaluate() -> tuple[bool, str]:
             )
             if seat is None:
                 return False, seat_detail
-            return True, f"{reviewer} verdict PASS at {head[:7]} (review; {seat_detail})"
+            verified_seats.setdefault(seat, seat_detail)
+            if len(verified_seats) >= required:
+                return True, (
+                    f"{reviewer} verdict PASS at {head[:7]} (review; {seat_detail})"
+                )
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
@@ -327,9 +341,21 @@ def evaluate() -> tuple[bool, str]:
             )
             if seat is None:
                 return False, seat_detail
-            return True, f"{reviewer} verdict PASS at {head[:7]} (comment; {seat_detail})"
+            verified_seats.setdefault(seat, seat_detail)
+            if len(verified_seats) >= required:
+                return True, (
+                    f"{reviewer} verdict PASS at {head[:7]} (comment; {seat_detail})"
+                )
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
+
+    if verified_seats:
+        found = ", ".join(sorted(s for s in verified_seats))
+        return False, (
+            f"seat: {tier} needs {required} seats at {head}; found {found} — "
+            "a second seat must claim and post its own PASS at this head "
+            "(one PASS per seat, each bound to its own token)"
+        )
 
     waiting = (
         f"waiting for 'Verdict: PASS at {head}' from {reviewer} "

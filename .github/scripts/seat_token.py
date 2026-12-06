@@ -111,6 +111,42 @@ class Claim(NamedTuple):
     created_at: Optional[str] = None
 
 
+#: How many distinct claimed seats each risk tier asks for (#556). The table
+#: lives here, not in a gate, because ``review_gate.py`` (the branch-protected
+#: check) and ``scripts/check-verdict.py`` (the merge script's check) both import
+#: this module: one copy means the two paths cannot answer "how many seats" with
+#: two different numbers for the same PR.
+SEATS_BY_TIER = {"risk:t3": 2, "risk:t2": 1, "risk:t1": 1}
+
+
+def declared_tier(labels: object) -> Optional[str]:
+    """The highest ``risk:`` tier named by *labels*, case-insensitively."""
+
+    dense = {str(label).casefold() for label in labels or ()}  # type: ignore[union-attr]
+    for tier in ("risk:t3", "risk:t2", "risk:t1"):
+        if tier in dense:
+            return tier
+    return None
+
+
+def seats_required(labels: object) -> int:
+    """How many distinct claimed seats the declared tier asks for (0 = untiered)."""
+
+    tier = declared_tier(labels)
+    return SEATS_BY_TIER[tier] if tier else 0
+
+
+def seats_for_rank(rank: int) -> int:
+    """Seats for an effective tier rank: T3 two, everything else one (#556).
+
+    The path floor tops out at T2 (``merge_gate.RISK_FLOOR``), and T2 asks for
+    one seat, so only a declared ``risk:T3`` can raise the count. A PR with no
+    tier is held to one seat, exactly as before.
+    """
+
+    return 2 if rank >= 3 else 1
+
+
 def strip_noise(body: str) -> str:
     """Drop fenced code blocks and `>`-quoted lines before parsing.
 

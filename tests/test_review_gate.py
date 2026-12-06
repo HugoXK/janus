@@ -474,3 +474,90 @@ def test_drafts_are_named_when_no_verdict_is_found(monkeypatch) -> None:
     assert "drafts" in detail
     assert "submitted_at: null" in detail
     assert "submit it" in detail
+
+
+def _install_seats(monkeypatch, *, labels: list[str], tokens: list[str]) -> None:
+    """A head with *tokens* claimed by seats and PASSed, one verdict per token."""
+
+    monkeypatch.setenv("GH_REPO", "HugoXK/janus")
+    monkeypatch.setenv("PR", "15")
+    monkeypatch.setenv("REVIEWER_LOGIN", "HugoXK-bot")
+    claims = [
+        {
+            "user": {"login": "HugoXK"},
+            "body": (
+                f"claim: Reviewer {index + 1} at {HEAD}\n"
+                f"Seat-token-sha256: {hashlib.sha256(token.encode()).hexdigest()}\n"
+            ),
+            "created_at": "2026-11-28T23:00:00Z",
+        }
+        for index, token in enumerate(tokens)
+    ]
+    reviews = [
+        {
+            "user": {"login": "HugoXK-bot"},
+            "state": "APPROVED",
+            "body": f"Verdict: PASS at {HEAD}\nSeat-token: {token}",
+            "commit_id": HEAD,
+            "submitted_at": f"2026-11-29T00:00:0{index + 1}Z",
+            "id": 100 + index,
+        }
+        for index, token in enumerate(tokens)
+    ]
+
+    def fake_api(path: str):
+        if path == "/pulls/15":
+            return {
+                "user": {"login": "HugoXK"},
+                "head": {"sha": HEAD},
+                "labels": [{"name": name} for name in labels],
+            }
+        if path.startswith("/pulls/15/reviews"):
+            return reviews
+        if path.startswith("/issues/15/comments"):
+            return claims
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(review_gate, "_api", fake_api)
+
+
+SEAT_A = bytes([1] * 16).hex()
+SEAT_B = bytes([2] * 16).hex()
+
+
+def test_a_t3_head_with_one_seat_is_refused(monkeypatch) -> None:
+    """#556: T3 is the only tier whose count was enforced solely by merge-pr.sh."""
+
+    _install_seats(monkeypatch, labels=["risk:T3"], tokens=[SEAT_A])
+    ok, detail = review_gate.evaluate()
+    assert ok is False
+    assert "risk:t3 needs 2 seats" in detail
+    assert "found Reviewer 1" in detail
+    assert "second seat must claim" in detail
+
+
+def test_a_t3_head_with_two_seats_passes(monkeypatch) -> None:
+    _install_seats(monkeypatch, labels=["risk:T3"], tokens=[SEAT_A, SEAT_B])
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_a_t2_head_with_one_seat_still_passes(monkeypatch) -> None:
+    """Pins `#555`'s path: T2 and T1 ask for one seat, not two."""
+
+    _install_seats(monkeypatch, labels=["risk:T2"], tokens=[SEAT_A])
+    ok, detail = review_gate.evaluate()
+    assert ok is True, detail
+
+
+def test_the_gate_and_the_merge_script_agree_on_the_seat_count() -> None:
+    """One table, two callers: the same labels must give the same number."""
+
+    spec = importlib.util.spec_from_file_location(
+        "check_verdict", ROOT / "scripts" / "check-verdict.py"
+    )
+    assert spec is not None and spec.loader is not None
+    check_verdict = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_verdict)
+    for labels in ([], ["risk:T1"], ["risk:T2"], ["risk:T3"], ["risk:T3", "risk:T1"]):
+        assert check_verdict.seats_required(labels) == seat_token.seats_required(labels)
