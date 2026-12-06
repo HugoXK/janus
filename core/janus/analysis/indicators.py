@@ -59,16 +59,26 @@ def rsi(close: pd.Series, window: int = 14) -> pd.Series:
     """Wilder's Relative Strength Index.
 
     RSI is a feature, not a signal. Its meaning depends on the regime.
+
+    Rows before the Wilder average exists are NaN: a series shorter than
+    ``window`` has no reading, and "no reading" must not be reported as a
+    neutral 50.0. A warm series that never moved returns 50.0 from the
+    ``avg_gain == avg_loss == 0`` branch.
     """
 
     delta = close.diff()
     gain = delta.clip(lower=0.0)
     loss = -delta.clip(upper=0.0)
-    avg_gain = gain.ewm(alpha=1 / window, min_periods=window, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / window, min_periods=window, adjust=False).mean()
+    # ``delta`` is NaN on the first row, so ``window`` prices carry only
+    # ``window - 1`` changes; gating the ewm at ``window`` would need one extra
+    # row to produce a value and would disagree with ``IndicatorSpec.warmup``.
+    min_periods = max(window - 1, 1)
+    avg_gain = gain.ewm(alpha=1 / window, min_periods=min_periods, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1 / window, min_periods=min_periods, adjust=False).mean()
     rs = avg_gain / avg_loss
     out = 100.0 - (100.0 / (1.0 + rs))
-    return out.fillna(50.0)
+    flat = (avg_gain == 0.0) & (avg_loss == 0.0)
+    return out.mask(flat, 50.0)
 
 
 def macd(

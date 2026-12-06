@@ -49,6 +49,14 @@ def test_compute_features_is_deterministic_and_point_in_time() -> None:
     assert features["close"] == pytest.approx(expected_close)
 
 
+def test_compute_features_keeps_neutral_rsi_when_history_is_short() -> None:
+    """#642: rsi() is NaN while warming up, so the 50.0 comes from _last()."""
+
+    features = compute_features(_prices().iloc[:5])
+
+    assert features["rsi_14"] == 50.0
+
+
 def test_relative_strength_63_uses_only_the_trailing_window() -> None:
     """#622: the feature's name is its window, so older history must not move it."""
 
