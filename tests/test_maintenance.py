@@ -197,7 +197,14 @@ def test_control_plane_tables_is_the_single_source_of_the_exclusion(
 
 
 def test_control_plane_tables_are_the_documented_set() -> None:
-    assert CONTROL_PLANE_TABLES == ("schema_migrations", "audit_meta", "audit_event")
+    assert CONTROL_PLANE_TABLES == (
+        "schema_migrations",
+        "audit_meta",
+        "audit_event",
+        # Migration 22 (#496): the durable prune counter and the prune guard.
+        "mcp_audit_meta",
+        "mcp_audit_prune_guard",
+    )
 
 
 def test_stats_does_not_count_control_plane_rows(tmp_path) -> None:

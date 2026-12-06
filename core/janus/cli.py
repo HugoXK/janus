@@ -244,6 +244,9 @@ deadletter_app = typer.Typer(
     help="Scrub credentials from dead-letter rows written before the write-path fix."
 )
 mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
+mcp_audit_app = typer.Typer(
+    help="Show the append-only MCP audit trail and its retention counters."
+)
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
 audit_app = typer.Typer(
     help="Verify the tamper-evident audit chain and audit brief citations."
@@ -290,6 +293,7 @@ app.add_typer(spans_app, name="spans")
 app.add_typer(retention_app, name="retention")
 app.add_typer(deadletter_app, name="dead-letter")
 app.add_typer(mcp_app, name="mcp")
+mcp_app.add_typer(mcp_audit_app, name="audit")
 app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
@@ -991,8 +995,9 @@ def mcp_approvals(
             )
 
 
-@mcp_app.command("audit")
+@mcp_audit_app.callback(invoke_without_command=True)
 def mcp_audit(
+    ctx: typer.Context,
     as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
     decision: str = typer.Option(
         "all", "--decision", help="Allowed, denied, or all (default: all)"
@@ -1006,9 +1011,12 @@ def mcp_audit(
     ``--decision allowed`` selects successful reads (#424); ``denied`` selects
     every row that is not an allowed read, a successful execution or an
     approval, so a refusal cannot be filtered out of the record by accident.
-    Ordering stays ``(recorded_at, seq)`` and ``--as-of`` bounds it.
+    Ordering stays ``(recorded_at, seq)`` and ``--as-of`` bounds it. With no
+    arguments, this is the listing; ``stats`` reports the retention counters.
     """
 
+    if ctx.invoked_subcommand is not None:
+        return
     chosen = decision.strip().lower()
     if chosen not in {"allowed", "denied", "all"}:
         raise typer.BadParameter("--decision must be allowed, denied, or all")
@@ -1026,6 +1034,37 @@ def mcp_audit(
                 f"{row['recorded_at']}  {row['decision']:<18}  "
                 f"{row['tool']}  {row['caller_id']}  {row['code'] or ''}"
             )
+
+
+@mcp_audit_app.command("stats")
+def mcp_audit_stats(
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show the audit row count, the cap, and how many rows were pruned.
+
+    ``pruned_total`` is read from ``mcp_audit_meta``, so a restart does not
+    reset the evidence that pruning happened (#496 AC3). A table held above the
+    cap by non-allowed rows says so instead of pretending it fits.
+    """
+
+    store, authorizer = _scoped_authorizer(db)
+    try:
+        stats = authorizer.audit_stats()
+    finally:
+        store.close()
+    if as_json:
+        typer.echo(json.dumps(stats, indent=2, sort_keys=True))
+        return
+    typer.echo(
+        f"rows={stats['rows']} allowed={stats['allowed']} other={stats['other']} "
+        f"max_rows={stats['max_rows']} pruned_total={stats['pruned_total']}"
+    )
+    if stats["rows"] > stats["max_rows"]:
+        typer.echo(
+            f"above max: remaining={stats['rows']} > max={stats['max_rows']} "
+            "(only allowed rows are pruned)"
+        )
 
 
 def _stamp_option(value: str, option: str = "--as-of") -> datetime:
