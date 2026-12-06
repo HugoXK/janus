@@ -37,7 +37,7 @@ from .auth import AuditLedger, Caller, TokenRegistry, load_audit_max_rows
 #: ``shared``/``0``/``false``, keeps every caller on ``settings.database``.
 ENV_ISOLATION = "JANUS_MCP_ISOLATION"
 #: The token the caller presents; it is resolved once, at server construction.
-ENV_CALLER_TOKEN = "JANUS_MCP_TOKEN"
+ENV_CALLER_TOKEN = "JANUS_MCP_TOKEN"  # noqa: S105  # the variable name, not a secret
 
 CALLER_ID_RULE = "^[a-z0-9][a-z0-9-]{0,63}$"
 _CALLER_ID = re.compile(CALLER_ID_RULE)
