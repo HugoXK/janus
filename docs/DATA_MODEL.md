@@ -5,7 +5,10 @@ at the requested `as_of` time.**
 
 ## Schema version and migrations
 
-- `SCHEMA_VERSION` lives in `core/janus/contracts.py`; currently `5`.
+- `SCHEMA_VERSION` lives in `core/janus/contracts.py`; currently `6`.
+- v6 adds `MarketDashboard.market`: the panel's venue as a registry code
+  (`XNYS` by default, `XSHG`, `XHKG`). A v5 payload without the field still
+  deserialises with the `XNYS` default.
 - `schemas/janus.schema.json` is the checked-in contract. `janus schema check`
   fails if it drifts from the Pydantic models.
 - Migrations live in `core/janus/memory/migrations.py`. The `schema_migrations`

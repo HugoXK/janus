@@ -31,6 +31,16 @@
           "title": "Indices",
           "type": "object"
         },
+        "market": {
+          "default": "XNYS",
+          "enum": [
+            "XHKG",
+            "XNYS",
+            "XSHG"
+          ],
+          "title": "Market",
+          "type": "string"
+        },
         "regime": {
           "title": "Regime",
           "type": "string"
@@ -690,6 +700,6 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "schema_version": 5,
+  "schema_version": 6,
   "title": "Janus domain contracts"
 }
