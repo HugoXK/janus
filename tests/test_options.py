@@ -25,7 +25,7 @@ from typer.testing import CliRunner
 from janus.analysis.options import DEFAULT_MAX_AGE_HOURS, InsufficientData, select_snapshot
 from janus.analysis import options as options_module
 from janus.cli import app
-from janus.contracts import check_schema
+from janus.contracts import SCHEMA_VERSION, check_schema
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import open_store
 
@@ -338,7 +338,7 @@ def test_two_hash_seeds_produce_byte_identical_json(tmp_path: Path) -> None:
 def test_option_chain_is_an_additive_contract_kind() -> None:
     schema = json.loads((ROOT / "schemas" / "janus.schema.json").read_text(encoding="utf-8"))
 
-    assert schema["schema_version"] == 5
+    assert schema["schema_version"] == SCHEMA_VERSION
     assert "option_chain" in schema["$defs"]["Observation"]["$defs"]["ObservationKind"]["enum"]
     assert ObservationKind.option_chain.value == "option_chain"
     ok, detail = check_schema(ROOT / "schemas" / "janus.schema.json")

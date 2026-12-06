@@ -3,13 +3,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pandas as pd
+import pytest
 
 from janus.analysis.dashboards import (
+    MarketDashboard,
     build_market_dashboard,
     build_sector_dashboard,
     build_stock_dashboard,
 )
-from janus.contracts import CONTRACT_MODELS
+from janus.contracts import CONTRACT_MODELS, SCHEMA_VERSION, check_schema, export_schema
+from janus.markets import MARKETS
 
 
 def test_market_dashboard_round_trip() -> None:
@@ -63,3 +66,95 @@ def test_stock_dashboard_and_contract_schema() -> None:
     assert dashboard.features["rsi_14"] == 58.0
     for name in ("MarketDashboard", "SectorRow", "SectorDashboard", "StockDashboard"):
         assert name in CONTRACT_MODELS
+
+# --- #584: the panel names its market (schema v6) ---------------------------
+
+
+def _panel(**overrides: object) -> MarketDashboard:
+    fields: dict[str, object] = {
+        "as_of": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        "regime": "risk-on",
+        "breadth": {"percent_above_ma": 0.6},
+        "volatility": {"volatility": 0.2},
+        "indices": {"SPX": 5000.0},
+        "features_hash": "abc123",
+    }
+    fields.update(overrides)
+    return MarketDashboard(**fields)  # type: ignore[arg-type]
+
+
+def test_market_defaults_to_xnys() -> None:
+    assert _panel().market == "XNYS"
+    built = build_market_dashboard(
+        as_of=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        regime="risk-on",
+        breadth={},
+        volatility={},
+        indices={},
+        features_hash="x",
+    )
+    assert built.market == "XNYS"
+
+
+def test_market_roundtrip() -> None:
+    panel = _panel(market="XSHG")
+
+    again = MarketDashboard.model_validate_json(panel.model_dump_json())
+
+    assert again.market == "XSHG"
+    assert again.as_of == panel.as_of
+    assert again.model_dump() == panel.model_dump()
+
+
+def test_market_accepts_lowercase_and_normalizes() -> None:
+    assert _panel(market="xshg").market == "XSHG"
+
+
+def test_unknown_market() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        _panel(market="XLON")
+
+    message = str(excinfo.value)
+    assert "XLON" in message
+    assert "XNYS" in message
+    with pytest.raises(ValueError):
+        build_market_dashboard(
+            as_of=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            regime="risk-on",
+            breadth={},
+            volatility={},
+            indices={},
+            features_hash="x",
+            market="XLON",
+        )
+
+
+def test_v5_backcompat() -> None:
+    v5 = {
+        "as_of": "2026-01-01T00:00:00Z",
+        "regime": "risk-on",
+        "breadth": {"percent_above_ma": 0.6},
+        "volatility": {"volatility": 0.2},
+        "indices": {"SPX": 5000.0},
+        "features_hash": "abc123",
+        "regime_probabilities": {},
+        "regime_stability": None,
+        "regime_model": None,
+        "drift": {},
+    }
+
+    loaded = MarketDashboard.model_validate(v5)
+    assert loaded.market == "XNYS"
+    assert "market" in loaded.model_dump()
+
+
+def test_schema_version_six_and_market_enum() -> None:
+    schema = export_schema()
+
+    assert SCHEMA_VERSION == 6
+    assert schema["schema_version"] == 6
+    market = schema["$defs"]["MarketDashboard"]["properties"]["market"]
+    assert market["enum"] == sorted(MARKETS)
+    assert market["default"] == "XNYS"
+    ok, reason = check_schema("schemas/janus.schema.json")
+    assert ok, reason

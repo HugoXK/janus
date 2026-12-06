@@ -20,7 +20,7 @@ from .analysis.dashboards import (
 )
 from .memory.models import Observation, Outcome, Persona, Prediction, Review, Thesis
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "Observation": Observation,
