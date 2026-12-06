@@ -349,16 +349,26 @@ class SloReport:
 
 
 def drift_hash(report: SloReport) -> str:
-    """Hash the sorted ``(feature, version, metric, value)`` tuples."""
+    """Hash the sorted ``(feature, version, metric, value)`` tuples.
 
-    payload = [
-        [
+    The payload is built in sorted order, so the fingerprint of a report
+    depends only on its content, not on the order the pairs and metrics were
+    collected in.
+    """
+
+    payload = sorted(
+        (
             pair.feature,
             pair.version,
-            [[metric.name, metric.value] for metric in pair.metrics],
-        ]
+            tuple(
+                sorted(
+                    ((metric.name, metric.value) for metric in pair.metrics),
+                    key=lambda metric: (metric[0], metric[1]),
+                )
+            ),
+        )
         for pair in report.pairs
-    ]
+    )
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
