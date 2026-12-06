@@ -55,7 +55,11 @@ MAX_LATENCY_SAMPLES = 2000
 
 # Single-threaded only, by design: one run, one process, no lock.
 _COUNTERS: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
-_LATENCY_SAMPLES: dict[str, list[float]] = {}
+#: Per-stage samples, each tagged with a process-wide insertion number so a
+#: merged read can recover true arrival order (#618). The tag is what keeps
+#: ``latency_samples(stage=None)`` from re-grouping by stage name.
+_LATENCY_SAMPLES: dict[str, list[tuple[int, float]]] = {}
+_LATENCY_SEQ = 0
 _TRUE = {"1", "true", "yes", "on"}
 _ESCAPED = {
     "\\": "\\\\",
@@ -141,8 +145,10 @@ def observe_latency(milliseconds: float, **labels: Any) -> None:
         return
     raw_stage = labels.get("stage")
     stage = _label_text(raw_stage) if raw_stage is not None else ""
+    global _LATENCY_SEQ
     bucket = _LATENCY_SAMPLES.setdefault(stage, [])
-    bucket.append(float(milliseconds))
+    _LATENCY_SEQ += 1
+    bucket.append((_LATENCY_SEQ, float(milliseconds)))
     if len(bucket) > MAX_LATENCY_SAMPLES:
         del bucket[: len(bucket) - MAX_LATENCY_SAMPLES]
 
@@ -167,10 +173,10 @@ def latency_samples(*, stage: str | None = None) -> tuple[float, ...]:
     """
 
     if stage is None:
-        return tuple(
-            sample for key in sorted(_LATENCY_SAMPLES) for sample in _LATENCY_SAMPLES[key]
-        )
-    return tuple(_LATENCY_SAMPLES.get(stage, ()))
+        merged = [sample for bucket in _LATENCY_SAMPLES.values() for sample in bucket]
+        merged.sort(key=lambda sample: sample[0])
+        return tuple(value for _seq, value in merged)
+    return tuple(value for _seq, value in _LATENCY_SAMPLES.get(stage, ()))
 
 
 def percentile(p: float, *, stage: str | None = None) -> float:
@@ -277,5 +283,8 @@ def counter_map() -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
 def reset() -> None:
     """Drop every counter and every latency sample; used by tests and new runs."""
 
+    global _LATENCY_SEQ
+
     _COUNTERS.clear()
     _LATENCY_SAMPLES.clear()
+    _LATENCY_SEQ = 0

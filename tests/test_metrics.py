@@ -112,3 +112,42 @@ def test_reset_clears_the_counters_and_the_samples() -> None:
     assert metrics.latency_samples() == ()
     with pytest.raises(ValueError):
         metrics.percentile(0.5)
+
+
+def test_latency_samples_are_oldest_first_across_stages() -> None:
+    """#618 AC1: ``stage=None`` keeps arrival order, not stage-name order."""
+
+    metrics.observe_latency(1.0, stage="z")
+    metrics.observe_latency(2.0, stage="a")
+
+    assert metrics.latency_samples() == (1.0, 2.0)
+    assert metrics.latency_samples(stage="a") == (2.0,)
+    assert metrics.latency_samples(stage="z") == (1.0,)
+
+
+def test_interleaved_stages_keep_their_arrival_order() -> None:
+    """#618 AC2: three stages, six observations, one true order."""
+
+    seen = (("a", 1.0), ("z", 2.0), ("b", 3.0), ("a", 4.0), ("z", 5.0), ("b", 6.0))
+    for stage, value in seen:
+        metrics.observe_latency(value, stage=stage)
+
+    assert metrics.latency_samples() == (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+    assert metrics.latency_samples(stage="a") == (1.0, 4.0)
+    assert metrics.latency_samples(stage="z") == (2.0, 5.0)
+    assert metrics.latency_samples(stage="b") == (3.0, 6.0)
+
+
+def test_the_merged_read_still_drops_the_oldest_per_stage() -> None:
+    """#618 AC3: the per-stage bound keeps its meaning after the fix."""
+
+    cap = metrics.MAX_LATENCY_SAMPLES
+    for index in range(cap + 2):
+        metrics.observe_latency(float(index), stage="forecast")
+    metrics.observe_latency(0.5, stage="review")
+
+    merged = metrics.latency_samples()
+    assert len(merged) == cap + 1
+    assert merged[0] == 2.0
+    assert merged[-1] == 0.5
+    assert metrics.latency_samples(stage="forecast")[-1] == float(cap + 1)
