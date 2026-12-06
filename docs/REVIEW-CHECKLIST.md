@@ -91,7 +91,11 @@ drift apart.
    author is never one of them. The gate computes
    `max(declared label, floor(changed paths))`, so a `risk:T1` PR that touches an
    enforcement path is reported as `risk floor: T2 > declared T1 (<path>)` and
-   still needs its seat.
+   still needs its seat. The count is not only the merge script's: `review-gate`
+   reads the same table (`SEATS_BY_TIER` in `.github/scripts/seat_token.py`,
+   #556), so a `risk:T3` head with one seat is red before anyone reaches for a
+   merge button, and a shortfall reads
+   `seat: risk:t3 needs 2 seats at <head>; found Reviewer 1`.
 3. **All required checks are green** on that SHA: `tests-ok`, `review-gate`,
    `merge-gate`. A re-run that turns a red green counts only for the run it
    re-ran.
