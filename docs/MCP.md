@@ -391,6 +391,13 @@ another caller's. It does not change `as_of` semantics — a per-store read keep
 the same rule as the shared store, and a payload still states the `as_of` of any
 number it prints. No query joins two callers' stores.
 
+**Cutover.** Turning the switch on does not move or re-point the rows already in
+`settings.database`: the first isolated start opens a fresh
+`callers/<id>/janus.db` per caller, and yesterday's shared store stays where it
+is, unread. To carry a caller's history over, copy the shared `janus.db` to
+`callers/<id>/janus.db` while no server is running, then restart with isolation
+on; nothing in this slice migrates or merges two stores.
+
 **Same-OS-user boundary.** Isolation is a tool-boundary control, not OS or
 multi-tenant isolation. A process running as the same OS user can open
 `callers/<id>/janus.db` directly, and nothing here encrypts the file. The

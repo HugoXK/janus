@@ -68,7 +68,21 @@ def test_path_is_idempotent_for_one_spelling(tmp_path: Path) -> None:
     assert sorted(p.name for p in (tmp_path / "callers").iterdir()) == ["alice"]
 
 
-@pytest.mark.parametrize("caller_id", ["../escape", "/etc/passwd", "Alice Smith", "", "a" * 65])
+@pytest.mark.parametrize(
+    "caller_id",
+    [
+        "../escape",
+        "/etc/passwd",
+        "Alice Smith",
+        "",
+        "a" * 65,
+        # `re.match` with a `$` anchor accepts these, `re.fullmatch` does not:
+        # without them a caller id can name a directory the published rule
+        # refuses (#608 review F1).
+        "foo\n",
+        "foo\r",
+    ],
+)
 def test_invalid_ids(tmp_path: Path, caller_id: str) -> None:
     with pytest.raises(TenancyError) as caught:
         caller_store_path(tmp_path, caller_id)
@@ -120,11 +134,25 @@ def test_resolve_caller_authenticates_the_configured_token() -> None:
     assert caller.id == "bob"
 
 
-def test_store_digest_is_twelve_hex_of_the_absolute_path(tmp_path: Path) -> None:
+def test_store_digest_is_twelve_hex_of_the_resolved_path(tmp_path: Path) -> None:
     path = tmp_path / "callers" / "alice" / "janus.db"
-    expected = hashlib.sha256(os.path.abspath(str(path)).encode()).hexdigest()[:12]
+    expected = hashlib.sha256(os.path.realpath(str(path)).encode()).hexdigest()[:12]
     assert store_digest(path) == expected
     assert len(expected) == 12
+
+
+def test_store_digest_ignores_the_spelling_of_the_same_file(tmp_path: Path) -> None:
+    # One store, two paths: a symlinked home must not produce a second join key
+    # for the same ``server.start`` row (#608 review F3).
+    real = tmp_path / "home"
+    (real / "callers" / "alice").mkdir(parents=True)
+    (real / "callers" / "alice" / "janus.db").write_bytes(b"")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    assert store_digest(real / "callers" / "alice" / "janus.db") == store_digest(
+        link / "callers" / "alice" / "janus.db"
+    )
 
 
 # -- #575: the wiring --------------------------------------------------------
@@ -181,6 +209,25 @@ def test_shared_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     # Both tokens landed on settings.database, and nothing was isolated.
     assert (tmp_path / "janus.db").exists()
     assert not (tmp_path / "callers").exists()
+
+
+def test_injected_store_needs_no_path_attribute(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An embedder's stand-in is accepted; the branch never opens a store.
+
+    Only the isolated branch knows a real file path, so requiring ``.path`` on
+    an injected store is a break surface for a code path that cannot use it
+    (#608 review F2).
+    """
+    from janus.mcp.server import build_server
+
+    monkeypatch.delenv(ENV_ISOLATION, raising=False)
+    monkeypatch.delenv("JANUS_MCP_TOKENS", raising=False)
+    monkeypatch.delenv("JANUS_MCP_TOKEN", raising=False)
+
+    class StandIn:
+        """No ``path``, no database: the injected store simply wins."""
+
+    build_server(store=StandIn())
 
 
 @pytest.mark.parametrize("token", [None, "not-a-registered-token"])

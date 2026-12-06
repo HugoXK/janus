@@ -103,7 +103,7 @@ def _validate_caller_id(caller_id: Any) -> str:
             f"caller id {caller_id!r} must match {CALLER_ID_RULE}",
         )
     slug = caller_id.lower()
-    if not _CALLER_ID.match(slug):
+    if not _CALLER_ID.fullmatch(slug):
         raise TenancyError(
             "caller_id_invalid",
             f"caller id {caller_id!r} must match {CALLER_ID_RULE}",
@@ -180,9 +180,14 @@ def resolve_caller(
 
 
 def store_digest(store_path: Union[str, Path]) -> str:
-    """First 12 hex of ``sha256`` over the absolute store path."""
+    """First 12 hex of ``sha256`` over the resolved absolute store path.
 
-    absolute = os.path.abspath(str(store_path))
+    ``realpath`` rather than ``abspath``: the same store reached through a
+    symlink must produce one digest, or the ``server.start`` row stops being a
+    join key (#608 review F3).
+    """
+
+    absolute = os.path.realpath(str(store_path))
     return hashlib.sha256(absolute.encode("utf-8")).hexdigest()[:12]
 
 

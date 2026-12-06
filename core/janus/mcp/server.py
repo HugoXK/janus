@@ -204,11 +204,14 @@ def build_server(
         scenarios_root=scenarios_root or Path.cwd(),
         authorizer=authorizer or authorizer_from_env(janus_store),
     )
+    # An injected store is only asked for ``path`` when it has one: the branch
+    # that never opens a store must not break an embedder's stand-in (#608 F2).
+    store_file = getattr(janus_store, "path", ":memory:")
     set_error_roots(
         (
             settings.home,
             Path(settings.database).parent,
-            Path(janus_store.path).parent if janus_store.path != ":memory:" else None,
+            Path(store_file).parent if store_file != ":memory:" else None,
             scenarios_root or Path.cwd(),
         )
     )
