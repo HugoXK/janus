@@ -69,7 +69,10 @@ ignore = ["E501", "E402", "I001", "B008", "B905"]
 [tool.pytest.ini_options]
 pythonpath = ["core", "."]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -m 'not benchmark'"
+markers = [
+    "benchmark: reproducible performance budget checks; run with `pytest -m benchmark`",
+]
 
 [tool.mypy]
 python_version = "3.11"
