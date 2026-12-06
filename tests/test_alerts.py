@@ -133,6 +133,57 @@ def test_cooldown_boundary_allows_the_next_alert() -> None:
     assert boundary.suppressed_by_cooldown == 0
 
 
+def test_cooldown_does_not_depend_on_how_far_as_of_sits_past_the_events() -> None:
+    store = JanusStore(":memory:")
+    store.insert_observation(_obs("f1", published_at=T0))
+    store.insert_observation(_obs("f2", published_at=T0 + timedelta(seconds=30)))
+    rule = _rule(cooldown_seconds=3600)
+
+    near = evaluate_alerts(store, rules=[rule], as_of=T0 + timedelta(seconds=30))
+    far = evaluate_alerts(store, rules=[rule], as_of=T0 + timedelta(days=1))
+
+    assert [(alert.fired_at, alert.citations) for alert in near.alerts] == [
+        (T0 + timedelta(seconds=30), ["f2"])
+    ]
+    assert [(alert.fired_at, alert.citations) for alert in far.alerts] == [
+        (T0 + timedelta(seconds=30), ["f2"])
+    ]
+    assert near.suppressed_by_cooldown == 1
+    assert far.suppressed_by_cooldown == 1
+
+
+def test_cooldown_gap_is_measured_between_the_two_events_at_the_boundary() -> None:
+    rule = _rule(cooldown_seconds=60)
+
+    at_boundary = JanusStore(":memory:")
+    at_boundary.insert_observation(_obs("f1", published_at=T0))
+    at_boundary.insert_observation(_obs("f2", published_at=T0 + timedelta(seconds=60)))
+    batch = evaluate_alerts(at_boundary, rules=[rule], as_of=T0 + timedelta(days=1))
+    assert [alert.citations for alert in batch.alerts] == [["f2"], ["f1"]]
+    assert batch.suppressed_by_cooldown == 0
+
+    one_second_short = JanusStore(":memory:")
+    one_second_short.insert_observation(_obs("f1", published_at=T0))
+    one_second_short.insert_observation(_obs("f2", published_at=T0 + timedelta(seconds=59)))
+    batch = evaluate_alerts(one_second_short, rules=[rule], as_of=T0 + timedelta(days=1))
+    assert [alert.citations for alert in batch.alerts] == [["f2"]]
+    assert batch.suppressed_by_cooldown == 1
+
+
+def test_a_recorded_alert_suppresses_the_next_event_regardless_of_as_of() -> None:
+    store = JanusStore(":memory:")
+    store.insert_observation(_obs("f1", published_at=T0))
+    rule = _rule(cooldown_seconds=3600)
+    first = evaluate_alerts(store, rules=[rule], as_of=T0)
+    assert [alert.citations for alert in first.alerts] == [["f1"]]
+    assert record_alerts(store, first) == 1
+
+    store.insert_observation(_obs("f2", published_at=T0 + timedelta(seconds=30)))
+    batch = evaluate_alerts(store, rules=[rule], as_of=T0 + timedelta(days=1))
+    assert [alert.citations for alert in batch.alerts] == [["f1"]]
+    assert batch.suppressed_by_cooldown == 1
+
+
 def test_as_of_hides_future_events_and_order_is_deterministic() -> None:
     store = JanusStore(":memory:")
     store.insert_observation(_obs("b1", entity_id="BETA", published_at=T0))
