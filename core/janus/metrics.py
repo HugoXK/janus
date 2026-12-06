@@ -263,6 +263,17 @@ def snapshot() -> dict[str, float]:
     return {_render(key): value for key, value in sorted(_COUNTERS.items())}
 
 
+def counter_map() -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
+    """The counters as they are keyed, before rendering (#411 AC1).
+
+    ``snapshot()`` renders keys for display; a test that pins *which* key a
+    span wrote needs the tuple form, and reaching into the module global from a
+    test would pin an implementation detail by accident.
+    """
+
+    return dict(_COUNTERS)
+
+
 def reset() -> None:
     """Drop every counter and every latency sample; used by tests and new runs."""
 

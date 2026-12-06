@@ -44,12 +44,17 @@ installs an exporter, and `otel://host` only names a collector, so it is refused
 rather than silently rewritten.
 
 Every other value — `http://`, `https://`, `otlp://`, a bare path such as
-`spans.jsonl`, or a typo such as `banana` — is refused **by name** and degrades:
-one warning on stderr (`invalid JANUS_TRACES value: …; accepted forms are
-file:///path and otel`), tracing off, and no file, socket or extra created. So is
-`otel` on an install without the extra (`otel sink requested but the
-janus-market[otel] extra is not installed`). A bare path is a mistake, never a
-filename: nothing is written next to the checkout.
+`spans.jsonl`, a bare `otel://` (the accepted spelling has no host part), or a
+typo such as `banana` — is refused **by name** and degrades: one warning on
+stderr per distinct cause (`invalid JANUS_TRACES value: …; accepted forms are
+file:///path and otel`), tracing off, and no file, socket or extra created. The
+warning is deduplicated per cause, not per process: two different bad values in
+one long-lived host produce two lines, while the same failure twice stays one.
+
+`otel` on an install without the extra is not an invalid value but an
+unavailable sink, and says so: `JANUS_TRACES: otel is accepted but this install
+cannot provide it: the janus-market[otel] extra is not installed`. A bare path is
+a mistake, never a filename: nothing is written next to the checkout.
 
 Tracing off changes nothing: no file, no socket, and `janus demo` output is
 byte-identical to the golden file in `tests/golden/demo.txt`.

@@ -1,8 +1,9 @@
 """Telemetry tests (#57, JAN-092).
 
 Four contracts: the demo emits one span per stage under one trace, tracing off
-changes nothing, metrics are local and opt-in, and neither logs nor spans carry
-a secret that was in the environment.
+changes nothing, metrics are off unless ``JANUS_METRICS`` opts in and their
+counters never leave the process, and neither logs nor spans carry a secret that
+was in the environment.
 """
 
 from __future__ import annotations
@@ -689,26 +690,32 @@ def test_a_failed_otel_start_ends_the_span_it_opened(
     assert any("disabled after an error" in row.getMessage() for row in caplog.records)
 
 
-def test_as_of_stamps_one_sortable_form_for_every_input_shape(
+def test_as_of_stamps_one_sortable_form_for_every_accepted_shape(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """#400 AC8: aware, naive and str inputs of one instant serialise alike."""
+    """#400 AC8/#411 AC4: aware and string spellings of one instant serialise
+    alike, and the rows sort as instants rather than as text."""
 
     path = tmp_path / "spans.jsonl"
     monkeypatch.setenv("JANUS_TRACES", f"file://{path}")
     telemetry.configure_traces()
 
-    aware = datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc)
-    plus_two = aware.astimezone(timezone(timedelta(hours=2)))
-    for as_of in (plus_two, "2026-01-10T00:00:00Z"):
+    early = datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc)
+    # `early` in two other spellings (a +02:00 offset and a Z string), then a
+    # different instant. Sorting the stamps must keep the two spellings of one
+    # instant adjacent and before the later one.
+    for as_of in (early, "2026-01-10T02:00:00+02:00", "2026-01-10T01:00:00Z"):
         with telemetry.span("stamp", as_of=as_of):
             pass
     telemetry.close_traces()
 
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    stamps = [row["as_of"] for row in rows]
-    assert len(set(stamps)) == 1, stamps
-    assert stamps[0] == "2026-01-10T00:00:00+00:00"
+    stamps = [json.loads(line)["as_of"] for line in path.read_text().splitlines()]
+    assert stamps[:2] == ["2026-01-10T00:00:00+00:00"] * 2
+    assert sorted(stamps) == [
+        "2026-01-10T00:00:00+00:00",
+        "2026-01-10T00:00:00+00:00",
+        "2026-01-10T01:00:00+00:00",
+    ]
 
 
 def test_a_naive_as_of_is_refused_not_coerced() -> None:
@@ -788,3 +795,145 @@ def test_the_counter_key_space_is_bounded(monkeypatch) -> None:
     keys = metrics.snapshot()
     assert len(keys) == metrics.MAX_COUNTER_KEYS + 1
     assert keys["janus_latency_ms_total{overflow=1}"] == 50.0
+
+
+def test_metrics_are_off_until_janus_metrics_opts_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#411 AC1 (`#400` AC6): the docstring must match the gate at metrics.py:45."""
+
+    monkeypatch.delenv("JANUS_METRICS", raising=False)
+    metrics.reset()
+    assert metrics.metrics_enabled() is False
+    with telemetry.span("ingest"):
+        pass
+    assert metrics.counter_map() == {}
+
+    monkeypatch.setenv("JANUS_METRICS", "1")
+    assert metrics.metrics_enabled() is True
+    with telemetry.span("ingest"):
+        pass
+    counters = metrics.counter_map()
+    # The key is the contract. The value is the measured duration in ms, not a
+    # count: `metrics.observe_latency` sums milliseconds into this counter
+    # (`metrics.py:125`), so pinning `1.0` here would pin a wish.
+    assert list(counters) == [("janus_latency_ms_total", (("stage", "ingest"),))]
+    assert 0.0 < counters[("janus_latency_ms_total", (("stage", "ingest"),))] < 60_000.0
+
+
+def test_two_distinct_refusals_produce_two_warnings(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#411 AC2: the latch is per cause, not per process."""
+
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+    telemetry.configure_traces("file:///tmp/unused-411.jsonl")
+    telemetry.close_traces()
+
+    telemetry._exporter_from("banana")
+    telemetry._exporter_from("otel://host")
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 2, messages
+    assert "names no sink" in messages[0]
+    assert "stays in-process" in messages[1]
+    assert all(message.startswith("invalid JANUS_TRACES value: ") for message in messages)
+
+
+def test_the_same_refusal_twice_is_still_one_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+    telemetry.configure_traces("file:///tmp/unused-411-twice.jsonl")
+    telemetry.close_traces()
+
+    telemetry._exporter_from("banana")
+    telemetry._exporter_from("banana")
+
+    assert len(caplog.records) == 1
+
+
+def test_an_exporter_failure_does_not_swallow_the_next_refusal(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#411 AC2 order B: a disabled exporter must not silence a later bad value."""
+
+    class _ExplodingTracer(_FakeTracer):
+        def start_span(self, name, context=None, attributes=None):
+            if self.spans:
+                raise RuntimeError("host sdk exploded")
+            return super().start_span(name, context, attributes)
+
+    _install_fake_otel(monkeypatch, _ExplodingTracer())
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+    telemetry.configure_traces("otel")
+    with telemetry.span("outer"):
+        with telemetry.span("inner"):
+            pass
+    assert telemetry.traces_enabled() is False
+
+    telemetry._exporter_from("banana")
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("disabled after an error: host sdk exploded" in m for m in messages)
+    assert any("invalid JANUS_TRACES value: 'banana' names no sink" in m for m in messages)
+
+
+def test_the_accepted_forms_are_the_documented_two(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#411 AC3: the doc sentence and the parser must name the same set."""
+
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+    _install_fake_otel(monkeypatch, _FakeTracer())
+
+    assert telemetry.ACCEPTED_FORMS == ("file:///path", "otel")
+    accepted = {
+        manager: sink
+        for manager, sink in (
+            ("file:///path", telemetry._exporter_from(f"file://{tmp_path}/s.jsonl")),
+            ("otel", telemetry._exporter_from("otel")),
+        )
+        if not isinstance(sink, telemetry._NullExporter)
+    }
+    assert set(accepted) == set(telemetry.ACCEPTED_FORMS)
+
+    # Everything else is refused, including the bare collector spelling: the
+    # accepted `otel` form has no host part.
+    for value in ("otel://", "otel://host", "banana"):
+        assert isinstance(telemetry._exporter_from(value), telemetry._NullExporter)
+    assert "stays in-process" in caplog.text
+
+
+def test_unaccepted_as_of_shapes_are_refused_not_returned() -> None:
+    """#411 AC5: the accepted set is two shapes; everything else raises."""
+
+    from datetime import date
+
+    for as_of in ("not-a-date", "2026-01-10T00:00:00", date(2026, 1, 10), 42):
+        with pytest.raises(ValueError, match="as_of"):
+            with telemetry.span("stamp", as_of=as_of):
+                pass
+
+
+def test_an_unavailable_otel_extra_says_install_not_invalid(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#411 AC6: the accepted-but-missing case is not an invalid value."""
+
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+
+    def _missing() -> None:
+        raise telemetry._SinkUnavailable(
+            "otel is accepted but this install cannot provide it: the "
+            "janus-market[otel] extra is not installed"
+        )
+
+    monkeypatch.setattr(telemetry, "_OtelExporter", _missing)
+    sink = telemetry._exporter_from("otel")
+
+    assert isinstance(sink, telemetry._NullExporter)
+    message = caplog.records[0].getMessage()
+    assert message.startswith("JANUS_TRACES: otel is accepted but this install")
+    assert "janus-market[otel]" in message
+    assert "invalid" not in message
