@@ -128,3 +128,78 @@ def test_exhausting_every_attempt_leaves_alert_state_untouched(
     document = json.loads(later.output.read_text(encoding="utf-8"))
     assert [alert["kind"] for alert in document["alerts"]] == ["filing"]
     assert document["counts"]["alerts"] == 1
+
+
+def _fail_commits(
+    monkeypatch: pytest.MonkeyPatch, failures: int, calls: dict[str, int]
+) -> None:
+    """`record_alerts` raises a real driver exception for the first N commits.
+
+    The card requires the driver's own exception class, not a `RuntimeError`
+    stub: the bug is that a raw `sqlite3.OperationalError` escapes, and a stub
+    would never look like one.
+    """
+
+    import sqlite3
+
+    from janus.brief import alert_job
+
+    real = alert_job.record_alerts
+
+    def flaky(store, batch, **kwargs):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] <= failures:
+            raise sqlite3.OperationalError("database is locked")
+        return real(store, batch, **kwargs)
+
+    monkeypatch.setattr(alert_job, "record_alerts", flaky)
+
+
+def test_a_store_failure_after_a_successful_write_is_a_typed_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#546 AC1 + AC2: the commit failure gets a log line and a `BriefRunError`."""
+
+    schedule = _schedule(tmp_path, retries=0)
+    store = _store()
+    _fail_commits(monkeypatch, failures=1, calls={"n": 0})
+
+    with pytest.raises(BriefRunError, match=r"^thesis-alert run failed: .*locked"):
+        run_scheduled_brief(store, schedule=schedule, now=NOW, sleep=lambda _s: None)
+
+    assert _alert_rows(store) == []
+    lines = _lines(schedule)
+    assert [line["status"] for line in lines] == ["failed"]
+    # `attempt` is stamped only when more than one attempt can happen, which is
+    # the #417/#419 shape this card keeps; with `retries=0` one line has no key.
+    assert "attempt" not in lines[0]
+    assert "locked" in lines[0]["error"]
+    # The document was written before the store failed, so it stays: the
+    # evidence of the run is what the retry re-renders over.
+    assert sorted(path.name for path in schedule.output_dir.iterdir()) == [
+        "alerts-20260504T120000Z.json",
+        "run.log",
+    ]
+
+
+def test_a_store_failure_is_retried_and_the_second_attempt_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#546 AC3: a flaky commit is retried, and the last attempt is the real one."""
+
+    schedule = _schedule(tmp_path, retries=1)
+    store = _store()
+    calls = {"n": 0}
+    _fail_commits(monkeypatch, failures=1, calls=calls)
+
+    run = run_scheduled_brief(store, schedule=schedule, now=NOW, sleep=lambda _s: None)
+
+    assert calls["n"] == 2
+    assert len(_alert_rows(store)) == 1
+    lines = _lines(schedule)
+    assert [line["status"] for line in lines] == ["failed", "ok"]
+    assert lines[0]["attempt"] == 1
+    assert lines[1]["attempt"] == 2
+    assert lines[1]["output"] == str(run.output)
+    document = json.loads(run.output.read_text(encoding="utf-8"))
+    assert document["counts"]["alerts"] == 1

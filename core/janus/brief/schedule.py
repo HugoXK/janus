@@ -1006,6 +1006,36 @@ def run_scheduled_brief(
     record_attempt = attempts > 1
     target_count = len(schedule.targets)
 
+    def _failed(exc: Exception, attempt: int) -> None:
+        """Record a failed attempt's one log line, then retry or raise.
+
+        Returns when another attempt follows, raises the typed error when this
+        was the last one. Every way an attempt can fail goes through here — the
+        document build, the write, and the deferred store commit — because a
+        failure that skips the log is the bug #546 fixes, and because the retry
+        policy has to see it to run.
+        """
+
+        error = _short_error(exc)
+        _record_attempt(
+            schedule,
+            stamp,
+            attempt,
+            record_attempt,
+            max_log_lines,
+            status="failed",
+            error=error,
+            targets=target_count,
+        )
+        if attempt < attempts:
+            delay = schedule.backoff_seconds * (2 ** (attempt - 1))
+            if delay > 0:
+                wait(delay)
+            return
+        if attempts == 1:
+            raise BriefRunError(f"{job} run failed: {error}") from exc
+        raise BriefRunError(f"{job} run failed after {attempts} attempt(s): {error}") from exc
+
     for attempt in range(1, attempts + 1):
         try:
             payload, ok_fields, commit = _build_document(
@@ -1013,27 +1043,8 @@ def run_scheduled_brief(
             )
             _write_output(output, payload)
         except Exception as exc:
-            error = _short_error(exc)
-            _record_attempt(
-                schedule,
-                stamp,
-                attempt,
-                record_attempt,
-                max_log_lines,
-                status="failed",
-                error=error,
-                targets=target_count,
-            )
-            if attempt < attempts:
-                delay = schedule.backoff_seconds * (2 ** (attempt - 1))
-                if delay > 0:
-                    wait(delay)
-                continue
-            if attempts == 1:
-                raise BriefRunError(f"{job} run failed: {error}") from exc
-            raise BriefRunError(
-                f"{job} run failed after {attempts} attempt(s): {error}"
-            ) from exc
+            _failed(exc, attempt)
+            continue
 
         if target_count:
             try:
@@ -1074,7 +1085,15 @@ def run_scheduled_brief(
         # The document exists, so the job's store effect is allowed to happen.
         # A run that never wrote one keeps `alert_state` untouched (#536).
         if commit is not None:
-            ok_fields.update(commit())
+            try:
+                ok_fields.update(commit())
+            except Exception as exc:
+                # A store that fails here is an attempt failure like any other:
+                # left to escape, it arrives untyped, with no log line and no
+                # retry, because this call sits outside the attempt's `try`
+                # (#546). The order is unchanged — the write still came first.
+                _failed(exc, attempt)
+                continue
 
         _record_attempt(
             schedule,
