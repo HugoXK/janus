@@ -11,26 +11,42 @@ Contract
   (:meth:`janus.data.calendars.CalendarStore.resolve_mic`) rather than a second
   copy of the MIC list; a code registered here but not yet covered by fixtures
   still resolves from the registry.
-- An unknown code raises :class:`ValueError` whose message lists every known
-  code, MIC and alias. Nothing defaults to XNYS.
+- An unknown code raises :class:`ValueError` whose message lists every code
+  :func:`resolve_market` accepts -- a fixture MIC or alias the registry refuses
+  is never advertised as known. Nothing defaults to XNYS.
 - Sessions are resolved by ``CalendarStore`` at a date; this table is static
   facts only and reads no clock.
 - Currency is never inferred from a ticker string: ``unit`` comes from
   :class:`Market`.
 
-Operational cost: one lru_cached scan of ``examples/calendars`` per process.
+Operational cost: one lru_cached scan of the fixture root per process. The root
+is ``$JANUS_CALENDAR_DIR`` when set, else the checkout's ``examples/calendars``;
+a missing root contributes no fixtures instead of changing the answer.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+from os import environ
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .data.calendars import CalendarError, CalendarStore
 
-_CALENDAR_ROOT = Path(__file__).resolve().parents[2] / "examples" / "calendars"
+_PACKAGE_CALENDAR_ROOT = Path(__file__).resolve().parents[2] / "examples" / "calendars"
+
+
+def _calendar_root() -> Path:
+    """The fixture root: ``$JANUS_CALENDAR_DIR`` when set, else the checkout."""
+
+    configured = environ.get("JANUS_CALENDAR_DIR")
+    return Path(configured) if configured else _PACKAGE_CALENDAR_ROOT
+
+
+@lru_cache(maxsize=8)
+def _calendar_store(root: Path) -> CalendarStore:
+    return CalendarStore(root)
 
 
 @dataclass(frozen=True)
@@ -78,17 +94,34 @@ MARKETS: dict[str, Market] = {
 }
 
 
-@lru_cache(maxsize=1)
-def _calendar_store() -> CalendarStore:
-    return CalendarStore(_CALENDAR_ROOT)
+def _default_store() -> CalendarStore:
+    return _calendar_store(_calendar_root())
+
+
+def _resolvable_codes(store: CalendarStore) -> list[str]:
+    """The codes ``resolve_market`` accepts, from one shared rule.
+
+    A fixture MIC or alias is advertised only when the venue it maps to has a
+    ``MARKETS`` row; the registry refuses a fixture venue it has no row for
+    (``XNAS``), so that MIC and its aliases are not "known" either.
+    """
+
+    codes: list[str] = [*MARKETS]
+    codes.extend(mic for mic in store.mics() if mic in MARKETS)
+    codes.extend(
+        alias
+        for alias, owners in store.aliases().items()
+        if len(owners) == 1 and owners[0] in MARKETS
+    )
+    return codes
 
 
 def known_codes(calendars: CalendarStore | None = None) -> tuple[str, ...]:
     """Every code this registry can resolve: MICs first, then aliases."""
 
-    store = calendars if calendars is not None else _calendar_store()
+    store = calendars if calendars is not None else _default_store()
     chosen: dict[str, str] = {}
-    for code in [*MARKETS, *store.mics(), *store.aliases()]:
+    for code in _resolvable_codes(store):
         key = code.casefold()
         current = chosen.get(key)
         if current is None or (code.isupper() and not current.isupper()):
@@ -101,9 +134,10 @@ def known_codes(calendars: CalendarStore | None = None) -> tuple[str, ...]:
 def resolve_market(code: str, *, calendars: CalendarStore | None = None) -> Market:
     """Resolve a MIC or exchange alias to its :class:`Market` row.
 
-    ``calendars`` is injected by tests; the default reads the checked-in
-    fixtures under ``examples/calendars``. An unknown code is refused with the
-    full list of known codes; it is never defaulted to XNYS.
+    ``calendars`` is injected by tests; the default reads the fixture root
+    (``$JANUS_CALENDAR_DIR``, else the checkout's ``examples/calendars``). An
+    unknown code is refused with the full list of resolvable codes; it is never
+    defaulted to XNYS.
     """
 
     text = str(code or "").strip()
@@ -112,7 +146,7 @@ def resolve_market(code: str, *, calendars: CalendarStore | None = None) -> Mark
             "market code must not be empty; known codes: "
             + ", ".join(known_codes(calendars))
         )
-    store = calendars if calendars is not None else _calendar_store()
+    store = calendars if calendars is not None else _default_store()
     try:
         mic = store.resolve_mic(text)
     except CalendarError:
