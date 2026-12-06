@@ -138,6 +138,10 @@ CONTROL_PLANE_TABLES: tuple[str, ...] = (
     "schema_migrations",
     "audit_meta",
     "audit_event",
+    # Migration 22 keeps the durable prune counter and the prune guard here:
+    # neither row is research data (#496).
+    "mcp_audit_meta",
+    "mcp_audit_prune_guard",
 )
 
 

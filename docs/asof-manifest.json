@@ -257,6 +257,9 @@
   "mcp audit": {
     "as_of": "--as-of"
   },
+  "mcp audit stats": {
+    "time_free": "Show the audit row count, the cap, and how many rows were pruned \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+  },
   "mcp deny": {
     "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
   },

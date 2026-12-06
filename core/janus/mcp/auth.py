@@ -61,6 +61,51 @@ RESOURCE_SCOPES: dict[str, str] = {
 
 WRITE_TOOLS = frozenset(name for name, scope in TOOL_SCOPES.items() if scope == WRITE)
 
+logger = logging.getLogger(__name__)
+
+#: Rows ``mcp_audit`` may hold before the oldest allowed reads are pruned.
+DEFAULT_AUDIT_MAX_ROWS = 50_000
+#: Ceiling an operator may raise the retention bound to; above it is a typo.
+HARD_MAX_AUDIT_ROWS = 1_000_000
+
+ENV_AUDIT_MAX_ROWS = "JANUS_MCP_AUDIT_MAX_ROWS"
+
+
+class AuditConfigError(ValueError):
+    """``JANUS_MCP_AUDIT_MAX_ROWS`` is not a usable number."""
+
+
+def load_audit_max_rows(env: Optional[Mapping[str, str]] = None) -> int:
+    """Resolve the audit retention bound, refusing ``0`` and ``off``.
+
+    An unlimited audit table is what #496 removes, so neither ``0`` nor ``off``
+    is read as "keep everything": the operator who wants a longer window sets a
+    number they can defend, up to :data:`HARD_MAX_AUDIT_ROWS`.
+    """
+
+    source = os.environ if env is None else env
+    raw = source.get(ENV_AUDIT_MAX_ROWS)
+    if raw is None or not str(raw).strip():
+        return DEFAULT_AUDIT_MAX_ROWS
+    text = str(raw).strip()
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise AuditConfigError(
+            f"{ENV_AUDIT_MAX_ROWS} must be an integer in 1..{HARD_MAX_AUDIT_ROWS}, "
+            f"got {text!r}"
+        ) from exc
+    if value < 1:
+        raise AuditConfigError(
+            f"{ENV_AUDIT_MAX_ROWS} must be in 1..{HARD_MAX_AUDIT_ROWS}, got {value}"
+        )
+    if value > HARD_MAX_AUDIT_ROWS:
+        raise AuditConfigError(
+            f"{ENV_AUDIT_MAX_ROWS}={value} exceeds the hard ceiling "
+            f"{HARD_MAX_AUDIT_ROWS}"
+        )
+    return value
+
 
 class AuthorizationError(Exception):
     """A typed, audited denial or approval failure.
@@ -260,10 +305,18 @@ class TokenRegistry:
 
 
 class AuditLedger:
-    """Append-only audit trail (SQLite triggers reject updates and deletes)."""
+    """Append-only audit trail with a bounded retention window (#496).
 
-    def __init__(self, store: Any) -> None:
+    SQLite triggers still reject ``UPDATE`` and any ``DELETE`` that does not
+    carry the prune guard, so the only way a row leaves the table is the prune
+    this class runs inside the append transaction. Rows whose decision is not
+    ``allowed`` — a denial, an approval decision, an execution — are evidence
+    and are never pruned, even when that leaves the table above the cap.
+    """
+
+    def __init__(self, store: Any, max_rows: int = DEFAULT_AUDIT_MAX_ROWS) -> None:
         self.store = store
+        self.max_rows = max_rows
 
     def append(
         self,
@@ -296,7 +349,82 @@ class AuditLedger:
                     detail,
                 ),
             )
+            deleted, remaining = self._prune()
             self.store.connection.commit()
+        if deleted:
+            logger.info(
+                "mcp_audit prune: deleted=%d remaining=%d max=%d",
+                deleted,
+                remaining,
+                self.max_rows,
+            )
+
+    def _prune(self) -> tuple[int, int]:
+        """Delete the oldest allowed rows until the table is at or below the cap.
+
+        Runs inside the caller's transaction, so the insert and the rows it
+        displaced commit or roll back together. Selection is by
+        ``(recorded_at, seq)`` — no clock is consulted here — and only
+        ``decision = 'allowed'`` rows are candidates. A table that cannot be
+        brought under the cap without deleting evidence stays above it.
+        """
+
+        connection = self.store.connection
+        rows = int(
+            connection.execute("SELECT COUNT(*) FROM mcp_audit").fetchone()[0]
+        )
+        if rows <= self.max_rows:
+            return 0, rows
+        excess = rows - self.max_rows
+        doomed = [
+            row[0]
+            for row in connection.execute(
+                "SELECT seq FROM mcp_audit WHERE decision = ? "
+                "ORDER BY recorded_at, seq LIMIT ?",
+                ("allowed", excess),
+            )
+        ]
+        deleted = len(doomed)
+        if deleted:
+            connection.execute(
+                "INSERT OR REPLACE INTO mcp_audit_prune_guard (id) VALUES (1)"
+            )
+            try:
+                connection.executemany(
+                    "DELETE FROM mcp_audit WHERE seq = ?",
+                    [(seq,) for seq in doomed],
+                )
+            finally:
+                connection.execute("DELETE FROM mcp_audit_prune_guard")
+            connection.execute(
+                "INSERT INTO mcp_audit_meta (key, value) VALUES ('pruned_total', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = "
+                "CAST(mcp_audit_meta.value AS INTEGER) "
+                "+ CAST(excluded.value AS INTEGER)",
+                (str(deleted),),
+            )
+        return deleted, rows - deleted
+
+    def stats(self) -> dict[str, int]:
+        """Return the retention counters, durable across a restart."""
+
+        connection = self.store.connection
+        rows = int(connection.execute("SELECT COUNT(*) FROM mcp_audit").fetchone()[0])
+        allowed = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM mcp_audit WHERE decision = ?", ("allowed",)
+            ).fetchone()[0]
+        )
+        row = connection.execute(
+            "SELECT value FROM mcp_audit_meta WHERE key = 'pruned_total'"
+        ).fetchone()
+        return {
+            "rows": rows,
+            "allowed": allowed,
+            "other": rows - allowed,
+            "max_rows": self.max_rows,
+            "pruned_total": int(row[0]) if row is not None else 0,
+        }
 
     #: ``--decision`` values and the rows each one selects. ``denied`` is the
     #: complement of the two success shapes, so a refusal can never be filtered
@@ -514,6 +642,7 @@ class Authorizer:
         audit_reads: bool = True,
         require_separate_approver: bool = True,
         rate_limit: Optional[RateLimit] = None,
+        audit_max_rows: int = DEFAULT_AUDIT_MAX_ROWS,
     ) -> None:
         if approval_ttl_seconds <= 0:
             raise ValueError("approval_ttl_seconds must be > 0")
@@ -529,7 +658,8 @@ class Authorizer:
         self.require_separate_approver = require_separate_approver
         self.approval_ttl_seconds = approval_ttl_seconds
         self._clock = clock or (lambda: datetime.now(timezone.utc))
-        self._audit = AuditLedger(store)
+        self.audit_max_rows = audit_max_rows
+        self._audit = AuditLedger(store, max_rows=audit_max_rows)
         self._approvals = ApprovalLedger(store)
         # None means "no budget": the trusted local path has no caller identity
         # to limit, and service.py passes no authorizer there at all (#494 AC6).
@@ -941,6 +1071,11 @@ class Authorizer:
     ) -> list[dict[str, Any]]:
         return self._audit.query(as_of=as_of, limit=limit, decision=decision)
 
+    def audit_stats(self) -> dict[str, int]:
+        """Retention counters for ``janus mcp audit stats``."""
+
+        return self._audit.stats()
+
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
@@ -1012,4 +1147,5 @@ def authorizer_from_env(
         audit_reads=audit_reads,
         require_separate_approver=separate_approver,
         rate_limit=load_rate_limit(source),
+        audit_max_rows=load_audit_max_rows(source),
     )

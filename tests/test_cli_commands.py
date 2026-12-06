@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from janus.cli import app
@@ -343,3 +344,66 @@ def test_mcp_audit_filter_and_as_of(
         "janus_thesis_create",
         "janus_theses",
     ]
+
+
+def test_the_mcp_audit_trail_and_the_chain_are_separate_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#496: the MCP trail keeps its own Typer; `janus audit` is still the chain.
+
+    Both names used to be bound to one module-level ``audit_app`` object, so the
+    second assignment won: ``mcp audit`` mounted the chain app, and bare
+    ``janus audit --db …`` ran the MCP listing on a store it was not supposed to
+    read. Pins both help surfaces and the bare-verb behaviour.
+    """
+
+    from janus.mcp.auth import AuditLedger
+
+    path = tmp_path / "janus.db"
+    store = JanusStore(path)
+    AuditLedger(store).append(
+        recorded_at=T0, caller_id="reader", tool="janus_version", decision="allowed"
+    )
+    store.close()
+    monkeypatch.setenv("JANUS_DB", str(path))
+
+    trail = runner.invoke(app, ["mcp", "audit", "--help"])
+    assert trail.exit_code == 0, trail.output
+
+    chain = runner.invoke(app, ["audit", "--help"])
+    assert chain.exit_code == 0, chain.output
+
+    # Ask the commands what they expose instead of reading the rendered help.
+    # Rich colours an option name as several spans on GitHub Actions
+    # (``-\x1b[0m-decision``), so a substring test on the help text asserts the
+    # renderer's styling and fails only on CI. Both help pages still have to
+    # render (the exit codes above), and the names below are the product facts.
+    group = get_command(app)
+    trail_command = group.commands["mcp"].commands["audit"]
+    assert trail_command.help is not None
+    assert trail_command.help.startswith("Show the append-only MCP audit trail")
+    assert "stats" in trail_command.commands
+    assert "--decision" in {
+        option for param in trail_command.params for option in param.opts
+    }
+
+    chain_command = group.commands["audit"]
+    assert chain_command.help is not None
+    assert chain_command.help.startswith("Verify the tamper-evident audit chain")
+    for command in ("verify", "citations", "backfill", "export"):
+        assert command in chain_command.commands
+    assert "--decision" not in {
+        option for param in chain_command.params for option in param.opts
+    }
+
+    # No callback on the chain group: the old name asks for a subcommand
+    # instead of silently listing MCP rows from the environment's store.
+    bare = runner.invoke(app, ["audit"])
+    assert bare.exit_code == 2, bare.output
+    assert "Missing command" in bare.output
+    assert "janus_version" not in bare.output
+    assert "rows=" not in bare.output
+
+    stats = runner.invoke(app, ["mcp", "audit", "stats", "--db", str(path)])
+    assert stats.exit_code == 0, stats.output
+    assert "rows=1" in stats.output

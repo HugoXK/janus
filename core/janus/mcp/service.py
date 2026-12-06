@@ -45,6 +45,7 @@ from .limits import (
     check_offset,
     load_limits,
 )
+from .text import serve, scrub_tree
 
 
 def _member_key(model_version: str, horizon: str) -> str:
@@ -279,7 +280,7 @@ def _not_materialized(
     }
     if requested_as_of is not None and requested_as_of != as_of:
         payload["requested_as_of"] = requested_as_of.astimezone(timezone.utc).isoformat()
-    return payload
+    return serve(payload, "computed")
 
 
 def _panel_number(panel: str, field: str, value: Any) -> float:
@@ -334,7 +335,13 @@ def _strict_time(value: datetime | str) -> datetime:
 
 
 def _dump(model: Any) -> dict[str, Any]:
-    return model.model_dump(mode="json")
+    """A model as JSON, with each string leaf scrubbed of format controls.
+
+    No provenance marker here: a write's return value is not a served record,
+    and the marker is added by the read method that serves one (#495 AC4).
+    """
+
+    return scrub_tree(model.model_dump(mode="json"))
 
 
 def _price_field(value: dict[str, Any], *names: str) -> Any:
@@ -466,7 +473,7 @@ class JanusService:
             limit=page,
             offset=start,
         )
-        return [_dump(row) for row in rows]
+        return serve([_dump(row) for row in rows], "stored")
 
     def portfolio_budget(
         self,
@@ -513,7 +520,10 @@ class JanusService:
             shrinkage=shrinkage,
             sector_of=sector_of,
         )
-        return {**budget_payload(report), "budget_hash": report.budget_hash}
+        return serve(
+            {**budget_payload(report), "budget_hash": report.budget_hash},
+            "computed",
+        )
 
     def create_thesis(
         self,
@@ -585,10 +595,13 @@ class JanusService:
         self.require_read("janus_thesis_list")
         page = check_limit(limit)
         start = check_offset(offset)
-        return [
-            _dump(thesis)
-            for thesis in self.store.list_theses(limit=page, offset=start)
-        ]
+        return serve(
+            [
+                _dump(thesis)
+                for thesis in self.store.list_theses(limit=page, offset=start)
+            ],
+            "stored",
+        )
 
     def _theses_visible_at(self, stamp: datetime) -> list[dict[str, Any]]:
         """Theses a reader at ``stamp`` could have written.
@@ -754,7 +767,7 @@ class JanusService:
         rows = self.store.list_predictions(
             thesis_id=thesis_id, limit=page, offset=start, as_of=stamp
         )
-        return [_dump(prediction) for prediction in rows]
+        return serve([_dump(prediction) for prediction in rows], "stored")
 
     def combine_forecasts(
         self,
@@ -948,9 +961,11 @@ class JanusService:
             calibration=calibration,
             lessons=lessons,
         )
-        return _dump(review)
+        return serve(_dump(review), "mixed")
 
-    def calibrate(self, as_of: str | datetime | None = None) -> dict[str, Any]:
+    def calibrate(
+        self, as_of: str | datetime | None = None, *, serve_text: bool = True
+    ) -> dict[str, Any]:
         """Calibration over settled predictions, optionally cut at ``as_of``.
 
         With ``as_of`` the report counts only predictions written at or before
@@ -962,7 +977,8 @@ class JanusService:
 
         self.require_read("janus_calibrate")
         stamp = _parse_time(as_of) if as_of is not None else None
-        return asdict(CalibrationService.from_store(self.store, as_of=stamp))
+        payload = asdict(CalibrationService.from_store(self.store, as_of=stamp))
+        return serve(payload, "computed") if serve_text else payload
 
     def _bundle_root(self) -> Path:
         """The directory bundles may be read from.
@@ -1250,7 +1266,7 @@ class JanusService:
         ).to_dict()
         payload["skipped"] = skipped
         payload["excluded_after_as_of"] = excluded
-        return payload
+        return serve(payload, "computed")
 
     def calibration_drift(
         self,
@@ -1274,14 +1290,17 @@ class JanusService:
 
         stamp = _strict_time(as_of)
         points, skipped = self._drift_points(stamp, regime_resolver)
-        return build_dashboard_drift(
-            points,
-            as_of=stamp,
-            window_days=window_days,
-            baseline_days=baseline_days,
-            min_samples=min_samples,
-            thresholds=thresholds,
-            skipped_non_probabilistic=skipped,
+        return serve(
+            build_dashboard_drift(
+                points,
+                as_of=stamp,
+                window_days=window_days,
+                baseline_days=baseline_days,
+                min_samples=min_samples,
+                thresholds=thresholds,
+                skipped_non_probabilistic=skipped,
+            ),
+            "computed",
         )
 
     def _drift_points(
@@ -1401,7 +1420,7 @@ class JanusService:
         created = self.store.insert_calibration_version(version)
         payload = version.to_dict()
         payload["status"] = "written" if created else "unchanged"
-        return payload
+        return serve(payload, "computed")
 
     def quality_report(
         self,
@@ -1578,10 +1597,12 @@ class JanusService:
         self.require_resource("janus://provenance")
         from ..memory.provenance import ProvenanceTracer
 
-        return [
-            provenance.to_dict()
-            for provenance in ProvenanceTracer(self.store).catalog(limit)
-        ]
+        return scrub_tree(
+            [
+                provenance.to_dict()
+                for provenance in ProvenanceTracer(self.store).catalog(limit)
+            ]
+        )
 
     def security_resolve(
         self, symbol: str, as_of: str | datetime, *, exchange: Optional[str] = None
@@ -1668,7 +1689,7 @@ class JanusService:
         entity = EntityGraph(self.store).resolve(alias)
         if entity is None:
             raise KeyError(f"entity not found: {alias}")
-        return entity.to_dict()
+        return serve(entity.to_dict(), "stored")
 
     def get_entity(self, entity_id: str) -> dict[str, Any]:
         self.require_read("janus_entity_show")
@@ -1678,10 +1699,13 @@ class JanusService:
         entity = graph.get(entity_id)
         if entity is None:
             raise KeyError(f"entity not found: {entity_id}")
-        return {
-            **entity.to_dict(),
-            "aliases": [alias.to_dict() for alias in graph.aliases(entity_id)],
-        }
+        return serve(
+            {
+                **entity.to_dict(),
+                "aliases": [alias.to_dict() for alias in graph.aliases(entity_id)],
+            },
+            "stored",
+        )
 
     def list_entities(
         self, limit: Optional[int] = None, offset: int = 0
@@ -1691,10 +1715,10 @@ class JanusService:
 
         page = check_limit(limit)  # one page, and a typed refusal past the max
         start = check_offset(offset)
-        return [
-            entity.to_dict()
-            for entity in EntityGraph(self.store).list(page, start)
-        ]
+        return serve(
+            [entity.to_dict() for entity in EntityGraph(self.store).list(page, start)],
+            "stored",
+        )
 
     def list_personas(
         self, limit: Optional[int] = None, offset: int = 0
@@ -1702,10 +1726,13 @@ class JanusService:
         self.require_read("janus_persona_list")
         page = check_limit(limit)
         start = check_offset(offset)
-        return [
-            _dump(persona)
-            for persona in self.store.list_personas(limit=page, offset=start)
-        ]
+        return serve(
+            [
+                _dump(persona)
+                for persona in self.store.list_personas(limit=page, offset=start)
+            ],
+            "stored",
+        )
 
     def persona_tournament(
         self,
@@ -1895,7 +1922,7 @@ class JanusService:
             features=features,
             features_hash=snapshot["features_hash"],
         )
-        return _dump(dashboard)
+        return serve(_dump(dashboard), "computed")
 
     def market_panel(self, as_of: str | datetime) -> dict[str, Any]:
         """Read the market dashboard from its materialized feature vector.
@@ -1961,7 +1988,10 @@ class JanusService:
             features_hash=snapshot["features_hash"],
             **extra,
         )
-        return _with_requested_as_of(_dump(dashboard), stamp, snapshot["as_of"])
+        return serve(
+            _with_requested_as_of(_dump(dashboard), stamp, snapshot["as_of"]),
+            "computed",
+        )
 
     def sector_panel(
         self, as_of: str | datetime | None, *, name: Optional[str] = None
@@ -2068,8 +2098,10 @@ class JanusService:
         if stamp is None:
             # Nothing was requested, so there is nothing to echo beside the
             # selected vector's own stamp (#451 AC2/AC4).
-            return payload
-        return _with_requested_as_of(payload, stamp, snapshot["as_of"])
+            return serve(payload, "computed")
+        return serve(
+            _with_requested_as_of(payload, stamp, snapshot["as_of"]), "computed"
+        )
 
     def stock_panel(self, entity_id: str, as_of: str | datetime) -> dict[str, Any]:
         """Read one entity's stock dashboard, or say why it is missing.

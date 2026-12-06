@@ -45,6 +45,8 @@ def test_fresh_store_has_the_current_schema() -> None:
     assert "audit_event" in _tables(store._conn)
     assert "mcp_approval" in _tables(store._conn)
     assert "mcp_audit" in _tables(store._conn)
+    assert "mcp_audit_meta" in _tables(store._conn)
+    assert "mcp_audit_prune_guard" in _tables(store._conn)
     assert "encryption_key" in _tables(store._conn)
     assert "encryption_rotation" in _tables(store._conn)
     assert "key_id" in _columns(store._conn, "thesis")
@@ -72,7 +74,7 @@ def test_fresh_store_has_the_current_schema() -> None:
 def test_migrations_are_idempotent() -> None:
     connection = sqlite3.connect(":memory:")
     assert apply_migrations(connection) == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22
     ]
     assert apply_migrations(connection) == []
     assert current_version(connection) == LATEST_VERSION
@@ -81,7 +83,7 @@ def test_migrations_are_idempotent() -> None:
 def test_dry_run_does_not_write() -> None:
     connection = sqlite3.connect(":memory:")
     assert apply_migrations(connection, dry_run=True) == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22
     ]
     assert current_version(connection) == 0
     assert "observation" not in _tables(connection)
@@ -117,6 +119,7 @@ def test_applied_versions_are_recorded() -> None:
         (19, "calibration_versions"),
         (20, "feature_catalog"),
         (21, "share_nonce"),
+        (22, "mcp_audit_retention"),
     ]
 
 
@@ -137,10 +140,47 @@ def test_version_16_upgrades_to_latest_without_touching_existing_rows() -> None:
     connection.commit()
     assert current_version(connection) == 16
 
-    assert apply_migrations(connection) == [17, 18, 19, 20, 21]
-    assert current_version(connection) == 21
+    assert apply_migrations(connection) == [17, 18, 19, 20, 21, 22]
+    assert current_version(connection) == 22
     rows = connection.execute("SELECT id, target FROM prediction").fetchall()
     assert rows == [("p1", "T")]
+
+
+def test_version_21_upgrades_to_22_preserving_audit_rows_and_replacing_the_delete_trigger() -> None:
+    connection = sqlite3.connect(":memory:")
+    ensure_migrations_table(connection)
+    for migration in MIGRATIONS[:21]:
+        connection.executescript(migration.sql)
+        connection.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+            (migration.version, migration.name, "2026-01-01T00:00:00+00:00"),
+        )
+    for seq in (1, 2, 3):
+        connection.execute(
+            "INSERT INTO mcp_audit (seq, recorded_at, caller_id, tool, decision)"
+            " VALUES (?, '2026-01-01T00:00:00+00:00', 'reader', 'janus_thesis_list',"
+            " 'allowed')",
+            (seq,),
+        )
+    connection.commit()
+    assert current_version(connection) == 21
+
+    # The v10 trigger refuses a delete before the migration, too.
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        connection.execute("DELETE FROM mcp_audit")
+
+    assert apply_migrations(connection) == [22]
+    assert current_version(connection) == 22
+    assert connection.execute("SELECT COUNT(*) FROM mcp_audit").fetchone()[0] == 3
+    assert connection.execute(
+        "SELECT value FROM mcp_audit_meta WHERE key = 'pruned_total'"
+    ).fetchone()[0] == "0"
+
+    # Replaced trigger: a bare delete still raises; an update still raises.
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        connection.execute("DELETE FROM mcp_audit")
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        connection.execute("UPDATE mcp_audit SET decision = 'allowed'")
 
 
 def test_portfolio_event_is_append_only_and_indexed() -> None:
