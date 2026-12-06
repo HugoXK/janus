@@ -15,6 +15,12 @@ from .errors import public_error
 from .limits import check_limit, check_offset
 from .registry import load_registry
 from .service import JanusService, _strict_time, materialize_hint
+from .tenancy import (
+    caller_store_path,
+    isolation_enabled,
+    record_server_start,
+    resolve_caller,
+)
 
 
 def _server_class() -> Any:
@@ -182,16 +188,30 @@ def build_server(
     server_class = _server_class()
 
     settings = load_settings()
-    janus_store = store or open_store(settings.database)
+    # Isolation decides *which* store this process opens (#575), once, before
+    # any tool exists: a per-request choice would let one server write two
+    # stores. An injected store wins, so tests and embedders keep their own.
+    isolated = store is None and isolation_enabled()
+    if isolated:
+        caller = resolve_caller()
+        store_path = caller_store_path(settings.home, caller.id)
+        janus_store = open_store(store_path)
+        record_server_start(janus_store, caller.id, store_path)
+    else:
+        janus_store = store or open_store(settings.database)
     service = JanusService(
         janus_store,
         scenarios_root=scenarios_root or Path.cwd(),
         authorizer=authorizer or authorizer_from_env(janus_store),
     )
+    # An injected store is only asked for ``path`` when it has one: the branch
+    # that never opens a store must not break an embedder's stand-in (#608 F2).
+    store_file = getattr(janus_store, "path", ":memory:")
     set_error_roots(
         (
             settings.home,
             Path(settings.database).parent,
+            Path(store_file).parent if store_file != ":memory:" else None,
             scenarios_root or Path.cwd(),
         )
     )

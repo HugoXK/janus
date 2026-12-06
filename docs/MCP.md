@@ -348,11 +348,16 @@ when non-allowed rows hold the table over the cap.
 
 ## Per-caller store isolation
 
-**Status: accepted design, not yet wired.** The resolver and the server wiring
-are #574 and #575. On `main` (`8f9dedad`) `build_server` still opens one store
-(`core/janus/mcp/server.py:185`), so `JANUS_MCP_ISOLATION` is **not read yet**
-and every caller shares `settings.database`. Do not rely on this section for
-separation until #575 lands; it records the layout the two slices implement
+**Status: implemented (#574, #575).** The path rule lives in
+`core/janus/mcp/tenancy.py`, and `build_server` resolves the configured token
+once, at construction, when the switch is on — a per-request decision would let
+one server write two stores. One `server.start` audit row (`decision =
+store_opened`) is appended to the store that was opened, carrying the caller id
+and `sha256(absolute store path)[:12]`: an operator can match a session to a
+store without the absolute path, or the token, entering the ledger. A missing,
+unknown or expired token fails closed with `token_invalid` — there is no
+anonymous fallback and therefore no fallback to the shared store. The layout
+below is what the two slices implement
 (ADR [decision 7](adr/0005-mcp-scoped-auth.md)).
 
 **Configuration.**
@@ -385,6 +390,13 @@ caller's calibration score is computed from its own store, never averaged with
 another caller's. It does not change `as_of` semantics — a per-store read keeps
 the same rule as the shared store, and a payload still states the `as_of` of any
 number it prints. No query joins two callers' stores.
+
+**Cutover.** Turning the switch on does not move or re-point the rows already in
+`settings.database`: the first isolated start opens a fresh
+`callers/<id>/janus.db` per caller, and yesterday's shared store stays where it
+is, unread. To carry a caller's history over, copy the shared `janus.db` to
+`callers/<id>/janus.db` while no server is running, then restart with isolation
+on; nothing in this slice migrates or merges two stores.
 
 **Same-OS-user boundary.** Isolation is a tool-boundary control, not OS or
 multi-tenant isolation. A process running as the same OS user can open
