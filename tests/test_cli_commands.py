@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from janus.cli import app
@@ -368,16 +369,32 @@ def test_the_mcp_audit_trail_and_the_chain_are_separate_commands(
 
     trail = runner.invoke(app, ["mcp", "audit", "--help"])
     assert trail.exit_code == 0, trail.output
-    assert "Show the append-only MCP audit trail" in trail.output
-    assert "stats" in trail.output
-    assert "--decision" in trail.output
 
     chain = runner.invoke(app, ["audit", "--help"])
     assert chain.exit_code == 0, chain.output
-    assert "Verify the tamper-evident audit chain" in chain.output
+
+    # Ask the commands what they expose instead of reading the rendered help.
+    # Rich colours an option name as several spans on GitHub Actions
+    # (``-\x1b[0m-decision``), so a substring test on the help text asserts the
+    # renderer's styling and fails only on CI. Both help pages still have to
+    # render (the exit codes above), and the names below are the product facts.
+    group = get_command(app)
+    trail_command = group.commands["mcp"].commands["audit"]
+    assert trail_command.help is not None
+    assert trail_command.help.startswith("Show the append-only MCP audit trail")
+    assert "stats" in trail_command.commands
+    assert "--decision" in {
+        option for param in trail_command.params for option in param.opts
+    }
+
+    chain_command = group.commands["audit"]
+    assert chain_command.help is not None
+    assert chain_command.help.startswith("Verify the tamper-evident audit chain")
     for command in ("verify", "citations", "backfill", "export"):
-        assert command in chain.output
-    assert "--decision" not in chain.output
+        assert command in chain_command.commands
+    assert "--decision" not in {
+        option for param in chain_command.params for option in param.opts
+    }
 
     # No callback on the chain group: the old name asks for a subcommand
     # instead of silently listing MCP rows from the environment's store.
