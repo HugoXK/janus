@@ -64,7 +64,7 @@ def _body(token: str = TOKEN, head: str = HEAD, extra: str = "") -> str:
         "Ran: `uv run pytest -q tests/test_check_verdict.py` -> 20 passed.\n"
         "Not run: the full suite, on CI.\n"
         f"{extra}"
-        "Written-by: Reviewer 1\n" + "Detail line.\n" * 45
+        "Written-by: Janus Reviewer 1\n" + "Detail line.\n" * 45
     )
 
 
@@ -96,7 +96,7 @@ def _review(
 
 
 def _claim(
-    seat: str = "Reviewer 1",
+    seat: str = "Janus Reviewer 1",
     head: str = HEAD,
     token: str = TOKEN,
     login: str = "HugoXK",
@@ -186,7 +186,7 @@ def test_t3_needs_two_distinct_claimed_seats() -> None:
     two = evaluate(
         _pr(["risk:T3"]),
         [_review(), _review(body=_body(token=TOKEN2), review_id=2)],
-        [_claim(), _claim(seat="Reviewer 2", token=TOKEN2)],
+        [_claim(), _claim(seat="Janus Reviewer 2", token=TOKEN2)],
         ["risk:T3"],
         HEAD,
     )
@@ -306,7 +306,7 @@ def _paged_payloads() -> dict[str, list[dict[str, Any]]]:
     return {
         "comments": {
             "1": [*filler_comments, _claim()],
-            "2": [_claim(seat="Reviewer 2", token=TOKEN2)],
+            "2": [_claim(seat="Janus Reviewer 2", token=TOKEN2)],
         },
         "reviews": {
             "1": [*filler_reviews, _review()],
@@ -449,7 +449,7 @@ def test_a_token_that_matches_no_claim_quotes_the_reason() -> None:
     reasons = evaluate(
         _pr(["risk:T1"]),
         [_review()],
-        [_claim(seat="Reviewer 2", token=TOKEN2)],
+        [_claim(seat="Janus Reviewer 2", token=TOKEN2)],
         ["risk:T1"],
         HEAD,
     )
@@ -523,8 +523,44 @@ def test_the_operator_bare_body_path_still_binds() -> None:
     """Files have no comment time; that path is exempt and stays usable."""
 
     body = (
-        f"claim: Reviewer 1 at {HEAD}\n"
+        f"claim: Janus Reviewer 1 at {HEAD}\n"
         f"Seat-token-sha256: {hashlib.sha256(TOKEN.encode('ascii')).hexdigest()}"
     )
     seat, detail = seat_token.verify([body], PASS_BODY, HEAD)
-    assert seat == "Reviewer 1", detail
+    assert seat == "Janus Reviewer 1", detail
+
+
+# --- #557 AC4: the token/claim comparison, pinned in both directions -------
+
+
+def test_a_planted_token_mismatch_names_both_digests_and_keeps_the_preimage_out() -> None:
+    """The anchor is ``seat_token.verify`` (``hashlib.sha256`` over the token
+    compared with the claim's ``Seat-token-sha256``), reached from
+    ``check-verdict.py`` and from ``scripts/merge-pr.sh`` before ``gh pr merge``.
+
+    The refusal has to be recomputable by the operator: it prints the digest the
+    verdict hashes to and the digest the claim carries, while the 32-hex token
+    itself never enters the output.
+    """
+
+    verdict_digest = hashlib.sha256(TOKEN.encode("ascii")).hexdigest()
+    claim_digest = hashlib.sha256(TOKEN2.encode("ascii")).hexdigest()
+
+    reasons = evaluate(
+        _pr(["risk:T1"]), [_review()], [_claim(token=TOKEN2)], ["risk:T1"], HEAD
+    )
+    joined = " ".join(reasons)
+
+    assert "Seat-token does not match" in joined, reasons
+    assert verdict_digest in joined, reasons
+    assert claim_digest in joined, reasons
+    assert TOKEN not in joined, reasons
+    assert TOKEN2 not in joined, reasons
+
+
+def test_a_matching_token_and_claim_bind_the_pass() -> None:
+    reasons = evaluate(
+        _pr(["risk:T1"]), [_review()], [_claim(token=TOKEN)], ["risk:T1"], HEAD
+    )
+
+    assert reasons == [], reasons

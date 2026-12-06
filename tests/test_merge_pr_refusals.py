@@ -21,6 +21,7 @@ These tests exercise the real script through the ``merge_pr_fixture`` fake
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -160,6 +161,35 @@ def test_an_empty_label_array_is_still_a_merge(tmp_path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert len(_merge_calls(log)) == 1
+
+
+def test_a_hold_added_during_the_gate_run_is_seen(tmp_path) -> None:
+    """#561 R1: the label set is re-read immediately before the merge argv.
+
+    The gates take minutes, so a `state:hold` that lands after the first read
+    would otherwise be outrun by the merge. The fake `gh` flips to the hold on
+    the second `--json labels` call: the refusal must come from the re-read, and
+    no `gh pr merge` argv may be issued.
+    """
+
+    hold = tmp_path / "hold.json"
+    hold.write_text(json.dumps({"labels": [{"name": "state:hold"}]}), encoding="utf-8")
+    counter = tmp_path / "labels-count"
+
+    result, log = merge_pr_fixture.run(
+        tmp_path,
+        labels=(),
+        extra_env={
+            "GH_LABELS_HOLD": str(hold),
+            "GH_LABELS_COUNT": str(counter),
+            "GH_LABELS_FLIP_AFTER": "1",
+        },
+    )
+
+    assert result.returncode != 0
+    assert _refusal("state:hold") in result.stderr, result.stderr
+    assert _merge_calls(log) == []
+    assert counter.read_text(encoding="utf-8").strip() == "2", counter.read_text()
 
 
 def test_a_label_that_only_contains_a_blocking_name_does_not_block(tmp_path) -> None:

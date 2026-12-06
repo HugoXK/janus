@@ -51,7 +51,11 @@ drift apart.
    the same SHA; `risk:T1` and `risk:T2` need one compliant PASS (a `risk:T1` PR
    whose changed paths raise the floor inherits the higher tier's requirement).
    The claim comment is `claim: <seat> at <sha>` before any review and carries
-   that seat's `Seat-token-sha256:` (see [docs/REVIEW.md](REVIEW.md)).
+   that seat's `Seat-token-sha256:` (see [docs/REVIEW.md](REVIEW.md)). `<seat>`
+   must be on the in-repo roster (`REVIEWER_SEATS` in
+   `.github/scripts/seat_token.py`): a name outside it is refused with the roster
+   listed, and a verdict's `Reviewer:` line, when present, must name the seat
+   that claimed the head.
    A verdict whose `Seat-token:` does not bind to a claim at the live head is
    refused, and `Written-by:` is a human label, not an authorization.
    **The claim must precede the verdict.** The gate reads the claim comment's
@@ -95,13 +99,18 @@ drift apart.
    reads the same table (`SEATS_BY_TIER` in `.github/scripts/seat_token.py`,
    #556), so a `risk:T3` head with one seat is red before anyone reaches for a
    merge button, and a shortfall reads
-   `seat: risk:t3 needs 2 seats at <head>; found Reviewer 1`.
+   `seat: risk:t3 needs 2 seats at <head>; found Janus Reviewer 1`.
 3. **All required checks are green** on that SHA: `tests-ok`, `review-gate`,
-   `merge-gate`. A re-run that turns a red green counts only for the run it
-   re-ran.
+   `merge-gate`. Each context is read by its **newest attempt at that head**
+   (#557 AC10): an older failure does not outvote a newer success, an older
+   success does not hide a newer failure, and a run whose `head_sha` is another
+   head does not count at all. A re-run that turns a red green counts only for
+   the run it re-ran.
 4. **No `security-block`** label or comment is open on the PR. `merge-pr.sh`
    also refuses `state:hold` and `needs-owner` labels, and refuses the merge
-   when the label set cannot be read (#557).
+   when the label set cannot be read (#557). The label set is read twice — before
+   the gates and again immediately before the merge argv — so a hold added while
+   the gates run is seen instead of outrun (#561 R1).
 5. **For the effective `risk:T2`/`risk:T3` tier, a Security clearance row is
    bound to that SHA:** a comment whose first line is
    `Security: no blocker at <40-hex>` by a login in `SECURITY_LOGINS`.

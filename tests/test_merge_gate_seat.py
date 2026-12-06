@@ -50,7 +50,7 @@ REVIEW_ACCOUNT = "HugoXK-bot"
 def _claim(
     *,
     head: str = HEAD,
-    seat: str = "Reviewer 1",
+    seat: str = "Janus Reviewer 1",
     token_hash: str = SEAT_HASH,
     login: str = DISPATCHER,
 ) -> dict:
@@ -115,7 +115,7 @@ def test_a_matching_claim_and_token_are_green(monkeypatch) -> None:
     )
 
     assert ok is True, detail
-    assert "seat: PASS bound to Reviewer 1" in detail
+    assert "seat: PASS bound to Janus Reviewer 1" in detail
 
 
 def test_the_same_seat_and_token_on_a_second_comment_still_is_one_claim(monkeypatch) -> None:
@@ -190,7 +190,7 @@ def test_a_token_claimed_by_two_seats_is_refused(monkeypatch) -> None:
     ok, detail = _evaluate(
         monkeypatch,
         reviews=[_review(_pass())],
-        comments=[_claim(), _claim(seat="Reviewer 2")],
+        comments=[_claim(), _claim(seat="Janus Reviewer 2")],
     )
 
     assert ok is False
@@ -291,7 +291,7 @@ def test_a_token_only_inside_a_fence_is_not_evidence(monkeypatch) -> None:
 # --- the claim side -------------------------------------------------------
 
 
-def _legacy_claim(*, login: str = DISPATCHER, seat: str = "Reviewer 1") -> dict:
+def _legacy_claim(*, login: str = DISPATCHER, seat: str = "Janus Reviewer 1") -> dict:
     """A pre-protocol claim: `claim:` line, no `Seat-token-sha256:` line."""
 
     return {
@@ -311,7 +311,7 @@ def test_a_legacy_claim_does_not_refuse_a_valid_verdict(monkeypatch) -> None:
     )
 
     assert ok is True, detail
-    assert "seat: PASS bound to Reviewer 1" in detail
+    assert "seat: PASS bound to Janus Reviewer 1" in detail
 
 
 def test_a_legacy_claim_alone_still_refuses_and_says_so(monkeypatch) -> None:
@@ -334,13 +334,13 @@ def test_a_stranger_claim_shaped_comment_cannot_refuse_the_pr(monkeypatch) -> No
     )
 
     assert ok is True, detail
-    assert "seat: PASS bound to Reviewer 1" in detail
+    assert "seat: PASS bound to Janus Reviewer 1" in detail
 
 
 def test_a_stranger_cannot_claim_a_seat_even_with_a_hash(monkeypatch) -> None:
     stranger = {
         "user": {"login": "some-passer-by"},
-        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+        "body": f"claim: Janus Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
     }
 
     ok, detail = _evaluate(
@@ -354,7 +354,7 @@ def test_a_stranger_cannot_claim_a_seat_even_with_a_hash(monkeypatch) -> None:
 def test_a_dispatcher_claim_with_a_malformed_hash_is_refused(monkeypatch) -> None:
     claim = {
         "user": {"login": DISPATCHER},
-        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH[:-1]}\n",
+        "body": f"claim: Janus Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH[:-1]}\n",
     }
 
     ok, detail = _evaluate(
@@ -442,7 +442,7 @@ def test_a_main_account_claim_binds_a_review_account_verdict(monkeypatch) -> Non
     )
 
     assert ok is True, detail
-    assert "seat: PASS bound to Reviewer 1" in detail
+    assert "seat: PASS bound to Janus Reviewer 1" in detail
 
 
 def test_a_comment_without_an_author_is_not_a_dispatcher_claim(monkeypatch) -> None:
@@ -451,7 +451,7 @@ def test_a_comment_without_an_author_is_not_a_dispatcher_claim(monkeypatch) -> N
     # author-less comment authorize a seat, so the empty login must read as
     # "no claim" and refuse the PASS by name.
     comment = {
-        "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+        "body": f"claim: Janus Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
     }
     ok, detail = _evaluate(
         monkeypatch, reviews=[_review(_pass())], comments=[comment]
@@ -506,7 +506,7 @@ def test_the_cli_verifies_from_files(tmp_path: Path, capsys) -> None:
     )
 
     assert code == 0
-    assert "seat: PASS bound to Reviewer 1" in capsys.readouterr().out
+    assert "seat: PASS bound to Janus Reviewer 1" in capsys.readouterr().out
 
 
 def test_the_cli_refuses_an_unbound_verdict(tmp_path: Path, capsys) -> None:
@@ -521,3 +521,89 @@ def test_the_cli_refuses_an_unbound_verdict(tmp_path: Path, capsys) -> None:
 
     assert code == 1
     assert "no bare `Seat-token:` line" in capsys.readouterr().out
+
+
+# --- #557 AC9: the roster is the authority, and Reviewer: must agree --------
+
+
+def test_a_claim_naming_a_seat_outside_the_roster_is_refused(monkeypatch) -> None:
+    """#498's `Janus Reviewer A`: a seat label used to be a free string.
+
+    The dispatcher typed it, so it existed; nothing compared it to a list. The
+    refusal names the seat and the roster, because the dispatcher is the one who
+    has to post a claim that works.
+    """
+
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(seat="Janus Reviewer A")],
+    )
+
+    assert ok is False
+    assert "Janus Reviewer A" in detail, detail
+    assert "not a registered reviewer seat" in detail, detail
+    assert "Janus Reviewer 1" in detail and "Janus Reviewer 2" in detail, detail
+
+
+def test_the_roster_is_a_single_in_repo_list() -> None:
+    # The merge path must not read a tree-external roster at gate time.
+    assert seat_token.REVIEWER_SEATS == ("Janus Reviewer 1", "Janus Reviewer 2")
+    source = Path(seat_token.__file__).read_text(encoding="utf-8")
+    assert "TEAMS.md" not in source
+
+
+def test_the_verdict_must_name_the_seat_that_claimed_the_head(monkeypatch) -> None:
+    """#506: the verdict said `Reviewer: Janus Reviewer 2`, the claim said 1.
+
+    The token matched the claim's digest, so hash binding passed and the merge
+    went through; the two names were never compared.
+    """
+
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "Reviewer: Janus Reviewer 2\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(monkeypatch, reviews=[_review(body)], comments=[_claim()])
+
+    assert ok is False
+    assert "Reviewer: Janus Reviewer 2" in detail, detail
+    assert "Janus Reviewer 1" in detail, detail
+
+
+def test_the_verdict_may_name_the_claiming_seat_in_any_case(monkeypatch) -> None:
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "Reviewer: janus reviewer 1\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(monkeypatch, reviews=[_review(body)], comments=[_claim()])
+
+    assert ok is True, detail
+
+
+def test_a_verdict_without_a_reviewer_line_still_binds(monkeypatch) -> None:
+    """Older verdicts carry no declaration; absence is not a mismatch."""
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(_pass())], comments=[_claim()]
+    )
+
+    assert ok is True, detail
+
+
+def test_two_reviewer_lines_are_refused(monkeypatch) -> None:
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "Reviewer: Janus Reviewer 1\n"
+        "Reviewer: Janus Reviewer 2\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(monkeypatch, reviews=[_review(body)], comments=[_claim()])
+
+    assert ok is False
+    assert "2 `Reviewer:` lines" in detail, detail

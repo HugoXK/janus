@@ -59,7 +59,7 @@ def _install(
             return [
                 {
                     "user": {"login": "HugoXK"},
-                    "body": f"claim: Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+                    "body": f"claim: Janus Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
                     # A claim is stamped by the API; the gate refuses one it
                     # cannot show to precede the verdict (#545).
                     "created_at": "2026-12-03T23:00:00Z",
