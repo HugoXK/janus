@@ -49,6 +49,25 @@ process convention.
 6. **Storage.** Approvals and audit reuse the existing SQLite store (migration
    v7) so as-of queries and backup follow the rest of the data.
 
+### 7. Per-caller store boundary
+
+`JANUS_MCP_ISOLATION` (`1`/`true`/`yes`/`on`, case-insensitive; unset, `shared`,
+`0`/`false` keep the shared store) selects a per-caller database at
+`$JANUS_HOME/callers/<caller-id>/janus.db`. `caller.json`
+(`{"caller_id": "<raw id>"}`) marks the directory, so a store found on disk
+names the caller it belongs to. Caller ids must match
+`^[a-z0-9][a-z0-9-]{0,63}$`; an invalid id, or two ids that collide after
+slugging, is refused before any directory is created. A caller's beliefs,
+outcomes and calibration live in its own store, so calibration is per caller
+identity and is never averaged across callers. The boundary is the tool
+boundary, not OS isolation: a process running as the same OS user can still open
+any of these files directly.
+
+*Status:* the resolver (`caller_store_path`) and the server wiring land in #574
+and #575. On `main` at `8f9dedad`, `build_server` still opens
+`settings.database` once (`core/janus/mcp/server.py:185`), so the variable is not
+read yet and every caller shares one store.
+
 ## Consequences
 
 - The default MCP server now denies everything until a token registry is
@@ -60,6 +79,10 @@ process convention.
 - `write` does not imply `admin` and vice versa. A single caller with both can
   self-approve; the documented deployment keeps `admin` out of the agent
   process.
+- With per-caller stores enabled, calibration is per caller identity: two
+  callers do not share an evidence base, and comparing them is a deliberate
+  export rather than a query. That behaviour is decided here and is not live
+  until #575 lands (see decision 7's status line).
 - Audit rows are not hash-chained or signed (JAN-148 is the tamper-evident
   ledger). Reopen this decision if a hash chain is required, if a hosted or
   remote transport is added, or if approvals need to bind to a human identity
