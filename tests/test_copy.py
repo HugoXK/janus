@@ -31,13 +31,12 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
+from typing import Any
 
-import click
 import pytest
 import typer
 
 from janus.brief.render import render_text
-from janus.cli import app
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -167,9 +166,14 @@ def _cli_surfaces() -> list[tuple[str, str]]:
     is a violation in what `janus --help` prints.
     """
 
+    from janus.cli import app  # imported here: the CLI is one surface, not the suite's cost
+
     command = typer.main.get_command(app)
     rows: list[tuple[str, str]] = []
-    stack: list[tuple[str, click.Command]] = [(str(command.name or "janus"), command)]
+    # Duck-typed on purpose: the object Typer returns is `click`'s command class
+    # in some releases and Typer's own in others, and naming it would add a
+    # dependency the test job does not install (#512 CI caught exactly that).
+    stack: list[tuple[str, Any]] = [(str(command.name or "janus"), command)]
     while stack:
         name, current = stack.pop()
         parts = [current.help or ""]
