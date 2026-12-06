@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python 3.11+
@@ -24,6 +25,61 @@ PROVIDER_ENV = {
 }
 
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+
+
+class ConfigError(ValueError):
+    """A settings value was rejected, with a stable machine-readable code."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+DSN_SCHEMES = frozenset({"postgresql"})
+
+
+def _validated_dsn(value: str) -> str:
+    """Reject a DSN the store cannot open, without echoing its password."""
+
+    parts = urlsplit(value)
+    if parts.scheme not in DSN_SCHEMES:
+        raise ConfigError(
+            f"unsupported DSN scheme {parts.scheme!r}; "
+            f"expected one of {sorted(DSN_SCHEMES)}",
+            code="dsn_invalid",
+        )
+    try:
+        _port = parts.port
+    except ValueError:
+        # urlsplit defers port parsing; reading it raises. Only the host is
+        # safe to echo: the userinfo may hold a password.
+        raise ConfigError(
+            f"invalid port in DSN for host {parts.hostname or '<unknown>'}",
+            code="dsn_invalid",
+        ) from None
+    if not parts.hostname:
+        raise ConfigError(
+            f"DSN for scheme {parts.scheme!r} must name a host",
+            code="dsn_invalid",
+        )
+    if not parts.path or parts.path == "/":
+        raise ConfigError(
+            f"DSN for host {parts.hostname} must name a database",
+            code="dsn_invalid",
+        )
+    return value
+
+
+def _redacted_dsn(dsn: str) -> str:
+    """The DSN with its password replaced by ``***``; never the raw value."""
+
+    parts = urlsplit(dsn)
+    if parts.password is None:
+        return dsn
+    userinfo, _, hostinfo = parts.netloc.rpartition("@")
+    user = userinfo.partition(":")[0]
+    return urlunsplit(
+        (parts.scheme, f"{user}:***@{hostinfo}", parts.path, parts.query, parts.fragment)
+    )
 
 
 @dataclass(frozen=True)
@@ -50,6 +106,7 @@ class Settings:
     providers: dict[str, str] = field(default_factory=dict, repr=False)
     data: dict[str, Any] = field(default_factory=dict)
     config_path: Optional[Path] = None
+    dsn: Optional[str] = field(default=None, repr=False)
 
     @property
     def database(self) -> str:
@@ -63,6 +120,7 @@ class Settings:
         return {
             "home": str(self.home),
             "database": self.database,
+            "dsn": _redacted_dsn(self.dsn) if self.dsn else None,
             "timezone": self.timezone,
             "log_level": self.log_level,
             "config_path": str(self.config_path) if self.config_path else None,
@@ -185,6 +243,8 @@ def load_settings(
     db_path = Path(db_raw).expanduser() if db_raw else None
     timezone_name = str(pick("timezone", "JANUS_TIMEZONE", "UTC"))
     log_level = str(pick("log_level", "JANUS_LOG_LEVEL", "INFO")).upper()
+    dsn_raw = pick("dsn", "JANUS_DSN", None)
+    dsn = _validated_dsn(str(dsn_raw)) if dsn_raw else None
 
     providers = {
         key: str(value)
@@ -220,6 +280,7 @@ def load_settings(
         providers=providers,
         data=data,
         config_path=candidate_config,
+        dsn=dsn,
     )
 
 
