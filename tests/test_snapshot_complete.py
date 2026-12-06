@@ -204,3 +204,51 @@ def test_a_complete_snapshot_written_to_a_file_is_not_marked(tmp_path) -> None:
     assert written["truncated"] is False
     assert written["count"] == 3
     assert written["snapshot_hash"] == _canonical_hash(written)
+
+
+def test_count_matches_a_kind_and_snapshot_scoped_page() -> None:
+    store = JanusStore(":memory:")
+    rows = [
+        ("o1", ObservationKind.price, "snap-price"),
+        ("o2", ObservationKind.news, "snap-news"),
+        ("o3", ObservationKind.news, "snap-news"),
+    ]
+    for observation_id, kind, snapshot_id in rows:
+        store.insert_observation(
+            Observation(
+                id=observation_id,
+                entity_id="ACME",
+                kind=kind,
+                source="wire",
+                published_at=T - timedelta(hours=1),
+                observed_at=T - timedelta(hours=1),
+                value={"value": observation_id},
+                raw_hash=f"hash-{observation_id}",
+                snapshot_id=snapshot_id,
+            )
+        )
+
+    for mode in ("published", "observed"):
+        # The unfiltered count is unchanged: all three rows are in the window.
+        assert store.count_observations_as_of("ACME", T, mode=mode) == 3
+
+        news_page = store.query_observations_as_of(
+            "ACME", T, kind=ObservationKind.news, mode=mode, limit=None
+        )
+        assert store.count_observations_as_of(
+            "ACME", T, kind=ObservationKind.news, mode=mode
+        ) == len(news_page) == 2
+
+        snapshot_page = store.query_observations_as_of(
+            "ACME", T, snapshot_id="snap-news", mode=mode, limit=None
+        )
+        assert store.count_observations_as_of(
+            "ACME", T, snapshot_id="snap-news", mode=mode
+        ) == len(snapshot_page) == 2
+        assert store.count_observations_as_of(
+            "ACME", T, snapshot_id="snap-price", mode=mode
+        ) == len(
+            store.query_observations_as_of(
+                "ACME", T, snapshot_id="snap-price", mode=mode, limit=None
+            )
+        ) == 1
