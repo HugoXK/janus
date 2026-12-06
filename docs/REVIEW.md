@@ -101,6 +101,13 @@ reports whole seconds, so the tie is not evidence either way. A claim from a
 real login with no `created_at` is refused, never assumed early; the operator
 CLI's bare bodies are files rather than comments and keep their old behaviour.
 
+Only a **submitted** review is a verdict. A draft (`PENDING`) review carries
+`submitted_at: null` and a real `created_at`, so it would sort ahead of an
+already submitted PASS and be refused for a field it can never have; the gate
+therefore orders submitted reviews only (#554). When the reviewer has drafts on
+the PR and no submitted verdict, the waiting message names their ids and says
+`submit it to make it one`.
+
 ## What the gate does with it
 
 `review_gate.evaluate()` — used by the `review-gate` workflow and by
@@ -124,6 +131,7 @@ Named refusals, all of them red:
 | claim after the verdict | `seat: the claim at … was created …, after the verdict was submitted …` |
 | claim with no time | `seat: the claim at … has no created_at …` |
 | verdict with no time | `seat: the verdict has no submitted_at …` |
+| only drafts from the reviewer | `waiting for 'Verdict: PASS at …` … `drafts (#…)` … `a draft is not a verdict — submit it to make it one` |
 
 ## Operator step for the shell path
 

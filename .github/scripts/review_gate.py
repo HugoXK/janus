@@ -285,7 +285,15 @@ def evaluate() -> tuple[bool, str]:
     ]
 
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
-    for review in _newest([row for row in reviews if row["user"]["login"] == reviewer]):
+    mine = [row for row in reviews if row["user"]["login"] == reviewer]
+    # A draft is not a verdict (#554). A PENDING review carries
+    # `submitted_at: null` but a real `created_at`, so `_newest` — which sorts on
+    # either field — would sort the draft ahead of an already submitted PASS and
+    # the gate would refuse it for a field it can never have, shadowing the
+    # verdict that is actually there. Order only what was submitted; a submitted
+    # review that somehow lacks the field is still refused by `_ordering_failure`.
+    drafts = [row for row in mine if not row.get("submitted_at")]
+    for review in _newest([row for row in mine if row.get("submitted_at")]):
         verdict = bound_verdict(review.get("body") or "", head)
         if verdict == "PASS":
             bad, notes = check_refs(review.get("body") or "", head)
@@ -323,11 +331,18 @@ def evaluate() -> tuple[bool, str]:
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
 
-    return (
-        False,
+    waiting = (
         f"waiting for 'Verdict: PASS at {head}' from {reviewer} "
-        "(the adjacent token must be the full head SHA)",
+        "(the adjacent token must be the full head SHA)"
     )
+    if drafts:
+        ids = ", ".join(f"#{row.get('id')}" for row in drafts)
+        waiting += (
+            f"; {len(drafts)} review(s) from {reviewer} are still drafts ({ids})"
+            " with `submitted_at: null`, and a draft is not a verdict — submit it"
+            " to make it one"
+        )
+    return False, waiting
 
 
 def main() -> None:
