@@ -81,20 +81,17 @@ def _login(row: dict[str, Any]) -> str:
     return ((row.get("user") or {}).get("login") or "").strip()
 
 
-def claim_comments(
-    comments: list[dict[str, Any]],
-) -> list[tuple[str, str, Optional[str]]]:
-    """``(login, body, created_at)`` rows: only a dispatcher comment can be a claim.
+def claim_comments(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The API rows, unchanged: ``seat_token`` owns the claim parser.
 
-    The timestamp travels with the body so that ``seat_token.verify()`` can
-    refuse a claim posted after the verdict it authorizes (#545). Dropping it
-    here was half of the defect: the gate then had nothing to compare.
+    The rows carry the author, the timestamp and the comment id. The timestamp
+    lets ``seat_token.verify()`` refuse a claim posted after the verdict it
+    authorizes (#545); the id lets it name an ignored claim's author instead of
+    dropping it silently (#559 item 4). Re-projecting the rows here used to drop
+    the id.
     """
 
-    return [
-        (_login(comment), comment.get("body") or "", comment.get("created_at"))
-        for comment in comments
-    ]
+    return comments
 
 
 def seat_verdicts(
@@ -182,6 +179,14 @@ def verdict_failures(
                 # fixes, and a bare count cannot tell them apart.
                 message += "; " + "; ".join(details)
             failures.append(message)
+
+    # #565: checked last so a named refusal above wins. Two live verdicts by the
+    # same seat are still refused when the newest one is a valid PASS.
+    duplicate = review_gate.live_verdict_failure(
+        mine, reviewer, head, seats_required(labels)
+    )
+    if duplicate is not None and not failures:
+        failures.append(duplicate)
     return failures
 
 
@@ -230,6 +235,147 @@ def security_row_failures(
     # ``security row:`` (or ``security row at …``), and prefixing again reads
     # as two separate complaints.
     return [detail[-1]]
+
+
+DEFAULT_BRANCH = "main"
+
+
+def _ruleset_applies_to_default(ruleset: dict[str, Any]) -> bool:
+    """Whether a ruleset's ref condition covers the default branch.
+
+    GitHub encodes ``main`` as ``refs/heads/main``, ``~DEFAULT_BRANCH`` or
+    ``~ALL``; a ruleset with no condition covers every ref. An id-only include
+    (a name GitHub does not document) is not the default branch.
+    """
+
+    conditions = ruleset.get("conditions") or {}
+    ref_name = conditions.get("ref_name") or {}
+    include = ref_name.get("include") or []
+    if not include:
+        return True
+    wanted = {str(item).casefold() for item in include}
+    return bool(
+        wanted & {"~default_branch", "~all", "main", "refs/heads/main"}
+    )
+
+
+def required_contexts(
+    protection: object, rulesets: object
+) -> list[str]:
+    """The required check contexts: branch protection **union** every active ruleset.
+
+    `#567`: the read used to be protection **or** rulesets. A ruleset-only
+    context (the `chief-merge-authorization` fence) was invisible whenever the
+    protection read succeeded, so a green checker met a red GitHub at
+    ``gh pr merge``. Order follows protection first, then rulesets, so the
+    refusal list is stable and a test can compare it.
+    """
+
+    names: list[str] = []
+
+    def add(value: object) -> None:
+        text = str(value or "").strip()
+        if text and text not in names:
+            names.append(text)
+
+    if isinstance(protection, dict):
+        checks = protection.get("required_status_checks") or {}
+        if isinstance(checks, dict):
+            for context in checks.get("contexts") or []:
+                add(context)
+            for row in checks.get("checks") or []:
+                if isinstance(row, dict):
+                    add(row.get("context"))
+
+    for ruleset in rulesets or []:
+        if not isinstance(ruleset, dict):
+            continue
+        if str(ruleset.get("enforcement") or "").casefold() != "active":
+            continue
+        if str(ruleset.get("target") or "branch").casefold() != "branch":
+            continue
+        if not _ruleset_applies_to_default(ruleset):
+            continue
+        for rule in ruleset.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            if str(rule.get("type") or "").casefold() != "required_status_checks":
+                continue
+            parameters = rule.get("parameters") or {}
+            for row in parameters.get("required_status_checks") or []:
+                add(row.get("context") if isinstance(row, dict) else row)
+            for context in parameters.get("contexts") or []:
+                add(context)
+    return names
+
+
+def check_run_names(payload: object) -> set[str]:
+    """Every check-run name reported for the head, whatever its status.
+
+    Existence is this function's question; ``merge_gate_status.py`` owns greenness.
+    Counting a queued run as present keeps the two refusals from disagreeing: a
+    missing context is named here, a red one is named there.
+    """
+
+    names: set[str] = set()
+    if not isinstance(payload, dict):
+        return names
+    for run in payload.get("check_runs") or []:
+        if not isinstance(run, dict):
+            continue
+        name = str(run.get("name") or "").strip()
+        if name:
+            names.add(name)
+    return names
+
+
+def missing_contexts(required: list[str], present: set[str]) -> list[str]:
+    """The required contexts with no run at the head, in required order."""
+
+    return [name for name in required if name not in present]
+
+
+def read_required_contexts(repo: str, head: str) -> tuple[list[str], set[str]]:
+    """Read the union rules and the head's check-run names over the API.
+
+    A 404 from branch protection is "no protection configured", not a failure; a
+    ruleset whose list entry does not embed its rules is fetched by id. Every
+    other API error is raised so ``main()`` can refuse instead of merging on a
+    partially read rule set.
+    """
+
+    protection: object = None
+    try:
+        protection = _api(repo, f"/branches/{DEFAULT_BRANCH}/protection")
+    except RuntimeError as exc:
+        if "404" not in str(exc):
+            raise
+
+    try:
+        listed = _api(repo, "/rulesets")
+    except RuntimeError as exc:
+        if "404" not in str(exc):
+            raise
+        listed = []
+
+    details: list[dict[str, Any]] = []
+    for row in listed or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("enforcement") or "").casefold() != "active":
+            continue
+        if isinstance(row.get("rules"), list):
+            details.append(row)
+            continue
+        ruleset_id = row.get("id")
+        if ruleset_id is None:
+            continue
+        detail = _api(repo, f"/rulesets/{ruleset_id}")
+        if isinstance(detail, dict):
+            details.append(detail)
+
+    payload = _api(repo, f"/commits/{head}/check-runs?per_page=100")
+    return required_contexts(protection, details), check_run_names(payload)
 
 
 def evaluate(
@@ -314,7 +460,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     labels = [label.get("name", "") for label in pr.get("labels") or []]
+    try:
+        required, present = read_required_contexts(args.repo, head)
+    except RuntimeError as exc:
+        print(
+            f"DO NOT MERGE: cannot read the required contexts for "
+            f"{args.repo}@{head[:12]}: {exc}"
+        )
+        return 1
     row_failures = security_row_failures(args.repo, args.pr, Path(args.merge_gate))
+    row_failures = [
+        *row_failures,
+        *(
+            f"required context '{context}' has no run at {head}"
+            for context in missing_contexts(required, present)
+        ),
+    ]
     failures = evaluate(pr, reviews, comments, labels, head, row_failures)
 
     for failure in failures:
