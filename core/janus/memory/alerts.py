@@ -354,7 +354,18 @@ def evaluate_alerts(
             store, *cool_key, clock
         )
         if previous is not None:
-            elapsed = (clock - previous).total_seconds()
+            if event.fired_at == previous:
+                # The candidate *is* the alert already on record. The cooldown
+                # then waits from that alert, so a plain re-evaluation of one
+                # event re-emits it only once the wall clock has cleared the
+                # window; nothing here depends on where the event sits inside
+                # ``as_of``.
+                elapsed = (clock - previous).total_seconds()
+            else:
+                # Two distinct alerts: the cooldown decides on the gap between
+                # them, never on how far ``as_of`` sits past either one. Events
+                # are visited newest first, so the gap can be negative.
+                elapsed = abs((event.fired_at - previous).total_seconds())
             if elapsed < rule.cooldown_seconds:
                 suppressed += 1
                 continue
