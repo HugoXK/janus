@@ -19,6 +19,11 @@ def _as_arrays(
     return p, y
 
 
+def _check_bins(bins: int) -> None:
+    if isinstance(bins, bool) or not isinstance(bins, int) or bins < 1:
+        raise ValueError(f"bins must be an int >= 1; got {bins!r}")
+
+
 def brier_score(probabilities: Sequence[float], outcomes: Sequence[float]) -> float:
     """Mean squared error between forecast probabilities and binary outcomes."""
 
@@ -42,6 +47,7 @@ def reliability_curve(
     Empty bins carry ``None`` rather than NaN so the report is strict JSON.
     """
 
+    _check_bins(bins)
     p, y = _as_arrays(probabilities, outcomes)
     edges = np.linspace(0.0, 1.0, bins + 1)
     curve: list[dict[str, float | int | None]] = []
@@ -78,6 +84,7 @@ def reliability_curve(
 def expected_calibration_error(
     probabilities: Sequence[float], outcomes: Sequence[float], bins: int = 10
 ) -> float:
+    _check_bins(bins)
     p, y = _as_arrays(probabilities, outcomes)
     curve = reliability_curve(p.tolist(), y.tolist(), bins=bins)
     total = len(p)
