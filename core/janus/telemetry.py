@@ -176,11 +176,16 @@ def _exporter_from(value: Optional[str]) -> _Exporter:
     if not value:
         return _NullExporter()
     text = str(value).strip()
-    if text.startswith("file://"):
+    if text.startswith("file:///"):
+        # Only the three-slash form is a path (#616): ``file://spans.jsonl``
+        # would otherwise turn into the relative path ``spans.jsonl`` and the
+        # first span would write next to whatever directory the host runs in.
         path = text[len("file://") :]
-        if not path:
-            return _refuse("file:// needs a path")
         return _FileExporter(Path(path))
+    if text.startswith("file://"):
+        return _refuse(
+            "file:// needs an absolute path; write file:///path (three slashes)"
+        )
     if text == "otel":
         try:
             return _OtelExporter()

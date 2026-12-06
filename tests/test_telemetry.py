@@ -937,3 +937,40 @@ def test_an_unavailable_otel_extra_says_install_not_invalid(
     assert message.startswith("JANUS_TRACES: otel is accepted but this install")
     assert "janus-market[otel]" in message
     assert "invalid" not in message
+
+
+def test_relative_file_url_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#616 AC1: ``file://relative`` is not a path form and writes nothing."""
+
+    caplog.set_level(logging.WARNING, logger="janus.telemetry")
+    monkeypatch.chdir(tmp_path)
+
+    assert telemetry.configure_traces("file://spans.jsonl") is False
+    with telemetry.span("demo"):
+        pass
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 1, messages
+    assert "accepted forms are file:///path and otel" in messages[0]
+    assert not (tmp_path / "spans.jsonl").exists()
+
+
+def test_empty_and_bare_paths_are_still_refused(tmp_path: Path) -> None:
+    """#616 AC3: ``file://`` and a bare path stay off, and create no file."""
+
+    assert telemetry.configure_traces("file://") is False
+    assert telemetry.configure_traces("spans.jsonl") is False
+    assert not (tmp_path / "spans.jsonl").exists()
+
+
+def test_an_absolute_file_url_still_writes(tmp_path: Path) -> None:
+    """#616 AC2: the three-slash form keeps working, unchanged."""
+
+    target = tmp_path / "spans.jsonl"
+    assert telemetry.configure_traces(f"file://{target}") is True
+    with telemetry.span("demo"):
+        pass
+    assert target.exists()
+    assert json.loads(target.read_text().splitlines()[0])["name"] == "demo"
