@@ -54,7 +54,6 @@ nav:
       - "Release manifest and install-side verification": RELEASE.md
       - "v0.1.0 release plan": RELEASE_0.1.0.md
       - "Observability: logs, traces, metrics": OBSERVABILITY.md
-      - "Performance budgets at 10M observations": PERFORMANCE.md
       - "Security threat model": SECURITY-THREAT-MODEL.md
       - "Tamper-evident audit chain": AUDIT-CHAIN.md
       - "Data licensing and entitlement policy": LICENSING.md
