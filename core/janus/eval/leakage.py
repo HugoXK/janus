@@ -330,17 +330,22 @@ def fuzz_temporal_guard(
 ) -> LeakageReport:
     """Run future-row, restatement, duplicate, and shuffle attacks.
 
-    The base view is the guard's answer at ``as_of``. Every attack then checks
-    one property of that answer. A malformed base fixture raises before any
-    attack runs, so a broken fixture is not reported as a passing guard.
+    The base view is the guard's own answer at ``as_of``: a guard that narrows
+    the visible set (validity windows, entity filters) must not be scored
+    against the wider reference view. Every attack then checks one property of
+    that answer. A guard whose own answer already contains rows published after
+    ``as_of`` fails ``future-row`` instead of setting a leaky baseline, and a
+    malformed base fixture raises before any attack runs, so a broken fixture is
+    not reported as a passing guard.
     """
 
     stamp = _aware(as_of, "as_of")
     base_rows = tuple(sorted(rows, key=_sort_key))
     if not base_rows:
         raise InvalidTemporalRow("fixture has no rows")
-    base = tuple(published_guard(base_rows, stamp))
+    base = tuple(guard(base_rows, stamp))
     base_ids = _ids(base)
+    base_future = _ids(row for row in base if row.published_at > stamp)
 
     attacks: list[AttackResult] = []
 
@@ -358,16 +363,27 @@ def fuzz_temporal_guard(
             value={"leak": True},
         ),
     )
-    attacks.append(
-        _unchanged_attack(
-            "future-row",
-            base_ids,
-            future_rows,
-            base_rows + future_rows,
-            stamp,
-            guard,
+    if base_future:
+        attacks.append(
+            AttackResult(
+                "future-row",
+                False,
+                "the guard's answer at as_of contains rows published after as_of",
+                (),
+                base_future,
+            )
         )
-    )
+    else:
+        attacks.append(
+            _unchanged_attack(
+                "future-row",
+                base_ids,
+                future_rows,
+                base_rows + future_rows,
+                stamp,
+                guard,
+            )
+        )
 
     anchor = base[0] if base else base_rows[0]
     revision = TemporalRow(

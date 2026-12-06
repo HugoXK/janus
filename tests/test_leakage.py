@@ -259,3 +259,53 @@ def test_service_runs_the_suite_and_keeps_the_negative_control() -> None:
     leaked = service.leakage_fuzz(_inline_rows(), AS_OF, leaked=True)
     assert leaked["ok"] is False
     assert any(not attack["passed"] for attack in leaked["attacks"])
+
+
+def _narrowing_guard(rows, as_of) -> tuple[TemporalRow, ...]:
+    """A validity-window guard: the visible rows minus one entity."""
+
+    return tuple(
+        row for row in published_guard(rows, as_of) if row.row_id != "r2"
+    )
+
+
+def _issue_fixture() -> list[TemporalRow]:
+    """The #627 fixture: r3 is published after as_of, r2 is narrowed out."""
+
+    return [
+        TemporalRow("r1", "k", datetime(2026, 1, 1, tzinfo=timezone.utc), 1),
+        TemporalRow("r2", "k", datetime(2026, 1, 2, tzinfo=timezone.utc), 2),
+        TemporalRow("r3", "k", datetime(2026, 1, 20, tzinfo=timezone.utc), 3),
+    ]
+
+
+def test_a_narrowing_guard_is_not_reported_as_a_leak() -> None:
+    report = fuzz_temporal_guard(
+        _issue_fixture(),
+        as_of=datetime(2026, 1, 10, tzinfo=timezone.utc),
+        guard=_narrowing_guard,
+    )
+
+    assert report.ok is True, [
+        (attack.attack, attack.detail) for attack in report.attacks if not attack.passed
+    ]
+    assert report.leaked == ()
+
+
+def test_a_guard_that_adds_a_future_row_still_fails() -> None:
+    stamp = datetime(2026, 1, 10, tzinfo=timezone.utc)
+    future = TemporalRow(
+        "attack-future-in-base", "k", stamp + timedelta(seconds=1), {"leak": True}
+    )
+
+    def future_guard(rows, as_of) -> tuple[TemporalRow, ...]:
+        return tuple(published_guard(rows, as_of)) + (future,)
+
+    report = fuzz_temporal_guard(_issue_fixture(), as_of=stamp, guard=future_guard)
+
+    assert report.ok is False
+    future_attack = next(
+        attack for attack in report.attacks if attack.attack == "future-row"
+    )
+    assert future_attack.passed is False
+    assert future.row_id in report.leaked
