@@ -16,10 +16,18 @@ def percent_above_ma(prices: pd.DataFrame, window: int = 200) -> pd.Series:
 
 
 def new_highs_lows(prices: pd.DataFrame, window: int = 252) -> pd.DataFrame:
-    highs = prices.rolling(window=window, min_periods=window).max()
-    lows = prices.rolling(window=window, min_periods=window).min()
-    new_highs = (prices >= highs).sum(axis=1)
-    new_lows = (prices <= lows).sum(axis=1)
+    """Count closes that beat the previous ``window`` closes (#623).
+
+    The window ends *before* the row being counted: a rolling max that includes
+    today makes today's own price its own high, so a flat tape reads as a new
+    high and a new low on the same day. The comparison is strict, so a tie with
+    the prior high is not a new high either.
+    """
+
+    prior_highs = prices.shift(1).rolling(window=window, min_periods=window).max()
+    prior_lows = prices.shift(1).rolling(window=window, min_periods=window).min()
+    new_highs = (prices > prior_highs).sum(axis=1)
+    new_lows = (prices < prior_lows).sum(axis=1)
     return pd.DataFrame(
         {
             "new_highs": new_highs,
