@@ -1,10 +1,12 @@
-"""``scripts/post-review.sh``: a red checker means no review POST (#559 item 5).
+"""``scripts/post-review.sh``: one review POST, and no circular gate (#559 R1).
 
-The host-side wrapper that posts a verdict must first run ``check-verdict`` on
-the current head; a refusal prints the rc and the head and never reaches
-``gh api .../reviews``. A green run POSTs exactly one review and prints the line
-the merge record can quote. No network: the fake ``gh`` records the argv and the
-fake ``python3`` stands in for the checker.
+The wrapper must not gate the POST on ``check-verdict``: that checker reads the
+verdicts, so a head with no verdict is red by construction and the first verdict
+makes it red again through the duplicate rule. The tests prove the wrapper
+posts at a head with no verdict, that a failing ``check-verdict`` binary is
+never invoked, and that the real refusals (empty body, a body that names another
+head, an unreadable head, a failed POST) still keep the review off the wire. No
+network: the fake ``gh`` records the argv.
 """
 
 from __future__ import annotations
@@ -17,18 +19,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "post-review.sh"
 
 HEAD = "a" * 40
-MOVED = "b" * 40
 
 FAKE_GH = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$GH_LOG"
 case "$*" in
   "pr view "*"--json headRefOid"*)
-    if [ -n "${GH_MOVED:-}" ]; then
-      count=$(( $(cat "$GH_COUNT" 2>/dev/null || echo 0) + 1 ))
-      printf '%s' "$count" > "$GH_COUNT"
-      if [ "$count" -gt 1 ]; then echo "$GH_MOVED"; exit 0; fi
-    fi
+    if [ -n "${GH_NO_HEAD:-}" ]; then echo ""; exit 0; fi
     echo "$GH_HEAD" ;;
   "api --method POST "*"/pulls/"*"/reviews --input -")
     cat > "$GH_POSTED"
@@ -43,18 +40,13 @@ case "$*" in
 esac
 """
 
+# Stands in for any ``python3`` the wrapper might shell out to. It records the
+# call and fails: a ``check-verdict`` invocation must never happen before the
+# POST, so this file has to stay empty.
 FAKE_PY = """#!/usr/bin/env bash
 set -euo pipefail
-case "$*" in
-  *"check-verdict.py"*)
-    if [ "${PY_RC:-0}" -ne 0 ]; then
-      echo "DO NOT MERGE: verdict check failed"
-      exit "$PY_RC"
-    fi
-    echo "MERGE OK: owner/repo #7 at aaaaaaaaaaaa"
-    exit 0 ;;
-esac
-exec "$REAL_PYTHON" "$@"
+printf '%s\\n' "$*" >> "$GH_PY_LOG"
+exit 1
 """
 
 
@@ -63,7 +55,13 @@ def _write(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _run(tmp_path: Path, *, py_rc: int = 0, moved: str = "", post_fail: bool = False, body: str = "Verdict: PASS\nSeat-token: " + "c" * 32 + "\n"):
+def _run(
+    tmp_path: Path,
+    *,
+    no_head: bool = False,
+    post_fail: bool = False,
+    body: str = f"Verdict: PASS at {HEAD}\nSeat-token: " + "c" * 32 + "\n",
+):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     _write(bin_dir / "gh", FAKE_GH)
@@ -72,7 +70,6 @@ def _run(tmp_path: Path, *, py_rc: int = 0, moved: str = "", post_fail: bool = F
     (checkout / "scripts").mkdir(parents=True, exist_ok=True)
     (checkout / "scripts" / "post-review.sh").write_text(SCRIPT.read_text(), encoding="utf-8")
     (checkout / "scripts" / "post-review.sh").chmod(0o755)
-    (checkout / "scripts" / "check-verdict.py").write_text("", encoding="utf-8")
     body_file = tmp_path / "verdict.md"
     body_file.write_text(body, encoding="utf-8")
 
@@ -83,14 +80,11 @@ def _run(tmp_path: Path, *, py_rc: int = 0, moved: str = "", post_fail: bool = F
         "GH_TOKEN": "token",
         "GH_LOG": str(tmp_path / "gh.log"),
         "GH_POSTED": str(tmp_path / "posted.json"),
-        "GH_COUNT": str(tmp_path / "count"),
+        "GH_PY_LOG": str(tmp_path / "python.log"),
         "GH_HEAD": HEAD,
-        "PY_RC": str(py_rc),
-        "REAL_PYTHON": os.sys.executable,
-        "TMPDIR": str(tmp_path),
     }
-    if moved:
-        env["GH_MOVED"] = moved
+    if no_head:
+        env["GH_NO_HEAD"] = "1"
     if post_fail:
         env["GH_POST_FAIL"] = "1"
     import subprocess
@@ -103,42 +97,56 @@ def _run(tmp_path: Path, *, py_rc: int = 0, moved: str = "", post_fail: bool = F
         timeout=60,
     )
     log = (tmp_path / "gh.log").read_text() if (tmp_path / "gh.log").exists() else ""
-    return result, log
+    py_log = (tmp_path / "python.log").read_text() if (tmp_path / "python.log").exists() else ""
+    return result, log, py_log
 
 
 def _posts(log: str) -> list[str]:
     return [line for line in log.splitlines() if line.startswith("api --method POST")]
 
 
-def test_a_red_checker_posts_nothing(tmp_path) -> None:
-    result, log = _run(tmp_path, py_rc=1)
+def test_a_head_with_no_verdict_still_gets_the_review_posted(tmp_path) -> None:
+    """The gate is circular, so it is gone: no verdict is no reason to refuse."""
 
-    assert result.returncode != 0
-    assert _posts(log) == []
-    assert "check-verdict rc=1" in result.stderr
-    assert HEAD in result.stderr
-    assert "no review posted" in result.stderr
-
-
-def test_a_green_checker_posts_exactly_one_review(tmp_path) -> None:
-    result, log = _run(tmp_path)
+    result, log, py_log = _run(tmp_path)
 
     assert result.returncode == 0, result.stderr
+    assert py_log == "", py_log  # check-verdict is never invoked before the POST
     assert len(_posts(log)) == 1
-    assert f"review 4242 at {HEAD} via check-verdict rc=0" in result.stdout
+    assert f"review 4242 at {HEAD}" in result.stdout
+    posted = (tmp_path / "posted.json").read_text()
+    assert '"event":"APPROVE"' in posted
 
 
-def test_a_head_that_moves_while_the_checker_runs_posts_nothing(tmp_path) -> None:
-    result, log = _run(tmp_path, moved=MOVED)
+def test_the_review_is_posted_at_the_head_that_was_read(tmp_path) -> None:
+    result, log, _ = _run(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert len([line for line in log.splitlines() if line.startswith("pr view")]) == 1
+
+
+def test_an_unreadable_head_is_refused_before_the_post(tmp_path) -> None:
+    result, log, _ = _run(tmp_path, no_head=True)
 
     assert result.returncode != 0
     assert _posts(log) == []
-    assert "head moved" in result.stderr
-    assert MOVED in result.stderr
+    assert "no headRefOid" in result.stderr
+
+
+def test_a_body_that_names_another_head_is_refused(tmp_path) -> None:
+    """The POST is bound to the live head by the body itself, not by a checker."""
+
+    result, log, py_log = _run(tmp_path, body=f"Verdict: PASS at {'b' * 40}\n")
+
+    assert result.returncode != 0
+    assert py_log == "", py_log
+    assert _posts(log) == []
+    assert "does not name" in result.stderr
+    assert HEAD in result.stderr
 
 
 def test_a_failed_post_is_nonzero(tmp_path) -> None:
-    result, log = _run(tmp_path, post_fail=True)
+    result, log, _ = _run(tmp_path, post_fail=True)
 
     assert result.returncode != 0
     assert len(_posts(log)) == 1
@@ -146,7 +154,7 @@ def test_a_failed_post_is_nonzero(tmp_path) -> None:
 
 
 def test_an_empty_body_is_refused_before_any_gh_call(tmp_path) -> None:
-    result, log = _run(tmp_path, body="")
+    result, log, _ = _run(tmp_path, body="")
 
     assert result.returncode == 2
     assert log == ""

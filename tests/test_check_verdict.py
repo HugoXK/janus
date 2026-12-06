@@ -686,6 +686,8 @@ def test_read_required_contexts_fetches_a_ruleset_listed_without_rules(
             return _ruleset("chief-merge-authorization")
         if path.startswith("/commits/") and "check-runs" in path:
             return {"check_runs": [{"name": "tests-ok"}]}
+        if path.startswith("/commits/") and "/status" in path:
+            return {"state": "success", "statuses": []}
         raise AssertionError(f"unexpected path: {path}")
 
     monkeypatch.setattr(_checker, "_api", fake_api)
@@ -694,6 +696,42 @@ def test_read_required_contexts_fetches_a_ruleset_listed_without_rules(
     assert required == ["tests-ok", "chief-merge-authorization"]
     assert present == {"tests-ok"}
     assert "/rulesets/7" in seen
+
+
+def test_a_context_reported_only_as_a_commit_status_is_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``chief-merge-authorization`` is a status, not a check run (#559 R1).
+
+    At ``f291b2fe``/``892d15cd``/``83f3a477`` the context sits in
+    ``/commits/<head>/status`` and has no check run. Reading ``/check-runs``
+    alone called it missing, so ``merge-pr.sh`` would have refused every PR
+    even after Chief signed.
+    """
+
+    def fake_api(repo: str, path: str) -> Any:
+        assert repo == "owner/repo", repo
+        if path == "/branches/main/protection":
+            return {"required_status_checks": {"contexts": ["tests-ok"]}}
+        if path == "/rulesets":
+            return [_ruleset("chief-merge-authorization")]
+        if path.endswith("/check-runs?per_page=100"):
+            return {"check_runs": [{"name": "tests-ok"}]}
+        if path.endswith("/status?per_page=100"):
+            return {
+                "state": "success",
+                "statuses": [
+                    {"context": "chief-merge-authorization", "state": "success"}
+                ],
+            }
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(_checker, "_api", fake_api)
+    required, present = _checker.read_required_contexts("owner/repo", HEAD)
+
+    assert required == ["tests-ok", "chief-merge-authorization"]
+    assert present == {"tests-ok", "chief-merge-authorization"}
+    assert _checker.missing_contexts(required, present) == []
 
 
 def _context_server(seen: list[str]) -> Any:
@@ -718,6 +756,8 @@ def _context_server(seen: list[str]) -> Any:
             return _FakeResponse([_ruleset("chief-merge-authorization")])
         if "check-runs" in path:
             return _FakeResponse({"check_runs": [{"name": "tests-ok"}]})
+        if path.endswith("/status?per_page=100"):
+            return _FakeResponse({"state": "pending", "statuses": []})
         raise AssertionError(f"unexpected API url: {url}")
 
     return urlopen
@@ -736,5 +776,8 @@ def test_main_refuses_a_missing_required_context_by_name(
 
     assert _checker.main(["owner/repo", "1"]) == 1
     out = capsys.readouterr().out
-    assert f"required context 'chief-merge-authorization' has no run at {HEAD}" in out, out
+    assert (
+        f"required context 'chief-merge-authorization' has no check run or status at {HEAD}"
+        in out
+    ), out
     assert "MERGE OK" not in out

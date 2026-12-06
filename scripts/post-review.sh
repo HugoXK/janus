@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# Post one formal review, but only when the verdict checker is green (#559 item 5).
+# Post one formal review and print the line the merge record quotes (#559 item 5).
 #
 # The write-anyway path: on 2026-12-05 a reviewer invocation ran
 # `check-verdict` on #514, got `DO NOT MERGE`, and POSTed the review anyway.
-# Nothing in the repository tied a review POST to a passing `check-verdict`;
-# `scripts/check-verdict.py` was only called by `scripts/merge-pr.sh`. This
-# wrapper is the repo-side guard: a red checker cannot be followed by a review
-# in the same invocation, whichever host-side session is live.
+# The first guard built for that ("a red checker cannot be followed by a review")
+# was circular: `check-verdict` reads the verdicts, so a head with no verdict is
+# red by construction, and after the first verdict the #565 duplicate rule turns
+# it red again. Gating the POST on it made this wrapper unable to post anything
+# (#559 R1). The direction is the other way round: a verdict is what
+# `check-verdict` later consumes.
+#
+# So this wrapper guarantees only what it can check by itself: one POST per
+# invocation, a readable body that names the head it is posted at, a non-zero
+# exit when the POST fails, and the quotable `review <id> at <sha>` line the
+# merge record quotes. That body/head binding is the satisfiable half of #569's
+# intent; the checker's verdict logic stays where it belongs, in the merge path.
 #
 # Usage: scripts/post-review.sh <pr> --body-file <file> [--event APPROVE]
 #
-# Exit 0 after exactly one review POST (and print the quotable line the merge
-# record quotes). Any checker refusal, a head that moved while the checker ran,
-# or a failed POST is non-zero with no review posted.
+# Exit 0 after exactly one review POST. A missing body, an unreadable head or a
+# failed POST is non-zero with no review posted.
 set -euo pipefail
 
 PR="${1:?usage: scripts/post-review.sh <pr> --body-file <file> [--event APPROVE|REQUEST_CHANGES|COMMENT]}"
@@ -54,32 +61,21 @@ case "$EVENT" in
 esac
 
 REPO="${REPO:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 HEAD="$(gh pr view "$PR" -R "$REPO" --json headRefOid -q .headRefOid)"
 if [ -z "$HEAD" ]; then
   printf 'post-review: no headRefOid for #%s in %s; refusing to post\n' "$PR" "$REPO" >&2
   exit 1
 fi
-printf 'post-review: gating #%s at %s\n' "$PR" "$HEAD"
+printf 'post-review: posting on #%s at %s\n' "$PR" "$HEAD"
 
-set +e
-CHECK_OUTPUT="$(python3 "$ROOT/scripts/check-verdict.py" "$REPO" "$PR" --head "$HEAD" 2>&1)"
-CHECK_RC=$?
-set -e
-printf '%s\n' "$CHECK_OUTPUT"
-if [ "$CHECK_RC" -ne 0 ]; then
-  printf 'post-review: check-verdict rc=%s at %s; no review posted\n' \
-    "$CHECK_RC" "$HEAD" >&2
-  exit 1
-fi
-
-# The checker read the PR minutes ago; a head that moved since then is not the
-# head the verdict would bind.
-NEW_HEAD="$(gh pr view "$PR" -R "$REPO" --json headRefOid -q .headRefOid)"
-if [ "$NEW_HEAD" != "$HEAD" ]; then
-  printf 'post-review: head moved from %s to %s while the checker ran; no review posted\n' \
-    "$HEAD" "$NEW_HEAD" >&2
+# The satisfiable half of #569's guard: the verdict body must name the head it
+# would be bound to. `check-verdict` cannot do this job before the POST (see the
+# header), but a body that never mentions the live head would be a verdict on
+# some other commit, so that is refused here without reading the PR's reviews.
+if ! grep -Fiq -- "$HEAD" "$BODY"; then
+  printf 'post-review: %s does not name %s, the head it would be posted at; refusing to post\n' \
+    "$BODY" "$HEAD" >&2
   exit 1
 fi
 
@@ -98,4 +94,4 @@ if [ -z "$REVIEW_ID" ]; then
   exit 1
 fi
 
-printf 'review %s at %s via check-verdict rc=0\n' "$REVIEW_ID" "$HEAD"
+printf 'review %s at %s\n' "$REVIEW_ID" "$HEAD"

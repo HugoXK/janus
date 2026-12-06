@@ -330,13 +330,39 @@ def check_run_names(payload: object) -> set[str]:
 
 
 def missing_contexts(required: list[str], present: set[str]) -> list[str]:
-    """The required contexts with no run at the head, in required order."""
+    """The required contexts with neither a run nor a status at the head."""
 
     return [name for name in required if name not in present]
 
 
+def commit_status_names(payload: object) -> set[str]:
+    """Every commit-status context reported for the head.
+
+    ``chief-merge-authorization`` is a commit *status* posted by the merge
+    authorization app, not a check run. Reading ``/check-runs`` alone made it
+    look absent at heads that carry it (``f291b2fe``, ``892d15cd``, ``83f3a477``),
+    so ``merge-pr.sh`` would have refused every PR even after Chief signed
+    (#559 R1).
+    """
+
+    names: set[str] = set()
+    if not isinstance(payload, dict):
+        return names
+    for row in payload.get("statuses") or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("context") or "").strip()
+        if name:
+            names.add(name)
+    return names
+
+
 def read_required_contexts(repo: str, head: str) -> tuple[list[str], set[str]]:
-    """Read the union rules and the head's check-run names over the API.
+    """Read the union rules and the head's contexts over the API.
+
+    "Present" is the union of the head's check runs and its commit statuses:
+    GitHub reports the two populations separately and a required context can
+    live in either (the ruleset fence is a status, the CI rows are check runs).
 
     A 404 from branch protection is "no protection configured", not a failure; a
     ruleset whose list entry does not embed its rules is fetched by id. Every
@@ -375,7 +401,11 @@ def read_required_contexts(repo: str, head: str) -> tuple[list[str], set[str]]:
             details.append(detail)
 
     payload = _api(repo, f"/commits/{head}/check-runs?per_page=100")
-    return required_contexts(protection, details), check_run_names(payload)
+    statuses = _api(repo, f"/commits/{head}/status?per_page=100")
+    return (
+        required_contexts(protection, details),
+        check_run_names(payload) | commit_status_names(statuses),
+    )
 
 
 def evaluate(
@@ -472,7 +502,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     row_failures = [
         *row_failures,
         *(
-            f"required context '{context}' has no run at {head}"
+            f"required context '{context}' has no check run or status at {head}"
             for context in missing_contexts(required, present)
         ),
     ]
