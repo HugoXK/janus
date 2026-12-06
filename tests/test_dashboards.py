@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from janus.analysis.dashboards import (
     MarketDashboard,
@@ -106,8 +109,14 @@ def test_market_roundtrip() -> None:
     assert again.model_dump() == panel.model_dump()
 
 
-def test_market_accepts_lowercase_and_normalizes() -> None:
-    assert _panel(market="xshg").market == "XSHG"
+def test_market_field_is_mic_only() -> None:
+    assert _panel(market="XHKG").market == "XHKG"
+
+    for refused in ("HKEX", "xshg"):
+        with pytest.raises(ValidationError) as excinfo:
+            _panel(market=refused)
+
+        assert refused in str(excinfo.value)
 
 
 def test_unknown_market() -> None:
@@ -158,3 +167,13 @@ def test_schema_version_six_and_market_enum() -> None:
     assert market["default"] == "XNYS"
     ok, reason = check_schema("schemas/janus.schema.json")
     assert ok, reason
+
+
+def test_schema_enum_matches_model() -> None:
+    model_enum = MarketDashboard.model_json_schema()["properties"]["market"]["enum"]
+    published = json.loads(
+        Path("schemas/janus.schema.json").read_text(encoding="utf-8")
+    )["$defs"]["MarketDashboard"]["properties"]["market"]["enum"]
+
+    assert model_enum == sorted(MARKETS)
+    assert published == model_enum

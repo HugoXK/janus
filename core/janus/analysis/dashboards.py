@@ -7,12 +7,13 @@ from typing import Annotated, Any
 import pandas as pd
 from pydantic import Field, field_validator
 
-from ..markets import MARKETS, resolve_market
+from ..markets import MARKETS
 from ..memory.models import UtcModel
 
-# The wire contract names one market per panel. The enum is generated from the
-# registry so there is no second list to drift; validation goes through
-# `resolve_market`, which refuses an unknown code with its list of known codes.
+# The wire contract names one market per panel, MIC-only. The enum is generated
+# from the registry so there is no second list to drift, and validation accepts
+# exactly that enum: an alias such as `HKEX` is a CLI convenience that
+# `resolve_market()` rewrites, not a wire value.
 MarketCode = Annotated[str, Field(json_schema_extra={"enum": sorted(MARKETS)})]
 
 
@@ -46,8 +47,10 @@ class MarketDashboard(UtcModel):
 
     @field_validator("market")
     @classmethod
-    def _known_market(cls, value: str) -> str:
-        return resolve_market(value).mic
+    def _mic_only(cls, value: str) -> str:
+        if value not in MARKETS:
+            raise ValueError(f"market must be one of {sorted(MARKETS)}; got {value!r}")
+        return value
 
 
 class SectorRow(UtcModel):
