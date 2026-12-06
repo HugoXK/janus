@@ -309,3 +309,35 @@ def test_a_guard_that_adds_a_future_row_still_fails() -> None:
     )
     assert future_attack.passed is False
     assert future.row_id in report.leaked
+
+
+def test_a_row_published_exactly_at_as_of_is_not_a_future_row() -> None:
+    """The boundary itself: ``published_at == as_of`` is visible, not a leak.
+
+    The contract is ``published_at <= as_of``, so a guard that returns a row
+    stamped exactly at the cut is correct; only a strictly later stamp is a
+    ``future-row`` leak (#644). The reference guard is fed such a row here, and
+    the assertion above the report keeps the test honest: if ``published_guard``
+    ever dropped the boundary row, the report would still pass and this test
+    would stop pinning the comparison in ``fuzz_temporal_guard``.
+    """
+
+    stamp = datetime(2026, 1, 10, tzinfo=timezone.utc)
+    exactly = TemporalRow("r-at-as-of", "k", stamp, {"value": 1})
+    rows = [
+        TemporalRow("r-earlier", "k", stamp - timedelta(days=1), {"value": 0}),
+        exactly,
+    ]
+
+    visible = published_guard(rows, stamp)
+    assert [row.row_id for row in visible] == ["r-earlier", "r-at-as-of"]
+
+    report = fuzz_temporal_guard(rows, as_of=stamp)
+
+    assert report.ok is True, [
+        (attack.attack, attack.detail) for attack in report.attacks if not attack.passed
+    ]
+    future = next(attack for attack in report.attacks if attack.attack == "future-row")
+    assert future.passed is True
+    assert exactly.row_id not in report.leaked
+    assert report.leaked == ()
