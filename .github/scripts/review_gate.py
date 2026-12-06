@@ -340,7 +340,7 @@ def evaluate() -> tuple[bool, str]:
         waiting += (
             f"; {len(drafts)} review(s) from {reviewer} are still drafts ({ids})"
             " with `submitted_at: null`, and a draft is not a verdict — submit it"
-            " to make it one"
+            " so it counts"
         )
     return False, waiting
 

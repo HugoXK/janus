@@ -106,7 +106,7 @@ Only a **submitted** review is a verdict. A draft (`PENDING`) review carries
 already submitted PASS and be refused for a field it can never have; the gate
 therefore orders submitted reviews only (#554). When the reviewer has drafts on
 the PR and no submitted verdict, the waiting message names their ids and says
-`submit it to make it one`.
+`submit it so it counts`.
 
 ## What the gate does with it
 
@@ -131,7 +131,7 @@ Named refusals, all of them red:
 | claim after the verdict | `seat: the claim at … was created …, after the verdict was submitted …` |
 | claim with no time | `seat: the claim at … has no created_at …` |
 | verdict with no time | `seat: the verdict has no submitted_at …` |
-| only drafts from the reviewer | `waiting for 'Verdict: PASS at …` … `drafts (#…)` … `a draft is not a verdict — submit it to make it one` |
+| only drafts from the reviewer | `waiting for 'Verdict: PASS at …` … `drafts (#…)` … `a draft is not a verdict — submit it so it counts` |
 
 ## Operator step for the shell path
 
