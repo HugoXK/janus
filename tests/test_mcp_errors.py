@@ -122,3 +122,16 @@ def test_windows_and_home_paths_are_stripped(tmp_path) -> None:
     assert str(tmp_path) not in clean
     assert "<path>" in clean
     assert "https://example.com/docs" in clean  # a URL is not a local path
+
+
+def test_a_file_url_loses_its_path_but_other_schemes_stay_whole() -> None:
+    """#594 AC4: only ``file://`` is a local path; ``https://`` and ``janus://``
+    are readable identifiers a caller needs verbatim."""
+
+    payload = public_error(FileNotFoundError("cannot open file:///home/researcher/alpha"))
+    message = payload["error"]["message"]
+    assert "<path>" in message
+    assert "/home/researcher/alpha" not in message
+
+    for uri in ("https://example.com/x", "janus://theses"):
+        assert sanitize_message(f"cannot read {uri}") == f"cannot read {uri}"

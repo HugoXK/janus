@@ -38,6 +38,9 @@ _CODE_BY_TYPE: tuple[tuple[type[BaseException], str], ...] = (
     (KeyError, "key_missing"),
 )
 
+#: A ``file://`` URL. It is rewritten first, because its path follows ``:``
+#: and the Unix lookbehind below deliberately keeps every scheme alone (#594).
+_FILE_URL = re.compile(r"file://[^\s'\"<>|,;`]*")
 #: A Unix absolute path token. The lookbehind keeps ``janus://theses`` and
 #: ``https://example.com/x`` out: both are preceded by ``:`` or ``/``.
 _UNIX_ABSOLUTE = re.compile(r"(?<![\w:/.<])/(?:[^\s'\"<>|,;`]+)")
@@ -68,6 +71,7 @@ def sanitize_message(message: str, *, roots: Sequence[Path] = ()) -> str:
             if candidate and candidate not in seen:
                 seen.add(candidate)
                 text = text.replace(candidate, "<path>")
+    text = _FILE_URL.sub("file://<path>", text)
     text = _UNIX_ABSOLUTE.sub("<path>", text)
     return _WINDOWS_ABSOLUTE.sub("<path>", text)
 
