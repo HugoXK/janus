@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from janus.persona.evolution import EvolutionError, fitness, split_windows
+from janus.memory.models import Persona
+from janus.memory.store import JanusStore
+from janus.persona.evolution import EvolutionError, evaluate_promotion, fitness, split_windows
+from janus.persona.lineage import persona_digest
 from janus.persona.profile import DIMENSIONS
 from janus.persona.tournament import TournamentScenario
 from janus.persona.weighting import build_persona
@@ -93,3 +96,105 @@ def test_fitness_is_deterministic() -> None:
     first = _digest(fitness(_scenarios(), _persona(), AS_OF))
     second = _digest(fitness(_scenarios(), _persona(), AS_OF))
     assert first == second
+
+
+CUT = datetime(2026, 1, 1, tzinfo=timezone.utc)
+PROMOTION_AS_OF = datetime(2026, 2, 1, tzinfo=timezone.utc)
+
+
+def _persona_with(contrarian: float, persona_id: str):
+    profile = {dimension: 0.5 for dimension in DIMENSIONS}
+    profile["contrarian"] = contrarian
+    return build_persona(profile=profile, name=f"contrarian-{contrarian}", persona_id=persona_id)
+
+
+def _promotion(incumbent, candidate, seed: int = 7):
+    return evaluate_promotion(
+        incumbent,
+        candidate,
+        _scenarios(),
+        seed,
+        fitness_cut=CUT,
+        as_of=PROMOTION_AS_OF,
+    )
+
+
+def test_promotion_shape() -> None:
+    candidate = _persona_with(1.0, "cand")
+    record = _promotion(_persona_with(0.0, "inc"), candidate)
+
+    assert set(record.to_dict()) == {
+        "winner",
+        "decision",
+        "incumbent_id",
+        "candidate_id",
+        "heldout_delta",
+        "seed",
+        "persona_digest",
+        "fitness_cut",
+        "as_of",
+    }
+    assert (record.incumbent_id, record.candidate_id) == ("inc", "cand")
+    assert record.persona_digest == persona_digest(candidate)
+    assert record.seed == 7
+    assert record.fitness_cut == CUT.isoformat()
+    assert record.as_of == PROMOTION_AS_OF.isoformat()
+
+
+def test_no_promotion_keeps_the_incumbent_in_the_store() -> None:
+    store = JanusStore(":memory:")
+    incumbent = _persona_with(1.0, "inc")
+    store.insert_persona(incumbent)
+    before = (len(store.list_personas()), persona_digest(store.get_persona("inc")))
+
+    record = _promotion(incumbent, _persona_with(0.0, "cand"))
+
+    after = (len(store.list_personas()), persona_digest(store.get_persona("inc")))
+    assert record.decision == "no_promotion"
+    assert record.winner == "incumbent"
+    assert record.heldout_delta < 0
+    assert before == after
+
+
+def test_promote_needs_a_strict_holdout_win() -> None:
+    record = _promotion(_persona_with(0.0, "inc"), _persona_with(1.0, "cand"))
+
+    assert record.decision == "promote"
+    assert record.winner == "candidate"
+    assert record.heldout_delta > 0
+
+
+def test_a_tie_is_not_a_promotion() -> None:
+    record = _promotion(_persona_with(0.5, "inc"), _persona_with(0.5, "cand"))
+
+    assert record.heldout_delta == 0.0
+    assert record.decision == "no_promotion"
+    assert record.winner == "incumbent"
+
+
+def test_promotion_deterministic() -> None:
+    incumbent, candidate = _persona_with(0.0, "inc"), _persona_with(1.0, "cand")
+    first = _digest(_promotion(incumbent, candidate).to_dict())
+    second = _digest(_promotion(incumbent, candidate).to_dict())
+
+    assert first == second
+
+
+def test_promotion_names_the_input_that_cannot_be_scored() -> None:
+    late = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    with pytest.raises(EvolutionError) as empty:
+        evaluate_promotion(
+            _persona_with(0.5, "inc"), _persona_with(0.5, "cand"), _scenarios(), 1,
+            fitness_cut=PROMOTION_AS_OF, as_of=late,
+        )
+    assert empty.value.code == "holdout_empty"
+    assert late.isoformat() in str(empty.value)
+
+    broken = Persona.model_construct(id="inc", name=None, profile={}, weights={})
+    with pytest.raises(EvolutionError) as digest:
+        evaluate_promotion(
+            broken, _persona_with(0.5, "cand"), _scenarios(), 1,
+            fitness_cut=CUT, as_of=PROMOTION_AS_OF,
+        )
+    assert digest.value.code == "persona_invalid"
+    assert "incumbent" in str(digest.value)
