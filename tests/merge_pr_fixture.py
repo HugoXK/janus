@@ -99,9 +99,19 @@ def _fake_gh() -> str:
         "          fi\n"
         "        fi\n"
         '        cat "$GH_LABELS" ;;\n'
+        '      *"--json mergeCommit"*)\n'
+        '        printf \'%s\\n\' "$GH_MERGE_SHA" ;;\n'
         '      *) echo "$GH_HEAD" ;;\n'
         "    esac ;;\n"
         '  api*check-runs*) cat "$GH_CHECKS" ;;\n'
+        '  api*"--method POST"*comments*)\n'
+        "    cat >\"$GH_POSTED\"\n"
+        '    if [ -n "${GH_COMMENT_FAIL:-}" ]; then\n'
+        '      echo "gh: comment POST failed" >&2\n'
+        "      exit 1\n"
+        "    fi\n"
+        '    printf \'{"id": 9001}\\n\' ;;\n'
+        '  api*"/issues/"*"/comments"*) cat "$GH_COMMENTS" ;;\n'
         '  api*"/contents/"*)\n'
         '    url="$2"\n'
         '    path="${url#*/contents/}"\n'
@@ -173,8 +183,8 @@ def build(
     """Build the throwaway checkout; return (checkout, bin_dir, log_path)."""
 
     checkout = tmp_path / "checkout"
-    (checkout / "scripts").mkdir(parents=True)
-    (checkout / ".github" / "scripts").mkdir(parents=True)
+    (checkout / "scripts").mkdir(parents=True, exist_ok=True)
+    (checkout / ".github" / "scripts").mkdir(parents=True, exist_ok=True)
     (checkout / "scripts" / "merge-pr.sh").write_text(
         (ROOT / "scripts" / "merge-pr.sh").read_text(encoding="utf-8"),
         encoding="utf-8",
@@ -198,7 +208,7 @@ def build(
     checks.write_text(json.dumps({"check_runs": runs}), encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     write_executable(bin_dir / "gh", _fake_gh())
     write_executable(bin_dir / "python3", _fake_python())
     return checkout, bin_dir, tmp_path / "gh.log"
@@ -219,7 +229,10 @@ def run(
         tmp_path, conclusion=conclusion, check_runs=check_runs, head=head
     )
     scratch = tmp_path / "tmp"
-    scratch.mkdir()
+    scratch.mkdir(exist_ok=True)
+    comments_path = tmp_path / "comments.json"
+    if not comments_path.exists():
+        comments_path.write_text("[]", encoding="utf-8")
     labels_path = tmp_path / "labels.json"
     labels_path.write_text(
         json.dumps({"labels": [{"name": name} for name in labels]}),
@@ -239,6 +252,10 @@ def run(
         "TMPDIR": str(scratch),
         "REAL_PYTHON": sys.executable,
         "STUB_HEAD": head,
+        "GH_MERGE_SHA": head,
+        "GH_COMMENTS": str(tmp_path / "comments.json"),
+        "GH_COMMENT_FAIL": "",
+        "GH_POSTED": str(tmp_path / "posted.jsonl"),
         "PY_FAIL_MATCH": fail_match,
         **(extra_env or {}),
     }

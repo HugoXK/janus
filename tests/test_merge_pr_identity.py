@@ -163,6 +163,8 @@ if ARGS[:2] == ["pr", "view"]:
     if "labels" in ARGS:
         path = os.path.join(STATE, "labels.json")
         emit(open(path).read() if os.path.exists(path) else '{"labels": []}')
+    if "mergeCommit" in ARGS:
+        emit(os.environ.get("STUB_HEAD", "") + "\\n")
     heads = json.load(open(os.path.join(STATE, "heads.json")))
     index_path = os.path.join(STATE, "heads.index")
     index = int(open(index_path).read()) if os.path.exists(index_path) else 0
@@ -175,7 +177,19 @@ if ARGS[:2] == ["pr", "merge"]:
     emit("merged\\n")
 
 if ARGS and ARGS[0] == "api":
-    url = ARGS[1]
+    url = next((arg for arg in ARGS if arg.startswith("repos/")), ARGS[1])
+    comments = re.match(r"repos/[^/]+/[^/]+/issues/[0-9]+/comments", url)
+    if comments:
+        posts = os.path.join(STATE, "comments.posts")
+        if "--method" in ARGS and "POST" in ARGS:
+            body = sys.stdin.read()
+            if os.environ.get("FAKE_GH_COMMENT_FAIL"):
+                fail("gh: comment POST failed")
+            with open(posts, "a") as log:
+                log.write(body + "\\n")
+            emit('{"id": 9001}\\n')
+        path = os.path.join(STATE, "comments.json")
+        emit(open(path).read() if os.path.exists(path) else "[]")
     contents = re.match(r"repos/[^/]+/[^/]+/contents/(.+)\\?ref=main$", url)
     if contents:
         name = contents.group(1).replace("/", "__") + ".json"
