@@ -728,6 +728,33 @@ MIGRATIONS: list[Migration] = [
         END;
         """,
     ),
+    Migration(
+        version=23,
+        name="performance_indexes",
+        sql="""
+        -- The as-of feature read filters (entity_id, version) and orders by
+        -- as_of; the existing (entity_id, as_of) index cannot seek the version
+        -- without a scan of every entity row. Measured by #56's benchmark.
+        CREATE INDEX IF NOT EXISTS idx_feature_entity_version_asof
+            ON feature_value(entity_id, version, as_of);
+
+        -- The as-of observation read orders by (published_at, id). The
+        -- two-column index leaves the id tie-break to a temp B-tree over the
+        -- whole entity window; carrying id in the index makes the LIMIT a
+        -- straight index walk. The wider index supersedes the narrower one for
+        -- every (entity_id, published_at) prefix query, so the redundant index
+        -- is dropped rather than maintained on every append.
+        CREATE INDEX IF NOT EXISTS idx_observation_entity_published_id
+            ON observation(entity_id, published_at, id);
+        -- The drop is intentional and one-way: the wider index above covers
+        -- every (entity_id, published_at) prefix, so the narrow one would only
+        -- be maintained on each append for nothing. Rolling the application
+        -- back to schema 22 loses this index for reads (correct, slower) and
+        -- rebuilds it only through a forward re-run of this migration, so a
+        -- rollback must accept the slower plan rather than expect the index.
+        DROP INDEX IF EXISTS idx_observation_entity_published;
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)

@@ -71,6 +71,7 @@ CLAIM_RE = re.compile(
 )
 TOKEN_HASH_RE = re.compile(r"^Seat-token-sha256:\s*(?P<value>[0-9a-fA-F]{64})\s*$")
 TOKEN_LINE_RE = re.compile(r"^Seat-token:\s*(?P<value>\S*)\s*$", re.IGNORECASE)
+SESSION_RE = re.compile(r"^session:\s*(?P<value>\S+)\s*$", re.IGNORECASE)
 WRITTEN_BY_RE = re.compile(
     r"^Written-by:\s*(?P<value>.+?)\s*$", re.IGNORECASE | re.MULTILINE
 )
@@ -116,6 +117,12 @@ class Claim(NamedTuple):
     # the caller could not supply a time: refused for a real login, allowed for
     # the operator CLI, whose bodies are files.
     created_at: Optional[str] = None
+    # The DSH session that claimed the seat (#559 item 4). Optional: a claim
+    # without it behaves exactly as before. When it is present, ``verify()``
+    # resolves it against the live-session list the dispatcher supplies and
+    # records it in the binding line; a session that resolves to nothing is
+    # refused rather than bound silently.
+    session: Optional[str] = None
 
 
 #: How many distinct claimed seats each risk tier asks for (#556). The table
@@ -260,6 +267,21 @@ def parse_claim(
             f"seat: claim comment carries {len(hash_lines)} `Seat-token-sha256:` "
             "lines; one claim comment names exactly one seat and one token"
         )
+    session_prefixed = [
+        line for line in lines if line.casefold().startswith("session:")
+    ]
+    session_lines = [match for match in map(SESSION_RE.match, lines) if match]
+    if session_prefixed and not session_lines:
+        return None, (
+            f"seat: claim for {claim_match.group('seat')} at "
+            f"{claim_match.group('head')} has a `session:` line with no "
+            "session id"
+        )
+    if len(session_lines) > 1:
+        return None, (
+            f"seat: claim comment carries {len(session_lines)} `session:` lines; "
+            "one claim names one session"
+        )
     seat = claim_match.group("seat").strip()
     if not SEAT_LABEL_RE.match(seat):
         return None, f"seat: {seat!r} is not a reviewer seat label"
@@ -282,6 +304,7 @@ def parse_claim(
             head=claim_match.group("head").lower(),
             token_sha256=hash_lines[0].group("value").lower(),
             created_at=(created_at or "").strip() or None,
+            session=session_lines[0].group("value") if session_lines else None,
         ),
         None,
     )
@@ -362,43 +385,59 @@ def parse_reviewer(body: str) -> tuple[Optional[str], Optional[str]]:
 
 def _as_comments(
     entries: "Sequence[object]",
-) -> "list[tuple[Optional[str], str, Optional[str]]]":
-    """Normalize comment entries into ``(login, body, created_at)`` triples.
+) -> "list[tuple[Optional[str], str, Optional[str], Optional[int]]]":
+    """Normalize comment entries into ``(login, body, created_at, id)`` rows.
 
-    ``review_gate`` and ``check-verdict`` pass triples straight from the
-    issue-comments API, so a stranger's comment keeps its author and every claim
-    keeps the time it was posted. A ``(login, body)`` pair and a bare body are
-    still accepted: the operator CLI reads bodies it selected itself, and a
-    caller that has no timestamp must not be silently given one. A bare body has
-    no author: ``None`` is the trusted operator path, and a comment nobody is
-    attributed to must not inherit it. An API row whose login is missing or
-    empty stays ``""`` rather than becoming ``None``; ``""`` is not a dispatcher
-    login, so it is not a claim.
+    ``review_gate`` and ``check-verdict`` pass the issue-comment API rows
+    straight through, so a stranger's comment keeps its author and every claim
+    keeps the time it was posted and the id a refusal can name (#559 item 4). A
+    ``(login, body)`` pair, a ``(login, body, created_at)`` triple and a bare
+    body are still accepted: the operator CLI reads bodies it selected itself,
+    and a caller that has no timestamp must not be silently given one. A bare
+    body has no author: ``None`` is the trusted operator path, and a comment
+    nobody is attributed to must not inherit it. An API row whose login is
+    missing or empty stays ``""`` rather than becoming ``None``; ``""`` is not a
+    dispatcher login, so it is not a claim.
     """
 
-    comments: list[tuple[Optional[str], str, Optional[str]]] = []
+    comments: list[tuple[Optional[str], str, Optional[str], Optional[int]]] = []
     for entry in entries:
         if isinstance(entry, str):
-            comments.append((None, entry, None))
+            comments.append((None, entry, None, None))
         elif isinstance(entry, dict):
+            user = entry.get("user") if isinstance(entry.get("user"), dict) else {}
             login = entry.get("login")
+            if login is None:
+                login = (user or {}).get("login")
+            raw_id = entry.get("id")
+            try:
+                comment_id = int(raw_id) if raw_id is not None else None
+            except (TypeError, ValueError):
+                comment_id = None
             comments.append(
                 (
                     "" if login is None else str(login),
                     str(entry.get("body") or ""),
                     _text(entry.get("created_at")),
+                    comment_id,
                 )
             )
         else:
-            # A (login, body) or (login, body, created_at) row.
+            # A (login, body[, created_at[, id]]) row.
             parts = [part for part in entry] if isinstance(entry, (tuple, list)) else []
             login = parts[0] if parts else None
             body = parts[1] if len(parts) > 1 else ""
+            raw_id = parts[3] if len(parts) > 3 else None
+            try:
+                comment_id = int(raw_id) if raw_id is not None else None
+            except (TypeError, ValueError):
+                comment_id = None
             comments.append(
                 (
                     "" if login is None else str(login),
                     str(body or ""),
                     _text(parts[2]) if len(parts) > 2 else None,
+                    comment_id,
                 )
             )
     return comments
@@ -466,6 +505,7 @@ def verify(
     head: str,
     *,
     verdict_at: Optional[str] = None,
+    live_sessions: Optional[Sequence[str]] = None,
 ) -> tuple[Optional[str], str]:
     """Return ``(seat, message)``; a ``None`` seat means the verdict is refused.
 
@@ -491,16 +531,27 @@ def verify(
 
     claims: list[tuple[Claim, Optional[str]]] = []
     legacy = 0
-    for author, body, created_at in _as_comments(claim_comments):
+    ignored: list[str] = []
+    for author, body, created_at, comment_id in _as_comments(claim_comments):
         claim, claim_error = parse_claim(body, author=author, created_at=created_at)
         if claim_error is not None:
             return None, claim_error
         if claim is not None:
             claims.append((claim, author))
-        elif (author is None or author.strip().casefold() in DISPATCHER_LOGINS) and (
-            is_legacy_claim(body)
-        ):
-            legacy += 1
+        elif author is None or author.strip().casefold() in DISPATCHER_LOGINS:
+            if is_legacy_claim(body):
+                legacy += 1
+        elif _claim_line(body) is not None:
+            # A correctly shaped claim from the review account (or anyone else)
+            # is ignored by design, but silence is what made the operator post
+            # the same comment twice (#538/#548). Name it when it is the reason
+            # no claim matched.
+            shown = "?" if comment_id is None else str(comment_id)
+            logins = ", ".join(sorted(DISPATCHER_LOGINS))
+            ignored.append(
+                f"claim comment {shown} by {author} ignored: only a dispatcher "
+                f"login ({logins}) may claim"
+            )
 
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
     matching = [pair for pair in claims if pair[0].token_sha256 == digest]
@@ -520,6 +571,8 @@ def verify(
             if legacy
             else ""
         )
+        if ignored:
+            note += "; " + "; ".join(ignored)
         # Name the digest to post and where the existing claims sit. "No claim
         # comment" alone reads as "the reviewer forgot": twice in one afternoon
         # the claim existed at an older head, and the operator had to hash the
@@ -548,6 +601,25 @@ def verify(
     if ordering is not None:
         return None, ordering
 
+    session_note = ""
+    session = at_head[0][0].session
+    if session:
+        if live_sessions is not None and session not in {
+            str(entry) for entry in live_sessions
+        }:
+            return None, (
+                f"seat: the claim at {head[:7]} names session {session!r}, but "
+                "no live session has that id; a claim must resolve to a live "
+                "session before it can bind a verdict"
+            )
+        if live_sessions is None:
+            session_note = (
+                f"; claim session {session} recorded (not resolved against a "
+                "live-session list)"
+            )
+        else:
+            session_note = f"; claim session {session} live"
+
     seats = sorted({claim.seat.casefold() for claim, _ in at_head})
     if len(seats) > 1:
         return None, (
@@ -575,7 +647,7 @@ def verify(
             f"{head} is for {seat}; a PASS must be posted under the seat that "
             "claimed the head"
         )
-    return seat, f"seat: PASS bound to {seat} at {head[:7]}"
+    return seat, f"seat: PASS bound to {seat} at {head[:7]}{session_note}"
 
 
 def main(argv: Optional[list[str]] = None) -> int:

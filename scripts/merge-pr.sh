@@ -38,6 +38,8 @@ GATE_SCRIPTS=(
   .github/scripts/seat_token.py
 )
 REQUIRED_CONTEXTS=(tests-ok review-gate merge-gate)
+# The five hash lines the record quotes, in the order they were printed.
+GATE_LINES=()
 
 if [ -z "${GH_TOKEN:-}" ]; then
   GH_TOKEN="$(gh auth token)"
@@ -121,8 +123,10 @@ for path in "${GATE_SCRIPTS[@]}"; do
   target="$GATE/$(basename "$path")"
   printf '%s' "$api_body" | base64 -d >"$target" 2>/dev/null \
     || die "cannot decode $path from $REPO@main; refusing to gate"
-  printf 'gate script %s blob %s sha256 %s\n' \
-    "$path" "$api_blob" "$(sha256sum "$target" | cut -d' ' -f1)"
+  gate_line="$(printf 'gate script %s blob %s sha256 %s' \
+    "$path" "$api_blob" "$(sha256sum "$target" | cut -d' ' -f1)")"
+  printf '%s\n' "$gate_line"
+  GATE_LINES+=("$gate_line")
 done
 
 # 2. The copies must still be able to do the job the merge path asks of them.
@@ -153,9 +157,13 @@ gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" \
 # event. A `security-block` label or comment posted afterwards does not re-run
 # the gate, so re-read the veto now. `--require-security-row` makes the same
 # veto demand a `Security: no blocker at <head>` row for this head.
-env -u PYTHONPATH GH_REPO="$REPO" python3 -s "$GATE/merge_gate.py" \
-  --veto-only --require-security-row --pr "$PR" \
-  || die "security veto refused the merge of #$PR at $HEAD"
+SECURITY_OUTPUT="$(env -u PYTHONPATH GH_REPO="$REPO" python3 -s "$GATE/merge_gate.py" \
+  --veto-only --require-security-row --pr "$PR")" || {
+  printf '%s\n' "$SECURITY_OUTPUT" >&2
+  die "security veto refused the merge of #$PR at $HEAD"
+}
+printf '%s\n' "$SECURITY_OUTPUT"
+SECURITY_ROW="$(printf '%s\n' "$SECURITY_OUTPUT" | grep -m1 '^security row:' || true)"
 
 # The verdict must name this head, be long enough, and carry the seats the
 # risk tier asks for. The row check delegates to the verified copy.
@@ -184,3 +192,40 @@ fi
 # Pin the merge to the sha the gates above checked.
 echo "Matching head $HEAD"
 "${MERGE_COMMAND[@]}"
+
+# 5. Write the merge record inside this script (#563). The record is the only
+#    artefact that binds the merged sha to the five gate-script lines and the
+#    security row; when it is a separate manual step it is optional, and the
+#    proof is three merges with no record at all. A failure here is non-zero and
+#    names the merge sha, so a merge is never silent.
+write_merge_record() {
+  local merge_sha="$1"
+  local marker body record_json existing
+  marker="<!-- merge-record: $REPO#$PR@$merge_sha -->"
+  if ! existing="$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
+    | jq --arg marker "$marker" '[.[] | select((.body // "") | contains($marker))] | length')"; then
+    die "merged #$PR at $HEAD (merge sha $merge_sha) but cannot read the existing comments; the merge record was not written"
+  fi
+  if [ "$existing" != "0" ]; then
+    echo "merge record already present for $REPO#$PR at $merge_sha; not writing a second"
+    return 0
+  fi
+  body="$(printf '## Merge record - %s#%s\n\ngated head: %s\nmerge commit: %s' \
+    "$REPO" "$PR" "$HEAD" "$merge_sha")"
+  body+=$'\n'"${SECURITY_ROW:-security row: the gate printed none}"$'\n\n'
+  for gate_line in "${GATE_LINES[@]}"; do
+    body+="${gate_line}"$'\n'
+  done
+  body+=$'\n'"${marker}"$'\n'
+  record_json="$(jq -cn --arg body "$body" '{body: $body}')"
+  if ! printf '%s' "$record_json" | gh api --method POST \
+    "repos/$REPO/issues/$PR/comments" --input - >/dev/null; then
+    die "merged #$PR at $HEAD (merge sha $merge_sha) but the merge record was not written"
+  fi
+  echo "merge record: $REPO#$PR at $merge_sha"
+}
+
+MERGE_SHA="$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q '.mergeCommit.oid // empty')"
+[ -n "$MERGE_SHA" ] \
+  || die "merged #$PR at $HEAD but cannot read the merge commit sha; the merge record was not written"
+write_merge_record "$MERGE_SHA"

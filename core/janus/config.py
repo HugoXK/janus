@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from urllib.parse import unquote, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python 3.11+
@@ -24,6 +25,105 @@ PROVIDER_ENV = {
 }
 
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+
+
+class ConfigError(ValueError):
+    """A settings value was rejected, with a stable machine-readable code."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+DSN_SCHEMES = frozenset({"postgresql"})
+#: Query parameters a DSN may carry that are secrets, matched case-insensitively.
+DSN_SECRET_PARAMS = frozenset(
+    {"password", "passwd", "pwd", "sslpassword", "token", "secret"}
+)
+
+
+def _validated_dsn(value: str) -> str:
+    """Reject a DSN the store cannot open, without echoing its password."""
+
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        # ``urlsplit`` rejects a malformed URL (an unclosed IPv6 literal, say)
+        # with a bare ValueError; the value itself may hold a credential, so
+        # the message names no part of it.
+        raise ConfigError(
+            "invalid DSN; expected scheme://host/database",
+            code="dsn_invalid",
+        ) from None
+    if parts.scheme not in DSN_SCHEMES:
+        raise ConfigError(
+            f"unsupported DSN scheme {parts.scheme!r}; "
+            f"expected one of {sorted(DSN_SCHEMES)}",
+            code="dsn_invalid",
+        )
+    try:
+        _port = parts.port
+    except ValueError:
+        # urlsplit defers port parsing; reading it raises. Only the host is
+        # safe to echo: the userinfo may hold a password.
+        raise ConfigError(
+            f"invalid port in DSN for host {parts.hostname or '<unknown>'}",
+            code="dsn_invalid",
+        ) from None
+    if not parts.hostname:
+        raise ConfigError(
+            f"DSN for scheme {parts.scheme!r} must name a host",
+            code="dsn_invalid",
+        )
+    if not parts.path or parts.path == "/":
+        raise ConfigError(
+            f"DSN for host {parts.hostname} must name a database",
+            code="dsn_invalid",
+        )
+    return value
+
+
+def _redacted_pairs(text: str) -> str:
+    """``text`` with the value of every secret-bearing ``key=value`` masked."""
+
+    if not text:
+        return text
+    pairs = []
+    for pair in text.split("&"):
+        key, sep, _value = pair.partition("=")
+        # ``unquote`` first: libpq decodes the keyword, so ``pass%77ord``
+        # is the same secret-bearing parameter as ``password``.
+        if sep and unquote(key).lower() in DSN_SECRET_PARAMS:
+            pairs.append(f"{key}=***")
+        else:
+            pairs.append(pair)
+    return "&".join(pairs)
+
+
+def _redacted_dsn(dsn: str) -> str:
+    """The DSN with every credential replaced by ``***``; never the raw value.
+
+    Both a userinfo password (``user:***@host``) and a secret-bearing query or
+    fragment parameter (``?password=***``) are masked, and the result is always
+    rebuilt from parts so no branch can fall back to the raw string.
+    """
+
+    parts = urlsplit(dsn)
+    netloc = parts.netloc
+    if "@" in netloc:
+        userinfo, _, hostinfo = netloc.rpartition("@")
+        if parts.password is not None:
+            user = userinfo.partition(":")[0]
+            userinfo = f"{user}:***"
+        netloc = f"{userinfo}@{hostinfo}"
+    return urlunsplit(
+        (
+            parts.scheme,
+            netloc,
+            parts.path,
+            _redacted_pairs(parts.query),
+            _redacted_pairs(parts.fragment),
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -50,6 +150,7 @@ class Settings:
     providers: dict[str, str] = field(default_factory=dict, repr=False)
     data: dict[str, Any] = field(default_factory=dict)
     config_path: Optional[Path] = None
+    dsn: Optional[str] = field(default=None, repr=False)
 
     @property
     def database(self) -> str:
@@ -63,6 +164,7 @@ class Settings:
         return {
             "home": str(self.home),
             "database": self.database,
+            "dsn": _redacted_dsn(self.dsn) if self.dsn else None,
             "timezone": self.timezone,
             "log_level": self.log_level,
             "config_path": str(self.config_path) if self.config_path else None,
@@ -185,6 +287,8 @@ def load_settings(
     db_path = Path(db_raw).expanduser() if db_raw else None
     timezone_name = str(pick("timezone", "JANUS_TIMEZONE", "UTC"))
     log_level = str(pick("log_level", "JANUS_LOG_LEVEL", "INFO")).upper()
+    dsn_raw = pick("dsn", "JANUS_DSN", None)
+    dsn = _validated_dsn(str(dsn_raw)) if dsn_raw else None
 
     providers = {
         key: str(value)
@@ -220,6 +324,7 @@ def load_settings(
         providers=providers,
         data=data,
         config_path=candidate_config,
+        dsn=dsn,
     )
 
 

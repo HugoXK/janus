@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 import pandas as pd
+from pydantic import Field, field_validator
 
+from ..markets import MARKETS, resolve_market
 from ..memory.models import UtcModel
+
+# The wire contract names one market per panel. The enum is generated from the
+# registry so there is no second list to drift; validation goes through
+# `resolve_market`, which refuses an unknown code with its list of known codes.
+MarketCode = Annotated[str, Field(json_schema_extra={"enum": sorted(MARKETS)})]
 
 
 def _finite(value: Any, default: float = 0.0) -> float:
@@ -20,6 +27,7 @@ def _finite(value: Any, default: float = 0.0) -> float:
 
 
 class MarketDashboard(UtcModel):
+    market: MarketCode = "XNYS"
     as_of: datetime
     regime: str
     breadth: dict[str, float]
@@ -35,6 +43,11 @@ class MarketDashboard(UtcModel):
     # Calibration drift per horizon and per regime (#42). Empty when the panel
     # was built without ledger evidence, so existing payloads are unchanged.
     drift: dict[str, Any] = {}
+
+    @field_validator("market")
+    @classmethod
+    def _known_market(cls, value: str) -> str:
+        return resolve_market(value).mic
 
 
 class SectorRow(UtcModel):
@@ -64,6 +77,7 @@ class StockDashboard(UtcModel):
 def build_market_dashboard(
     *,
     as_of: datetime,
+    market: str = "XNYS",
     regime: str,
     breadth: dict[str, float],
     volatility: dict[str, float],
@@ -75,6 +89,7 @@ def build_market_dashboard(
     drift: dict[str, Any] | None = None,
 ) -> MarketDashboard:
     return MarketDashboard(
+        market=market,
         as_of=as_of,
         regime=regime,
         breadth={key: _finite(value) for key, value in breadth.items()},

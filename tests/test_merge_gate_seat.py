@@ -607,3 +607,129 @@ def test_two_reviewer_lines_are_refused(monkeypatch) -> None:
 
     assert ok is False
     assert "2 `Reviewer:` lines" in detail, detail
+
+
+# --- #559 item 4: name the ignored claim, and resolve the claim's session ---
+
+
+def _claim_row(
+    *,
+    login: str = DISPATCHER,
+    comment_id: int | None = 777,
+    session: str | None = None,
+) -> dict:
+    row = _claim(login=login)
+    if session is not None:
+        row["body"] += f"session: {session}\n"
+    if comment_id is not None:
+        row["id"] = comment_id
+    return row
+
+
+def test_an_ignored_claim_names_its_author_and_comment_id() -> None:
+    """A correctly shaped claim from the review account is ignored by rule.
+
+    The refusal used to say only "no claim comment", which reads as "the
+    reviewer forgot" and made the operator post the same comment twice
+    (#538/#548). The author rule is the reason, so it must be named.
+    """
+
+    seat, detail = seat_token.verify(
+        [_claim_row(login=REVIEW_ACCOUNT, comment_id=7440971419)],
+        _pass(),
+        HEAD,
+        verdict_at="2026-12-04T01:00:00Z",
+    )
+
+    assert seat is None
+    assert "claim comment 7440971419 by HugoXK-bot ignored" in detail
+    assert "only a dispatcher login (hugoxk) may claim" in detail
+
+
+def test_the_claim_parser_reads_a_session_line() -> None:
+    claim, error = seat_token.parse_claim(
+        _claim_row(session="sess-7")["body"], author=DISPATCHER
+    )
+
+    assert error is None
+    assert claim is not None
+    assert claim.session == "sess-7"
+
+
+def test_a_claim_with_an_empty_session_line_is_refused() -> None:
+    claim, error = seat_token.parse_claim(
+        _claim()["body"] + "session:\n", author=DISPATCHER
+    )
+
+    assert claim is None
+    assert "`session:` line with no session id" in error
+
+
+def test_a_session_with_a_live_record_binds() -> None:
+    seat, detail = seat_token.verify(
+        [_claim_row(session="sess-7")],
+        _pass(),
+        HEAD,
+        verdict_at="2026-12-04T01:00:00Z",
+        live_sessions=["sess-7"],
+    )
+
+    assert seat == "Janus Reviewer 1"
+    assert "claim session sess-7 live" in detail
+
+
+def test_a_session_with_no_live_record_is_refused() -> None:
+    seat, detail = seat_token.verify(
+        [_claim_row(session="dead-session")],
+        _pass(),
+        HEAD,
+        verdict_at="2026-12-04T01:00:00Z",
+        live_sessions=["sess-7"],
+    )
+
+    assert seat is None
+    assert "dead-session" in detail
+    assert "no live session has that id" in detail
+
+
+def test_a_session_is_recorded_when_no_live_list_is_supplied() -> None:
+    """Not bound silently: the binding line carries the unresolved session."""
+
+    seat, detail = seat_token.verify(
+        [_claim_row(session="sess-7")],
+        _pass(),
+        HEAD,
+        verdict_at="2026-12-04T01:00:00Z",
+    )
+
+    assert seat == "Janus Reviewer 1"
+    assert "claim session sess-7 recorded" in detail
+    assert "not resolved against a live-session list" in detail
+
+
+# --- #565: duplicate live verdicts at one head ----------------------------
+
+
+def test_two_live_passes_by_one_seat_are_refused_naming_both(monkeypatch) -> None:
+    older = _review(_pass(), stamp="2026-12-04T01:00:00Z")
+    older["id"] = 11
+    newer = _review(_pass(), stamp="2026-12-04T02:00:00Z")
+    newer["id"] = 12
+
+    ok, detail = _evaluate(monkeypatch, reviews=[older, newer], comments=[_claim()])
+
+    assert ok is False
+    assert "2 live verdicts" in detail
+    assert "review 11 APPROVED" in detail and "review 12 APPROVED" in detail
+
+
+def test_a_dismissed_older_pass_does_not_block_a_new_one(monkeypatch) -> None:
+    older = _review(_pass(), stamp="2026-12-04T01:00:00Z")
+    older["id"] = 11
+    older["state"] = "DISMISSED"
+    newer = _review(_pass(), stamp="2026-12-04T02:00:00Z")
+    newer["id"] = 12
+
+    ok, detail = _evaluate(monkeypatch, reviews=[older, newer], comments=[_claim()])
+
+    assert ok is True, detail

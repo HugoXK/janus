@@ -248,6 +248,55 @@ def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+LIVE_VERDICT_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED"})
+
+
+def live_verdict_failure(
+    reviews: list[dict[str, Any]],
+    reviewer: str,
+    head: str,
+    required: int,
+) -> Optional[str]:
+    """The refusal for more live verdicts at *head* than the tier requires.
+
+    `#565`: `#507` carried two live APPROVED reviews at one head and the checker
+    read only the newest, so a duplicate PASS was invisible. A live verdict is a
+    submitted APPROVED/CHANGES_REQUESTED review by the reviewer account whose
+    `commit_id` is the head; a DISMISSED review is not live, which is exactly the
+    mechanical evidence that the older one was superseded (the dismissal message
+    is not exposed on the review object, so the state is the strongest check the
+    API offers). A T3 head legitimately carries two verdicts, one per seat: the
+    limit is the tier's seat count, floored at one. The message names every live
+    review id so the operator can dismiss the older one by name.
+    """
+
+    live: list[dict[str, Any]] = []
+    for review in reviews:
+        login = ((review.get("user") or {}).get("login") or "").strip()
+        if login != reviewer:
+            continue
+        if review.get("state") not in LIVE_VERDICT_STATES:
+            continue
+        if not review.get("submitted_at"):
+            continue  # a draft is not a verdict (#554)
+        commit = str(review.get("commit_id") or head).lower()
+        if commit != head.lower():
+            continue
+        live.append(review)
+    limit = max(int(required or 0), 1)
+    if len(live) <= limit:
+        return None
+    rows = ", ".join(
+        f"review {review.get('id')} {review.get('state')}" for review in live
+    )
+    return (
+        f"head {head[:7]} carries {len(live)} live verdicts by {reviewer} "
+        f"({rows}), more than the {limit} its tier requires; dismiss every older "
+        f"one with `Superseded by review <id> on {head[:12]}` and keep one "
+        "verdict per seat"
+    )
+
+
 def _ref_failure(head: str, failures: list[str], notes: list[str]) -> str:
     lines = [
         f"verdict PASS at {head} cites a line that does not exist at that sha",
@@ -282,17 +331,10 @@ def evaluate() -> tuple[bool, str]:
         return False, f"reviewer {reviewer} is the PR author; identities must be separate"
 
     comments = _issue_comments(pr_number)
-    # Keep the author with the body: only a dispatcher's comment can be a claim,
-    # and a claim-shaped comment from anyone else must be ignored rather than
-    # allowed to refuse the PR. `seat_token` decides which logins may claim.
-    claim_comments = [
-        (
-            (row.get("user") or {}).get("login") or "",
-            row.get("body") or "",
-            row.get("created_at"),
-        )
-        for row in comments
-    ]
+    # Pass the API rows through: `seat_token` owns the author rule, and it needs
+    # the comment id to name an ignored claim by author instead of dropping it
+    # silently (#559 item 4).
+    claim_comments = comments
 
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
     mine = [row for row in reviews if row["user"]["login"] == reviewer]
@@ -319,11 +361,22 @@ def evaluate() -> tuple[bool, str]:
                 return False, seat_detail
             verified_seats.setdefault(seat, seat_detail)
             if len(verified_seats) >= required:
+                # #565: two live verdicts by the same seat are only refused once
+                # the newest one is a *valid* PASS. Refusing here rather than on
+                # the raw count keeps a named refusal ("not a reviewer seat",
+                # "claim is stale") in front of the generic duplicate message.
+                duplicate = live_verdict_failure(reviews, reviewer, head, required)
+                if duplicate is not None:
+                    return False, duplicate
                 return True, (
                     f"{reviewer} verdict PASS at {head[:7]} (review; {seat_detail})"
                 )
         if verdict == "REQUEST_CHANGES":
             return False, f"{reviewer} verdict REQUEST_CHANGES at {head[:7]}"
+
+    duplicate = live_verdict_failure(reviews, reviewer, head, required)
+    if duplicate is not None:
+        return False, duplicate
 
     for comment in _newest(
         [row for row in comments if row["user"]["login"] == reviewer]
@@ -343,6 +396,13 @@ def evaluate() -> tuple[bool, str]:
                 return False, seat_detail
             verified_seats.setdefault(seat, seat_detail)
             if len(verified_seats) >= required:
+                # #565: two live verdicts by the same seat are only refused once
+                # the newest one is a *valid* PASS. Refusing here rather than on
+                # the raw count keeps a named refusal ("not a reviewer seat",
+                # "claim is stale") in front of the generic duplicate message.
+                duplicate = live_verdict_failure(reviews, reviewer, head, required)
+                if duplicate is not None:
+                    return False, duplicate
                 return True, (
                     f"{reviewer} verdict PASS at {head[:7]} (comment; {seat_detail})"
                 )

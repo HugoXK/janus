@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from janus.config import load_settings
+from janus.config import ConfigError, load_settings
 
 
 def test_defaults(tmp_path: Path) -> None:
@@ -100,3 +100,116 @@ def test_ensure_home_creates_the_directory(tmp_path: Path) -> None:
     )
     created = settings.ensure_home()
     assert created.is_dir()
+
+
+def test_dsn_redacted(tmp_path: Path) -> None:
+    dsn = "postgresql://u:secret@db.example:5432/janus"
+    settings = load_settings(
+        config_path=tmp_path / "missing.toml",
+        env={"JANUS_DSN": dsn},
+    )
+    assert settings.dsn == dsn
+    redacted = settings.redacted()
+    assert redacted["dsn"] == "postgresql://u:***@db.example:5432/janus"
+    assert "secret" not in json.dumps(redacted)
+    assert "secret" not in repr(settings)
+
+
+def test_dsn_invalid_scheme(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as raised:
+        load_settings(
+            config_path=tmp_path / "missing.toml",
+            env={"JANUS_DSN": "mysql://u:hunter2@db.example:3306/janus"},
+        )
+    assert raised.value.code == "dsn_invalid"
+    assert "mysql" in str(raised.value)
+    assert "hunter2" not in str(raised.value)
+
+
+def test_dsn_invalid_port_names_only_the_host(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as raised:
+        load_settings(
+            config_path=tmp_path / "missing.toml",
+            env={"JANUS_DSN": "postgresql://u:hunter2@db.example:notaport/janus"},
+        )
+    assert raised.value.code == "dsn_invalid"
+    assert "db.example" in str(raised.value)
+    assert "hunter2" not in str(raised.value)
+    assert "notaport" not in str(raised.value)
+
+
+def test_dsn_precedence(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('dsn = "postgresql://file:filepw@file.example:5432/janus"\n')
+    from_file = load_settings(config_path=config, env={})
+    assert from_file.dsn == "postgresql://file:filepw@file.example:5432/janus"
+    from_env = load_settings(
+        config_path=config,
+        env={"JANUS_DSN": "postgresql://env:envpw@env.example:5432/janus"},
+    )
+    assert from_env.dsn == "postgresql://env:envpw@env.example:5432/janus"
+    assert "envpw" not in json.dumps(from_env.redacted())
+    assert "filepw" not in json.dumps(from_env.redacted())
+
+
+def test_dsn_unset(tmp_path: Path) -> None:
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={})
+    assert settings.dsn is None
+    assert settings.redacted()["dsn"] is None
+    assert settings.database.endswith("janus.db")
+
+
+def test_dsn_redacts_secret_query_parameters(tmp_path: Path) -> None:
+    dsn = (
+        "postgresql://u@db.example:5432/janus"
+        "?PASSWORD=hunter2&TOKEN=tok-secret&sslMODE=require"
+    )
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()
+    assert redacted["dsn"] == (
+        "postgresql://u@db.example:5432/janus"
+        "?PASSWORD=***&TOKEN=***&sslMODE=require"
+    )
+    for surface in (json.dumps(redacted), repr(settings)):
+        assert "hunter2" not in surface
+        assert "tok-secret" not in surface
+
+
+def test_dsn_malformed_url_is_a_typed_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as raised:
+        load_settings(
+            config_path=tmp_path / "missing.toml",
+            env={"JANUS_DSN": "postgresql://[::1/hunter2"},
+        )
+    assert raised.value.code == "dsn_invalid"
+    assert "hunter2" not in str(raised.value)
+
+
+def test_dsn_redacts_sslpassword_query_parameter(tmp_path: Path) -> None:
+    dsn = "postgresql://u:userinfo-secret@db.example:5432/janus?sslpassword=ssl-secret"
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()["dsn"]
+    assert redacted == (
+        "postgresql://u:***@db.example:5432/janus?sslpassword=***"
+    )
+    for surface in (redacted, json.dumps(settings.redacted()), repr(settings)):
+        assert "ssl-secret" not in surface
+        assert "userinfo-secret" not in surface
+
+
+def test_dsn_redacts_a_percent_encoded_secret_key(tmp_path: Path) -> None:
+    dsn = "postgresql://u:pw@db.example:5432/janus?pass%77ord=enc-secret"
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()["dsn"]
+    assert redacted.endswith("?pass%77ord=***")
+    assert "enc-secret" not in redacted
+    assert "enc-secret" not in json.dumps(settings.redacted())
+
+
+def test_dsn_redacts_a_secret_fragment(tmp_path: Path) -> None:
+    dsn = "postgresql://u:pw@db.example:5432/janus#password=frag-secret&sslmode=require"
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()["dsn"]
+    assert redacted.endswith("#password=***&sslmode=require")
+    assert "frag-secret" not in redacted
+    assert "frag-secret" not in repr(settings)

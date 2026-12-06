@@ -353,6 +353,11 @@ def test_a_claim_and_verdict_on_page_two_still_bind(
     monkeypatch.setattr(review_gate, "_api", fake_gate_api)
     monkeypatch.setattr(merge_gate, "_api", fake_gate_api)
     monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+    monkeypatch.setattr(
+        _checker,
+        "read_required_contexts",
+        lambda *a, **k: (["tests-ok"], {"tests-ok"}),
+    )
 
     assert _checker.main(["owner/repo", "1"]) == 0, capsys.readouterr().out
     assert "MERGE OK" in capsys.readouterr().out
@@ -411,6 +416,11 @@ def test_main_sets_gh_repo_before_reading_anything(
     monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
     monkeypatch.setattr(urllib.request, "urlopen", _serve_over_http(seen))
     monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+    monkeypatch.setattr(
+        _checker,
+        "read_required_contexts",
+        lambda *a, **k: (["tests-ok"], {"tests-ok"}),
+    )
 
     assert _checker.main(["owner/repo", "1"]) == 1
     out = capsys.readouterr().out
@@ -433,6 +443,11 @@ def test_main_overrides_a_stale_gh_repo_in_the_environment(
     monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
     monkeypatch.setattr(urllib.request, "urlopen", _serve_over_http(seen))
     monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+    monkeypatch.setattr(
+        _checker,
+        "read_required_contexts",
+        lambda *a, **k: (["tests-ok"], {"tests-ok"}),
+    )
 
     assert _checker.main(["owner/repo", "1"]) == 1
     assert os.environ["GH_REPO"] == "owner/repo"
@@ -564,3 +579,205 @@ def test_a_matching_token_and_claim_bind_the_pass() -> None:
     )
 
     assert reasons == [], reasons
+
+
+# --- #565: two live verdicts by one seat at the same head -----------------
+
+
+def test_two_live_verdicts_by_one_seat_are_refused_naming_both() -> None:
+    """#507's shape: the checker read only the newest and saw one PASS.
+
+    Duplicate PASSes at a head are ambiguous (which one is the verdict the merge
+    record cites?), so the refusal names every live review id and says how to
+    dismiss the older one.
+    """
+
+    reviews = [
+        _review(review_id=11, submitted_at="2026-12-05T01:00:00Z"),
+        _review(review_id=12, submitted_at="2026-12-05T02:00:00Z"),
+    ]
+    reasons = evaluate(_pr(["risk:T1"]), reviews, [_claim()], ["risk:T1"], HEAD)
+
+    assert any(
+        "2 live verdicts" in reason
+        and "review 11" in reason
+        and "review 12" in reason
+        for reason in reasons
+    ), reasons
+
+
+def test_a_dismissed_older_verdict_does_not_count_against_the_new_one() -> None:
+    """Dismissing the superseded PASS is the mechanical evidence it was replaced.
+
+    Without this exemption a reviewer could never post a second PASS at the same
+    head, and every PR re-reviewed after a dismissal would be stuck.
+    """
+
+    reviews = [
+        _review(
+            review_id=11,
+            state="DISMISSED",
+            submitted_at="2026-12-05T01:00:00Z",
+        ),
+        _review(review_id=12, submitted_at="2026-12-05T02:00:00Z"),
+    ]
+
+    assert evaluate(_pr(["risk:T1"]), reviews, [_claim()], ["risk:T1"], HEAD) == []
+
+
+# --- #567: protection and rulesets are a union ----------------------------
+
+
+def _ruleset(context: str, *, enforcement: str = "active") -> dict[str, Any]:
+    return {
+        "id": 7,
+        "target": "branch",
+        "enforcement": enforcement,
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+        "rules": [
+            {
+                "type": "required_status_checks",
+                "parameters": {"required_status_checks": [{"context": context}]},
+            }
+        ],
+    }
+
+
+def test_a_ruleset_context_is_required_even_when_protection_is_read() -> None:
+    """``chief-merge-authorization`` lives only in the ruleset (#567)."""
+
+    protection = {"required_status_checks": {"contexts": ["tests-ok", "docs-ok"]}}
+    required = _checker.required_contexts(protection, [_ruleset("chief-merge-authorization")])
+
+    assert required == ["tests-ok", "docs-ok", "chief-merge-authorization"]
+    assert _checker.missing_contexts(required, {"tests-ok", "docs-ok"}) == [
+        "chief-merge-authorization"
+    ]
+
+
+def test_an_inactive_ruleset_context_is_not_required() -> None:
+    required = _checker.required_contexts({}, [_ruleset("chief-merge-authorization", enforcement="disabled")])
+
+    assert required == []
+
+
+def test_read_required_contexts_fetches_a_ruleset_listed_without_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list endpoint omits ``rules``, so the detail must be fetched by id."""
+
+    seen: list[str] = []
+
+    def fake_api(repo: str, path: str) -> Any:
+        seen.append(path)
+        assert repo == "owner/repo", repo
+        if path == "/branches/main/protection":
+            return {"required_status_checks": {"contexts": ["tests-ok"]}}
+        if path == "/rulesets":
+            return [
+                {
+                    "id": 7,
+                    "target": "branch",
+                    "enforcement": "active",
+                    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
+                }
+            ]
+        if path == "/rulesets/7":
+            return _ruleset("chief-merge-authorization")
+        if path.startswith("/commits/") and "check-runs" in path:
+            return {"check_runs": [{"name": "tests-ok"}]}
+        if path.startswith("/commits/") and "/status" in path:
+            return {"state": "success", "statuses": []}
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(_checker, "_api", fake_api)
+    required, present = _checker.read_required_contexts("owner/repo", HEAD)
+
+    assert required == ["tests-ok", "chief-merge-authorization"]
+    assert present == {"tests-ok"}
+    assert "/rulesets/7" in seen
+
+
+def test_a_context_reported_only_as_a_commit_status_is_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``chief-merge-authorization`` is a status, not a check run (#559 R1).
+
+    At ``f291b2fe``/``892d15cd``/``83f3a477`` the context sits in
+    ``/commits/<head>/status`` and has no check run. Reading ``/check-runs``
+    alone called it missing, so ``merge-pr.sh`` would have refused every PR
+    even after Chief signed.
+    """
+
+    def fake_api(repo: str, path: str) -> Any:
+        assert repo == "owner/repo", repo
+        if path == "/branches/main/protection":
+            return {"required_status_checks": {"contexts": ["tests-ok"]}}
+        if path == "/rulesets":
+            return [_ruleset("chief-merge-authorization")]
+        if path.endswith("/check-runs?per_page=100"):
+            return {"check_runs": [{"name": "tests-ok"}]}
+        if path.endswith("/status?per_page=100"):
+            return {
+                "state": "success",
+                "statuses": [
+                    {"context": "chief-merge-authorization", "state": "success"}
+                ],
+            }
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(_checker, "_api", fake_api)
+    required, present = _checker.read_required_contexts("owner/repo", HEAD)
+
+    assert required == ["tests-ok", "chief-merge-authorization"]
+    assert present == {"tests-ok", "chief-merge-authorization"}
+    assert _checker.missing_contexts(required, present) == []
+
+
+def _context_server(seen: list[str]) -> Any:
+    """Serve the PR, the review, the claim and a ruleset-only missing context."""
+
+    def urlopen(request: Any, timeout: Any = None) -> _FakeResponse:
+        url = request.full_url
+        seen.append(url)
+        assert url.startswith("https://api.github.com/repos/owner/repo/"), url
+        path = url.split("/repos/owner/repo", 1)[1]
+        if path == "/pulls/1":
+            return _FakeResponse(_pr(["risk:T1"]))
+        if "/reviews" in path:
+            return _FakeResponse([_review()])
+        if "/comments" in path:
+            return _FakeResponse([_claim()])
+        if path.startswith("/branches/main/protection"):
+            return _FakeResponse(
+                {"required_status_checks": {"contexts": ["tests-ok"]}}
+            )
+        if path.startswith("/rulesets"):
+            return _FakeResponse([_ruleset("chief-merge-authorization")])
+        if "check-runs" in path:
+            return _FakeResponse({"check_runs": [{"name": "tests-ok"}]})
+        if path.endswith("/status?per_page=100"):
+            return _FakeResponse({"state": "pending", "statuses": []})
+        raise AssertionError(f"unexpected API url: {url}")
+
+    return urlopen
+
+
+def test_main_refuses_a_missing_required_context_by_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The refusal names the context, so the operator knows what did not run."""
+
+    seen: list[str] = []
+    monkeypatch.setenv("GH_REPO", "owner/repo")
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setattr(urllib.request, "urlopen", _context_server(seen))
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    out = capsys.readouterr().out
+    assert (
+        f"required context 'chief-merge-authorization' has no check run or status at {HEAD}"
+        in out
+    ), out
+    assert "MERGE OK" not in out

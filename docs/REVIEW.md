@@ -17,6 +17,7 @@ verdict:
 ```
 claim: <seat> at <40-hex head>
 Seat-token-sha256: <64 hex>
+session: <session-id>
 ```
 
 - `<seat>` is a reviewer seat from the roster in `.github/scripts/seat_token.py`
@@ -31,6 +32,15 @@ Seat-token-sha256: <64 hex>
   `Janus Reviewer 2` while the claim named `Janus Reviewer 1`).
 - `<40-hex head>` is the full head sha the token was issued for.
 - `<64 hex>` is `sha256(<raw token>)`. Only the hash is public.
+- `session:` is optional and names the DSH session that took the seat (#559
+  item 4). The dispatcher resolves it against the live-session list it holds,
+  and the binding line records `claim session <id> live`; when the gate has no
+  live list to compare with, it records the id and says
+  `not resolved against a live-session list` rather than claiming a check it
+  did not run. A session that resolves to **no** live record is refused — a
+  claim that names a dead session is a seat nobody is actually holding. An
+  empty `session:` line or two `session:` lines are refused as dispatch typos,
+  like a malformed hash.
 - The claim comment must be the *first non-empty line* of the comment; quoting
   it in prose or in a fenced block does not create a claim.
 
@@ -100,7 +110,11 @@ must equal the `Verdict: … at <sha>` head. The token line is parsed after fenc
 code blocks and `>`-quoted lines are stripped: a quoted example never counts as
 the verdict's own line, and it never shadows the real one either.
 
-The claim must also exist **before** the verdict. The gate compares the claim
+The claim must also exist **before** the verdict, and the head must carry no
+more live verdicts than the tier's seat count: two `APPROVED` reviews by the same
+seat at one head are refused, with every live review id named so the older one
+can be dismissed as `Superseded by review <id> on <head>` (`#565`). A review
+already in state `DISMISSED` is not live and does not count. The gate compares the claim
 comment's `created_at` with the verdict's `submitted_at` (a comment verdict's
 `created_at`) and refuses a claim strictly later than the verdict it authorizes
 (#545): a claim says "I am taking this seat", so one posted after the work it
@@ -135,6 +149,10 @@ Named refusals, all of them red:
 | moved head | `seat: the token was issued for …; a token is void when the head moves` |
 | duplicate token | `seat: … second token for the same seat and head is refused` |
 | malformed hash | `seat: claim … has a \`Seat-token-sha256:\` line that is not 64 hex characters` |
+| empty or duplicate session line | `seat: claim comment carries …` / `… has a \`session:\` line with no session id` |
+| dead session | `seat: the claim at … names session … but no live session has that id` |
+| ignored claim | `claim comment <id> by <login> ignored: only a dispatcher login (hugoxk) may claim` |
+| duplicate live verdict | `head … carries <n> live verdicts by …` (`#565`) |
 | missing claim | `seat: no claim comment for head …` |
 | claim after the verdict | `seat: the claim at … was created …, after the verdict was submitted …` |
 | claim with no time | `seat: the claim at … has no created_at …` |
