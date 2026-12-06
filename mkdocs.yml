@@ -1,0 +1,86 @@
+site_name: Janus
+site_description: A market agent with memory and foresight.
+docs_dir: docs
+# The gate is this file, not the flag in ci.yml: a build without `--strict` on the
+# command line still refuses warnings here, so a dropped flag cannot silently
+# return the site to warning-and-continue.
+strict: true
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+
+nav:
+  - Start:
+      - "Architecture": ARCHITECTURE.md
+      - "Code tour": CODE-TOUR.md
+      - "CLI": CLI.md
+      - "Examples: three case studies that show the loop": EXAMPLES.md
+      - "Technical report: point-in-time memory, calibration and persona weighting": TECHNICAL-REPORT.md
+  - Memory and data:
+      - "Data model": DATA_MODEL.md
+      - "Ingestion": INGESTION.md
+      - "Data sources and terms": DATA_SOURCES.md
+      - "Trading calendars": CALENDARS.md
+      - "Reproducible research bundles": BUNDLE.md
+      - "Earnings-call transcripts": TRANSCRIPTS.md
+      - "Research case files": CASEFILE.md
+  - Reasoning:
+      - "Forecasting": FORECASTING.md
+      - "Thesis lifecycle": THESIS_LIFECYCLE.md
+      - "Consensus estimates and guidance": CONSENSUS.md
+      - "Conflict resolution policy": CONFLICTS.md
+      - "Evidence graph": EVIDENCE_GRAPH.md
+      - "Event impact templates": EVENT_TEMPLATES.md
+      - "Analysis": ANALYSIS.md
+      - "BeliefBench": BELIEFBENCH.md
+      - "Evaluation: external QA benchmarks": EVAL.md
+  - Brief and portfolio:
+      - "The daily brief": BRIEF.md
+      - "Scheduled daily brief": BRIEF_SCHEDULE.md
+      - "Paper portfolio (JAN-100 / #65)": PORTFOLIO.md
+      - "Execution and capacity simulation": EXECUTION.md
+      - "Calibration drift": CALIBRATION_DRIFT.md
+  - Operations:
+      - "Release manifest and install-side verification": RELEASE.md
+      - "v0.1.0 release plan": RELEASE_0.1.0.md
+      - "Observability: logs, traces, metrics": OBSERVABILITY.md
+      - "Performance budgets at 10M observations": PERFORMANCE.md
+      - "Security threat model": SECURITY-THREAT-MODEL.md
+      - "Tamper-evident audit chain": AUDIT-CHAIN.md
+      - "Data licensing and entitlement policy": LICENSING.md
+      - "Review contract: a verdict belongs to a seat": REVIEW.md
+      - "Review checklist": REVIEW-CHECKLIST.md
+      - "Janus backlog — 50 issues": BACKLOG.md
+      - "Brand: Janus": BRAND.md
+  - MCP:
+      - "MCP surface": MCP.md
+  - Decisions:
+      - "0001 — Name: Janus (雅努斯)": adr/0001-name.md
+      - "ADR 0002: DSH shell, Python core, MCP contract": adr/0002-architecture.md
+      - "ADR 0003: Review enforcement on a free private repository": adr/0003-review-enforcement.md
+      - "ADR 0004: Merge decisions use the latest required check per context": adr/0004-merge-decision.md
+      - "0005 — Tamper-evident audit chain": adr/0005-audit-chain.md
+      - "ADR 0005: Encryption at rest with a KEK/DEK envelope": adr/0005-encryption-at-rest.md
+      - "ADR 0005: Scope-checked MCP tools with explicit write approvals": adr/0005-mcp-scoped-auth.md
+  - Backlog records:
+      - "JAN-901": backlog/JAN-901.md
+      - "JAN-902": backlog/JAN-902.md
+      - "JAN-903": backlog/JAN-903.md
+      - "JAN-904": backlog/JAN-904.md
+      - "JAN-905": backlog/JAN-905.md
+      - "JAN-906": backlog/JAN-906.md
+      - "JAN-907": backlog/JAN-907.md
+  - Competitive:
+      - "2026-12-01 — Market-agent memo: point-in-time memory is the capability, not the analysis": competitive/2026-12-01-market-agent-memory.md
+  - Releases:
+      - "Releases": releases/README.md

@@ -1,0 +1,182 @@
+"""Guard: the docs site builds, links resolve, and the builder stays optional (#579).
+
+`docs/` was 37 pages that nothing compiled. A page could link to a page that was
+never written, and the first reader to find out would be a stranger following a
+quickstart. This suite makes three things true at once: the site builder is an
+extra (so `uv sync` stays light for library users), the nav covers every page
+(so `--strict` is not quietly passing over an orphan), and a broken internal
+link turns red here rather than in someone's browser.
+
+The last test runs a real `mkdocs build --strict` over a scratch copy with an
+injected dead link: it proves the gate, it does not assume it.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DOCS = REPO_ROOT / "docs"
+MKDOCS_YML = REPO_ROOT / "mkdocs.yml"
+
+# `[text](target)` and `[text](target "title")`, target without whitespace.
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+# A nav entry: `- "Title": path/to/page.md`, quoted or bare.
+NAV_ENTRY = re.compile(r"^\s+-\s+(?:\"[^\"]+\"|'[^']+'|[^:]+):\s+(\S+\.md)\s*$")
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+CODE_FENCE = re.compile(r"^(```|~~~)")
+
+
+def _pages() -> list[Path]:
+    return sorted(DOCS.rglob("*.md"))
+
+
+def _slug(text: str) -> str:
+    """GitHub-ish slug: lowercase, punctuation dropped, spaces to hyphens."""
+
+    lowered = text.strip().lower()
+    kept = "".join(char for char in lowered if char.isalnum() or char in " -_")
+    return kept.replace(" ", "-")
+
+
+def _anchors(page: Path) -> set[str]:
+    anchors: set[str] = set()
+    in_fence = False
+    for line in page.read_text(encoding="utf-8", errors="replace").splitlines():
+        if CODE_FENCE.match(line.lstrip()):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = HEADING.match(line.strip())
+        if match:
+            anchors.add(_slug(match.group(2)))
+    return anchors
+
+
+def _link_problems(pages: list[Path], docs_root: Path) -> list[str]:
+    """Internal links that would not land on the built site, as readable strings.
+
+    A directory is not a page: mkdocs leaves a `dir/` link as-is (an INFO line under
+    `--strict`, not a warning) and only the page that lands at `dir/index.html` makes
+    it work. So a directory target is accepted only when the directory actually
+    renders such a landing page (`index.md` or `README.md`, which mkdocs renames);
+    otherwise it is reported, because the built site would 404 (#579 review).
+    """
+
+    broken: list[str] = []
+    for page in pages:
+        for target in LINK.findall(page.read_text(encoding="utf-8", errors="replace")):
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            path_part, _, anchor = target.partition("#")
+            resolved = (page.parent / path_part).resolve() if path_part else page
+            if not resolved.exists():
+                broken.append(f"{page.relative_to(docs_root)} -> {target} (no such file)")
+                continue
+            if resolved.is_dir():
+                landing = next(
+                    (
+                        resolved / name
+                        for name in ("index.md", "README.md")
+                        if (resolved / name).is_file()
+                    ),
+                    None,
+                )
+                if landing is None:
+                    broken.append(
+                        f"{page.relative_to(docs_root)} -> {target} "
+                        "(directory with no index.md/README.md landing page)"
+                    )
+                    continue
+                resolved = landing
+            if anchor and resolved.suffix == ".md":
+                if _slug(anchor) not in _anchors(resolved):
+                    broken.append(f"{page.relative_to(docs_root)} -> {target} (no such anchor)")
+    return broken
+
+
+def test_relative_links_resolve() -> None:
+    """Every internal link and `#anchor` points at something that exists."""
+
+    broken = _link_problems(_pages(), DOCS)
+    assert not broken, "broken internal links:\n" + "\n".join(broken)
+
+
+def test_a_directory_link_without_a_landing_page_is_broken(tmp_path: Path) -> None:
+    """The predicate this suite exists to defend, proven in both directions."""
+
+    docs = tmp_path / "docs"
+    (docs / "guides").mkdir(parents=True)
+    (docs / "guides" / "README.md").write_text("# Guides\n", encoding="utf-8")
+    (docs / "PAGE.md").write_text(
+        "[directory](guides/)\n[readme](guides/README.md)\n", encoding="utf-8"
+    )
+
+    assert _link_problems([docs / "PAGE.md"], docs) == []
+
+    (docs / "guides" / "README.md").unlink()
+    problems = _link_problems([docs / "PAGE.md"], docs)
+    # Both halves fail once the landing page is gone: the directory link has no
+    # rendered index, and the explicit README.md link has no such file.
+    assert any("no index.md/README.md landing page" in problem for problem in problems)
+    assert any("no such file" in problem for problem in problems)
+
+
+def test_every_page_is_in_the_nav() -> None:
+    """An orphan page is invisible in the site; `--strict` alone does not say so."""
+
+    listed = set()
+    for line in MKDOCS_YML.read_text(encoding="utf-8").splitlines():
+        match = NAV_ENTRY.match(line)
+        if match:
+            listed.add(match.group(1).strip())
+    pages = {str(page.relative_to(DOCS)) for page in _pages()}
+    assert not pages - listed, f"pages missing from mkdocs.yml nav: {sorted(pages - listed)}"
+    assert not listed - pages, f"nav entries with no page: {sorted(listed - pages)}"
+
+
+def test_the_site_builder_is_an_extra_and_nothing_more() -> None:
+    """AC3: `uv sync` without extras must not install mkdocs."""
+
+    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dependencies = " ".join(data["project"]["dependencies"])
+    assert "mkdocs" not in dependencies, "mkdocs leaked into the runtime dependencies"
+    docs_extra = " ".join(data["project"]["optional-dependencies"]["docs"])
+    assert "mkdocs>=" in docs_extra
+    assert "mkdocs-material" in docs_extra
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("mkdocs") is None, reason="mkdocs lives in the docs extra"
+)
+def test_a_broken_link_fails_the_strict_build(tmp_path: Path) -> None:
+    """AC4: the gate is proven here, not trusted. A dead link must turn it red."""
+
+    # Copy the real tree, subdirectories included: a flat copy would turn every
+    # `adr/…` / `backlog/…` link into a warning and make the injected link moot.
+    shutil.copytree(DOCS, tmp_path / "docs")
+    shutil.copy2(MKDOCS_YML, tmp_path / "mkdocs.yml")
+    victim = tmp_path / "docs" / "ARCHITECTURE.md"
+    victim.write_text(
+        victim.read_text(encoding="utf-8") + "\n[gone](../docs/missing-page.md)\n",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-m", "mkdocs", "build", "--strict"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0, f"strict build passed with a dead link:\n{result.stdout}"
+    assert "missing-page.md" in result.stdout + result.stderr
