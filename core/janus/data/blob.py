@@ -76,6 +76,21 @@ def _is_blob_path(path: Path) -> bool:
     )
 
 
+def _blob_path(root: Path, digest: str) -> Path:
+    """Resolve ``digest`` under ``root``, refusing anything that is not a digest.
+
+    A digest is an address, not a path (#610): ``../x``, an embedded slash, an
+    empty string or an uppercase digest would otherwise be joined onto ``root``
+    and read or delete a file outside it. Content-addressed callers only pass 64
+    lowercase hex characters, so anything else is a ``ValueError`` raised before
+    any disk access.
+    """
+
+    if _DIGEST.fullmatch(digest) is None:
+        raise ValueError(f"invalid blob digest {digest!r}: expected ^[0-9a-f]{{64}}$")
+    return root / digest[:2] / digest
+
+
 def _write_atomically(path: Path, payload: bytes) -> None:
     """Write ``payload`` to ``path`` without exposing a partial file."""
 
@@ -158,7 +173,7 @@ class LocalBlobStore:
         return json.loads(self.get(digest).decode("utf-8"))
 
     def path(self, digest: str) -> Path:
-        return self.root / digest[:2] / digest
+        return _blob_path(self.root, digest)
 
     def verify(self, digest: str) -> bool:
         path = self.path(digest)
@@ -294,7 +309,7 @@ class EncryptedBlobStore:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def path(self, digest: str) -> Path:
-        return self.root / digest[:2] / digest
+        return _blob_path(self.root, digest)
 
     def put(self, data: bytes) -> str:
         digest = hashlib.sha256(data).hexdigest()
