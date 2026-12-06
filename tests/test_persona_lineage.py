@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 from datetime import datetime, timedelta, timezone
@@ -12,9 +13,11 @@ from janus.persona.lineage import (
     Generation,
     LineageCycleError,
     LineageGapError,
+    canonical_persona_json,
     compare_generations,
     fitness_from_returns,
     lineage,
+    persona_digest,
 )
 from janus.persona.tournament import max_drawdown
 
@@ -310,3 +313,89 @@ def test_lineage_rejects_empty_persona_id() -> None:
 
     with pytest.raises(ValueError, match="persona_id"):
         lineage(store, "")
+
+
+def test_digest_shape() -> None:
+    persona = _persona("root", T0, fitness={"calibration": 0.21, "drawdown": 0.11})
+
+    canonical = canonical_persona_json(persona)
+    digest = persona_digest(persona)
+
+    assert digest == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    assert len(digest) == 64 and digest == digest.lower()
+    assert all(char in "0123456789abcdef" for char in digest)
+    assert canonical == json.dumps(
+        json.loads(canonical),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    assert ": " not in canonical and ", " not in canonical
+
+
+def test_digest_order_independent() -> None:
+    first = Persona(
+        id="p",
+        name="P",
+        profile={"quality": 0.5, "value": 0.2},
+        weights={"quality": 1.0, "value": 2.0},
+        rules={"fitness": {"calibration": 0.2, "drawdown": 0.1}, "tags": ["b", "a"]},
+        version="0.2.0",
+        created_at=T0,
+    )
+    second = Persona(
+        name="P",
+        id="p",
+        profile={"value": 0.2, "quality": 0.5},
+        weights={"value": 2.0, "quality": 1.0},
+        rules={"tags": ["b", "a"], "fitness": {"drawdown": 0.1, "calibration": 0.2}},
+        created_at=T0,
+        version="0.2.0",
+    )
+
+    assert canonical_persona_json(first) == canonical_persona_json(second)
+    assert persona_digest(first) == persona_digest(second)
+
+
+def test_digest_keeps_list_order() -> None:
+    base = _persona("root", T0, fitness={"calibration": 0.21})
+    reordered = base.model_copy(update={"rules": {**base.rules, "tags": ["a", "b"]}})
+    flipped = base.model_copy(update={"rules": {**base.rules, "tags": ["b", "a"]}})
+
+    assert persona_digest(reordered) != persona_digest(flipped)
+
+
+def test_digest_sensitive() -> None:
+    base = _persona("root", T0, fitness={"calibration": 0.21})
+    digest = persona_digest(base)
+
+    for changed in (
+        base.model_copy(update={"id": "other"}),
+        base.model_copy(update={"name": "Other"}),
+        base.model_copy(update={"weights": {"quality": 2.0}}),
+        base.model_copy(update={"created_at": T1}),
+        base.model_copy(update={"rules": {"fitness": {"calibration": 0.22}}}),
+    ):
+        assert persona_digest(changed) != digest
+
+
+def test_digest_golden() -> None:
+    persona = _persona("root", T0, fitness={"calibration": 0.21, "drawdown": 0.11})
+
+    assert persona_digest(persona) == "f2aac2aa8ca9348a856d6d05a273124137b686cf3f076e33d349fd1db4e965ff"
+
+
+def test_digest_names_a_missing_required_field() -> None:
+    partial = Persona.model_construct(
+        id="p",
+        profile={"quality": 0.5},
+        weights={"quality": 1.0},
+        rules={},
+        version="0.1.0",
+        created_at=T0,
+    )
+
+    with pytest.raises(ValueError, match="name"):
+        canonical_persona_json(partial)
+    with pytest.raises(ValueError, match="name"):
+        persona_digest(partial)

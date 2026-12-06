@@ -26,6 +26,8 @@ Operational cost: one SQLite primary-key lookup per generation on the path.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Sequence
@@ -149,6 +151,41 @@ def fitness_from_returns(
     if calibration is not None:
         fitness["calibration"] = float(calibration)
     return fitness
+
+
+PERSONA_REQUIRED_FIELDS: tuple[str, ...] = tuple(
+    name for name, model_field in Persona.model_fields.items() if model_field.is_required()
+)
+
+
+def canonical_persona_json(persona: Persona) -> str:
+    """The canonical JSON text for a persona version.
+
+    Keys are sorted at every level, items use ``","``/``":"`` separators with no
+    spaces, and list order is preserved. The payload is the persona artifact's
+    own fields (including its ``created_at``); it is never the store row's
+    ``created_at`` or a wall-clock value read at digest time. This string is the
+    canonical identity a promotion or report refers to.
+    """
+
+    missing = [
+        name for name in PERSONA_REQUIRED_FIELDS if getattr(persona, name, None) is None
+    ]
+    if missing:
+        raise ValueError(
+            "persona is missing required field " + ", ".join(repr(name) for name in missing)
+        )
+    payload = persona.model_dump(mode="json")
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+
+
+def persona_digest(persona: Persona) -> str:
+    """Lowercase hex sha256 of :func:`canonical_persona_json`."""
+
+    canonical = canonical_persona_json(persona)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _require_as_of(as_of: datetime | None) -> None:
