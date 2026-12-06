@@ -30,6 +30,7 @@ phrases it forbids.
 from __future__ import annotations
 
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +158,7 @@ def _tool_surfaces(root: Path) -> list[tuple[str, str]]:
     return rows
 
 
+@lru_cache(maxsize=1)
 def _cli_surfaces() -> list[tuple[str, str]]:
     """Command and option help, read off the Typer app rather than the source.
 
