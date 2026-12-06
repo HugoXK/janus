@@ -11,7 +11,7 @@ import pytest
 from janus.analysis.feature_store import FeatureStore
 from janus import cli as cli_module
 from janus.cli import _serve_api_token
-from janus.memory.models import Observation, ObservationKind
+from janus.memory.models import Observation, ObservationKind, Outcome, Prediction, Thesis
 from janus.memory.store import JanusStore
 from janus.server import (
     METRICS_OVERFLOW_KEY,
@@ -368,7 +368,7 @@ def test_a_filesystem_error_does_not_leak_its_path(monkeypatch) -> None:
     try:
         service = server.RequestHandlerClass.service
 
-        def boom() -> list:
+        def boom(**_: object) -> list:
             raise OSError("/tmp/private/ledger.db: unable to open database file")
 
         # The panel route keeps its full read by asking the store (#492), so the
@@ -458,3 +458,133 @@ def test_serve_prints_the_auth_mode_and_the_generated_token_once(
     assert "janus api auth: token from JANUS_API_TOKEN" in out
     assert "env-secret-value" not in out
     assert captured["token"] == "env-secret-value"
+
+
+CUT = "2026-02-01T00:00:00Z"
+BEFORE_CUT = datetime(2026, 1, 1, tzinfo=timezone.utc)
+AFTER_CUT = datetime(2026, 3, 1, tzinfo=timezone.utc)
+
+
+@pytest.fixture()
+def cut_base_url():
+    """Two theses and two predictions on either side of ``CUT`` (#593)."""
+
+    store = JanusStore(":memory:")
+    store.insert_thesis(
+        Thesis(
+            id="th-early",
+            entity_id="ACME",
+            horizon="1M",
+            statement="early thesis",
+            created_at=BEFORE_CUT,
+            as_of=BEFORE_CUT,
+        )
+    )
+    store.insert_thesis(
+        Thesis(
+            id="th-late",
+            entity_id="ACME",
+            horizon="1M",
+            statement="late thesis",
+            created_at=AFTER_CUT,
+            as_of=AFTER_CUT,
+        )
+    )
+    for prediction_id, thesis_id, probability, stamp in (
+        ("pred-early", "th-early", 0.8, BEFORE_CUT),
+        ("pred-late", "th-late", 0.2, AFTER_CUT),
+    ):
+        store.insert_prediction(
+            Prediction(
+                id=prediction_id,
+                thesis_id=thesis_id,
+                target="direction",
+                horizon="1M",
+                probability=probability,
+                model_version="logit-v1",
+                features_hash=f"features-{prediction_id}",
+                created_at=stamp,
+                as_of=stamp,
+            )
+        )
+    for outcome_id, prediction_id, realized_at, score in (
+        ("out-early", "pred-early", datetime(2026, 1, 15, tzinfo=timezone.utc), 1.0),
+        ("out-late", "pred-late", datetime(2026, 3, 15, tzinfo=timezone.utc), 0.0),
+    ):
+        store.insert_outcome(
+            Outcome(
+                id=outcome_id,
+                prediction_id=prediction_id,
+                realized_value={"direction": "up"},
+                realized_at=realized_at,
+                source="fixture",
+                score=score,
+            )
+        )
+        store.attach_outcome(prediction_id, outcome_id)
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield url
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_theses_route_honours_the_as_of_cut(cut_base_url) -> None:
+    assert [row["id"] for row in _get(f"{cut_base_url}/api/theses")] == [
+        "th-late",
+        "th-early",
+    ]
+    cut = _get(f"{cut_base_url}/api/theses?as_of={CUT}")
+    assert [row["id"] for row in cut] == ["th-early"]
+
+
+def test_forecasts_route_honours_the_as_of_cut_and_keeps_thesis_filter(
+    cut_base_url,
+) -> None:
+    assert [row["id"] for row in _get(f"{cut_base_url}/api/forecasts")] == [
+        "pred-late",
+        "pred-early",
+    ]
+    assert [
+        row["id"] for row in _get(f"{cut_base_url}/api/forecasts?as_of={CUT}")
+    ] == ["pred-early"]
+    both = _get(f"{cut_base_url}/api/forecasts?thesis_id=th-early&as_of={CUT}")
+    assert [row["id"] for row in both] == ["pred-early"]
+    assert _get(f"{cut_base_url}/api/forecasts?thesis_id=th-late&as_of={CUT}") == []
+
+
+def test_calibrate_route_honours_the_as_of_cut(cut_base_url) -> None:
+    uncut = _get(f"{cut_base_url}/api/calibrate")
+    assert uncut["n"] == 2
+    cut = _get(f"{cut_base_url}/api/calibrate?as_of={CUT}")
+    assert cut["n"] == 1
+    assert cut["brier"] == pytest.approx(0.04)
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/theses", "/api/forecasts", "/api/calibrate"]
+)
+@pytest.mark.parametrize("raw", ["2026-02-01", "not-a-time"])
+def test_a_bad_as_of_fails_closed(cut_base_url, path: str, raw: str) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(f"{cut_base_url}{path}?as_of={raw}")
+    assert excinfo.value.code == 400
+    body = json.loads(excinfo.value.read().decode())
+    assert body["error"] == "invalid_request"
+    assert set(body) <= {"error", "request_id"}
+
+
+def test_openapi_contract_lists_the_as_of_cut_on_the_three_routes(
+    cut_base_url,
+) -> None:
+    document = _get(f"{cut_base_url}/openapi.json")
+    for path in ("/api/theses", "/api/forecasts", "/api/calibrate"):
+        parameters = document["paths"][path]["get"].get("parameters", [])
+        as_of = next(item for item in parameters if item["name"] == "as_of")
+        assert as_of["in"] == "query"
+        assert as_of["schema"] == {"type": "string", "format": "date-time"}

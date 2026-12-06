@@ -540,9 +540,9 @@ plugin. It is read-only:
 | `GET /openapi.json` | OpenAPI 3.1 contract for the local API |
 | `GET /metrics` | Request counters, error count, per-path counts, uptime |
 | `GET /api/as_of` | Observations published at or before `as_of` |
-| `GET /api/theses` | Theses and falsifiers |
-| `GET /api/forecasts` | Forecast ledger |
-| `GET /api/calibrate` | Calibration report |
+| `GET /api/theses` | Theses and falsifiers, cut at `?as_of=` |
+| `GET /api/forecasts` | Forecast ledger, cut at `?as_of=` |
+| `GET /api/calibrate` | Calibration report, cut at `?as_of=` |
 | `GET /api/brief` | Brief for one entity |
 | `GET /api/snapshot` | Hash-addressed as-of observation snapshot |
 | `GET /api/panels` | Available panels |
