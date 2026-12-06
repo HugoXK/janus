@@ -250,6 +250,42 @@ class JanusStore:
         )
         self._conn.commit()
 
+    def _observation_window(
+        self,
+        entity_id: str,
+        as_of: datetime,
+        *,
+        mode: str,
+        kind: Optional[ObservationKind],
+        snapshot_id: Optional[str],
+    ) -> tuple[str, str, list[object]]:
+        """The ``FROM/WHERE`` predicate both observation reads share.
+
+        ``query_observations_as_of()`` and ``count_observations_as_of()`` must
+        not drift: the list and its total have to describe the same window,
+        filters and validity cut.
+        """
+
+        if mode not in {"published", "observed"}:
+            raise ValueError("mode must be 'published' or 'observed'")
+        time_column = "published_at" if mode == "published" else "observed_at"
+        where = f"""
+            FROM observation
+            WHERE entity_id = ?
+              AND {time_column} <= ?
+              AND (valid_from IS NULL OR valid_from <= ?)
+              AND (valid_to IS NULL OR valid_to > ?)
+        """  # noqa: S608  # time_column is published_at or observed_at, chosen by mode
+        stamp = as_of_stamp(as_of)
+        params: list[object] = [entity_id, stamp, stamp, stamp]
+        if kind is not None:
+            where += " AND kind = ?"
+            params.append(kind.value)
+        if snapshot_id is not None:
+            where += " AND snapshot_id = ?"
+            params.append(snapshot_id)
+        return time_column, where, params
+
     def query_observations_as_of(
         self,
         entity_id: str,
@@ -275,31 +311,20 @@ class JanusStore:
         validity window is respected in both modes.
         """
 
-        if mode not in {"published", "observed"}:
-            raise ValueError("mode must be 'published' or 'observed'")
         if limit is not None and limit < 0:
             raise ValueError("limit must be >= 0")
         if offset < 0:
             raise ValueError("offset must be >= 0")
 
-        time_column = "published_at" if mode == "published" else "observed_at"
-        sql = f"""
-            SELECT * FROM observation
-            WHERE entity_id = ?
-              AND {time_column} <= ?
-              AND (valid_from IS NULL OR valid_from <= ?)
-              AND (valid_to IS NULL OR valid_to > ?)
-        """  # noqa: S608  # time_column is published_at or observed_at, chosen by mode
-        stamp = as_of_stamp(as_of)
-        params: list[object] = [entity_id, stamp, stamp, stamp]
-        if kind is not None:
-            sql += " AND kind = ?"
-            params.append(kind.value)
-        if snapshot_id is not None:
-            sql += " AND snapshot_id = ?"
-            params.append(snapshot_id)
+        time_column, where, params = self._observation_window(
+            entity_id,
+            as_of,
+            mode=mode,
+            kind=kind,
+            snapshot_id=snapshot_id,
+        )
         order = "DESC" if newest_first else "ASC"
-        sql += f" ORDER BY {time_column} {order}, id {order}"
+        sql = f"SELECT * {where} ORDER BY {time_column} {order}, id {order}"
         sql += " LIMIT ? OFFSET ?"
         params.extend([limit if limit is not None else -1, offset])
         rows = self._conn.execute(sql, params).fetchall()
@@ -309,8 +334,10 @@ class JanusStore:
         self,
         entity_id: str,
         as_of: datetime,
+        kind: Optional[ObservationKind] = None,
         *,
         mode: str = "published",
+        snapshot_id: Optional[str] = None,
     ) -> int:
         """How many rows :meth:`query_observations_as_of` would return in total.
 
@@ -318,21 +345,18 @@ class JanusStore:
         to be able to say how much it did not show without materialising the
         rest, and a hash-addressed snapshot may not imply its page is the record
         (#510). The two queries must not drift; ``tests/test_snapshot_complete.py``
-        pins them against each other on the boundary fixtures.
+        pins them against each other on the boundary fixtures. ``kind`` and
+        ``snapshot_id`` narrow the total exactly as they narrow the page.
         """
 
-        if mode not in {"published", "observed"}:
-            raise ValueError("mode must be 'published' or 'observed'")
-        time_column = "published_at" if mode == "published" else "observed_at"
-        sql = f"""
-            SELECT COUNT(*) FROM observation
-            WHERE entity_id = ?
-              AND {time_column} <= ?
-              AND (valid_from IS NULL OR valid_from <= ?)
-              AND (valid_to IS NULL OR valid_to > ?)
-        """  # noqa: S608  # time_column is published_at or observed_at, chosen by mode
-        stamp = as_of_stamp(as_of)
-        row = self._conn.execute(sql, (entity_id, stamp, stamp, stamp)).fetchone()
+        _, where, params = self._observation_window(
+            entity_id,
+            as_of,
+            mode=mode,
+            kind=kind,
+            snapshot_id=snapshot_id,
+        )
+        row = self._conn.execute(f"SELECT COUNT(*) {where}", params).fetchone()
         return int(row[0])
 
     def get_observation(self, observation_id: str) -> Optional[Observation]:
