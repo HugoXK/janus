@@ -49,6 +49,66 @@ def test_a_merge_writes_one_record_with_the_gate_lines_and_row(tmp_path) -> None
 MERGED_RERUN = {"GH_STATE": "MERGED", "GH_STATE_MERGED": "1"}
 
 
+def test_a_merged_rerun_refuses_when_the_merge_sha_is_not_a_descendant(
+    tmp_path,
+) -> None:
+    """The replay path must not pair the gated head with a stranger (#641 D1)."""
+
+    orphan = merge_pr_fixture.ORPHAN_HEAD
+    result, _ = merge_pr_fixture.run(
+        tmp_path, extra_env={**MERGED_RERUN, "GH_MERGE_SHA": orphan}
+    )
+
+    assert result.returncode != 0
+    assert "not an ancestor" in result.stderr
+    assert merge_pr_fixture.HEAD[:12] in result.stderr
+    assert orphan[:12] in result.stderr
+    assert "record was not written" in result.stderr
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+
+def test_a_fresh_merge_refuses_when_the_returned_merge_sha_is_not_a_descendant(
+    tmp_path,
+) -> None:
+    """A merge that returns an unrelated sha must not get a record (#641 D1)."""
+
+    orphan = merge_pr_fixture.ORPHAN_HEAD
+    result, log = merge_pr_fixture.run(tmp_path, extra_env={"GH_MERGE_SHA": orphan})
+
+    assert result.returncode != 0
+    assert "not an ancestor" in result.stderr
+    assert orphan[:12] in result.stderr
+    assert _posted(tmp_path / "posted.jsonl") == []
+    assert any(line.startswith("pr merge") for line in log.splitlines())
+
+
+def test_a_branch_delete_failure_after_merge_still_writes_the_record(
+    tmp_path,
+) -> None:
+    """The ``#635`` failure: the merge landed, the delete 404'd, no record (#641 D2)."""
+
+    result, _ = merge_pr_fixture.run(
+        tmp_path, extra_env={"GH_MERGE_DELETE_FAIL": "1"}
+    )
+
+    assert result.returncode == 0, result.stderr
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+    assert f"merge commit: {merge_pr_fixture.HEAD}" in str(posts[0]["body"])
+    combined = result.stdout + result.stderr
+    assert "branch delete" in combined, combined
+
+
+def test_a_failed_merge_writes_no_record(tmp_path) -> None:
+    """The D2 fix must not swallow a merge that did not land (#641 AC5)."""
+
+    result, _ = merge_pr_fixture.run(tmp_path, extra_env={"GH_MERGE_EXIT": "1"})
+
+    assert result.returncode != 0
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+
+
 def test_a_rerun_does_not_write_a_second_record(tmp_path) -> None:
     """The second run is a merged PR, and the fake now merges like the real gh.
 
