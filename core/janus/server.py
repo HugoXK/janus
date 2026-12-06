@@ -15,7 +15,7 @@ from . import __version__
 from .api_schema import openapi_document
 from .config import load_settings
 from .contracts import SCHEMA_VERSION
-from .mcp.service import JanusService
+from .mcp.service import JanusService, _strict_time
 from .mcp.team_auth import AuthError, TeamAuth
 from .memory.store import JanusStore, open_store
 
@@ -62,6 +62,21 @@ PANEL_HINTS = {
 
 def _as_of(params: dict[str, str]) -> str:
     return params.get("as_of") or datetime.now(timezone.utc).isoformat()
+
+
+def _strict_as_of(params: dict[str, str]) -> Optional[datetime]:
+    """An explicit ``as_of`` cut, refused when it is naive or unparseable.
+
+    The list routes that were left behind by #529/#530 take a cut the store
+    already supports. An absent parameter stays "the current view"; a present
+    one must name an instant, because a naive stamp silently answers a
+    different question (#593 AC4).
+    """
+
+    raw = params.get("as_of")
+    if raw is None or raw == "":
+        return None
+    return _strict_time(raw)
 
 
 def _not_materialized(panel: str, **extra: Any) -> dict[str, Any]:
@@ -394,7 +409,9 @@ class JanusHandler(BaseHTTPRequestHandler):
                     200,
                     [
                         thesis.model_dump(mode="json")
-                        for thesis in self.service.store.list_theses()
+                        for thesis in self.service.store.list_theses(
+                            as_of=_strict_as_of(params)
+                        )
                     ],
                 )
                 return
@@ -404,13 +421,14 @@ class JanusHandler(BaseHTTPRequestHandler):
                     [
                         prediction.model_dump(mode="json")
                         for prediction in self.service.store.list_predictions(
-                            thesis_id=params.get("thesis_id") or None
+                            thesis_id=params.get("thesis_id") or None,
+                            as_of=_strict_as_of(params),
                         )
                     ],
                 )
                 return
             if parsed.path == "/api/calibrate":
-                self._json(200, self.service.calibrate())
+                self._json(200, self.service.calibrate(as_of=_strict_as_of(params)))
                 return
             if parsed.path == "/api/brief":
                 self._json(
