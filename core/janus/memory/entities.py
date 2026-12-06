@@ -4,8 +4,10 @@ import builtins
 import re
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Optional
 
+from .models import as_of_stamp
 from .store import JanusStore
 
 _NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")
@@ -208,6 +210,33 @@ class EntityGraph:
             "SELECT id, name, ticker, cik, sector, industry FROM entity "
             "ORDER BY id LIMIT ? OFFSET ?",
             (limit, offset),
+        ).fetchall()
+        return [self._row_to_entity(row) for row in rows]
+
+    def list_visible(
+        self, as_of: datetime, limit: int = 200, offset: int = 0
+    ) -> builtins.list[Entity]:
+        """One page of the entities an observation at or before ``as_of`` names.
+
+        The observation join runs in the same statement as the page, so an id
+        that has observations but no entity row cannot spend a slot of the
+        bound: the old shape paged the id list first and dropped the dangling
+        ids afterwards, which shortened the page and let ``has_more`` claim a
+        page that did not exist (#531, R1 finding B1). Observations carry no
+        foreign key and ``import_snapshot`` imports them without entities, so
+        that shape is reachable.
+        """
+
+        if limit < 0:
+            raise ValueError("limit must be >= 0")
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        rows = self.store.connection.execute(
+            "SELECT id, name, ticker, cik, sector, industry FROM entity "
+            "WHERE id IN ("
+            "SELECT entity_id FROM observation WHERE published_at <= ?"
+            ") ORDER BY id LIMIT ? OFFSET ?",
+            (as_of_stamp(as_of), limit, offset),
         ).fetchall()
         return [self._row_to_entity(row) for row in rows]
 

@@ -447,20 +447,36 @@ class JanusStore:
         status: Optional[ThesisStatus] = None,
         limit: Optional[int] = None,
         offset: int = 0,
+        as_of: Optional[datetime] = None,
     ) -> list[Thesis]:
-        """Read theses newest first.
+        """Read theses newest first, optionally as of a cut.
 
         ``limit``/``offset`` are applied by SQLite, not by slicing a fully read
         table (#492): the MCP boundary pages a 5,000-row store, and a page must
         not cost the whole table. The ``, id`` tiebreaker makes the order total,
         so two theses written in the same millisecond cannot swap between pages.
+
+        ``as_of`` carries the visibility rule into the same statement (#529): a
+        thesis is visible only when both its ``as_of`` and its ``created_at``
+        are at or before the cut, and that ``WHERE`` has to precede ``LIMIT``.
+        Filtering a full read in Python instead would make a page over a cut
+        cost the whole table again — the regression #514 removed.
         """
 
         sql = "SELECT * FROM thesis"
         params: list[object] = []
+        clauses: list[str] = []
         if status is not None:
-            sql += " WHERE status = ?"
+            clauses.append("status = ?")
             params.append(status.value)
+        if as_of is not None:
+            stamp = as_of_stamp(as_of)
+            clauses.append("as_of <= ?")
+            params.append(stamp)
+            clauses.append("created_at <= ?")
+            params.append(stamp)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC, id"
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
