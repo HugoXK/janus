@@ -348,11 +348,16 @@ when non-allowed rows hold the table over the cap.
 
 ## Per-caller store isolation
 
-**Status: accepted design, not yet wired.** The resolver and the server wiring
-are #574 and #575. On `main` (`8f9dedad`) `build_server` still opens one store
-(`core/janus/mcp/server.py:185`), so `JANUS_MCP_ISOLATION` is **not read yet**
-and every caller shares `settings.database`. Do not rely on this section for
-separation until #575 lands; it records the layout the two slices implement
+**Status: implemented (#574, #575).** The path rule lives in
+`core/janus/mcp/tenancy.py`, and `build_server` resolves the configured token
+once, at construction, when the switch is on — a per-request decision would let
+one server write two stores. One `server.start` audit row (`decision =
+store_opened`) is appended to the store that was opened, carrying the caller id
+and `sha256(absolute store path)[:12]`: an operator can match a session to a
+store without the absolute path, or the token, entering the ledger. A missing,
+unknown or expired token fails closed with `token_invalid` — there is no
+anonymous fallback and therefore no fallback to the shared store. The layout
+below is what the two slices implement
 (ADR [decision 7](adr/0005-mcp-scoped-auth.md)).
 
 **Configuration.**

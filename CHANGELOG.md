@@ -8,6 +8,16 @@ Release v0.2.0
 
 ### Security
 
+- MCP: one store per caller behind `JANUS_MCP_ISOLATION` (#574, #575). With the
+  switch on, `build_server` authenticates the configured `JANUS_MCP_TOKEN` once
+  and opens `<JANUS_HOME>/callers/<id>/janus.db` beside a `caller.json` that
+  records the id exactly as configured, so two ids that slug alike (`Foo` vs
+  `foo`) are a typed `caller_id_collision` rather than one shared database, and
+  an escaping, over-long or empty id is refused by name with no directory
+  created. Each constructed server appends exactly one `server.start` audit row
+  carrying the store digest (`sha256(abspath)[:12]`), never the path or the
+  token. A missing or unknown token fails closed with `token_invalid`; with the
+  switch unset the shared store is unchanged.
 - Security: a blocking SAST job and `make sast` (#474). `ruff check --select S`
   (flake8-bandit shapes) runs over `core/janus` and `scripts`, pinned once as
   `ruff==0.17.6` in both `.github/workflows/security.yml` (job
