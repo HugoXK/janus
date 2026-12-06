@@ -346,6 +346,53 @@ order. `janus mcp audit stats` reports `rows`, `allowed`, `other`, `max_rows`
 and the durable `pruned_total`, and prints `above max: remaining=<n> > max=<n>`
 when non-allowed rows hold the table over the cap.
 
+## Per-caller store isolation
+
+**Status: accepted design, not yet wired.** The resolver and the server wiring
+are #574 and #575. On `main` (`8f9dedad`) `build_server` still opens one store
+(`core/janus/mcp/server.py:185`), so `JANUS_MCP_ISOLATION` is **not read yet**
+and every caller shares `settings.database`. Do not rely on this section for
+separation until #575 lands; it records the layout the two slices implement
+(ADR [decision 7](adr/0005-mcp-scoped-auth.md)).
+
+**Configuration.**
+
+| Variable | Meaning |
+| --- | --- |
+| `JANUS_MCP_ISOLATION` | `1`/`true`/`yes`/`on` (case-insensitive) opens a per-caller database. Unset, `shared`, `0`/`false` keep the single shared store. Any other value is refused. |
+
+**Layout.** Each caller gets one directory under `$JANUS_HOME` (default
+`~/.janus`):
+
+```
+$JANUS_HOME/
+  callers/
+    <caller-id>/
+      janus.db
+      caller.json
+```
+
+`caller.json` carries `{"caller_id": "<raw id>"}` — the id exactly as configured,
+not a slug — so a database copied or found on disk can be attributed without
+consulting the token registry. The id itself must match
+`^[a-z0-9][a-z0-9-]{0,63}$`; a missing, escaping or over-long id is refused by
+name, and two ids that collide after slugging are refused as a collision. No
+directory is created for a refused id.
+
+**What changes, and what does not.** The switch changes *which file* a tool
+call opens, so beliefs, outcomes and calibration are per caller identity: a
+caller's calibration score is computed from its own store, never averaged with
+another caller's. It does not change `as_of` semantics — a per-store read keeps
+the same rule as the shared store, and a payload still states the `as_of` of any
+number it prints. No query joins two callers' stores.
+
+**Same-OS-user boundary.** Isolation is a tool-boundary control, not OS or
+multi-tenant isolation. A process running as the same OS user can open
+`callers/<id>/janus.db` directly, and nothing here encrypts the file. The
+control stops one MCP caller from reading another caller's store through the
+tools; it does not stop the operator's own account. The threat model keeps that
+limit explicit (`docs/SECURITY-THREAT-MODEL.md`, "no multi-tenant isolation").
+
 ## Bounds on tool inputs and outputs
 
 A token holder is not the only thing a malformed call can affect: the process
