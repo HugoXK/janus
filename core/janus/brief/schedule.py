@@ -1100,7 +1100,7 @@ def run_scheduled_brief(
                 # mask the commit error, so it is swallowed.
                 try:
                     store.connection.rollback()
-                except Exception:  # pragma: no cover - the store is already failing
+                except Exception:  # noqa: S110 - a failing rollback must not mask the commit error
                     pass
                 _failed(exc, attempt)
                 continue
