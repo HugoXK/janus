@@ -16,9 +16,12 @@ The guard is one enumeration, one phrase table and one negation rule:
   broken glob cannot pass as a clean tree.
 * :data:`PHRASES` is the forbidden set, English and Chinese, matched on
   normalised text (lower-cased, curly apostrophes folded).
-* A match is excused only when a negation token sits within
-  :data:`NEGATION_WINDOW` characters *before* it. The READMEs really do say
-  `不承诺收益`, and a naive `承诺收益` match would fail the tree it protects.
+* A match is excused when a negation token sits within
+  :data:`NEGATION_WINDOW` characters *before* it, or when the phrase is
+  immediately followed by a denial of itself (`a guaranteed return is
+  impossible`). The READMEs really do say `不承诺收益`, and a naive `承诺收益`
+  match would fail the tree it protects. ASCII tokens match on word boundaries
+  so `innovation` or `knows` cannot excuse a promise (#548 F1).
 * Anything else that is legitimately promise-shaped — a quoted counter-example,
   say — goes in :data:`ALLOWLIST` keyed by `(surface, phrase)` with a reason,
   and the list is checked for staleness so it cannot rot.
@@ -29,6 +32,7 @@ phrases it forbids.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from functools import lru_cache
 from pathlib import Path
@@ -71,10 +75,27 @@ PHRASES = FORBIDDEN + (
 )
 
 # A negation excuses a match only when it sits in this many characters *before*
-# the phrase. Nothing after the phrase counts: "guaranteed returns are not
-# promised" is an advert with a disclaimer stapled on.
-NEGATIONS = ("no", "not", "never", "without", "不", "不做", "不是", "无")
+# the phrase: a disclaimer stapled after the claim is not a disclaimer. The one
+# exception is a denial of the *same* promise in the predicate right after it
+# ("a guaranteed return is impossible"), which is the natural English order for
+# an honest sentence and is matched narrowly by `_POST_DENIAL`; an unrelated
+# negation after the phrase ("a guaranteed return, because we never lose") is
+# still a finding.
+NEGATIONS = ("no", "not", "never", "without", "cannot", "can't", "impossible")
+CHINESE_NEGATIONS = ("不", "不做", "不是", "无", "不可能", "无法")
 NEGATION_WINDOW = 24
+# Word boundaries on the ASCII tokens matter: matching "no" as a substring
+# excused every sentence containing "innovation", "knows" or "Nobody" (#548 F1).
+_ASCII_NEGATION = re.compile(
+    r"\b(?:" + "|".join(re.escape(token) for token in NEGATIONS) + r")\b"
+)
+_POST_DENIAL = re.compile(
+    r"^\s*(?:"
+    r"(?:is|are|was|were|remains?)\s+(?:impossible|not\s+(?:possible|guaranteed|promised)"
+    r"|never\s+(?:guaranteed|promised))"
+    r"|cannot\s+be\s+guaranteed"
+    r"|(?:不可能|无法保证))"
+)
 
 # `(surface, phrase) -> why this occurrence is not a promise`. Empty today: the
 # tree has no legitimate promise-shaped sentence outside the negated README
@@ -87,14 +108,22 @@ README_SURFACES = ("README.md", "README.zh.md")
 
 
 def _norm(text: str) -> str:
-    """Lower-case and fold typographic apostrophes; length is preserved.
+    """Lower-case and fold the quote forms that appear in prose; length is kept.
 
     Length matters: finding offsets are turned into `file:line` against the
     original text, so a normalisation that changed the length would move a
-    report to the wrong line.
+    report to the wrong line. Both folds here are one character for one
+    character (`’`/`‘` -> `'`, NBSP -> space). Straight double quotes are left
+    alone because no phrase in the table contains one, and full-width Chinese
+    punctuation is left alone because the Chinese phrases are plain substrings.
     """
 
-    return text.replace("\u2019", "'").lower()
+    return (
+        text.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u00a0", " ")
+        .lower()
+    )
 
 
 def _line(text: str, offset: int) -> int:
@@ -103,7 +132,21 @@ def _line(text: str, offset: int) -> int:
 
 def _negated(normalised: str, offset: int) -> bool:
     window = normalised[max(0, offset - NEGATION_WINDOW) : offset]
-    return any(token in window for token in NEGATIONS)
+    if _ASCII_NEGATION.search(window):
+        return True
+    return any(token in window for token in CHINESE_NEGATIONS)
+
+
+def _denied_after(normalised: str, end: int) -> bool:
+    """True when the phrase is immediately followed by a denial of itself.
+
+    Narrow on purpose: `a guaranteed return is impossible` is a denial, but
+    `a guaranteed return, because we never lose` is not — the second is an
+    advert whose tail happens to contain a negation, and a symmetric window
+    would excuse it.
+    """
+
+    return _POST_DENIAL.match(normalised[end:]) is not None
 
 
 def findings(surface: str, text: str) -> list[str]:
@@ -127,6 +170,8 @@ def findings(surface: str, text: str) -> list[str]:
                 break
             start = offset + 1
             if _negated(normalised, offset):
+                continue
+            if _denied_after(normalised, offset + len(phrase)):
                 continue
             if surface.endswith(".md"):
                 results.append(f"{surface}:{_line(text, offset)}: {phrase}")
@@ -369,8 +414,31 @@ def test_an_english_negation_before_the_phrase_passes() -> None:
 
 
 def test_a_negation_after_the_phrase_does_not_excuse_it() -> None:
-    found = findings("README.md", "A guaranteed return is not promised.")
+    """A disclaimer is not an excuse unless it denies the promise itself."""
+
+    found = findings("README.md", "A guaranteed return is at stake, never more.")
     assert found == ["README.md:1: guaranteed return"], found
+
+
+def test_a_denial_in_the_predicate_after_the_phrase_passes() -> None:
+    """#548 F2: the natural English order for an honest sentence."""
+
+    assert findings("README.md", "A guaranteed return is impossible.") == []
+    assert findings("README.md", "A guaranteed return is not possible.") == []
+    assert findings("README.md", "such a guaranteed return cannot be guaranteed") == []
+    assert findings("README.zh.md", "保证收益不可能。") == []
+
+
+def test_a_promise_after_the_phrase_is_still_a_finding() -> None:
+    found = findings("README.md", "A guaranteed return is possible.")
+    assert found == ["README.md:1: guaranteed return"], found
+
+
+def test_a_word_containing_no_does_not_excuse_a_promise() -> None:
+    """#548 F1: substring negation excused `innovation`, `knows`, `Nobody`."""
+
+    assert findings("README.md", "The innovation guarantees a risk-free return.")
+    assert findings("README.md", "Nobody knows if a guaranteed return is possible.")
 
 
 def test_a_negation_outside_the_window_does_not_excuse_it() -> None:
