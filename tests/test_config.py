@@ -157,3 +157,29 @@ def test_dsn_unset(tmp_path: Path) -> None:
     assert settings.dsn is None
     assert settings.redacted()["dsn"] is None
     assert settings.database.endswith("janus.db")
+
+
+def test_dsn_redacts_secret_query_parameters(tmp_path: Path) -> None:
+    dsn = (
+        "postgresql://u@db.example:5432/janus"
+        "?PASSWORD=hunter2&TOKEN=tok-secret&sslMODE=require"
+    )
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()
+    assert redacted["dsn"] == (
+        "postgresql://u@db.example:5432/janus"
+        "?PASSWORD=***&TOKEN=***&sslMODE=require"
+    )
+    for surface in (json.dumps(redacted), repr(settings)):
+        assert "hunter2" not in surface
+        assert "tok-secret" not in surface
+
+
+def test_dsn_malformed_url_is_a_typed_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as raised:
+        load_settings(
+            config_path=tmp_path / "missing.toml",
+            env={"JANUS_DSN": "postgresql://[::1/hunter2"},
+        )
+    assert raised.value.code == "dsn_invalid"
+    assert "hunter2" not in str(raised.value)

@@ -35,12 +35,23 @@ class ConfigError(ValueError):
         self.code = code
 
 DSN_SCHEMES = frozenset({"postgresql"})
+#: Query parameters a DSN may carry that are secrets, matched case-insensitively.
+DSN_SECRET_PARAMS = frozenset({"password", "passwd", "pwd", "token", "secret"})
 
 
 def _validated_dsn(value: str) -> str:
     """Reject a DSN the store cannot open, without echoing its password."""
 
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        # ``urlsplit`` rejects a malformed URL (an unclosed IPv6 literal, say)
+        # with a bare ValueError; the value itself may hold a credential, so
+        # the message names no part of it.
+        raise ConfigError(
+            "invalid DSN; expected scheme://host/database",
+            code="dsn_invalid",
+        ) from None
     if parts.scheme not in DSN_SCHEMES:
         raise ConfigError(
             f"unsupported DSN scheme {parts.scheme!r}; "
@@ -69,16 +80,45 @@ def _validated_dsn(value: str) -> str:
     return value
 
 
+def _redacted_pairs(text: str) -> str:
+    """``text`` with the value of every secret-bearing ``key=value`` masked."""
+
+    if not text:
+        return text
+    pairs = []
+    for pair in text.split("&"):
+        key, sep, _value = pair.partition("=")
+        if sep and key.lower() in DSN_SECRET_PARAMS:
+            pairs.append(f"{key}=***")
+        else:
+            pairs.append(pair)
+    return "&".join(pairs)
+
+
 def _redacted_dsn(dsn: str) -> str:
-    """The DSN with its password replaced by ``***``; never the raw value."""
+    """The DSN with every credential replaced by ``***``; never the raw value.
+
+    Both a userinfo password (``user:***@host``) and a secret-bearing query or
+    fragment parameter (``?password=***``) are masked, and the result is always
+    rebuilt from parts so no branch can fall back to the raw string.
+    """
 
     parts = urlsplit(dsn)
-    if parts.password is None:
-        return dsn
-    userinfo, _, hostinfo = parts.netloc.rpartition("@")
-    user = userinfo.partition(":")[0]
+    netloc = parts.netloc
+    if "@" in netloc:
+        userinfo, _, hostinfo = netloc.rpartition("@")
+        if parts.password is not None:
+            user = userinfo.partition(":")[0]
+            userinfo = f"{user}:***"
+        netloc = f"{userinfo}@{hostinfo}"
     return urlunsplit(
-        (parts.scheme, f"{user}:***@{hostinfo}", parts.path, parts.query, parts.fragment)
+        (
+            parts.scheme,
+            netloc,
+            parts.path,
+            _redacted_pairs(parts.query),
+            _redacted_pairs(parts.fragment),
+        )
     )
 
 
