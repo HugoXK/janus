@@ -31,13 +31,34 @@ def openapi_document() -> dict[str, Any]:
             }
         },
         "/api/theses": {
-            "get": {"summary": "Theses", "security": security, "responses": json_response}
+            "get": {
+                "summary": "Theses",
+                "security": security,
+                "parameters": [
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
         },
         "/api/forecasts": {
-            "get": {"summary": "Forecast ledger", "security": security, "responses": json_response}
+            "get": {
+                "summary": "Forecast ledger",
+                "security": security,
+                "parameters": [
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
         },
         "/api/calibrate": {
-            "get": {"summary": "Calibration report", "security": security, "responses": json_response}
+            "get": {
+                "summary": "Calibration report",
+                "security": security,
+                "parameters": [
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
         },
         "/api/brief": {
             "get": {

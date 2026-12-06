@@ -90,6 +90,12 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
+  `?as_of=` cut they accept instead of answering the uncut view (#593). A
+  naive or unparseable stamp is refused with `400 invalid_request` through the
+  same strict-time rule the MCP cut readers use, and `openapi.json` now lists
+  the parameter on all three paths, so the published contract matches the
+  request parser.
 - RSS: a `Retry-After` header longer than `RETRY_AFTER_MAX_DIGITS` (8) is
   treated as missing instead of reaching `int()`, so a 4301-digit value no
   longer raises `ValueError` past the retry ladder; zero padding inside the
