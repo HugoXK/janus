@@ -712,3 +712,18 @@ def test_retire_refuses_while_audit_payloads_use_the_key(tmp_path: Path) -> None
     assert "k1" in {key.key_id for key in store.key_manager.keys()}
     assert AuditChain(store).verify().count == 2
     store.close()
+
+
+def test_encrypted_metrics_and_gc_ignore_a_newline_suffixed_name(
+    tmp_path: Path,
+) -> None:
+    janus = JanusStore(":memory:", master_key=b"m" * 32)
+    root = tmp_path / "blobs"
+    store = EncryptedBlobStore(root, janus.sealer)
+    digest = store.put(b"licensed transcript")
+    (root / digest[:2] / (digest + "\n")).write_bytes(b"stray")
+    size = store.path(digest).stat().st_size
+
+    assert store.metrics() == {"blobs": 1, "bytes": size}
+    result = store.gc(janus, dry_run=True)
+    assert result.scanned == 1

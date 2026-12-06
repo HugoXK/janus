@@ -14,7 +14,7 @@ from janus.memory.encryption import PlaintextBlobError, Sealer
 
 from ..memory.store import JanusStore
 
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 #: A blob written by an ingest that has not yet recorded ``raw_hash`` on its
 #: observation is indistinguishable from an orphan. GC therefore leaves blobs
@@ -68,10 +68,21 @@ def _size(path: Path) -> Optional[int]:
         return None
 
 
+def _is_digest(name: str) -> bool:
+    r"""True only for a name ``path()`` can address.
+
+    End-anchored (``\Z``): ``$`` also matches before a trailing newline, which
+    let a file named ``<64 hex>\n`` be listed as a blob and then rejected by
+    ``path()`` (#640).
+    """
+
+    return _DIGEST.fullmatch(name) is not None
+
+
 def _is_blob_path(path: Path) -> bool:
     return (
         path.is_file()
-        and _DIGEST.match(path.name) is not None
+        and _is_digest(path.name)
         and path.parent.name == path.name[:2]
     )
 
@@ -182,7 +193,11 @@ class LocalBlobStore:
         return hashlib.sha256(path.read_bytes()).hexdigest() == digest
 
     def iter_digests(self) -> list[str]:
-        return sorted(path.name for path in self.root.glob("*/*") if _is_blob_path(path))
+        """List blobs by an address ``path()`` accepts (#640)."""
+
+        return sorted(
+            path.name for path in self.root.glob("*/*") if _is_blob_path(path)
+        )
 
     def metrics(self) -> dict[str, int]:
         blobs = 0
@@ -442,7 +457,7 @@ class EncryptedBlobStore:
 
     def _iter_blobs(self) -> Iterator[tuple[str, Path]]:
         for path in sorted(self.root.glob("*/*")):
-            if not path.is_file() or not _DIGEST.match(path.name):
+            if not path.is_file() or not _is_digest(path.name):
                 continue
             if path.parent.name != path.name[:2]:
                 continue
