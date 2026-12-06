@@ -16,6 +16,7 @@ from janus.brief.schedule import (
     BriefTarget,
     load_brief_schedule,
     next_run,
+    previous_run,
     read_run_status,
     run_scheduled_brief,
 )
@@ -1840,3 +1841,60 @@ def test_an_unknown_job_kind_fails_the_run_without_a_success_record(
 
     assert not list((tmp_path / "out").glob("*.json"))
     assert not schedule.log_path.exists()
+
+
+def _dst_schedule(tmp_path: Path, *, at: str, tz: str) -> BriefSchedule:
+    return BriefSchedule(
+        at=at,
+        timezone=tz,
+        entities=("ACME",),
+        output_dir=tmp_path / "out",
+        log_path=tmp_path / "out" / "run.log",
+    )
+
+
+def test_next_run_takes_the_second_occurrence_on_a_fall_back_day(tmp_path: Path) -> None:
+    """A repeated wall-clock time happens twice and both are scheduled (#626).
+
+    America/New_York 2026-11-01 reads 01:30 at 05:30Z and again at 06:30Z.
+    ``datetime.combine(..., tzinfo=zone)`` defaults to ``fold=0``, so only the
+    first instant existed: with ``now`` past it, ``next_run`` skipped to the
+    next day and the brief ran once instead of twice that day.
+    """
+
+    schedule = _dst_schedule(tmp_path, at="01:30", tz="America/New_York")
+    now = datetime(2026, 11, 1, 5, 45, tzinfo=timezone.utc)
+
+    assert next_run(schedule, now=now) == datetime(
+        2026, 11, 1, 6, 30, tzinfo=timezone.utc
+    )
+
+
+def test_previous_run_stays_on_the_first_occurrence_on_a_fall_back_day(
+    tmp_path: Path,
+) -> None:
+    """``previous_run`` must not retreat to an earlier day to compensate (#626)."""
+
+    schedule = _dst_schedule(tmp_path, at="01:30", tz="America/New_York")
+    now = datetime(2026, 11, 1, 5, 45, tzinfo=timezone.utc)
+
+    previous = previous_run(schedule, now=now)
+    upcoming = next_run(schedule, now=now)
+
+    assert previous == datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
+    assert previous <= now < upcoming
+
+
+def test_a_spring_forward_gap_still_yields_a_future_instant(tmp_path: Path) -> None:
+    """02:30 does not exist on 2026-03-08 in New York; it must not raise (#626)."""
+
+    schedule = _dst_schedule(tmp_path, at="02:30", tz="America/New_York")
+    now = datetime(2026, 3, 8, 0, 0, tzinfo=timezone.utc)
+
+    upcoming = next_run(schedule, now=now)
+
+    assert upcoming > now
+    assert upcoming.astimezone(timezone.utc).date() in (
+        now.date(),
+        now.date() + timedelta(days=1),
+    )

@@ -14,7 +14,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from time import sleep as _sleep
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, assert_never, cast
@@ -579,11 +579,11 @@ def next_run(schedule: BriefSchedule, *, now: datetime) -> datetime:
     zone = schedule.zone
     local_day = clock.astimezone(zone).date()
     for offset in range(0, 3):
-        candidate = datetime.combine(
-            local_day + timedelta(days=offset), schedule.local_time, tzinfo=zone
-        )
-        if candidate.astimezone(timezone.utc) > clock:
-            return candidate.astimezone(timezone.utc)
+        for candidate in _local_instants(
+            local_day + timedelta(days=offset), schedule.local_time, zone
+        ):
+            if candidate > clock:
+                return candidate
     raise BriefScheduleError("could not resolve the next brief run")  # pragma: no cover
 
 
@@ -595,12 +595,33 @@ def previous_run(schedule: BriefSchedule, *, now: datetime) -> datetime:
     zone = schedule.zone
     local_day = clock.astimezone(zone).date()
     for offset in range(0, 3):
-        candidate = datetime.combine(
-            local_day - timedelta(days=offset), schedule.local_time, tzinfo=zone
-        )
-        if candidate.astimezone(timezone.utc) <= clock:
-            return candidate.astimezone(timezone.utc)
+        for candidate in reversed(
+            _local_instants(
+                local_day - timedelta(days=offset), schedule.local_time, zone
+            )
+        ):
+            if candidate <= clock:
+                return candidate
     raise BriefScheduleError("could not resolve the previous brief run")  # pragma: no cover
+
+
+def _local_instants(day: date, local_time: time, zone: tzinfo) -> list[datetime]:
+    """Every UTC instant at which the wall clock reads ``local_time`` on ``day``.
+
+    A fall-back day repeats one wall-clock time, so ``fold=0`` and ``fold=1``
+    name two different instants (``#626``): building only ``fold=0`` silently
+    drops the second one for the whole year. Ordinary days collapse to a single
+    instant, and a spring-forward gap still yields a usable reading for both
+    folds (``#626`` AC4 only requires that it does not raise).
+    """
+
+    instants = {
+        datetime.combine(day, local_time, tzinfo=zone)
+        .replace(fold=fold)
+        .astimezone(timezone.utc)
+        for fold in (0, 1)
+    }
+    return sorted(instants)
 
 
 def _require_aware(stamp: datetime, label: str) -> None:
