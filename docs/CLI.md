@@ -30,8 +30,23 @@ sub-step of `eval`.
 ## `--as-of`, and what "now" means
 
 In these six groups, every command that selects a point-in-time view takes
-`--as-of`; the only exception left is `janus persona list` (personas carry no
-as-of column). `janus review calibration`, `janus security history`,
+`--as-of`. A command that answers at no cut at all is an exception. Listed here,
+with each command's reason in the manifest:
+
+```
+beliefbench
+forecast hierarchical predict
+forecast hierarchical walk-forward
+forecast settle
+persona list
+persona tournament
+review debrief
+thesis verify
+```
+
+`janus persona list` is the one a reader is most likely to reach for: personas
+carry no as-of column, so there is no view to select. `janus review calibration`,
+`janus security history`,
 `janus model list`, `janus audit verify` and `janus provenance` each name their
 cut too (#520–#524): a calibration number cannot move when a later settlement
 lands, `security history` answers which row a symbol had at the cut (half-open:

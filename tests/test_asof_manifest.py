@@ -234,3 +234,55 @@ def test_the_docs_name_the_manifest() -> None:
 
     docs = Path("docs/CLI.md").read_text(encoding="utf-8")
     assert "asof-manifest.json" in docs
+
+
+SIX_GROUPS = ("thesis", "forecast", "review", "persona", "features", "beliefbench")
+
+# The fence right after this phrase is the page's only machine-readable
+# exception list; anchoring on the phrase rather than on the line break keeps
+# the check independent of how the sentence wraps.
+_EXCEPTION_ANCHOR = "reason in the manifest:\n\n```"
+
+
+def _documented_exceptions() -> list[str]:
+    """The command paths in the page's fenced exception block, in order."""
+
+    docs = Path("docs/CLI.md").read_text(encoding="utf-8")
+    marker = "## `--as-of`, and what \"now\" means"
+    section = docs.split(marker, 1)[1].split("\n## ", 1)[0]
+    if _EXCEPTION_ANCHOR not in section:
+        return []
+    block = section.split(_EXCEPTION_ANCHOR, 1)[1].split("```", 1)[0]
+    return [line.strip() for line in block.splitlines() if line.strip()]
+
+
+def _six_group_exceptions() -> set[str]:
+    """The manifest's `time_free` commands inside the six documented groups."""
+
+    return {
+        path
+        for path, entry in load_manifest(MANIFEST_PATH).items()
+        if "time_free" in entry and path.split(" ")[0] in SIX_GROUPS
+    }
+
+
+def test_the_docs_exception_list_matches_the_manifest() -> None:
+    """#551: the page's exception list is checked against the manifest both ways.
+
+    The page used to claim a single exception while the manifest had eight in the
+    same six groups. A doc sentence that drifts is the same failure `#525` fixed
+    for the rule itself, one layer up.
+    """
+
+    documented = _documented_exceptions()
+    assert documented, "docs/CLI.md has no exception block under `--as-of`"
+    assert set(documented) == _six_group_exceptions()
+
+
+def test_every_documented_exception_names_a_command_the_manifest_knows() -> None:
+    """A typo'd command in the page would otherwise pass the set comparison by
+    making the comparison smaller on both sides."""
+
+    manifest = load_manifest(MANIFEST_PATH)
+    unknown = [path for path in _documented_exceptions() if path not in manifest]
+    assert unknown == []
