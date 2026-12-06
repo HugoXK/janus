@@ -127,8 +127,10 @@ def compute_features(
     if benchmark is not None:
         bench = benchmark.reindex(close.index).ffill()
         if bench.notna().any():
+            # The name is the window: normalize at the start of the trailing
+            # 63 observations, not at the start of the whole stored history.
             features["relative_strength_63"] = _last(
-                relative_strength(close, bench), 1.0
+                relative_strength(close.iloc[-63:], bench.iloc[-63:]), 1.0
             )
         else:
             features["relative_strength_63"] = 1.0

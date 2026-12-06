@@ -9,6 +9,7 @@ import pytest
 
 from janus.analysis.feature_store import FeatureConflict, FeatureStore
 from janus.analysis.features import compute_features, features_hash
+from janus.analysis.indicators import relative_strength
 from janus.memory.store import JanusStore
 
 
@@ -46,6 +47,42 @@ def test_compute_features_is_deterministic_and_point_in_time() -> None:
     assert features["breadth"] == pytest.approx(0.7)
     expected_close = float(prices.loc[: pd.Timestamp("2025-06-01"), "close"].iloc[-1])
     assert features["close"] == pytest.approx(expected_close)
+
+
+def test_relative_strength_63_uses_only_the_trailing_window() -> None:
+    """#622: the feature's name is its window, so older history must not move it."""
+
+    index = pd.date_range("2025-01-01", periods=200, freq="D")
+    asset = pd.Series(100.0, index=index)
+    benchmark = pd.Series(50.0, index=index)
+    benchmark.iloc[:137] = np.linspace(100.0, 50.0, 137)  # ratio 1.0 -> 0.5
+
+    full = compute_features(pd.DataFrame({"close": asset}), benchmark=benchmark)
+    tail = compute_features(
+        pd.DataFrame({"close": asset.iloc[-63:]}), benchmark=benchmark.iloc[-63:]
+    )
+
+    assert tail["relative_strength_63"] == pytest.approx(1.0)
+    assert full["relative_strength_63"] == pytest.approx(1.0)
+    assert full["relative_strength_63"] == pytest.approx(tail["relative_strength_63"])
+
+    altered = benchmark.copy()
+    altered.iloc[:137] = np.linspace(80.0, 50.0, 137)  # a different earlier path
+    after = compute_features(pd.DataFrame({"close": asset}), benchmark=altered)
+    assert after["relative_strength_63"] == pytest.approx(1.0)
+
+
+def test_relative_strength_63_falls_back_to_all_rows_below_window() -> None:
+    """#622: fewer than 63 rows means the whole available series, no exception."""
+
+    index = pd.date_range("2025-01-01", periods=10, freq="D")
+    asset = pd.Series(np.linspace(100.0, 110.0, 10), index=index)
+    benchmark = pd.Series(np.linspace(50.0, 45.0, 10), index=index)
+
+    direct = float(relative_strength(asset, benchmark).iloc[-1])
+    features = compute_features(pd.DataFrame({"close": asset}), benchmark=benchmark)
+
+    assert features["relative_strength_63"] == pytest.approx(direct)
 
 
 def test_future_prices_do_not_change_an_as_of_feature() -> None:
