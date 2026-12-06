@@ -183,16 +183,6 @@ fi
 # re-read, so a label already present is refused with the same message as step 0.
 check_labels
 
-MERGE_COMMAND=(gh pr merge "$PR" -R "$REPO" --merge --delete-branch --match-head-commit "$HEAD")
-if [ "$DRY_RUN" = "1" ]; then
-  echo "would run: ${MERGE_COMMAND[*]}"
-  exit 0
-fi
-
-# Pin the merge to the sha the gates above checked.
-echo "Matching head $HEAD"
-"${MERGE_COMMAND[@]}"
-
 # 5. Write the merge record inside this script (#563). The record is the only
 #    artefact that binds the merged sha to the five gate-script lines and the
 #    security row; when it is a separate manual step it is optional, and the
@@ -202,8 +192,11 @@ write_merge_record() {
   local merge_sha="$1"
   local marker body record_json existing
   marker="<!-- merge-record: $REPO#$PR@$merge_sha -->"
-  if ! existing="$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
-    | jq --arg marker "$marker" '[.[] | select((.body // "") | contains($marker))] | length')"; then
+  # `--paginate` + `jq -s`: one page is the fast path, but a PR with more than
+  # 100 comments must still find its record (#592) — otherwise the lookup misses
+  # it and posts a second one.
+  if ! existing="$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+    | jq -s --arg marker "$marker" '[.[][] | select((.body // "") | contains($marker))] | length')"; then
     die "merged #$PR at $HEAD (merge sha $merge_sha) but cannot read the existing comments; the merge record was not written"
   fi
   if [ "$existing" != "0" ]; then
@@ -224,6 +217,31 @@ write_merge_record() {
   fi
   echo "merge record: $REPO#$PR at $merge_sha"
 }
+
+MERGE_COMMAND=(gh pr merge "$PR" -R "$REPO" --merge --delete-branch --match-head-commit "$HEAD")
+if [ "$DRY_RUN" = "1" ]; then
+  echo "would run: ${MERGE_COMMAND[*]}"
+  exit 0
+fi
+
+# A re-run must reach the record writer (#592). `gh pr merge` fails on a PR that
+# is already merged, so a merge whose record POST was lost could never be
+# recovered by running this script again — the evidence is a merged PR with no
+# record. The guard turns the second run into a record repair instead of a
+# second merge attempt that can only fail.
+PR_STATE="$(gh pr view "$PR" -R "$REPO" --json state -q .state)"
+if [ "$PR_STATE" = "MERGED" ]; then
+  MERGE_SHA="$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q '.mergeCommit.oid // empty')"
+  [ -n "$MERGE_SHA" ] \
+    || die "#$PR is already merged but its merge commit sha cannot be read; the merge record was not written"
+  echo "PR #$PR is already merged at $MERGE_SHA; not merging again"
+  write_merge_record "$MERGE_SHA"
+  exit 0
+fi
+
+# Pin the merge to the sha the gates above checked.
+echo "Matching head $HEAD"
+"${MERGE_COMMAND[@]}"
 
 MERGE_SHA="$(gh pr view "$PR" -R "$REPO" --json mergeCommit -q '.mergeCommit.oid // empty')"
 [ -n "$MERGE_SHA" ] \

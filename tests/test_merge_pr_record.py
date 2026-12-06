@@ -46,8 +46,20 @@ def test_a_merge_writes_one_record_with_the_gate_lines_and_row(tmp_path) -> None
     assert body.count("gate script ") == 5
 
 
+MERGED_RERUN = {"GH_STATE": "MERGED", "GH_STATE_MERGED": "1"}
+
+
 def test_a_rerun_does_not_write_a_second_record(tmp_path) -> None:
-    first, _ = merge_pr_fixture.run(tmp_path)
+    """The second run is a merged PR, and the fake now merges like the real gh.
+
+    #592: the fake used to let ``pr merge`` succeed twice, which is exactly why
+    the missing guard went unnoticed — the real ``gh pr merge`` exits non-zero on
+    an already-merged PR, so the record could never be repaired. With the fake
+    fixed, this only passes because the script reads ``state`` and skips the
+    merge instead of dying on it.
+    """
+
+    first, first_log = merge_pr_fixture.run(tmp_path)
     assert first.returncode == 0, first.stderr
     posts = _posted(tmp_path / "posted.jsonl")
     assert len(posts) == 1
@@ -55,8 +67,53 @@ def test_a_rerun_does_not_write_a_second_record(tmp_path) -> None:
     (tmp_path / "comments.json").write_text(
         json.dumps([{"body": posts[0]["body"]}]), encoding="utf-8"
     )
-    second, _ = merge_pr_fixture.run(tmp_path)
+    second, log = merge_pr_fixture.run(tmp_path, extra_env=MERGED_RERUN)
+
+    assert second.returncode == 0, second.stderr
+    assert "already merged" in second.stdout
+    assert "not merging again" in second.stdout
+    rerun = log.splitlines()[len(first_log.splitlines()) :]
+    assert not any(line.startswith("pr merge") for line in rerun), rerun
+    assert len(_posted(tmp_path / "posted.jsonl")) == 1
+
+
+def test_a_rerun_after_a_failed_record_post_writes_it_once(tmp_path) -> None:
+    """A lost record POST is recoverable by running the script again (#592)."""
+
+    first, _ = merge_pr_fixture.run(tmp_path, extra_env={"GH_COMMENT_FAIL": "1"})
+    assert first.returncode != 0
+    assert "record was not written" in first.stderr
+
+    second, _ = merge_pr_fixture.run(tmp_path, extra_env=MERGED_RERUN)
+
+    assert second.returncode == 0, second.stderr
+    assert "not merging again" in second.stdout
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+    assert f"merge commit: {merge_pr_fixture.HEAD}" in str(posts[0]["body"])
+
+
+def test_marker_lookup_survives_more_than_one_page_of_comments(tmp_path) -> None:
+    """A record on page two must still stop a second one (#592).
+
+    The fake answers with two arrays (the shape ``gh api --paginate`` produces),
+    and the first page carries no marker: a page-one-only lookup reads zero and
+    posts a duplicate.
+    """
+
+    first, _ = merge_pr_fixture.run(tmp_path)
+    assert first.returncode == 0, first.stderr
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+
+    filler = [{"body": f"chatter {index}"} for index in range(100)]
+    (tmp_path / "comments.json").write_text(
+        json.dumps(filler) + "\n" + json.dumps([{"body": posts[0]["body"]}]),
+        encoding="utf-8",
+    )
+    second, log = merge_pr_fixture.run(tmp_path, extra_env=MERGED_RERUN)
 
     assert second.returncode == 0, second.stderr
     assert "already present" in second.stdout
+    assert "--paginate" in log, log
     assert len(_posted(tmp_path / "posted.jsonl")) == 1

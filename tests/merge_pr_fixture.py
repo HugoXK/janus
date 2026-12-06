@@ -99,6 +99,8 @@ def _fake_gh() -> str:
         "          fi\n"
         "        fi\n"
         '        cat "$GH_LABELS" ;;\n'
+        '      *"--json state"*)\n'
+        '        printf \'%s\\n\' "${GH_STATE:-OPEN}" ;;\n'
         '      *"--json mergeCommit"*)\n'
         '        printf \'%s\\n\' "$GH_MERGE_SHA" ;;\n'
         '      *) echo "$GH_HEAD" ;;\n'
@@ -120,7 +122,11 @@ def _fake_gh() -> str:
         '    printf \'{"sha":"%s","content":"%s"}\\n\' "$blob" \\\n'
         '      "$(base64 -w0 "$GH_CHECKOUT/$path")"\n'
         "    ;;\n"
-        '  "pr merge "*) ;;\n'
+        '  "pr merge "*)\n'
+        '    if [ -n "${GH_STATE_MERGED:-}" ]; then\n'
+        '      echo "gh: PR 12 is already merged" >&2\n'
+        "      exit 1\n"
+        "    fi ;;\n"
         '  *) echo "unexpected gh: $*" >&2; exit 2 ;;\n'
         "esac\n"
     )
