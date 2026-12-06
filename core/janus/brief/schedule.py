@@ -14,7 +14,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from time import sleep as _sleep
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, assert_never, cast
@@ -571,6 +571,27 @@ def load_brief_schedule(path: Optional[Path] = None) -> BriefSchedule:
     )
 
 
+def _wall_clock_instants(day: date, local_time: time, zone: tzinfo) -> list[datetime]:
+    """Every UTC instant at which the wall clock reaches ``local_time`` on ``day``.
+
+    A fall-back day reaches it twice: ``fold=0`` names the first (still-DST)
+    occurrence and ``fold=1`` the second, later one. A spring-forward day does
+    not reach it at all: there ``fold=1`` resolves *earlier* than ``fold=0``, so
+    that instant is not a second arrival and is not offered.
+    """
+
+    first = datetime.combine(day, local_time, tzinfo=zone).astimezone(timezone.utc)
+    second = (
+        datetime.combine(day, local_time, tzinfo=zone)
+        .replace(fold=1)
+        .astimezone(timezone.utc)
+    )
+    instants = [first]
+    if second > first:
+        instants.append(second)
+    return instants
+
+
 def next_run(schedule: BriefSchedule, *, now: datetime) -> datetime:
     """The next UTC instant at which the local wall clock reaches the schedule."""
 
@@ -579,11 +600,11 @@ def next_run(schedule: BriefSchedule, *, now: datetime) -> datetime:
     zone = schedule.zone
     local_day = clock.astimezone(zone).date()
     for offset in range(0, 3):
-        candidate = datetime.combine(
-            local_day + timedelta(days=offset), schedule.local_time, tzinfo=zone
-        )
-        if candidate.astimezone(timezone.utc) > clock:
-            return candidate.astimezone(timezone.utc)
+        for candidate in _wall_clock_instants(
+            local_day + timedelta(days=offset), schedule.local_time, zone
+        ):
+            if candidate > clock:
+                return candidate
     raise BriefScheduleError("could not resolve the next brief run")  # pragma: no cover
 
 
@@ -595,11 +616,12 @@ def previous_run(schedule: BriefSchedule, *, now: datetime) -> datetime:
     zone = schedule.zone
     local_day = clock.astimezone(zone).date()
     for offset in range(0, 3):
-        candidate = datetime.combine(
-            local_day - timedelta(days=offset), schedule.local_time, tzinfo=zone
+        instants = _wall_clock_instants(
+            local_day - timedelta(days=offset), schedule.local_time, zone
         )
-        if candidate.astimezone(timezone.utc) <= clock:
-            return candidate.astimezone(timezone.utc)
+        for candidate in reversed(instants):
+            if candidate <= clock:
+                return candidate
     raise BriefScheduleError("could not resolve the previous brief run")  # pragma: no cover
 
 
