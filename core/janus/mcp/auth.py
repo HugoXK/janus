@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import logging
 import os
 import uuid
@@ -159,19 +160,58 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _require_json_value(value: Any, key: str) -> None:
+    """Refuse a value that would not survive a JSON round trip (#594).
+
+    ``default=str`` used to stringify a ``set`` or a ``datetime`` and hash the
+    result as if that string had been the caller's argument; ``json.dumps``
+    also emitted the non-standard literal ``NaN``. Both let a value that cannot
+    round-trip collect an approval, so they are refused here instead. The
+    message names the key, never the value.
+    """
+
+    if value is None or isinstance(value, (bool, int, str)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"argument {key!r} is not a finite number")
+        return
+    if isinstance(value, Mapping):
+        for name, item in value.items():
+            if not isinstance(name, str):
+                raise ValueError(f"argument {key!r} has a non-string key")
+            _require_json_value(item, f"{key}.{name}")
+        return
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _require_json_value(item, f"{key}[{index}]")
+        return
+    raise TypeError(
+        f"argument {key!r} is not JSON-serialisable ({type(value).__name__})"
+    )
+
+
 def canonical_argument_hash(tool: str, arguments: Mapping[str, Any]) -> str:
     """Hash the tool name and arguments in a stable, order-independent form.
 
     ``None`` arguments are dropped so that omitting an optional argument and
     passing ``null`` produce the same request (and therefore the same approval).
+
+    Only JSON-safe values are accepted: a non-JSON value and a non-finite float
+    are refused rather than stringified, so an approval hash always names an
+    argument list that can be replayed byte for byte (#594).
     """
 
     normalized = {key: value for key, value in arguments.items() if value is not None}
+    for key, value in normalized.items():
+        if not isinstance(key, str):
+            raise ValueError("argument keys must be strings")
+        _require_json_value(value, key)
     canonical = json.dumps(
         {"tool": tool, "arguments": normalized},
         sort_keys=True,
         separators=(",", ":"),
-        default=str,
+        allow_nan=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

@@ -10,9 +10,9 @@ runs over one commit produce the same counterexample, and the CI run is the same
 set of inputs every time. ``JANUS_FUZZ_EXAMPLES`` raises the example count for
 ``make fuzz`` without forking this file into a second copy of the tests.
 
-Three properties fail against the current implementation. They are pinned with
-``xfail(strict=True)`` naming this card, as the card requires: fixing the code
-turns them red (xpass), which forces the pin to be removed instead of forgotten.
+Three counterexamples this generator found against #504 are now contracts:
+non-JSON arguments and non-finite floats are refused instead of stringified,
+and a ``file://`` URL no longer keeps its absolute path (#594).
 """
 
 from __future__ import annotations
@@ -232,11 +232,6 @@ def test_the_harness_is_deterministic_and_has_no_swallowed_assertions() -> None:
 # --- Counterexamples the generator found, pinned as the card requires ---------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#504: canonical_argument_hash uses default=str, so a non-JSON argument "
-    "is silently stringified instead of refused; a set hashes to \"{1, 2}\"",
-)
 @FUZZ
 @given(st.sets(st.integers(), max_size=3))
 def test_a_non_json_argument_is_refused_not_stringified(values: set[int]) -> None:
@@ -244,23 +239,26 @@ def test_a_non_json_argument_is_refused_not_stringified(values: set[int]) -> Non
         canonical_argument_hash("write", {"values": values})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#504: json.dumps allows NaN, so float('nan') is silently hashed as "
-    "the non-standard literal NaN instead of being refused",
-)
 @FUZZ
-@given(st.floats(allow_nan=True).filter(lambda value: value != value))
+@given(st.sampled_from([float("nan"), float("inf"), float("-inf")]))
 def test_a_nan_argument_is_refused_not_hashed(value: float) -> None:
     with pytest.raises((TypeError, ValueError)):
         canonical_argument_hash("write", {"price": value})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#504: the unix-path pattern has a lookbehind excluding ':', so a "
-    "file:///home/... URL keeps its absolute path in the payload",
-)
+def test_a_json_safe_argument_keeps_its_stored_digest() -> None:
+    """#594 AC3: two digests already stored in approvals must not move."""
+
+    assert (
+        canonical_argument_hash("read", {"limit": 5})
+        == "204f163a2cbfcba1f464f34c364c2435adad0434f80aeebda041c02f8f622c41"
+    )
+    assert (
+        canonical_argument_hash("write", {"a": 1, "b": [True, None, 2.5]})
+        == "d69782f47a931b31b5f17341a5bcceaa172e75f806008a1510347e9745287de9"
+    )
+
+
 @FUZZ
 @given(
     st.text(alphabet=st.characters(whitelist_categories=("Ll", "Nd")), min_size=1, max_size=8)
