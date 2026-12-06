@@ -62,13 +62,22 @@ mkdir -p "$GATE"
 #    `auto-merge.sh` upgrades to `--admin` (`is expected` / `base branch policy
 #    prohibits` / `add the .--auto. flag`): a refusal that looks like one of
 #    those becomes a protected-branch bypass. A label set that cannot be read
-#    is a refusal, not a pass.
+#    is a refusal, not a pass: `.labels[]?.name` is not enough, because a
+#    parseable response without a `.labels` array (`{"message": "Not Found"}`,
+#    `{"labels": null}`, `{"labels": "state:hold"}`, `{"labels": [{"id": 7}]}`)
+#    makes jq exit 0 with no output and the hold would be invisible.
 BLOCKED_LABELS=(state:hold needs-owner security-block)
 if ! labels_json="$(gh pr view "$PR" -R "$REPO" --json labels 2>"$TMP/labels.err")"; then
   reason="$(tr '\n' ' ' <"$TMP/labels.err" | sed 's/  */ /g;s/^ //;s/ $//')"
   die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
 fi
-if ! labels="$(printf '%s' "$labels_json" | jq -r '.labels[]?.name' 2>"$TMP/labels.jq.err")"; then
+if ! labels="$(printf '%s' "$labels_json" | jq -r '
+    if (.labels | type) != "array" then
+      error("response carries no .labels array")
+    else
+      .labels[] | if (type == "object") and ((.name | type) == "string") then .name
+                 else error("a .labels entry is not an object with a string .name") end
+    end' 2>"$TMP/labels.jq.err")"; then
   reason="$(tr '\n' ' ' <"$TMP/labels.jq.err" | sed 's/  */ /g;s/^ //;s/ $//')"
   die "cannot read labels for #$PR in $REPO (${reason:-no output}); refusing to merge"
 fi

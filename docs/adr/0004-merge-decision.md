@@ -120,3 +120,22 @@ opening a silent hole.
 The floor is a lower bound, never a ceiling: a declared `risk:T3` stays T3, an
 ordinary `risk:T1` PR touching only non-enforcement paths still needs no row,
 and merged PRs are not re-tiered.
+
+## Decision (2026-12-06): a blocking label is a precondition of the merge path
+
+`#557`. `scripts/merge-pr.sh` read no label at all: `state:hold`,
+`needs-owner` and `security-block` filtered only the local `auto-merge.sh`
+discovery step, so a direct `scripts/merge-pr.sh <n>` merged through a hold
+(`#506` landed 1m45s after a `state:hold` arrived). Decision 1 now reads
+`gh pr view --json labels` before it reads any gate script and refuses by label
+name. Reading before the gate makes the refusal independent of the head and of
+the verdict, and its wording avoids the three strings `auto-merge.sh` upgrades
+to `--admin`; a refusal that looked like a protected-branch error would be a
+bypass, not a refusal.
+
+A label read that fails, or that returns a shape with no array of
+`{"name": <string>}` objects, is a refusal and not a pass:
+`jq -r '.labels[]?.name'` exits 0 with no output for `{"message": "Not Found"}`,
+`{"labels": null}` or `{"labels": [{"id": 7}]}`, which would hide a hold behind
+a parseable error body. An empty `labels` array stays a pass, because a PR with
+no labels still merges.

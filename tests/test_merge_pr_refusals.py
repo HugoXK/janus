@@ -77,7 +77,7 @@ def test_ac2_the_mirror_case_merges_at_the_head_the_gates_checked(tmp_path) -> N
     assert result.returncode == 0, result.stderr
     merges = _merge_calls(log)
     assert len(merges) == 1, log
-    assert "--match-head-commit" in merges[0]
+    assert merges[0].count("--match-head-commit") == 1, merges[0]
     assert merges[0].split()[-1] == merge_pr_fixture.HEAD
     assert "would run:" not in result.stdout
 
@@ -126,6 +126,40 @@ def test_a_label_payload_that_is_not_json_fails_closed(tmp_path) -> None:
     assert result.returncode != 0
     assert "merge-pr: cannot read labels for #12" in result.stderr, result.stderr
     assert _merge_calls(log) == []
+
+
+# Every shape below is parseable JSON that the old `.labels[]?.name` reduced to
+# no output with exit 0, so the refusal never fired and the script merged.
+BAD_LABEL_PAYLOADS = [
+    '{"message": "Not Found"}',
+    '{"labels": "state:hold"}',
+    '{"labels": null}',
+    '{"labels": [{"id": 7}]}',
+    '{"labels": [{"name": "state:hold"}, {"id": 7}]}',
+]
+
+
+@pytest.mark.parametrize("payload", BAD_LABEL_PAYLOADS)
+def test_a_json_label_payload_without_named_labels_fails_closed(
+    tmp_path, payload: str
+) -> None:
+    path = tmp_path / "labels-shape.json"
+    path.write_text(payload, encoding="utf-8")
+
+    result, log = merge_pr_fixture.run(tmp_path, extra_env={"GH_LABELS": str(path)})
+
+    assert result.returncode != 0
+    assert "merge-pr: cannot read labels for #12" in result.stderr, result.stderr
+    assert _merge_calls(log) == []
+    assert "would run:" not in result.stdout
+
+
+def test_an_empty_label_array_is_still_a_merge(tmp_path) -> None:
+    # The shape check must not turn "this PR has no labels" into a refusal.
+    result, log = merge_pr_fixture.run(tmp_path, labels=())
+
+    assert result.returncode == 0, result.stderr
+    assert len(_merge_calls(log)) == 1
 
 
 def test_a_label_that_only_contains_a_blocking_name_does_not_block(tmp_path) -> None:
