@@ -575,6 +575,31 @@ A persona is never turned into a prompt role-play.
   fetching of news or filings — the caller supplies the corpus. No return
   promises and no execution path.
 
+## Persona fitness windows (v1)
+
+`core/janus/persona/evolution.py` is the pure part of the epic's promotion gate
+("no persona is promoted without held-out evidence"). It adds no scoring model:
+`persona_probability` from the tournament is the only score function.
+
+- **Split:** `split_windows(scenarios, as_of, holdout_fraction)` cuts by
+  `resolved_at` — at or before `as_of` is training data, after it is held out —
+  so no held-out row can influence the fitness a candidate was fitted on. There
+  is no random split and no per-row sampling; shuffling the input cannot move a
+  row across the cut.
+- **Floor, not a knob:** `holdout_fraction` is the minimum share of the sample
+  the holdout must carry. A sample with less held-out evidence is refused
+  (`EvolutionError("holdout_too_small")`) rather than reported: a promotion
+  decided on too little held-out data is the failure the gate exists to stop.
+  Values outside `(0, 1)`, an empty scenario set, an empty holdout
+  (`holdout_empty`, naming `as_of`) and an empty training window are typed
+  `EvolutionError`s with a stable `.code`.
+- **Fitness:** `fitness(scenarios, persona, as_of)` returns exactly
+  `{persona_id, n, brier, log_loss, score}`. `n` counts only rows resolved at or
+  before `as_of`; appending a later row leaves its canonical JSON byte-identical.
+  `score` is `1 - brier` (higher is better, in `[0, 1]`).
+- **Determinism:** no RNG and no wall clock is read; the same fixture, persona
+  and `as_of` produce the same JSON sha256.
+
 ## Attribution and the luck null (v1)
 
 `core/janus/review/attribution.py` replaces the heuristic split for the cases a
