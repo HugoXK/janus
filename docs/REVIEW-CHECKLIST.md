@@ -54,6 +54,14 @@ drift apart.
    that seat's `Seat-token-sha256:` (see [docs/REVIEW.md](REVIEW.md)).
    A verdict whose `Seat-token:` does not bind to a claim at the live head is
    refused, and `Written-by:` is a human label, not an authorization.
+   **The claim must precede the verdict.** The gate reads the claim comment's
+   `created_at` and the verdict's `submitted_at` (a comment verdict's
+   `created_at`) and refuses a claim strictly later than the verdict it
+   authorizes: a claim says "I am taking this seat", so a claim posted after the
+   work it vouches for is a ticket bought after the race. Equal instants pass —
+   GitHub reports whole seconds, so a claim and a verdict in the same second are
+   indistinguishable and the tie goes to the reviewer. A claim from a real login
+   that carries no `created_at` is refused rather than assumed early.
    The effective tier is `max(declared label, floor(changed paths))`: editing
    `.github/scripts/**`, `.github/workflows/**`, the merge scripts, CODEOWNERS,
    the Makefile or a gate test forces T2 whatever the label says.

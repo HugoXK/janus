@@ -276,7 +276,11 @@ def evaluate() -> tuple[bool, str]:
     # and a claim-shaped comment from anyone else must be ignored rather than
     # allowed to refuse the PR. `seat_token` decides which logins may claim.
     claim_comments = [
-        ((row.get("user") or {}).get("login") or "", row.get("body") or "")
+        (
+            (row.get("user") or {}).get("login") or "",
+            row.get("body") or "",
+            row.get("created_at"),
+        )
         for row in comments
     ]
 
@@ -288,7 +292,10 @@ def evaluate() -> tuple[bool, str]:
             if bad:
                 return False, _ref_failure(head, bad, notes)
             seat, seat_detail = seat_token.verify(
-                claim_comments, review.get("body") or "", head
+                claim_comments,
+                review.get("body") or "",
+                head,
+                verdict_at=review.get("submitted_at"),
             )
             if seat is None:
                 return False, seat_detail
@@ -305,7 +312,10 @@ def evaluate() -> tuple[bool, str]:
             if bad:
                 return False, _ref_failure(head, bad, notes)
             seat, seat_detail = seat_token.verify(
-                claim_comments, comment.get("body") or "", head
+                claim_comments,
+                comment.get("body") or "",
+                head,
+                verdict_at=comment.get("created_at"),
             )
             if seat is None:
                 return False, seat_detail

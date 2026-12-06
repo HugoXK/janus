@@ -92,6 +92,15 @@ must equal the `Verdict: … at <sha>` head. The token line is parsed after fenc
 code blocks and `>`-quoted lines are stripped: a quoted example never counts as
 the verdict's own line, and it never shadows the real one either.
 
+The claim must also exist **before** the verdict. The gate compares the claim
+comment's `created_at` with the verdict's `submitted_at` (a comment verdict's
+`created_at`) and refuses a claim strictly later than the verdict it authorizes
+(#545): a claim says "I am taking this seat", so one posted after the work it
+vouches for is a ticket bought after the race. Equal timestamps pass — GitHub
+reports whole seconds, so the tie is not evidence either way. A claim from a
+real login with no `created_at` is refused, never assumed early; the operator
+CLI's bare bodies are files rather than comments and keep their old behaviour.
+
 ## What the gate does with it
 
 `review_gate.evaluate()` — used by the `review-gate` workflow and by
@@ -112,6 +121,9 @@ Named refusals, all of them red:
 | duplicate token | `seat: … second token for the same seat and head is refused` |
 | malformed hash | `seat: claim … has a \`Seat-token-sha256:\` line that is not 64 hex characters` |
 | missing claim | `seat: no claim comment for head …` |
+| claim after the verdict | `seat: the claim at … was created …, after the verdict was submitted …` |
+| claim with no time | `seat: the claim at … has no created_at …` |
+| verdict with no time | `seat: the verdict has no submitted_at …` |
 
 ## Operator step for the shell path
 
