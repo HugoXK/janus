@@ -183,3 +183,33 @@ def test_dsn_malformed_url_is_a_typed_error(tmp_path: Path) -> None:
         )
     assert raised.value.code == "dsn_invalid"
     assert "hunter2" not in str(raised.value)
+
+
+def test_dsn_redacts_sslpassword_query_parameter(tmp_path: Path) -> None:
+    dsn = "postgresql://u:userinfo-secret@db.example:5432/janus?sslpassword=ssl-secret"
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()["dsn"]
+    assert redacted == (
+        "postgresql://u:***@db.example:5432/janus?sslpassword=***"
+    )
+    for surface in (redacted, json.dumps(settings.redacted()), repr(settings)):
+        assert "ssl-secret" not in surface
+        assert "userinfo-secret" not in surface
+
+
+def test_dsn_redacts_a_percent_encoded_secret_key(tmp_path: Path) -> None:
+    dsn = "postgresql://u:pw@db.example:5432/janus?pass%77ord=enc-secret"
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()["dsn"]
+    assert redacted.endswith("?pass%77ord=***")
+    assert "enc-secret" not in redacted
+    assert "enc-secret" not in json.dumps(settings.redacted())
+
+
+def test_dsn_redacts_a_secret_fragment(tmp_path: Path) -> None:
+    dsn = "postgresql://u:pw@db.example:5432/janus#password=frag-secret&sslmode=require"
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    redacted = settings.redacted()["dsn"]
+    assert redacted.endswith("#password=***&sslmode=require")
+    assert "frag-secret" not in redacted
+    assert "frag-secret" not in repr(settings)

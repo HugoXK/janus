@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python 3.11+
@@ -36,7 +36,9 @@ class ConfigError(ValueError):
 
 DSN_SCHEMES = frozenset({"postgresql"})
 #: Query parameters a DSN may carry that are secrets, matched case-insensitively.
-DSN_SECRET_PARAMS = frozenset({"password", "passwd", "pwd", "token", "secret"})
+DSN_SECRET_PARAMS = frozenset(
+    {"password", "passwd", "pwd", "sslpassword", "token", "secret"}
+)
 
 
 def _validated_dsn(value: str) -> str:
@@ -88,7 +90,9 @@ def _redacted_pairs(text: str) -> str:
     pairs = []
     for pair in text.split("&"):
         key, sep, _value = pair.partition("=")
-        if sep and key.lower() in DSN_SECRET_PARAMS:
+        # ``unquote`` first: libpq decodes the keyword, so ``pass%77ord``
+        # is the same secret-bearing parameter as ``password``.
+        if sep and unquote(key).lower() in DSN_SECRET_PARAMS:
             pairs.append(f"{key}=***")
         else:
             pairs.append(pair)
