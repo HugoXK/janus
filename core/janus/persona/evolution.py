@@ -30,11 +30,13 @@ Operational cost: one probability evaluation per row in the window, in memory.
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Sequence
 
 from ..forecast.calibration import brier_score, log_loss
 from ..memory.models import Persona
+from .lineage import persona_digest
 from .tournament import TournamentScenario, persona_probability
 
 
@@ -147,3 +149,88 @@ def fitness(
         "log_loss": float(log_loss(probabilities, outcomes)),
         "score": float(1.0 - brier),
     }
+
+
+@dataclass(frozen=True)
+class Promotion:
+    """One promotion verdict: the winner, the measured delta and the cuts it used.
+
+    ``seed`` is echoed, never read — nothing samples — and ``persona_digest`` is
+    the candidate's canonical digest from :func:`janus.persona.lineage.persona_digest`
+    (#573), not a second digest scheme.
+    """
+
+    winner: str
+    decision: str
+    incumbent_id: str
+    candidate_id: str
+    heldout_delta: float
+    seed: int
+    persona_digest: str
+    fitness_cut: str
+    as_of: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def evaluate_promotion(
+    incumbent: Persona,
+    candidate: Persona,
+    holdout: Sequence[TournamentScenario],
+    seed: int,
+    *,
+    fitness_cut: datetime,
+    as_of: datetime,
+) -> Promotion:
+    """Refuse a candidate that does not strictly beat ``incumbent`` on holdout.
+
+    Only rows resolved in ``(fitness_cut, as_of]`` are scored; both cuts are
+    echoed. The function takes no store and writes nothing, so the incumbent's
+    persisted row cannot move, and a tie refuses because it is not an
+    improvement.
+    """
+
+    _require_aware(fitness_cut, "fitness_cut")
+    _require_aware(as_of, "as_of")
+    if fitness_cut > as_of:
+        raise EvolutionError(
+            "window_invalid",
+            f"fitness_cut {fitness_cut.isoformat()} is after as_of {as_of.isoformat()}",
+        )
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise EvolutionError("seed_invalid", f"seed must be an int, got {seed!r}")
+
+    digests: dict[str, str] = {}
+    for persona, name in ((incumbent, "incumbent"), (candidate, "candidate")):
+        if not persona.id:
+            raise EvolutionError("persona_invalid", f"{name} has no persona id")
+        try:
+            digests[name] = persona_digest(persona)
+        except ValueError as exc:
+            raise EvolutionError("persona_invalid", f"{name} digest: {exc}") from exc
+    digest = digests["candidate"]
+
+    window = [s for s in holdout if fitness_cut < s.resolved_at <= as_of]
+    if not window:
+        raise EvolutionError(
+            "holdout_empty",
+            f"no holdout row resolves in ({fitness_cut.isoformat()}, "
+            f"{as_of.isoformat()}]",
+        )
+
+    incumbent_score = fitness(window, incumbent, as_of)["score"]
+    candidate_score = fitness(window, candidate, as_of)["score"]
+    delta = float(candidate_score - incumbent_score)
+    decision = "promote" if delta > 0 else "no_promotion"
+    return Promotion(
+        winner="candidate" if delta > 0 else "incumbent",
+        decision=decision,
+        incumbent_id=incumbent.id,
+        candidate_id=candidate.id,
+        heldout_delta=delta,
+        seed=seed,
+        persona_digest=digest,
+        fitness_cut=fitness_cut.isoformat(),
+        as_of=as_of.isoformat(),
+    )
