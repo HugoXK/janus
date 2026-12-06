@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from janus.contracts import SCHEMA_VERSION
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS = REPO_ROOT / "docs"
 
@@ -116,3 +118,20 @@ def test_scanner_ignores_placeholders(tmp_path: Path) -> None:
     )
 
     assert scan_docs(tmp_path / "docs", tmp_path) == []
+
+
+SCHEMA_VERSION_LINE = re.compile(r"SCHEMA_VERSION = (\d+)")
+
+
+def test_release_matrix_names_the_live_schema_version() -> None:
+    """The compatibility matrix must state the version `contracts.py` enforces."""
+
+    found = SCHEMA_VERSION_LINE.findall((DOCS / "RELEASE.md").read_text(encoding="utf-8"))
+
+    assert len(found) == 1, (
+        f"docs/RELEASE.md must name the schema version exactly once, found {found!r}"
+    )
+    assert found[0] == str(SCHEMA_VERSION), (
+        "docs/RELEASE.md says SCHEMA_VERSION = "
+        f"{found[0]}, but core/janus/contracts.py defines {SCHEMA_VERSION}"
+    )

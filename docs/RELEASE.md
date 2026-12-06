@@ -234,7 +234,7 @@ repository-level secret any workflow can read.
 | --- | --- |
 | Python | `>=3.11` (`pyproject.toml` `requires-python`) |
 | Node | 22 (`setup-node` in `.github/workflows/release.yml`) |
-| Contract schema | `SCHEMA_VERSION = 5` (`core/janus/contracts.py`) |
+| Contract schema | `SCHEMA_VERSION = 6` (`core/janus/contracts.py`) |
 
 ## Limitations
 
