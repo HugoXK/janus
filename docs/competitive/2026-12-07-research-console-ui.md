@@ -193,16 +193,41 @@ drill-downs, not separate products.
 
 ## Visual direction
 
-The existing brand is the right one: paper, ink, amber for market, teal for
-memory, serif for statements, mono for numbers. The desk keeps that palette and
-adds only structure:
+The console is an instrument, not a periodical. The first pass borrowed the
+paper-and-serif look of the Latent/Lares family; the second pass separates
+Janus by making the surface read as a measurement device:
 
-- A top navigation bar, sticky, with the current section underlined in amber.
-- A five-column KPI strip with a two-pixel rule above it.
-- Cards separated by a single hairline, not boxes with shadows.
-- One accent per card: teal for the record, amber for market state, red only
-  for a genuine lag or alert.
-- Numbers in tabular monospace; no gradient fills, no dark mode in v1.
+- A cool graphite field with a faint engineering grid, hairline rules and
+  square edges. No paper texture, no italic serif, no warm cream ground.
+- Display sans for headings, monospace for every numeral, identifier and
+  kicker. The wordmark is tracked monospace; the two-faced mark is teal.
+- Teal is the record, copper for market state, red only for a genuine lag or
+  alert. Each card carries one accent and a named `as_of`.
+- A hero horizon: beliefs visible on the left, the cut in the middle, open and
+  settled probabilities on the right. It states the product's two directions —
+  looking back at what was believed, looking forward to what is unresolved — in
+  one glance.
+- Boxed panels on the grid rather than rule-separated columns, so the page
+  reads as a console at a distance and as a table up close.
+- A sticky top bar, a five-column KPI strip with a two-pixel rule above it, and
+  numbers in tabular monospace; no gradient fills.
+
+## Language and theme
+
+Both are preferences of the reader, not of the data:
+
+- Every chrome string ships both readings as `data-en`/`data-zh`. Choosing 中文
+  relabels navigation, filters, buttons, empty states, placeholders, aria text,
+  chart axes and date ranges, and persists in `janus.locale`. Status words and
+  panel names are localised at render time; tickers, source ids and belief
+  statements stay exactly as recorded.
+- Dates are formatted deterministically for the chosen language rather than by
+  the browser's locale, so the same cut reads the same on two machines.
+- Light and dark are the same instrument in two readings. A `theme.js` boot
+  script resolves a stored choice or the system preference before the
+  stylesheet paints; the masthead toggle persists an explicit choice in
+  `janus.theme`. All colours are named tokens, and the strict `style-src
+  'self'` policy is preserved.
 
 ## Follow-up: from one desk to a console
 

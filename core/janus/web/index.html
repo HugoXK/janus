@@ -4,67 +4,85 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
 <title>Janus — the open ledger</title>
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<script src="/assets/theme.js"></script>
 <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#main" data-en="Skip to content" data-zh="跳到主要内容">Skip to content</a>
 
 <header class="masthead">
   <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 44 24" focusable="false">
+        <path d="M3 3v18M41 3v18M9 6h7v12H9zM28 6h7v12h-7z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <circle cx="22" cy="12" r="2.2" fill="currentColor"/>
+      </svg>
+    </span>
     <span class="wordmark">JANUS</span>
     <span class="brand-rule" aria-hidden="true"></span>
-    <span class="tagline">Look back to reason forward.</span>
+    <span class="tagline" data-en="The record looks both ways." data-zh="记录回望，校准向前。">The record looks both ways.</span>
   </div>
   <div class="masthead-tools">
     <button type="button" class="search-open" id="search-open" aria-haspopup="dialog" aria-controls="palette">
       <span class="search-glyph" aria-hidden="true">⌕</span>
-      <span>Search</span>
+      <span data-en="Search" data-zh="搜索">Search</span>
       <kbd>⌘K</kbd>
     </button>
     <div class="asof">
-      <label for="asof">as of</label>
-      <button type="button" class="asof-step" id="asof-prev" aria-label="One day earlier">‹</button>
+      <label for="asof" data-en="as of" data-zh="时点">as of</label>
+      <button type="button" class="asof-step" id="asof-prev" aria-label="One day earlier" data-en-aria="One day earlier" data-zh-aria="前一天">‹</button>
       <input id="asof" name="asof" type="datetime-local" step="1">
-      <button type="button" class="asof-step" id="asof-next" aria-label="One day later">›</button>
-      <button type="button" class="quiet" id="asof-now">Now</button>
+      <button type="button" class="asof-step" id="asof-next" aria-label="One day later" data-en-aria="One day later" data-zh-aria="后一天">›</button>
+      <button type="button" class="quiet" id="asof-now" data-en="Now" data-zh="现在">Now</button>
     </div>
-    <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access">Local access</button>
+    <div class="prefs">
+      <div class="lang-switch" role="group" aria-label="Language" data-en-aria="Language" data-zh-aria="语言">
+        <button type="button" data-locale-btn="en" aria-pressed="true">EN</button>
+        <button type="button" data-locale-btn="zh" lang="zh-CN" aria-pressed="false">中</button>
+      </div>
+      <button type="button" class="theme-toggle" id="theme-toggle" role="switch" aria-checked="false" aria-label="Dark mode" data-en-aria="Dark mode" data-zh-aria="暗色模式">
+        <span class="theme-glyph" aria-hidden="true" data-theme-glyph>◐</span>
+        <span data-theme-label data-en="Dark" data-zh="暗色">Dark</span>
+      </button>
+    </div>
+    <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access" data-en="Local access" data-zh="本地访问">Local access</button>
   </div>
 </header>
 
-<nav class="tabs" aria-label="Sections">
-  <button type="button" id="tab-overview" data-view="overview" aria-current="page">The desk</button>
-  <button type="button" id="tab-entities" data-view="entities">Entities</button>
-  <button type="button" id="tab-ledger" data-view="ledger">Ledger</button>
-  <button type="button" id="tab-panels" data-view="panels">Panels</button>
-  <button type="button" id="tab-calibration" data-view="calibration">Calibration</button>
+<nav class="tabs" aria-label="Sections" data-en-aria="Sections" data-zh-aria="栏目">
+  <button type="button" id="tab-overview" data-view="overview" aria-current="page" data-en="The desk" data-zh="研究台">The desk</button>
+  <button type="button" id="tab-entities" data-view="entities" data-en="Entities" data-zh="实体">Entities</button>
+  <button type="button" id="tab-ledger" data-view="ledger" data-en="Ledger" data-zh="账本">Ledger</button>
+  <button type="button" id="tab-panels" data-view="panels" data-en="Panels" data-zh="面板">Panels</button>
+  <button type="button" id="tab-calibration" data-view="calibration" data-en="Calibration" data-zh="校准">Calibration</button>
   <span class="tabs-note" id="tabs-note">Read-only · local-first</span>
 </nav>
 
 <section class="access" id="access" hidden aria-labelledby="access-title">
-  <h2 id="access-title">Connect to the local ledger</h2>
-  <p>The API is protected by a bearer token. Same-origin deployments inject it at the proxy; local use needs one paste. It is kept in this tab, never in the URL or the page.</p>
+  <h2 id="access-title" data-en="Connect to the local ledger" data-zh="连接本地账本">Connect to the local ledger</h2>
+  <p data-en="The API is protected by a bearer token. Same-origin deployments inject it at the proxy; local use needs one paste. It is kept in this tab, never in the URL or the page." data-zh="API 由持有者令牌保护。同源部署会在代理层注入；本地使用时粘贴一次即可。令牌只保存在当前标签页，不写入 URL 或页面。">The API is protected by a bearer token. Same-origin deployments inject it at the proxy; local use needs one paste. It is kept in this tab, never in the URL or the page.</p>
   <form id="token-form">
-    <label for="token">Bearer token</label>
+    <label for="token" data-en="Bearer token" data-zh="持有者令牌">Bearer token</label>
     <div class="token-row">
       <input id="token" name="token" type="password" autocomplete="off" spellcheck="false">
-      <button type="submit">Use token</button>
-      <button type="button" class="quiet" id="token-clear">Clear</button>
+      <button type="submit" data-en="Use token" data-zh="使用令牌">Use token</button>
+      <button type="button" class="quiet" id="token-clear" data-en="Clear" data-zh="清除">Clear</button>
     </div>
-    <label class="check"><input type="checkbox" id="token-remember"> Remember on this device</label>
+    <label class="check"><input type="checkbox" id="token-remember"> <span data-en="Remember on this device" data-zh="在此设备上记住">Remember on this device</span></label>
   </form>
 </section>
 
-<nav class="watch" aria-label="Watchlist">
+<nav class="watch" aria-label="Watchlist" data-en-aria="Watchlist" data-zh-aria="关注列表">
   <ol class="chips" id="chips"></ol>
   <form class="add" id="add-form">
-    <label class="sr-only" for="entity-input">Add an entity</label>
-    <input id="entity-input" name="entity" placeholder="entity id" autocomplete="off" spellcheck="false" maxlength="32">
-    <button type="submit" aria-label="Add entity to watchlist">+</button>
+    <label class="sr-only" for="entity-input" data-en="Add an entity" data-zh="添加实体">Add an entity</label>
+    <input id="entity-input" name="entity" placeholder="entity id" data-en-placeholder="entity id" data-zh-placeholder="实体代码" autocomplete="off" spellcheck="false" maxlength="32">
+    <button type="submit" aria-label="Add entity to watchlist" data-en-aria="Add entity to watchlist" data-zh-aria="添加实体到关注列表">+</button>
   </form>
-  <p class="watch-note">Watchlist stays in this browser.</p>
+  <p class="watch-note" data-en="Watchlist stays in this browser." data-zh="关注列表仅保存在本浏览器。">Watchlist stays in this browser.</p>
 </nav>
 
 <p class="status" id="status" role="status" aria-live="polite"></p>
@@ -89,43 +107,46 @@
   <section class="view" id="view-ledger" aria-labelledby="tab-ledger" hidden>
     <header class="view-head">
       <div>
-        <p class="kicker">Every entry, one page</p>
-        <h1 id="ledger-title">Ledger</h1>
+        <p class="kicker" data-en="Every entry, one page" data-zh="每条记录，同一页">Every entry, one page</p>
+        <h1 id="ledger-title" data-en="Ledger" data-zh="账本">Ledger</h1>
       </div>
     </header>
     <div class="filter-bar">
-      <label class="filter grow">Find
-        <input id="ledger-search" type="search" placeholder="statement, assumption, id" autocomplete="off" spellcheck="false">
+      <label class="filter grow">
+        <span data-en="Find" data-zh="查找">Find</span>
+        <input id="ledger-search" type="search" placeholder="statement, assumption, id" data-en-placeholder="statement, assumption, id" data-zh-placeholder="陈述、前提、编号" autocomplete="off" spellcheck="false">
       </label>
-      <label class="filter">Entity
+      <label class="filter">
+        <span data-en="Entity" data-zh="实体">Entity</span>
         <select id="ledger-entity">
-          <option value="all">all</option>
+          <option value="all" data-en="all" data-zh="全部">all</option>
         </select>
       </label>
-      <label class="filter">Status
+      <label class="filter">
+        <span data-en="Status" data-zh="状态">Status</span>
         <select id="ledger-filter">
-          <option value="all">all</option>
-          <option value="active">active</option>
-          <option value="strengthened">strengthened</option>
-          <option value="weakened">weakened</option>
-          <option value="broken">broken</option>
-          <option value="closed">closed</option>
+          <option value="all" data-en="all" data-zh="全部">all</option>
+          <option value="active" data-en="active" data-zh="有效">active</option>
+          <option value="strengthened" data-en="strengthened" data-zh="增强">strengthened</option>
+          <option value="weakened" data-en="weakened" data-zh="减弱">weakened</option>
+          <option value="broken" data-en="broken" data-zh="破裂">broken</option>
+          <option value="closed" data-en="closed" data-zh="关闭">closed</option>
         </select>
       </label>
       <span class="filter-count" id="ledger-count"></span>
     </div>
-    <p class="page-note">A row opens in place. Assumptions, catalysts, risks, and falsifiers are part of the entry, not a tooltip. Open the page to link one belief on its own.</p>
+    <p class="page-note" data-en="A row opens in place. Assumptions, catalysts, risks, and falsifiers are part of the entry, not a tooltip. Open the page to link one belief on its own." data-zh="每一行原地展开。前提、催化剂、风险与反证条件属于条目本身，而不是悬浮提示。打开单独页面可引用某条信念。">A row opens in place. Assumptions, catalysts, risks, and falsifiers are part of the entry, not a tooltip. Open the page to link one belief on its own.</p>
     <div id="ledger-body"></div>
   </section>
 
   <section class="view" id="view-panels" aria-labelledby="tab-panels" hidden>
     <header class="view-head">
       <div>
-        <p class="kicker">Market · sector · stock</p>
-        <h1>Panels</h1>
+        <p class="kicker" data-en="Market · sector · stock" data-zh="大盘 · 行业 · 个股">Market · sector · stock</p>
+        <h1 data-en="Panels" data-zh="面板">Panels</h1>
       </div>
     </header>
-    <p class="page-note">A panel is materialized from stored features. When it is not, Janus says so and names the command instead of drawing a placeholder chart. A drawing is read at the masthead as-of; a row dated after that instant is counted and dropped, never drawn.</p>
+    <p class="page-note" data-en="A panel is materialized from stored features. When it is not, Janus says so and names the command instead of drawing a placeholder chart. A drawing is read at the masthead as-of; a row dated after that instant is counted and dropped, never drawn." data-zh="面板由已存储特征物化而成。若尚未物化，Janus 会说明并给出命令，而不是画一张占位图。图形按页首时点读取；晚于该时点的行只计数、不绘制。">A panel is materialized from stored features. When it is not, Janus says so and names the command instead of drawing a placeholder chart. A drawing is read at the masthead as-of; a row dated after that instant is counted and dropped, never drawn.</p>
     <div class="panel-index" id="panel-index"></div>
     <div id="panel-body"></div>
   </section>
@@ -133,28 +154,28 @@
   <section class="view" id="view-calibration" aria-labelledby="tab-calibration" hidden>
     <header class="view-head">
       <div>
-        <p class="kicker">Settled forecasts only</p>
-        <h1>Calibration</h1>
+        <p class="kicker" data-en="Settled forecasts only" data-zh="仅已结算预测">Settled forecasts only</p>
+        <h1 data-en="Calibration" data-zh="校准">Calibration</h1>
       </div>
     </header>
-    <p class="page-note">Drawn from settled outcomes only. A dot's size is the number of forecasts in its probability bucket; the diagonal is perfect calibration.</p>
+    <p class="page-note" data-en="Drawn from settled outcomes only. A dot's size is the number of forecasts in its probability bucket; the diagonal is perfect calibration." data-zh="只使用已结算结果绘制。圆点大小表示该概率分桶中的预测数量；对角线表示完美校准。">Drawn from settled outcomes only. A dot's size is the number of forecasts in its probability bucket; the diagonal is perfect calibration.</p>
     <div id="calibration-body"></div>
   </section>
 </main>
 
 <footer class="colophon">
-  <p>Janus records what was believed, when it was known, and how it turned out. A probability is not advice.</p>
+  <p class="colophon-line" data-en="Janus records what was believed, when it was visible, and how it turned out. A probability is not advice." data-zh="Janus 记录曾经相信什么、何时可见，以及最终如何。概率不是投资建议。">Janus records what was believed, when it was visible, and how it turned out. A probability is not advice.</p>
 </footer>
 
 <dialog class="palette" id="palette" aria-labelledby="palette-title">
-  <h2 class="sr-only" id="palette-title">Search Janus</h2>
+  <h2 class="sr-only" id="palette-title" data-en="Search Janus" data-zh="搜索 Janus">Search Janus</h2>
   <form class="palette-search" id="palette-form" method="dialog">
     <span class="search-glyph" aria-hidden="true">⌕</span>
-    <input id="palette-input" type="search" placeholder="Entity, belief, or section" aria-label="Search entity, belief, or section" autocomplete="off" spellcheck="false">
-    <button type="button" class="palette-close" id="palette-close" aria-label="Close search">Esc</button>
+    <input id="palette-input" type="search" placeholder="Entity, belief, or section" data-en-placeholder="Entity, belief, or section" data-zh-placeholder="实体、信念或栏目" aria-label="Search entity, belief, or section" data-en-aria="Search entity, belief, or section" data-zh-aria="搜索实体、信念或栏目" autocomplete="off" spellcheck="false">
+    <button type="button" class="palette-close" id="palette-close" aria-label="Close search" data-en-aria="Close search" data-zh-aria="关闭搜索">Esc</button>
   </form>
-  <div class="palette-results" id="palette-results" role="listbox" aria-label="Search results"></div>
-  <p class="palette-note"><span>↑ ↓</span> move <span>↵</span> open <span>esc</span> close</p>
+  <div class="palette-results" id="palette-results" role="listbox" aria-label="Search results" data-en-aria="Search results" data-zh-aria="搜索结果"></div>
+  <p class="palette-note"><span>↑ ↓</span> <span data-en="move" data-zh="移动">move</span> <span>↵</span> <span data-en="open" data-zh="打开">open</span> <span>esc</span> <span data-en="close" data-zh="关闭">close</span></p>
 </dialog>
 
 <script type="module" src="/assets/app.js"></script>

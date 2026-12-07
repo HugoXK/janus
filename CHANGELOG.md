@@ -184,6 +184,20 @@ Release v0.2.0
   wins over layout `display`, so an empty state no longer leaves stale columns
   visible. `/api/brief` accepts `?limit=`, and `/api/forecasts` adds
   `settled_at` only when the settlement is inside the cut.
+- Web console: language and theme are first-class preferences. Every chrome
+  string ships both readings (`data-en`/`data-zh`); choosing 中文 relabels
+  navigation, filters, buttons, empty states, placeholders, aria text, chart
+  axes, status words, panel names and date ranges, and persists in
+  `janus.locale`. Dates are formatted deterministically for the chosen language
+  rather than by the browser locale, while tickers, source ids and belief
+  statements stay as recorded. A `theme.js` boot script resolves a stored
+  choice or the system preference before the stylesheet paints, and a masthead
+  toggle persists `janus.theme`. The palette is defined once as tokens with a
+  dark re-reading, so the strict `style-src 'self'` policy still holds with no
+  inline styles. `i18n.js` joins the static allowlist. The surface itself is
+  redesigned as an instrument — cool graphite field, engineering grid,
+  monospace numerals, a hero as-of horizon — instead of the paper-and-serif
+  look shared with the Latent/Lares family.
 - Web console: a point-in-time desk as the landing view. The new `overview`
   route reads the market panel, the sector cross-section, calibration, theses,
   forecasts and the watchlist at the masthead `as_of`; it renders a five-card

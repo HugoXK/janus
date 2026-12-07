@@ -13,6 +13,21 @@
  * that instant; the caption names its own `as_of` so the difference is visible.
  */
 
+import { translator } from "./i18n.js";
+
+let chartLocale = "en";
+let ct = translator(chartLocale);
+
+/**
+ * Select the language used for chart chrome (lane labels, axis titles,
+ * captions). Data values and identifiers are never translated. The default is
+ * English so a node test does not depend on the console's boot path.
+ */
+export function setChartLocale(locale) {
+  chartLocale = locale === "zh" ? "zh" : "en";
+  ct = translator(chartLocale);
+}
+
 const WIDTH = 720;
 const PAD = 16;
 const LANE = 128;
@@ -147,7 +162,7 @@ function buildSeries(panel, payload, selectorMs) {
       label: key,
       value: finite(indices[key], `indices.${key}`),
     }));
-    return { series: [{ id: "indices", label: "indices", points }], dropped };
+    return { series: [{ id: "indices", label: ct("indices", "指数"), points }], dropped };
   }
 
   if (panel === "sector") {
@@ -179,7 +194,7 @@ function buildSeries(panel, payload, selectorMs) {
       });
     }
     return {
-      series: [{ id: "relative_return_63d", label: "relative return 63d", points }],
+      series: [{ id: "relative_return_63d", label: ct("relative return 63d", "63日相对收益"), points }],
       dropped,
     };
   }
@@ -190,8 +205,8 @@ function buildSeries(panel, payload, selectorMs) {
     if (typeof payload.close === "number" && Number.isFinite(payload.close)) {
       series.push({
         id: "close",
-        label: "close",
-        points: [{ key: "close", label: "close", value: payload.close }],
+        label: ct("close", "收盘"),
+        points: [{ key: "close", label: ct("close", "收盘"), value: payload.close }],
       });
     }
     const points = [];
@@ -201,7 +216,7 @@ function buildSeries(panel, payload, selectorMs) {
       points.push({ key: `features.${key}`, label: key, value });
     }
     if (points.length > 0) {
-      series.push({ id: "features", label: "features", points });
+      series.push({ id: "features", label: ct("features", "特征"), points });
     }
     return { series, dropped };
   }
@@ -220,7 +235,7 @@ function laneSvg(series, top) {
   );
 
   if (series.points.length === 0) {
-    parts.push(`<text class="chart-meta" x="${PAD}" y="${zero + 24}">no points at this instant</text>`);
+    parts.push(`<text class="chart-meta" x="${PAD}" y="${zero + 24}">${escapeXml(ct("no points at this instant", "此时点无数据"))}</text>`);
     return parts;
   }
 
@@ -257,14 +272,14 @@ function laneSvg(series, top) {
 
 function svgFor(series, provenance, selector, payloadAsOf, sameInstant) {
   const height = LANE_TOP + series.length * LANE + PAD;
-  const title = `${series.map((lane) => lane.label).join(" and ")} at ${payloadAsOf}`;
-  const readAt = sameInstant ? "" : ` · read at ${selector}`;
+  const title = `${series.map((lane) => lane.label).join(ct(" and ", " 与 "))} ${ct("at", "时点")} ${payloadAsOf}`;
+  const readAt = sameInstant ? "" : ` · ${ct("read at", "读取于")} ${selector}`;
   const parts = [
     `<svg class="chart-svg" xmlns="http://www.w3.org/2000/svg" ` +
       `viewBox="0 0 ${WIDTH} ${height}" role="img">`,
     `<title>${escapeXml(title)}</title>`,
-    `<desc>Bar chart. Exact values are listed below the figure.</desc>`,
-    `<text class="chart-meta" x="${PAD}" y="${PAD + 12}">as-of=${escapeXml(
+    `<desc>${escapeXml(ct("Bar chart. Exact values are listed below the figure.", "柱状图。精确数值列在图下方。"))}</desc>`,
+    `<text class="chart-meta" x="${PAD}" y="${PAD + 12}">${escapeXml(ct("as-of", "时点"))}=${escapeXml(
       payloadAsOf,
     )} · features_hash=${escapeXml(provenance.featuresHash.slice(0, 12))}${escapeXml(readAt)}</text>`,
   ];
@@ -291,7 +306,7 @@ export function panelChart(panel, payload, asOf) {
       return {
         state: "not_materialized",
         resource,
-        message: `Not materialized: ${resource}${hint}`,
+        message: ct(`Not materialized: ${resource}${hint}`, `未物化：${resource}${hint}`),
       };
     }
 
@@ -310,7 +325,7 @@ export function panelChart(panel, payload, asOf) {
         state: "stale",
         selector,
         payloadAsOf,
-        message: `stale as-of: payload ${payloadAsOf} is after the selector ${selector}`,
+        message: ct(`stale as-of: payload ${payloadAsOf} is after the selector ${selector}`, `时点过期：载荷 ${payloadAsOf} 晚于所选时点 ${selector}`),
       };
     }
 
@@ -349,21 +364,21 @@ export function pointEvidence(payload, pointKey) {
       return {
         state: "no_evidence",
         pointKey: key,
-        message: `no evidence for an empty point key on ${resource}`,
+        message: ct(`no evidence for an empty point key on ${resource}`, `${resource} 上的数据点键为空，无法定位证据`),
       };
     }
     if (!Array.isArray(body.sources) || body.sources.length === 0) {
       return {
         state: "no_evidence",
         pointKey: key,
-        message: `no per-point evidence is attached to ${resource}`,
+        message: ct(`no per-point evidence is attached to ${resource}`, `${resource} 没有附带逐点证据`),
       };
     }
     if (typeof body.as_of !== "string" || body.as_of === "") {
       return {
         state: "no_evidence",
         pointKey: key,
-        message: `no evidence for ${key} on ${resource}: the payload has no as_of to bound it`,
+        message: ct(`no evidence for ${key} on ${resource}: the payload has no as_of to bound it`, `${resource} 上的 ${key} 没有证据：载荷没有 as_of 可作边界`),
       };
     }
     const asOfMs = instant(body.as_of, "payload.as_of");
@@ -374,7 +389,7 @@ export function pointEvidence(payload, pointKey) {
       return {
         state: "no_evidence",
         pointKey: key,
-        message: `no source names ${key} on ${resource}`,
+        message: ct(`no source names ${key} on ${resource}`, `没有来源为 ${resource} 上的 ${key} 提供证据`),
       };
     }
 
@@ -406,7 +421,7 @@ export function pointEvidence(payload, pointKey) {
       return {
         state: "no_evidence",
         pointKey: key,
-        message: `no source for ${key} on ${resource} is published at or before the payload's as_of`,
+        message: ct(`no source for ${key} on ${resource} is published at or before the payload's as_of`, `${resource} 上的 ${key} 没有在载荷 as_of 或之前发布的来源`),
       };
     }
 
@@ -420,7 +435,7 @@ export function pointEvidence(payload, pointKey) {
     return {
       state: "no_evidence",
       pointKey: key,
-      message: `no evidence for ${key}: ${errorMessage(error)}`,
+      message: ct(`no evidence for ${key}: ${errorMessage(error)}`, `${key} 没有证据：${errorMessage(error)}`),
     };
   }
 }
@@ -461,7 +476,7 @@ export function rotationChart(sectors) {
     if (rows.length === 0) {
       return {
         state: "empty",
-        message: "No sector rows: a rotation map needs at least one sector.",
+        message: ct("No sector rows: a rotation map needs at least one sector.", "没有行业数据：轮动图至少需要一个行业。"),
       };
     }
 
@@ -488,8 +503,8 @@ export function rotationChart(sectors) {
     const parts = [
       `<svg class="chart-svg rotation-svg" xmlns="http://www.w3.org/2000/svg" ` +
         `viewBox="0 0 ${ROT_SIZE} ${ROT_SIZE}" role="img">`,
-      `<title>Relative rotation of ${rows.length} sectors</title>`,
-      `<desc>RS ratio against RS momentum, both centred on 100. Bubbles grow with breadth.</desc>`,
+      `<title>${escapeXml(ct(`Relative rotation of ${rows.length} sectors`, `${rows.length} 个行业的相对轮动`))}</title>`,
+      `<desc>${escapeXml(ct("RS ratio against RS momentum, both centred on 100. Bubbles grow with breadth.", "相对强弱比与相对动量，均以 100 为中心。气泡面积随广度增长。"))}</desc>`,
       `<rect class="rot-quad" data-quad="improving" x="${ROT_PAD}" y="${ROT_PAD}" width="${half}" height="${half}"/>`,
       `<rect class="rot-quad" data-quad="leading" x="${ROT_PAD + half}" y="${ROT_PAD}" width="${half}" height="${half}"/>`,
       `<rect class="rot-quad" data-quad="lagging" x="${ROT_PAD}" y="${ROT_PAD + half}" width="${half}" height="${half}"/>`,
@@ -517,7 +532,12 @@ export function rotationChart(sectors) {
     ];
     for (const [name, lx, ly, anchor] of labels) {
       parts.push(
-        `<text class="rot-label" x="${lx}" y="${ly}" text-anchor="${anchor}">${name}</text>`,
+        `<text class="rot-label" x="${lx}" y="${ly}" text-anchor="${anchor}">${escapeXml(
+          ct(
+            name,
+            name === "leading" ? "领先" : name === "improving" ? "改善" : name === "weakening" ? "走弱" : "落后",
+          ),
+        )}</text>`,
       );
     }
 
@@ -533,8 +553,8 @@ export function rotationChart(sectors) {
         `<circle class="rot-point" data-quad="${row.quadrant}" ` +
           `data-sector="${escapeXml(row.sector)}" ` +
           `cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${radius.toFixed(2)}">` +
-          `<title>${escapeXml(row.sector)} · RS ratio ${row.ratio.toFixed(1)} · ` +
-          `momentum ${row.momentum.toFixed(1)} · breadth ${(row.breadth * 100).toFixed(0)}% · ` +
+          `<title>${escapeXml(row.sector)} · ${escapeXml(ct("RS ratio", "相对强弱比"))} ${row.ratio.toFixed(1)} · ` +
+          `${escapeXml(ct("momentum", "动量"))} ${row.momentum.toFixed(1)} · ${escapeXml(ct("breadth", "广度"))} ${(row.breadth * 100).toFixed(0)}% · ` +
           `63d ${(row.relative * 100).toFixed(1)}%</title>` +
           `</circle>`,
       );
@@ -542,10 +562,10 @@ export function rotationChart(sectors) {
 
     parts.push(
       `<text class="axis-title" x="${ROT_PAD + ROT_PLOT / 2}" y="${ROT_SIZE - 12}" ` +
-        `text-anchor="middle">RS ratio</text>`,
+        `text-anchor="middle">${escapeXml(ct("RS ratio", "相对强弱比"))}</text>`,
       `<text class="axis-title" x="16" y="${ROT_PAD + ROT_PLOT / 2}" ` +
         `text-anchor="middle" transform="rotate(-90 16 ${ROT_PAD + ROT_PLOT / 2})">` +
-        `RS momentum</text>`,
+        `${escapeXml(ct("RS momentum", "相对动量"))}</text>`,
       "</svg>",
     );
 
@@ -595,7 +615,7 @@ export function reliabilityChart(buckets) {
     if (usable.length === 0) {
       return {
         state: "empty",
-        message: "No populated bucket: a reliability diagram needs settled forecasts.",
+        message: ct("No populated bucket: a reliability diagram needs settled forecasts.", "没有已结算样本：可靠性图需要已结算的预测。"),
       };
     }
 
@@ -612,8 +632,8 @@ export function reliabilityChart(buckets) {
     const parts = [
       `<svg class="chart-svg reliability-svg" xmlns="http://www.w3.org/2000/svg" ` +
         `viewBox="0 0 ${CAL_SIZE} ${CAL_SIZE}" role="img">`,
-      `<title>Reliability diagram</title>`,
-      `<desc>Stated probability against observed frequency. The diagonal is perfect calibration.</desc>`,
+      `<title>${escapeXml(ct("Reliability diagram", "可靠性图"))}</title>`,
+      `<desc>${escapeXml(ct("Stated probability against observed frequency. The diagonal is perfect calibration.", "陈述概率对实际频率。对角线表示完美校准。"))}</desc>`,
       `<rect class="cal-frame" x="${CAL_PAD}" y="${CAL_PAD}" ` +
         `width="${CAL_PLOT}" height="${CAL_PLOT}"/>`,
     ];
@@ -656,19 +676,19 @@ export function reliabilityChart(buckets) {
         `<circle class="cal-point" data-gap="${gap}" ` +
           `cx="${x(bucket.predicted).toFixed(2)}" cy="${y(bucket.observed).toFixed(2)}" ` +
           `r="${radius.toFixed(2)}">` +
-          `<title>stated ${bucket.predicted.toFixed(2)} · observed ${bucket.observed.toFixed(2)} · n=${bucket.count}</title>` +
+          `<title>${escapeXml(ct("stated", "陈述"))} ${bucket.predicted.toFixed(2)} · ${escapeXml(ct("observed", "实际"))} ${bucket.observed.toFixed(2)} · n=${bucket.count}</title>` +
           `</circle>`,
       );
     }
 
     parts.push(
       `<text class="axis-title" x="${CAL_PAD + CAL_PLOT / 2}" y="${CAL_SIZE - 8}" ` +
-        `text-anchor="middle">stated probability</text>`,
+        `text-anchor="middle">${escapeXml(ct("stated probability", "陈述概率"))}</text>`,
     );
     parts.push(
       `<text class="axis-title" x="14" y="${CAL_PAD + CAL_PLOT / 2}" ` +
         `text-anchor="middle" transform="rotate(-90 14 ${CAL_PAD + CAL_PLOT / 2})">` +
-        `observed frequency</text>`,
+        `${escapeXml(ct("observed frequency", "实际频率"))}</text>`,
     );
     parts.push("</svg>");
 
@@ -700,7 +720,7 @@ export function priceSparkline(points) {
     if (usable.length < 2) {
       return {
         state: "empty",
-        message: "A line needs at least two stored observations.",
+        message: ct("A line needs at least two stored observations.", "折线至少需要两条已存储的观察。"),
       };
     }
 
@@ -735,13 +755,13 @@ export function priceSparkline(points) {
     const last = usable.at(-1).value;
     const change = first === 0 ? null : (last - first) / Math.abs(first);
     const changeText =
-      change === null ? "" : `, change ${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)} percent`;
+      change === null ? "" : ct(`, change ${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)} percent`, `，变化 ${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}%`);
 
     const parts = [
       `<svg class="chart-svg spark-svg" xmlns="http://www.w3.org/2000/svg" ` +
         `viewBox="0 0 ${width} ${height}" role="img">`,
-      `<title>Stored observations</title>`,
-      `<desc>${usable.length} stored observations, first ${first}, last ${last}${changeText}.</desc>`,
+      `<title>${escapeXml(ct("Stored observations", "已存储观察"))}</title>`,
+      `<desc>${escapeXml(ct(`${usable.length} stored observations, first ${first}, last ${last}${changeText}.`, `${usable.length} 条已存储观察，首值 ${first}，末值 ${last}${changeText}。`))}</desc>`,
       `<line class="spark-base" x1="${padX}" y1="${(height - padBottom).toFixed(2)}" ` +
         `x2="${width - padX}" y2="${(height - padBottom).toFixed(2)}"/>`,
       `<path class="spark-area" d="${area}"/>`,

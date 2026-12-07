@@ -341,8 +341,15 @@ timeline of observations and beliefs, the forecast book and a provenance card;
 **Thesis** is one belief with its assumptions, catalysts, risks and falsifiers,
 its recorded probabilities and older/newer navigation. **Ledger** adds a
 free-text filter and an entity filter over every belief and opens each row in
-place. Dates are rendered in one deterministic English form (`7 Dec 2026`,
-`7 Dec 2026 · 11:05`), never the browser locale.
+place. Every chrome string carries both an English and a Chinese reading:
+choosing 中文 relabels the navigation, filters, buttons, empty states, aria
+text, chart axes and dates, and the choice is remembered in `janus.locale`.
+Dates are formatted deterministically for the chosen language (`7 Dec 2026`,
+`2026年12月7日`), never by the browser's locale; tickers, source ids and belief
+statements stay exactly as recorded. A masthead toggle switches between a light
+and a dark reading of the same instrument; the choice persists in
+`janus.theme`, and a boot script applies it before the first paint so a dark
+reader never sees a light flash.
 
 Panels draw from the same instant. A chart is gated on the masthead `as_of`; a
 row dated after it is counted and dropped, never drawn, and a payload dated
