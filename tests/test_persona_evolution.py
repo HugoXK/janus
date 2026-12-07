@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from janus.memory.models import Persona
 from janus.memory.store import JanusStore
+from janus.persona import evolution
 from janus.persona.evolution import EvolutionError, evaluate_promotion, fitness, split_windows
 from janus.persona.lineage import persona_digest
 from janus.persona.profile import DIMENSIONS
@@ -198,3 +199,94 @@ def test_promotion_names_the_input_that_cannot_be_scored() -> None:
         )
     assert digest.value.code == "persona_invalid"
     assert "incumbent" in str(digest.value)
+
+
+def _scenario(
+    scenario_id: str, resolved_at: datetime, *, rsi: float, outcome: float
+) -> TournamentScenario:
+    return TournamentScenario(
+        id=scenario_id,
+        entity_id="ACME",
+        as_of=datetime(2025, 12, 1, tzinfo=timezone.utc),
+        resolved_at=resolved_at,
+        outcome=outcome,
+        features={"rsi_14": rsi, "return_21d": 0.0, "breadth": 0.5},
+        realized_return=0.0,
+    )
+
+
+def test_the_module_docstring_names_the_promotion_gate() -> None:
+    """#645: the contract names the gate and its exclusive left edge."""
+
+    docstring = evolution.__doc__ or ""
+    assert "evaluate_promotion" in docstring
+    assert "(fitness_cut, as_of]" in docstring
+
+
+def test_a_row_resolved_exactly_at_the_fitness_cut_is_not_scored() -> None:
+    """#645: a row at the cut is fitting data, so it cannot change the verdict."""
+
+    incumbent = _persona_with(0.0, "inc")
+    candidate = _persona_with(1.0, "cand")
+    at_cut = _scenario("at-cut", CUT, rsi=100.0, outcome=1.0)
+    in_window = _scenario("in-window", CUT + timedelta(days=1), rsi=100.0, outcome=0.0)
+
+    window_only = evaluate_promotion(
+        incumbent,
+        candidate,
+        [in_window],
+        1,
+        fitness_cut=CUT,
+        as_of=PROMOTION_AS_OF,
+    )
+    with_the_cut = evaluate_promotion(
+        incumbent,
+        candidate,
+        [at_cut, in_window],
+        1,
+        fitness_cut=CUT,
+        as_of=PROMOTION_AS_OF,
+    )
+
+    assert window_only.decision == "no_promotion"
+    assert with_the_cut.heldout_delta == pytest.approx(window_only.heldout_delta)
+    assert (with_the_cut.winner, with_the_cut.decision) == (
+        window_only.winner,
+        window_only.decision,
+    )
+
+
+@pytest.mark.parametrize("seed", [True, "7"])
+def test_a_bool_or_non_int_seed_is_refused(seed: object) -> None:
+    """#645: ``True`` and ``"7"`` must not be echoed as an int seed."""
+
+    with pytest.raises(EvolutionError) as raised:
+        evaluate_promotion(
+            _persona_with(0.5, "inc"),
+            _persona_with(0.5, "cand"),
+            _scenarios(),
+            seed,  # type: ignore[arg-type]
+            fitness_cut=CUT,
+            as_of=PROMOTION_AS_OF,
+        )
+
+    assert raised.value.code == "seed_invalid"
+    assert repr(seed) in str(raised.value)
+
+
+def test_a_fitness_cut_after_as_of_is_refused() -> None:
+    """#645: a cut after ``as_of`` names both instants instead of going empty."""
+
+    with pytest.raises(EvolutionError) as raised:
+        evaluate_promotion(
+            _persona_with(0.5, "inc"),
+            _persona_with(0.5, "cand"),
+            _scenarios(),
+            1,
+            fitness_cut=PROMOTION_AS_OF,
+            as_of=CUT,
+        )
+
+    assert raised.value.code == "window_invalid"
+    assert PROMOTION_AS_OF.isoformat() in str(raised.value)
+    assert CUT.isoformat() in str(raised.value)
