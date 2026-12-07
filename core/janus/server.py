@@ -25,6 +25,7 @@ STATIC_FILES = {
     "app.css": "text/css; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "chart.js": "text/javascript; charset=utf-8",
+    "chart-reliability.js": "text/javascript; charset=utf-8",
     "i18n.js": "text/javascript; charset=utf-8",
     "theme.js": "text/javascript; charset=utf-8",
     "favicon.svg": "image/svg+xml",

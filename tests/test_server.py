@@ -350,6 +350,7 @@ def test_web_console_and_assets_are_served(base_url) -> None:
         ("app.css", "text/css"),
         ("app.js", "text/javascript"),
         ("chart.js", "text/javascript"),
+        ("chart-reliability.js", "text/javascript"),
         ("i18n.js", "text/javascript"),
         ("theme.js", "text/javascript"),
         ("favicon.svg", "image/svg+xml"),
@@ -363,10 +364,13 @@ def test_web_console_and_assets_are_served(base_url) -> None:
     # here rather than as a blank figure in a browser.
     _, _, app_js, _ = _get_text(f"{base_url}/assets/app.js")
     assert b'from "./chart.js"' in app_js
+    assert b'from "./chart-reliability.js"' in app_js
     assert b'from "./i18n.js"' in app_js
     assert b"rotationChart" in app_js
     assert b"priceSparkline" in app_js
     assert b"setChartLocale" in app_js
+    # The reliability drawing carries the masthead instant, not the wall clock.
+    assert b"reliabilityChart(data.asOf" in app_js
 
     # The desk is the landing view, and its chart module is wired by name.
     _, _, index_html, _ = _get_text(f"{base_url}/")

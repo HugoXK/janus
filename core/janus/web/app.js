@@ -2,10 +2,10 @@ import {
   panelChart,
   pointEvidence,
   priceSparkline,
-  reliabilityChart,
   rotationChart,
   setChartLocale,
 } from "./chart.js";
+import { reliabilityChart } from "./chart-reliability.js";
 import {
   LOCALE_KEY,
   THEME_KEY,
@@ -2176,7 +2176,7 @@ function renderOverview() {
         el("div", {}, el("dt", { text: t("settled", "已结算") }), el("dd", { text: String(calibration.n) })),
       ),
     );
-    const curve = reliabilityChart(calibration.reliability || []);
+    const curve = reliabilityChart(data.asOf, calibration.reliability || []);
     if (curve.state === "ok") {
       const canvas = el("div", { class: "chart-canvas narrow" });
       canvas.innerHTML = curve.svg;
