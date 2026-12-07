@@ -1,0 +1,153 @@
+/**
+ * Reliability diagram for the no-build console.
+ *
+ * Pure function only: no clock, no random id, no transport. Stated probability
+ * on x, observed frequency on y, the diagonal for perfect calibration. A dot's
+ * radius encodes the bucket's count; an empty bucket is absent, never a dot at
+ * zero. The same buckets always produce the same SVG bytes.
+ *
+ * This module is self-contained: it does not import the panel renderers in
+ * `chart.js`, so it can be reviewed and merged on its own.
+ */
+
+const CAL_SIZE = 360;
+const CAL_PAD = 44;
+const CAL_PLOT = CAL_SIZE - CAL_PAD * 2;
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function record(value, field) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    fail(`${field} must be an object`);
+  }
+  return value;
+}
+
+function finite(value, field) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    fail(`${field} must be a finite number`);
+  }
+  return value;
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A reliability diagram: stated probability on x, observed frequency on y, the
+ * diagonal for perfect calibration. A dot's radius encodes the bucket's count.
+ * Empty buckets are not drawn and are not counted as measured.
+ */
+export function reliabilityChart(buckets) {
+  try {
+    if (!Array.isArray(buckets)) fail("reliability buckets must be an array");
+    const usable = [];
+    buckets.forEach((bucket, index) => {
+      const item = record(bucket, `reliability[${index}]`);
+      const count = finite(item.count, `reliability[${index}].count`);
+      if (!Number.isInteger(count) || count < 0) {
+        fail(`reliability[${index}].count must be a non-negative integer`);
+      }
+      if (count === 0) return;
+      const predicted = finite(
+        item.mean_predicted,
+        `reliability[${index}].mean_predicted`,
+      );
+      const observed = finite(
+        item.observed_frequency,
+        `reliability[${index}].observed_frequency`,
+      );
+      if (predicted < 0 || predicted > 1 || observed < 0 || observed > 1) {
+        fail(`reliability[${index}] must stay inside [0, 1]`);
+      }
+      usable.push({ count, predicted, observed });
+    });
+
+    if (usable.length === 0) {
+      return {
+        state: "empty",
+        message: "No populated bucket: a reliability diagram needs settled forecasts.",
+      };
+    }
+
+    usable.sort(
+      (left, right) =>
+        left.predicted - right.predicted ||
+        left.observed - right.observed ||
+        left.count - right.count,
+    );
+    const maxCount = usable.reduce((max, bucket) => Math.max(max, bucket.count), 0);
+    const x = (value) => CAL_PAD + value * CAL_PLOT;
+    const y = (value) => CAL_PAD + (1 - value) * CAL_PLOT;
+
+    const parts = [
+      `<svg class="chart-svg reliability-svg" xmlns="http://www.w3.org/2000/svg" ` +
+        `viewBox="0 0 ${CAL_SIZE} ${CAL_SIZE}" role="img">`,
+      `<title>Reliability diagram</title>`,
+      `<desc>Stated probability against observed frequency. The diagonal is perfect calibration.</desc>`,
+      `<rect class="cal-frame" x="${CAL_PAD}" y="${CAL_PAD}" ` +
+        `width="${CAL_PLOT}" height="${CAL_PLOT}"/>`,
+    ];
+
+    for (const tick of [0, 0.25, 0.5, 0.75, 1]) {
+      parts.push(
+        `<line class="grid" x1="${x(tick).toFixed(2)}" y1="${CAL_PAD}" ` +
+          `x2="${x(tick).toFixed(2)}" y2="${CAL_PAD + CAL_PLOT}"/>`,
+      );
+      parts.push(
+        `<line class="grid" x1="${CAL_PAD}" y1="${y(tick).toFixed(2)}" ` +
+          `x2="${CAL_PAD + CAL_PLOT}" y2="${y(tick).toFixed(2)}"/>`,
+      );
+      if (tick === 0 || tick === 0.5 || tick === 1) {
+        parts.push(
+          `<text class="tick" x="${x(tick).toFixed(2)}" ` +
+            `y="${CAL_PAD + CAL_PLOT + 18}" text-anchor="middle">${tick.toFixed(1)}</text>`,
+        );
+        parts.push(
+          `<text class="tick" x="${CAL_PAD - 10}" y="${(y(tick) + 3).toFixed(2)}" ` +
+            `text-anchor="end">${tick.toFixed(1)}</text>`,
+        );
+      }
+    }
+
+    parts.push(
+      `<line class="diagonal" x1="${CAL_PAD}" y1="${CAL_PAD + CAL_PLOT}" ` +
+        `x2="${CAL_PAD + CAL_PLOT}" y2="${CAL_PAD}"/>`,
+    );
+
+    for (const bucket of usable) {
+      const radius = 3 + 6 * Math.sqrt(bucket.count / maxCount);
+      const gap =
+        bucket.observed < bucket.predicted
+          ? "over"
+          : bucket.observed > bucket.predicted
+            ? "under"
+            : "even";
+      parts.push(
+        `<circle class="cal-point" data-gap="${gap}" ` +
+          `cx="${x(bucket.predicted).toFixed(2)}" cy="${y(bucket.observed).toFixed(2)}" ` +
+          `r="${radius.toFixed(2)}">` +
+          `<title>stated ${bucket.predicted.toFixed(2)} · observed ${bucket.observed.toFixed(2)} · n=${bucket.count}</title>` +
+          `</circle>`,
+      );
+    }
+
+    parts.push(
+      `<text class="axis-title" x="${CAL_PAD + CAL_PLOT / 2}" y="${CAL_SIZE - 8}" ` +
+        `text-anchor="middle">stated probability</text>`,
+    );
+    parts.push(
+      `<text class="axis-title" x="14" y="${CAL_PAD + CAL_PLOT / 2}" ` +
+        `text-anchor="middle" transform="rotate(-90 14 ${CAL_PAD + CAL_PLOT / 2})">` +
+        `observed frequency</text>`,
+    );
+    parts.push("</svg>");
+
+    return { state: "ok", svg: parts.join(""), points: usable.length, maxCount };
+  } catch (error) {
+    return { state: "error", message: errorMessage(error) };
+  }
+}
