@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "The no-build Janus console. This manifest only tells Node that the browser modules are ESM; the browser reads the files directly."
+}
