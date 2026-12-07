@@ -114,8 +114,34 @@ def _claim(
     return row
 
 
+def _publication(
+    seat: str = "Janus Reviewer 1",
+    head: str = HEAD,
+    token: str = TOKEN,
+    login: str = REVIEWER,
+    created_at: str = "2026-12-05T00:58:00Z",
+) -> dict[str, Any]:
+    """A review-account publication of *token*'s digest at *head* (#656).
+
+    Prose first, the digest on a bare line, exactly the shape #652 used.
+    """
+
+    digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+    return {
+        "body": (
+            f"Seat digest for {seat} at {head} — this is not a claim and binds "
+            f"nothing.\nSeat-token-sha256: {digest}"
+        ),
+        "user": {"login": login},
+        "created_at": created_at,
+    }
+
+
 def test_a_bound_pass_is_mergeable() -> None:
-    assert evaluate(_pr(["risk:T1"]), [_review()], [_claim()], ["risk:T1"], HEAD) == []
+    assert (
+        evaluate(_pr(["risk:T1"]), [_review()], [_claim(), _publication()], ["risk:T1"], HEAD)
+        == []
+    )
 
 
 def test_only_the_reviewer_account_counts() -> None:
@@ -182,13 +208,20 @@ def test_a_claim_from_a_non_dispatcher_is_ignored() -> None:
 
 
 def test_t3_needs_two_distinct_claimed_seats() -> None:
-    one = evaluate(_pr(["risk:T3"]), [_review()], [_claim()], ["risk:T3"], HEAD)
+    one = evaluate(
+        _pr(["risk:T3"]), [_review()], [_claim(), _publication()], ["risk:T3"], HEAD
+    )
     assert any("risk:t3 needs 2 distinct claimed seat(s)" in reason for reason in one)
 
     two = evaluate(
         _pr(["risk:T3"]),
         [_review(), _review(body=_body(token=TOKEN2), review_id=2)],
-        [_claim(), _claim(seat="Janus Reviewer 2", token=TOKEN2)],
+        [
+            _claim(),
+            _publication(),
+            _claim(seat="Janus Reviewer 2", token=TOKEN2),
+            _publication(seat="Janus Reviewer 2", token=TOKEN2),
+        ],
         ["risk:T3"],
         HEAD,
     )
@@ -201,7 +234,7 @@ def test_the_same_seat_writing_two_verdicts_is_one_seat() -> None:
     reasons = evaluate(
         _pr(["risk:T3"]),
         [_review(), _review(review_id=2)],
-        [_claim(), _claim()],
+        [_claim(), _claim(), _publication()],
         ["risk:T3"],
         HEAD,
     )
@@ -212,7 +245,10 @@ def test_t2_and_t1_need_one_seat() -> None:
     """``docs/REVIEW-CHECKLIST.md``: T2 needs one compliant PASS, not two."""
 
     for tier in ("risk:T2", "risk:T1"):
-        assert evaluate(_pr([tier]), [_review()], [_claim()], [tier], HEAD) == []
+        assert (
+            evaluate(_pr([tier]), [_review()], [_claim(), _publication()], [tier], HEAD)
+            == []
+        )
 
 
 def test_an_untiered_pr_needs_no_seat() -> None:
@@ -234,7 +270,7 @@ def test_the_row_failures_are_part_of_the_refusal() -> None:
     reasons = evaluate(
         _pr(["risk:T2"]),
         [_review()],
-        [_claim()],
+        [_claim(), _publication()],
         ["risk:T2"],
         HEAD,
         ["security row: stale clearance"],
@@ -307,8 +343,11 @@ def _paged_payloads() -> dict[str, list[dict[str, Any]]]:
     )
     return {
         "comments": {
-            "1": [*filler_comments, _claim()],
-            "2": [_claim(seat="Janus Reviewer 2", token=TOKEN2)],
+            "1": [*filler_comments, _publication(), _claim()],
+            "2": [
+                _publication(seat="Janus Reviewer 2", token=TOKEN2),
+                _claim(seat="Janus Reviewer 2", token=TOKEN2),
+            ],
         },
         "reviews": {
             "1": [*filler_reviews, _review()],
@@ -503,7 +542,7 @@ def test_a_claim_in_the_same_second_as_the_verdict_binds() -> None:
     reasons = evaluate(
         _pr(),
         [_review(submitted_at="2026-12-05T01:00:00Z")],
-        [_claim(created_at="2026-12-05T01:00:00Z")],
+        [_claim(created_at="2026-12-05T01:00:00Z"), _publication()],
         ["risk:T1"],
         HEAD,
     )
@@ -514,7 +553,7 @@ def test_a_claim_one_second_before_the_verdict_binds() -> None:
     reasons = evaluate(
         _pr(),
         [_review(submitted_at="2026-12-05T01:00:00Z")],
-        [_claim(created_at="2026-12-05T00:59:59Z")],
+        [_claim(created_at="2026-12-05T00:59:59Z"), _publication()],
         ["risk:T1"],
         HEAD,
     )
@@ -577,7 +616,11 @@ def test_a_planted_token_mismatch_names_both_digests_and_keeps_the_preimage_out(
 
 def test_a_matching_token_and_claim_bind_the_pass() -> None:
     reasons = evaluate(
-        _pr(["risk:T1"]), [_review()], [_claim(token=TOKEN)], ["risk:T1"], HEAD
+        _pr(["risk:T1"]),
+        [_review()],
+        [_claim(token=TOKEN), _publication()],
+        ["risk:T1"],
+        HEAD,
     )
 
     assert reasons == [], reasons
@@ -598,7 +641,9 @@ def test_two_live_verdicts_by_one_seat_are_refused_naming_both() -> None:
         _review(review_id=11, submitted_at="2026-12-05T01:00:00Z"),
         _review(review_id=12, submitted_at="2026-12-05T02:00:00Z"),
     ]
-    reasons = evaluate(_pr(["risk:T1"]), reviews, [_claim()], ["risk:T1"], HEAD)
+    reasons = evaluate(
+        _pr(["risk:T1"]), reviews, [_claim(), _publication()], ["risk:T1"], HEAD
+    )
 
     assert any(
         "2 live verdicts" in reason
@@ -624,7 +669,12 @@ def test_a_dismissed_older_verdict_does_not_count_against_the_new_one() -> None:
         _review(review_id=12, submitted_at="2026-12-05T02:00:00Z"),
     ]
 
-    assert evaluate(_pr(["risk:T1"]), reviews, [_claim()], ["risk:T1"], HEAD) == []
+    assert (
+        evaluate(
+            _pr(["risk:T1"]), reviews, [_claim(), _publication()], ["risk:T1"], HEAD
+        )
+        == []
+    )
 
 
 # --- #567: protection and rulesets are a union ----------------------------
@@ -896,15 +946,43 @@ def test_api_forbidden_names_the_api_message(
 
 MINT_HEAD = "958458e98e97a85d7bc272c7d522573022c8e915"  # #652's head
 OLD_HEAD = "14015cfbd19555ab8255c64c374a04471bfbf75f"  # #653's head
-DIGEST_652 = "3be04c9c6a58ea143fb8303f71a0eb9857c76992f770e97facad5cb74d45b49b"
+DIGEST_652 = "e51b748d3381b2f0281b71899286296bfad25979933068bf4f29f30024877041"
 DIGEST_653 = "7db0c8b4077baa2736df63995f13cdb7b836e2e94af3e687a700f274cbc8375b"
 MINT_SEAT = "Janus Reviewer 1"
 
 
-def _published(login="HugoXK-bot", head=MINT_HEAD, digest=DIGEST_652, cid=1):
-    """The two lines a review account posts to publish a digest (not a claim)."""
+#: #652 comment 7469280566, verbatim in shape: prose first, the digest in a
+#: fenced mint template and in prose, the head only in the fenced claim line, the
+#: seat in the trailer. A publication is not a claim, and the old parser refused
+#: exactly this comment.
+REAL_652_PUBLICATION = (
+    "**Seat digest for Janus Reviewer 1 — this is not a claim and binds nothing.** "
+    "The live claim `7469191812` carries `Seat-token-sha256: ff25d238…`, a digest "
+    "for which no seat published a preimage: sha256 cannot be inverted.\n\n"
+    "Janus Lead: delete `7469191812`, then mint\n\n"
+    "```\n"
+    "claim: Janus Reviewer 1 at {head}\n"
+    "Seat-token-sha256: {digest}\n"
+    "```\n\n"
+    "I hold the 32-hex token whose sha256 is `{digest}` and will submit the "
+    "verdict carrying it as one bare `Seat-token:` line.\n\n"
+    "Written-by: Janus Reviewer 1"
+)
 
-    return [{"id": cid, "login": login, "body": f"claim: {MINT_SEAT} at {head}\nSeat-token-sha256: {digest}\n"}]
+
+def _published(
+    login="HugoXK-bot", head=MINT_HEAD, digest=DIGEST_652, cid=7469280566
+):
+    """The real #652 publication, with the account and head under test."""
+
+    return [
+        {
+            "id": cid,
+            "login": login,
+            "created_at": "2026-12-07T01:52:31Z",
+            "body": REAL_652_PUBLICATION.format(head=head, digest=digest),
+        }
+    ]
 
 
 def _mint(tmp_path, comments, *, head=MINT_HEAD, digest=DIGEST_652, session=None):
@@ -918,13 +996,22 @@ def _mint(tmp_path, comments, *, head=MINT_HEAD, digest=DIGEST_652, session=None
 
 
 #: AC1/AC5/AC6: a seat-published digest or no claim, never a printed `claim:`
-#: line. The live rows are the #652/#653 claims, from the digest and head on record.
+#: line. Only the review account publishes; the live claim comments are the
+#: dispatcher's hand-typed rows.
 MINT_REFUSALS = [
     ("empty", [], MINT_HEAD),
     ("dispatcher", _published(login="HugoXK"), MINT_HEAD),
     ("stranger", _published(login="passer-by"), MINT_HEAD),
-    ("live-652", _published(login="HugoXK", cid=7467177925), MINT_HEAD),
-    ("live-653", _published(login="HugoXK", cid=7467190617, head=OLD_HEAD, digest=DIGEST_653), OLD_HEAD),
+    (
+        "hand-typed-652",
+        [{"id": 7467177925, "login": "HugoXK", "body": f"claim: {MINT_SEAT} at {MINT_HEAD}\nSeat-token-sha256: {DIGEST_652}\n"}],
+        MINT_HEAD,
+    ),
+    (
+        "hand-typed-653",
+        [{"id": 7467190617, "login": "HugoXK", "body": f"claim: {MINT_SEAT} at {OLD_HEAD}\nSeat-token-sha256: {DIGEST_653}\n"}],
+        OLD_HEAD,
+    ),
 ]
 
 
@@ -946,28 +1033,97 @@ REAL_PUBLICATION = (
 
 
 def test_mint_reads_a_digest_the_way_a_seat_publishes_one(tmp_path):
-    """The live shapes: #671 names a short head, #652 names no head at all."""
+    """The live #671 shape: prose first, short head, digest mid-line, trailer seat."""
 
-    shapes = [
-        REAL_PUBLICATION.format(short=MINT_HEAD[:8], digest=DIGEST_652),
-        f"**Seat digest** — not a claim, binds nothing. I hold the token whose "
-        f"sha256 is `{DIGEST_652}`.\n\nWritten-by: {MINT_SEAT}\n",
+    body = REAL_PUBLICATION.format(short=MINT_HEAD[:8], digest=DIGEST_652)
+    result = _mint(tmp_path, [{"id": 7480560567, "login": "HugoXK-bot", "body": body}])
+    assert result.returncode == 0, result.stderr
+    claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
+    assert error is None and claim.head == MINT_HEAD and claim.token_sha256 == DIGEST_652
+
+
+def test_a_digest_that_names_no_head_publishes_nothing(tmp_path):
+    """The digest is evidence only when the comment also names the head."""
+
+    body = f"Seat-token-sha256: {DIGEST_652}\n\nWritten-by: Janus Reviewer 1\n"
+    result = _mint(tmp_path, [{"id": 4, "login": "HugoXK-bot", "body": body}])
+    assert result.returncode == 1, result
+    assert "no seat-published digest" in result.stderr, result.stderr
+
+
+def test_mint_accepts_a_prose_first_publication(tmp_path):
+    """Prose first, digest on a bare line, head in the prose: accepted."""
+
+    body = (
+        f"Seat digest for {MINT_SEAT} — this is not a claim and binds nothing.\n"
+        f"The head is {MINT_HEAD}.\n"
+        f"Seat-token-sha256: {DIGEST_652}\n"
+    )
+    result = _mint(tmp_path, [{"id": 5, "login": "HugoXK-bot", "body": body}])
+    assert result.returncode == 0, result.stderr
+    claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
+    assert error is None
+    assert (claim.seat, claim.head, claim.token_sha256) == (
+        MINT_SEAT,
+        MINT_HEAD,
+        DIGEST_652,
+    ), result.stdout
+
+
+def test_mint_accepts_the_live_652_publication(tmp_path):
+    """The prose-first #652 shape, digest in a fence, head in its claim line."""
+
+    result = _mint(tmp_path, _published())
+    assert result.returncode == 0, result.stderr
+    claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
+    assert error is None
+    assert (claim.seat, claim.head, claim.token_sha256) == (
+        MINT_SEAT,
+        MINT_HEAD,
+        DIGEST_652,
+    ), result.stdout
+
+
+def test_mint_refuses_a_digest_published_by_the_dispatcher(tmp_path):
+    """Only the review account publishes; the dispatcher's row is not evidence."""
+
+    result = _mint(tmp_path, _published(login="HugoXK"))
+    assert result.returncode == 1, result
+    assert "no seat-published digest at this head" in result.stderr, result.stderr
+    assert "review account (HugoXK-bot)" in result.stderr, result.stderr
+    assert "HugoXK published a digest" in result.stderr, result.stderr
+
+
+def test_mint_refuses_a_digest_published_for_another_head(tmp_path):
+    result = _mint(
+        tmp_path, _published(head=OLD_HEAD, digest=DIGEST_653), head=MINT_HEAD
+    )
+    assert result.returncode == 1, result
+    assert MINT_HEAD in result.stderr and OLD_HEAD in result.stderr, result.stderr
+
+
+def test_mint_refuses_two_publications_of_different_digests(tmp_path):
+    """Duplicates are refused, not resolved by picking one."""
+
+    comments = [
+        *_published(),
+        *_published(digest=DIGEST_653, cid=7469280567),
     ]
-    for body in shapes:
-        result = _mint(tmp_path, [{"id": 7480560567, "login": "HugoXK-bot", "body": body}])
-        assert result.returncode == 0, result.stderr
-        claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
-        assert error is None and claim.head == MINT_HEAD and claim.token_sha256 == DIGEST_652
+    result = _mint(tmp_path, comments)
+    assert result.returncode == 1, result
+    assert "duplicate publications" in result.stderr, result.stderr
 
 
-def test_a_fenced_or_unattributed_digest_publishes_nothing(tmp_path):
-    """A digest is evidence only outside a fence and under a seat's own trailer."""
+def test_the_gate_refuses_a_claim_whose_digest_was_never_published() -> None:
+    """The wiring proof: a hand-typed claim alone no longer binds a verdict."""
 
-    fenced = "**Addressed** at `{short}`.\n\n```\nSeat-token-sha256: {digest}\n```\n\nWritten-by: Janus Reviewer 1\n"
-    anonymous = "**Addressed** at `{short}`. Seat-token-sha256: `{digest}`\n"
-    for body in (fenced, anonymous):
-        result = _mint(tmp_path, [{"id": 4, "login": "HugoXK-bot", "body": body.format(short=MINT_HEAD[:8], digest=DIGEST_652)}])
-        assert result.returncode == 1 and "no seat-published digest" in result.stderr, (body, result.stderr)
+    reasons = evaluate(_pr(["risk:T1"]), [_review()], [_claim()], ["risk:T1"], HEAD)
+    joined = " ".join(reasons)
+    assert any(
+        "was ever published by the review account" in reason for reason in reasons
+    ), reasons
+    assert "HugoXK-bot" in joined, reasons
+    assert "cannot bind a verdict" in joined, reasons
 
 
 def test_mint_prints_the_claim_the_gate_will_read(tmp_path):

@@ -64,6 +64,19 @@ def _claim(
     }
 
 
+def _published(*, head: str = HEAD, token_hash: str = SEAT_HASH) -> dict:
+    """The review account's publication of *token_hash* for *head* (#656)."""
+
+    return {
+        "user": {"login": REVIEW_ACCOUNT},
+        "body": (
+            "Seat digest for Janus Reviewer 1 — this is not a claim and binds "
+            f"nothing.\nHead {head}\nSeat-token-sha256: {token_hash}\n"
+        ),
+        "created_at": "2026-12-04T00:30:00Z",
+    }
+
+
 def _review(body: str, *, stamp: str = "2026-12-04T01:00:00Z") -> dict:
     return {
         "user": {"login": "HugoXK-bot"},
@@ -102,7 +115,9 @@ def _install(monkeypatch, *, reviews=(), comments=()) -> None:
 
 
 def _evaluate(monkeypatch, *, reviews, comments) -> tuple[bool, str]:
-    _install(monkeypatch, reviews=reviews, comments=comments)
+    # A verdict needs a claim and the review account's publication behind it;
+    # every refusal below still supplies both unless it is testing the absence.
+    _install(monkeypatch, reviews=reviews, comments=[*comments, _published()])
     return review_gate.evaluate()
 
 
@@ -667,7 +682,7 @@ def test_a_claim_with_an_empty_session_line_is_refused() -> None:
 
 def test_a_session_with_a_live_record_binds() -> None:
     seat, detail = seat_token.verify(
-        [_claim_row(session="sess-7")],
+        [_claim_row(session="sess-7"), _published()],
         _pass(),
         HEAD,
         verdict_at="2026-12-04T01:00:00Z",
@@ -696,7 +711,7 @@ def test_a_session_is_recorded_when_no_live_list_is_supplied() -> None:
     """Not bound silently: the binding line carries the unresolved session."""
 
     seat, detail = seat_token.verify(
-        [_claim_row(session="sess-7")],
+        [_claim_row(session="sess-7"), _published()],
         _pass(),
         HEAD,
         verdict_at="2026-12-04T01:00:00Z",
