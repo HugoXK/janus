@@ -28,11 +28,44 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # #689: reading check runs is the `checks` scope, read-only. The gate
+      # needs no write scope at all (a failed gate must not re-run anything),
+      # and the publish steps keep `contents: read`.
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+      # #689: `ci.yml` also runs on a tag push, so a tag whose suite is red — or
+      # still queued — could publish while `tests-ok` was still deciding. This
+      # is the same check-run read the merge gate performs: exactly one name,
+      # the newest run, and three refusals that each name the state they saw.
+      - name: the tag's tests-ok must be green and finished
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          row=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?per_page=100" --paginate \
+            | jq -s -r '[.[].check_runs[]? | select(.name == "tests-ok")]
+                        | sort_by(.completed_at // .started_at // "")
+                        | last
+                        | if . == null then "" else "\(.status)\t\(.conclusion)" end')
+          if [ -z "$row" ]; then
+            echo "::error::release gate: no tests-ok check run at ${GITHUB_SHA}; refusing to publish"
+            exit 1
+          fi
+          status=${row%%$'\t'*}
+          conclusion=${row#*$'\t'}
+          if [ "$status" != "completed" ]; then
+            echo "::error::release gate: tests-ok at ${GITHUB_SHA} is ${status}, not completed; refusing to publish"
+            exit 1
+          fi
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::release gate: tests-ok at ${GITHUB_SHA} concluded ${conclusion}; refusing to publish"
+            exit 1
+          fi
+          echo "release gate: tests-ok ${conclusion} at ${GITHUB_SHA}"
       # Nothing below this job pushes anywhere: a tag that does not name the
       # version in pyproject.toml, core/janus/__init__.py and dsh-plugin/package.json
       # stops here, so no registry and no release ever see a partial publish.

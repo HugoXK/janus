@@ -34,7 +34,11 @@ summary further down stays as history.
 | JAN-905 | data | P2 | shipped | Calendar samples declare themselves; RSS honours Retry-After |
 | JAN-906 | security | P1 | shipped | The merge gate evaluates the security row on the required check, and a row re-runs it |
 | JAN-907 | interface | P2 | shipped | Every MCP tool declares its temporal contract; a read tool without as_of fails a build |
+| JAN-909 | ci | P2 | shipped | The 500-example fuzz run happens on a schedule, not on memory |
+| JAN-915 | ci | P2 | shipped | The benchmark budgets run nightly instead of only when remembered |
+| JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
+| JAN-922 | ci | P2 | shipped | A tag does not publish until tests-ok is green on that tag |
 <!-- backlog:end -->
 
 ## How to read this
