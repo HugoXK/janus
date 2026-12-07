@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_merge_gate_veto import HEAD, _comment, _install, merge_gate
+from tests.test_merge_gate_veto import _comment, _install, merge_gate
 from tests import merge_pr_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,7 +132,9 @@ def _run_wrapper(
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Real merge-pr.sh over the shared five-script fixture (#413)."""
 
-    return merge_pr_fixture.run(tmp_path, fail_match=fail_match, head=HEAD)
+    return merge_pr_fixture.run(
+        tmp_path, fail_match=fail_match, head=merge_pr_fixture.HEAD
+    )
 
 
 def test_wrapper_does_not_merge_when_the_veto_fails(tmp_path: Path) -> None:
@@ -152,4 +154,4 @@ def test_wrapper_merges_only_after_a_clear_veto(tmp_path: Path) -> None:
     check_index = next(i for i, line in enumerate(lines) if "check-runs" in line)
     merge_index = next(i for i, line in enumerate(lines) if line.startswith("pr merge"))
     assert merge_index > check_index
-    assert "security row: comment 7426738468 at " + HEAD in result.stdout
+    assert "security row: comment 7426738468 at " + merge_pr_fixture.HEAD in result.stdout

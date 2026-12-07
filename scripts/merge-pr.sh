@@ -22,11 +22,27 @@
 # the three required contexts in prose used to satisfy the old greps and then
 # gate nothing.
 #
-# Usage: scripts/merge-pr.sh <pr-number>
+# Usage: scripts/merge-pr.sh <pr-number> [--size-exception "<one line>"]
 #        MERGE_PR_DRY_RUN=1 scripts/merge-pr.sh <pr-number>
 set -euo pipefail
 
-PR="${1:?usage: scripts/merge-pr.sh <pr-number>}"
+PR="${1:?usage: scripts/merge-pr.sh <pr-number> [--size-exception \"<one line>\"]}"
+shift
+SIZE_EXCEPTION=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --size-exception)
+      SIZE_EXCEPTION="${2:?--size-exception needs the Lead sentence}"
+      # AC10 (#702): the body copies this verbatim, so a newline could forge a
+      # second `security row:`/`gated head:`; collapse control chars to spaces.
+      SIZE_EXCEPTION="$(printf '%s' "$SIZE_EXCEPTION" \
+        | tr -s '\r\n\t' ' ' | tr -d '\000-\010\013\014\016-\037\177')"
+      [ -n "$SIZE_EXCEPTION" ] \
+        || die "refusing --size-exception: it collapses to an empty line"
+      shift 2 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
 REPO="${REPO:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DRY_RUN="${MERGE_PR_DRY_RUN:-0}"
@@ -34,6 +50,27 @@ DRY_RUN="${MERGE_PR_DRY_RUN:-0}"
 die() {
   printf 'merge-pr: %s\n' "$*" >&2
   exit 1
+}
+
+# AC9 (#702): every sha is derived in this run; `#701`'s 38-hex gated head
+# must refuse here rather than reach a comment.
+require_full_sha() {
+  local field="$1" value="$2"
+  if [ "${#value}" -ne 40 ] || [ -n "${value//[0-9a-f]/}" ]; then
+    die "refusing the merge record: $field '$value' is not 40 lowercase hex; nothing was posted"
+  fi
+}
+
+# AC11/AC12 (#702): binding is a precondition of the merge; the writer repeats
+# it. Only `comment <id> at <40-hex>` binds — the `not required` sentinel is a
+# row to carry into the record, never a head to compare.
+require_security_row_binding() {
+  local security_head
+  [ -n "$SECURITY_BINDING" ] || return 0
+  security_head="${SECURITY_BINDING##* at }"
+  require_full_sha "security-row head" "$security_head"
+  [ "$security_head" = "$HEAD" ] \
+    || die "refusing the merge record: the security row binds '$security_head', not the pinned gated head '$HEAD'; nothing was posted"
 }
 
 # `#650`: an empty bucket and a missing scope both arrive as 403. The body says
@@ -233,11 +270,17 @@ SECURITY_OUTPUT="$(env -u PYTHONPATH GH_REPO="$REPO" python3 -s "$GATE/merge_gat
 }
 printf '%s\n' "$SECURITY_OUTPUT"
 SECURITY_ROW="$(printf '%s\n' "$SECURITY_OUTPUT" | grep -m1 '^security row:' || true)"
+SECURITY_BINDING="$(printf '%s\n' "$SECURITY_ROW" \
+  | grep -E -m1 '^security row: comment [0-9]+ at [0-9a-f]{40}$' || true)"
+require_security_row_binding
 
 # The verdict must name this head, be long enough, and carry the seats the
 # risk tier asks for. The row check delegates to the verified copy.
+CHECK_VERDICT_RC=0
 env -u PYTHONPATH GH_REPO="$REPO" python3 -s "$GATE/check-verdict.py" \
   "$REPO" "$PR" --head "$HEAD" --merge-gate "$GATE/merge_gate.py" \
+  || CHECK_VERDICT_RC=$?
+[ "$CHECK_VERDICT_RC" -eq 0 ] \
   || die "verdict check failed for #$PR at $HEAD; refusing to merge"
 
 # 4. Re-read the head immediately before the merge: the two reads are belt and
@@ -259,7 +302,21 @@ check_labels
 #    names the merge sha, so a merge is never silent.
 write_merge_record() {
   local merge_sha="$1"
-  local marker body record_json existing
+  local marker body record_json existing api_parents first_parent second_parent security_head
+  require_full_sha "gated head" "$HEAD"
+  require_full_sha "merge commit" "$merge_sha"
+  require_full_sha "verdict commit_id" "$VERDICT_COMMIT_ID"
+  require_full_sha "chief-merge-authorization head" "$HEAD"
+  # Parent pair comes from the API, never typed, compared as ordered full strings.
+  api_parents="$(gh api "repos/$REPO/commits/$merge_sha" \
+    | jq -r '(.parents // [])[] | .sha' || true)"
+  first_parent="$(printf '%s\n' "$api_parents" | sed -n 1p)"
+  second_parent="$(printf '%s\n' "$api_parents" | sed -n 2p)"
+  require_full_sha "first parent" "$first_parent"
+  require_full_sha "second parent" "$second_parent"
+  [ "$second_parent" = "$HEAD" ] \
+    || die "refusing the merge record: API second parent '$second_parent' is not the pinned gated head '$HEAD'; nothing was posted"
+  require_security_row_binding
   marker="<!-- merge-record: $REPO#$PR@$merge_sha -->"
   # `--paginate` + `jq -s`: one page is the fast path, but a PR with more than
   # 100 comments must still find its record (#592) — otherwise the lookup misses
@@ -274,6 +331,12 @@ write_merge_record() {
   fi
   body="$(printf '## Merge record - %s#%s\n\ngated head: %s\nmerge commit: %s' \
     "$REPO" "$PR" "$HEAD" "$merge_sha")"
+  body+=$'\n'"verdict: review $VERDICT_REVIEW_ID at $VERDICT_COMMIT_ID"$'\n'
+  body+="chief-merge-authorization: status $CMA_STATUS_ID"$'\n'
+  body+="check-verdict rc: $CHECK_VERDICT_RC"$'\n'
+  if [ -n "$SIZE_EXCEPTION" ]; then
+    body+="lead size exception: $SIZE_EXCEPTION"$'\n'
+  fi
   body+=$'\n'"${SECURITY_ROW:-security row: the gate printed none}"$'\n\n'
   for gate_line in "${GATE_LINES[@]}"; do
     body+="${gate_line}"$'\n'
@@ -287,18 +350,35 @@ write_merge_record() {
   echo "merge record: $REPO#$PR at $merge_sha"
 }
 
+# #702: the record pairs the merge commit with the gated head, so a tree that
+# cannot resolve that head (tonight's: seven copied files + `git init`) must
+# refuse *before* the merge, not after it.
+require_bindable_head() {
+  if git -C "$ROOT" cat-file -e "$HEAD^{commit}" 2>/dev/null; then
+    return 0
+  fi
+  if [ -n "$(git -C "$ROOT" remote 2>/dev/null || true)" ] \
+    && git -C "$ROOT" fetch --quiet --no-tags origin "$HEAD" >/dev/null 2>&1 \
+    && git -C "$ROOT" cat-file -e "$HEAD^{commit}" 2>/dev/null; then
+    return 0
+  fi
+  die "gate tree $ROOT cannot resolve gated head ${HEAD:0:12}: the commit is not in the tree and no origin can fetch it, so the merge commit could not be bound to the head and #$PR was not merged; give the gate tree an origin from $REPO"
+}
+
 # The record pairs the gated head with the merge commit, so the merge commit
 # has to *be* the merge of that head, not merely contain it (#654). `gh pr merge
 # --merge` produces exactly two parents and `^2` is the merged head; ancestry
 # alone accepted a merge whose second parent was another branch.
 require_gated_head_ancestor() {
   local merge_sha="$1" second_parent
-  if ! git -C "$ROOT" cat-file -e "$merge_sha^{commit}" 2>/dev/null; then
-    # A shallow clone may not carry it yet; one fetch, so the refusal is actionable.
+  if ! git -C "$ROOT" cat-file -e "$merge_sha^{commit}" 2>/dev/null \
+    && [ -n "$(git -C "$ROOT" remote 2>/dev/null || true)" ]; then
+    # A shallow or history-less tree may reach it through its origin; a fetch
+    # that still fails is the refusal named below, never a missing record.
     git -C "$ROOT" fetch --quiet --no-tags origin "$merge_sha" >/dev/null 2>&1 || true
-    if ! git -C "$ROOT" cat-file -e "$merge_sha^{commit}" 2>/dev/null; then
-      die "merge commit ${merge_sha:0:12} is not available in $ROOT (shallow clone?) so gated head ${HEAD:0:12} cannot be checked against it; the merge record was not written"
-    fi
+  fi
+  if ! git -C "$ROOT" cat-file -e "$merge_sha^{commit}" 2>/dev/null; then
+    die "merge commit ${merge_sha:0:12} is not in $ROOT and no origin can fetch it (shallow or history-less tree?), so gated head ${HEAD:0:12} cannot be checked for #$PR; the merge record was not written"
   fi
   if ! git -C "$ROOT" merge-base --is-ancestor "$HEAD" "$merge_sha" 2>/dev/null; then
     die "gated head ${HEAD:0:12} is not an ancestor of merge commit ${merge_sha:0:12} for #$PR; the merge record was not written"
@@ -311,11 +391,42 @@ require_gated_head_ancestor() {
   fi
 }
 
+# #702 AC7: `check-verdict` rc=0 is not consent from the merge endpoint — on
+# #701 stale failure rows held `mergeable_state` at `blocked`. Read it first.
+require_mergeable() {
+  local mergeable state
+  if ! IFS=$'\t' read -r mergeable state <<<"$(gh pr view "$PR" -R "$REPO" \
+    --json mergeable,mergeableState -q '[.mergeable, .mergeableState] | @tsv')"; then
+    die "cannot read the merge endpoint's verdict for #$PR at $HEAD; refusing to merge and no record was written"
+  fi
+  case "$state" in
+    clean|unstable) ;;
+    *)
+      die "merge endpoint says #$PR at $HEAD is not mergeable (mergeable=${mergeable:-unknown}, mergeable_state=${state:-unknown}); re-run the failing check suites and retry — no record was written"
+      ;;
+  esac
+}
+
 MERGE_COMMAND=(gh pr merge "$PR" -R "$REPO" --merge --delete-branch --match-head-commit "$HEAD")
 if [ "$DRY_RUN" = "1" ]; then
   echo "would run: ${MERGE_COMMAND[*]}"
   exit 0
 fi
+
+# AC8 (#702): the record is complete at write time, so every id it names is read
+# here, and a missing one refuses rather than being appended later. AC9: the head
+# is validated first, before any id is read or comment posted.
+require_full_sha "gated head" "$HEAD"
+verdict_row="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" \
+  | jq -s -r --arg head "$HEAD" \
+    '[.[][] | select(.state == "APPROVED" and .commit_id == $head)] | last | [.id, .commit_id] | @tsv' || true)"
+IFS=$'\t' read -r VERDICT_REVIEW_ID VERDICT_COMMIT_ID <<<"$verdict_row"
+[ -n "$VERDICT_REVIEW_ID" ] && [ "$VERDICT_COMMIT_ID" = "$HEAD" ] \
+  || die "cannot read the APPROVED verdict review and its commit_id for #$PR at $HEAD; refusing to merge (the record could not name it)"
+CMA_STATUS_ID="$(gh api --paginate "repos/$REPO/commits/$HEAD/statuses?per_page=100" \
+  | jq -s -r '[.[][] | select(.context == "chief-merge-authorization")] | last | .id // empty' || true)"
+[ -n "$CMA_STATUS_ID" ] \
+  || die "cannot read the chief-merge-authorization status for #$PR at $HEAD; refusing to merge (the record could not name it)"
 
 # A re-run must reach the record writer (#592). `gh pr merge` fails on a PR that
 # is already merged, so a merge whose record POST was lost could never be
@@ -332,6 +443,11 @@ if [ "$PR_STATE" = "MERGED" ]; then
   write_merge_record "$MERGE_SHA"
   exit 0
 fi
+
+# AC1/AC7 (#702): both refusals precede the call, so `pr merge` is never
+# followed by "the record was not written".
+require_bindable_head
+require_mergeable
 
 # Pin the merge to the sha the gates above checked.
 echo "Matching head $HEAD"
