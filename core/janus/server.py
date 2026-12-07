@@ -118,8 +118,12 @@ def _fixture_drift(as_of: datetime) -> dict[str, Any]:
     return build_dashboard_drift(points, as_of=as_of)
 
 
-def _fixture(panel: str) -> dict[str, Any]:
-    """Return contract-shaped sample payloads for UI development."""
+def _fixture(panel: str, requested_as_of: Optional[str] = None) -> dict[str, Any]:
+    """Return contract-shaped sample payloads for UI development.
+
+    A fixture answers at the instant the reader selected, so the console can
+    draw a sample chart without pretending the sample is stored data.
+    """
 
     from .analysis.dashboards import (
         build_market_dashboard,
@@ -128,6 +132,11 @@ def _fixture(panel: str) -> dict[str, Any]:
     )
 
     as_of = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    if requested_as_of:
+        stamp = datetime.fromisoformat(requested_as_of.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("as_of must include a timezone offset")
+        as_of = stamp.astimezone(timezone.utc)
     dashboard: Any
     if panel == "market":
         dashboard = build_market_dashboard(
@@ -369,7 +378,7 @@ class JanusHandler(BaseHTTPRequestHandler):
                     )
                     return
                 if params.get("fixture") in {"1", "true", "yes"}:
-                    self._json(200, _fixture(panel))
+                    self._json(200, _fixture(panel, params.get("as_of")))
                     return
                 if panel != "stock":
                     self._json(200, _not_materialized(panel))
