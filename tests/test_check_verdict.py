@@ -891,7 +891,6 @@ def test_api_forbidden_names_the_api_message(
     assert "rate limit" not in out.lower(), out
 
 # --- #656: the mint point ----------------------------------------------------
-#
 # sha256 is not invertible, so a claim minted before a seat published its digest
 # can never be satisfied; #652/#653's live digests are the fixtures.
 
@@ -919,8 +918,7 @@ def _mint(tmp_path, comments, *, head=MINT_HEAD, digest=DIGEST_652, session=None
 
 
 #: AC1/AC5/AC6: a seat-published digest or no claim, never a printed `claim:`
-#: line to paste. The live rows are the deleted #652/#653 claims, rebuilt from
-#: the digest and head the issue records.
+#: line. The live rows are the #652/#653 claims, from the digest and head on record.
 MINT_REFUSALS = [
     ("empty", [], MINT_HEAD),
     ("dispatcher", _published(login="HugoXK"), MINT_HEAD),
@@ -938,6 +936,33 @@ def test_mint_refuses_without_a_seat_published_digest(tmp_path, label, comments,
     assert head in result.stderr and not any(
         line.startswith("claim:") for line in result.stdout.splitlines()
     )
+
+
+REAL_PUBLICATION = (
+    "**Addressed** — re-reviewed at `{short}`, now **PASS**. Seat-token-sha256: `{digest}`\n\n"
+    "```\n$ uv run pytest -q tests/test_asof_manifest.py\n43 passed\n```\n\n"
+    "Written-by: Janus Reviewer 1\n"
+)
+
+
+def test_mint_reads_a_digest_the_way_a_seat_publishes_one(tmp_path):
+    """The live #671 shape: prose first, short head, digest mid-line, trailer seat."""
+
+    body = REAL_PUBLICATION.format(short=MINT_HEAD[:8], digest=DIGEST_652)
+    result = _mint(tmp_path, [{"id": 7480560567, "login": "HugoXK-bot", "body": body}])
+    assert result.returncode == 0, result.stderr
+    claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
+    assert error is None and claim.head == MINT_HEAD and claim.token_sha256 == DIGEST_652
+
+
+def test_a_fenced_or_unattributed_digest_publishes_nothing(tmp_path):
+    """A digest is evidence only outside a fence and under a seat's own trailer."""
+
+    fenced = "**Addressed** at `{short}`.\n\n```\nSeat-token-sha256: {digest}\n```\n\nWritten-by: Janus Reviewer 1\n"
+    anonymous = "**Addressed** at `{short}`. Seat-token-sha256: `{digest}`\n"
+    for body in (fenced, anonymous):
+        result = _mint(tmp_path, [{"id": 4, "login": "HugoXK-bot", "body": body.format(short=MINT_HEAD[:8], digest=DIGEST_652)}])
+        assert result.returncode == 1 and "no seat-published digest" in result.stderr, (body, result.stderr)
 
 
 def test_mint_prints_the_claim_the_gate_will_read(tmp_path):

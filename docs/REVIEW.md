@@ -54,6 +54,16 @@ claim minted before any seat published the digest can never be satisfied
 line; it exits `0` only when the review account published that exact digest at
 this head, and then its two lines are verbatim the claim the gate reads.
 
+A publication is a seat's own comment, not a claim-shaped one: prose first, the
+digest on any line, a short head in that prose, `Written-by: <seat>` in the
+trailer. Fences and `>` quotes are stripped first, so a fenced example publishes
+nothing:
+
+```
+Re-reviewed at `<short head>`. Seat-token-sha256: `<64 hex>`
+Written-by: <seat>
+```
+
 Claims are read from the PR over the API, never from a local file, so
 `auto-merge.sh`, a fresh clone and CI reach the same verdict for the same PR.
 

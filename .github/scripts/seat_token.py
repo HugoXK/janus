@@ -70,6 +70,11 @@ CLAIM_RE = re.compile(
     r"^claim:\s*(?P<seat>.+?)\s+at\s+(?P<head>[0-9a-fA-F]{40})\s*$", re.IGNORECASE
 )
 TOKEN_HASH_RE = re.compile(r"^Seat-token-sha256:\s*(?P<value>[0-9a-fA-F]{64})\s*$")
+# A seat publishes a digest in prose, sometimes in backticks (#656).
+PUBLISHED_HASH_RE = re.compile(
+    r"Seat-token-sha256:\s*`?(?P<value>[0-9a-fA-F]{64})", re.IGNORECASE
+)
+PUBLISHED_HEAD_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{8,40}(?![0-9a-fA-F])")
 TOKEN_LINE_RE = re.compile(r"^Seat-token:\s*(?P<value>\S*)\s*$", re.IGNORECASE)
 SESSION_RE = re.compile(r"^session:\s*(?P<value>\S+)\s*$", re.IGNORECASE)
 WRITTEN_BY_RE = re.compile(
@@ -101,8 +106,7 @@ REVIEWER_SEATS = ("Janus Reviewer 1", "Janus Reviewer 2")
 # other login is ignored, not refused.
 DISPATCHER_LOGINS = frozenset({"hugoxk"})
 
-# The review-side account that may publish a claim's digest (#656): mints must
-# not be self-issued, and `review_gate.py` imports us, so this is a literal.
+# The review-side account whose publications `mint` reads (#656); a literal.
 SEAT_PUBLISHING_LOGINS = frozenset({"hugoxk-bot"})
 
 TOKEN_MISSING = (
@@ -454,19 +458,32 @@ def _text(value: object) -> Optional[str]:
     return text or None
 
 
-def _published_link(body: str) -> Optional[tuple[str, str, str]]:
-    """``(seat, head, digest)`` from a seat-published digest, or ``None``."""
+def _published_links(body: str) -> list[tuple[str, str, str]]:
+    """``(seat, head, digest)`` per head a seat publication names, or ``[]``.
 
-    lines = [line.strip() for line in strip_noise(body).splitlines() if line.strip()]
-    match = CLAIM_RE.match(lines[0]) if lines else None
-    digests = [found for line in lines if (found := TOKEN_HASH_RE.match(line))]
-    if match is None or len(digests) != 1:
-        return None
-    return (
-        match.group("seat").strip(),
-        match.group("head").lower(),
-        digests[0].group("value").lower(),
-    )
+    The shape is a seat's own comment: prose first, digest on any line, head a
+    short sha in that prose, seat in the ``Written-by:`` trailer. One digest and
+    one known seat are required; each hex token is a head candidate and `mint`
+    keeps the ones naming the head it was asked about.
+    """
+
+    text = strip_noise(body)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    digests = {
+        found.group("value").lower()
+        for line in lines
+        for found in PUBLISHED_HASH_RE.finditer(line)
+    }
+    claim = CLAIM_RE.match(lines[0]) if lines else None
+    trailers = [found.group("value") for line in lines if (found := WRITTEN_BY_RE.match(line))]
+    seat = trailers[-1] if trailers else (claim.group("seat") if claim else None)
+    known = {name.casefold(): name for name in REVIEWER_SEATS}
+    seat = known.get((seat or "").strip().casefold())
+    if seat is None or len(digests) != 1:
+        return []
+    digest = next(iter(digests))
+    heads = dict.fromkeys(found.group(0).lower() for found in PUBLISHED_HEAD_RE.finditer(text))
+    return [(seat, head, digest) for head in heads]
 
 
 def mint(
@@ -479,8 +496,7 @@ def mint(
 ) -> tuple[Optional[str], Optional[str]]:
     """The claim a seat-published digest authorizes, or why it is refused (#656).
 
-    sha256 is not invertible, so minting before a seat published the digest only
-    produces a refusal; forward-only, old-order claims still verify as before.
+    Forward-only: old-order claims still verify as before.
     """
 
     wanted = seat.strip()
@@ -490,10 +506,10 @@ def mint(
         link
         for author, body, _at, _id in _as_comments(comments)
         if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
-        and (link := _published_link(body))
+        for link in _published_links(body)
     ]
     mine = [link for link in published if link[0].casefold() == wanted.casefold()]
-    at_head = [link for link in mine if link[1] == head]
+    at_head = [link for link in mine if head.startswith(link[1])]
     if any(link[2] == digest for link in at_head):
         lines = [f"claim: {wanted} at {head}", f"Seat-token-sha256: {digest}"]
         if session:
@@ -501,15 +517,10 @@ def mint(
         return "\n".join(lines), None
     if at_head:
         seen = ", ".join(sorted({link[2] for link in at_head}))
-        return None, (
-            f"seat: no seat-published digest `{digest}` for {wanted} at {head}; the seat published {seen}"
-        )
+        return None, f"seat: no seat-published digest `{digest}` for {wanted} at {head}; published {seen}"
     if mine:
         heads = ", ".join(sorted({link[1] for link in mine}))
-        return None, (
-            f"seat: no seat-published digest for {wanted} at {head}; the seat "
-            f"published one at {heads} — a digest is bound to its own head"
-        )
+        return None, f"seat: no seat-published digest for {wanted} at {head}; published at {heads} — one head only"
     return None, (
         f"seat: no seat-published digest at this head for {wanted} at {head} — a "
         "claim must carry a digest a seat published first, or no verdict can "
