@@ -534,6 +534,13 @@ def security_row(pr_number: str) -> tuple[bool, str]:
     fenced or quoted copy never counts. A short sha is refused rather than
     prefix-matched, and a row bound to an older head is stale, not clearance.
 
+    Ranking is by coverage, not recency (#699): a row that names the live head
+    clears it however old its comment is, because an edit cannot move
+    `created_at` and rebinding a row in place is the sanctioned way to move a
+    clearance onto a new head. Only when no row covers the head does the newest
+    row decide the refusal, so a later stale row can no longer shadow a
+    clearance that does name the head.
+
     The timeline braces (AC3b) cover what the floor cannot see: a T2/T3 label
     removed and replaced by ``risk:T1`` after the newest review on the live head.
     That path is only consulted when the computed tier is below T2 — at T2 the
@@ -575,18 +582,26 @@ def security_row(pr_number: str) -> tuple[bool, str]:
         )
 
     rows.sort(key=lambda row: row[0], reverse=True)
+    # #699: clearance is coverage of the head, not being the newest row. An edit
+    # cannot move `created_at`, so a rebound row is always older than every row
+    # posted after it; ranking by that stamp alone let a later stale row veto a
+    # cleared head. The newest row that names this head is the one the gate line
+    # reports, and only when nothing covers the head does the newest row speak.
+    covering = [row for row in rows if _row_covers([row], head)]
+    if covering:
+        _stamp_value, comment_id, _token = covering[0]
+        detail = f"security row: comment {comment_id} at {head}"
+        if reasons:
+            detail += f" — {'; '.join(reasons)}"
+        return True, detail
+
     _stamp_value, comment_id, token = rows[0]
     if len(token) != ROW_HEAD_LEN:
         return False, (
             f"security row: {token} is not a full 40-character sha (head {head})"
             f"{reason_text}; prefix matching is refused"
         )
-    if token.lower() != head.lower():
-        return False, f"security row at {token}, head is {head}: stale clearance{reason_text}"
-    detail = f"security row: comment {comment_id} at {head}"
-    if reasons:
-        detail += f" — {'; '.join(reasons)}"
-    return True, detail
+    return False, f"security row at {token}, head is {head}: stale clearance{reason_text}"
 
 
 def _tests_ok(head: str) -> bool:
