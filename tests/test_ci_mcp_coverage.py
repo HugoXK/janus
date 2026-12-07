@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -116,3 +117,30 @@ def test_skip_baseline_refuses_a_run_without_a_summary(
     log = _log(tmp_path, "collected 176 items\n...\nKeyboardInterrupt\n")
     assert _baseline.main([str(log), "--baseline", "5"]) == 1
     assert "did not run to completion" in capsys.readouterr().err
+
+
+def test_skip_baseline_reads_a_clean_run_as_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A complete run with no skips is zero, not an incomplete run (#559)."""
+
+    log = _log(tmp_path, "176 passed in 22.74s\n")
+    assert _baseline.skipped_count(log.read_text(encoding="utf-8")) == 0
+    assert _baseline.main([str(log), "--baseline", "5"]) == 0
+    assert "0 (documented baseline 5)" in capsys.readouterr().out
+
+
+def test_the_skip_surface_is_floored_at_t2() -> None:
+    """Weakening the checker or this test must not merge as T1 (#409)."""
+
+    scripts = str(ROOT / ".github" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    spec = importlib.util.spec_from_file_location(
+        "merge_gate_for_floor", ROOT / ".github" / "scripts" / "merge_gate.py"
+    )
+    assert spec and spec.loader
+    merge_gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(merge_gate)
+    for path in ("scripts/mcp_skip_baseline.py", "tests/test_ci_mcp_coverage.py"):
+        assert merge_gate.path_floor([path]) == (2, path)

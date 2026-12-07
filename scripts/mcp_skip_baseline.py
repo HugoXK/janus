@@ -15,11 +15,25 @@ import sys
 from pathlib import Path
 
 SKIP_RE = re.compile(r"(\d+)\s+skipped")
+# A pytest summary ends in `in <duration>`; a run that was cut off has progress
+# lines but no summary. Matching the whole line keeps a bare `176 passed` from
+# counting as "no summary", and a summary with no skip clause is zero skips.
+SUMMARY_RE = re.compile(
+    r"\b\d+\s+(?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b"
+    r".*\bin\s+\d+(?:\.\d+)?s\b"
+)
 
 
 def skipped_count(text: str) -> int | None:
-    matches = SKIP_RE.findall(text)
-    return int(matches[-1]) if matches else None
+    summary = None
+    for line in reversed(text.splitlines()):
+        if SUMMARY_RE.search(line):
+            summary = line
+            break
+    if summary is None:
+        return None
+    matches = SKIP_RE.findall(summary)
+    return int(matches[-1]) if matches else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     count = skipped_count(text)
     if count is None:
         print(
-            f"mcp skips: no 'N skipped' summary in {args.log}; "
+            f"mcp skips: no pytest summary in {args.log}; "
             "the suite did not run to completion",
             file=sys.stderr,
         )
