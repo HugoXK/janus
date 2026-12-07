@@ -34,7 +34,7 @@ def test_tests_ok_waits_for_backlog() -> None:
     assert "backlog" in names, "tests-ok.needs must include backlog (ci.yml:190)"
 
 
-def _run_chain(backlog: str) -> int:
+def _run_chain(backlog: str, docs: str = "success") -> int:
     block = _tests_ok_block()
     match = CHAIN.search(block)
     assert match is not None, "tests-ok has no [ \"$LINT\" = success ] chain"
@@ -44,6 +44,7 @@ def _run_chain(backlog: str) -> int:
         "TEST": "success",
         "COVERAGE": "success",
         "SCHEMA": "success",
+        "DOCS": docs,
         "BUILD": "success",
         "DSH": "success",
         "MCP": "success",
@@ -66,6 +67,11 @@ def _run_chain(backlog: str) -> int:
 def test_tests_ok_chain_fails_when_backlog_fails() -> None:
     assert _run_chain("failure") != 0, "tests-ok exits 0 when backlog fails"
     assert _run_chain("success") == 0
+
+
+def test_tests_ok_chain_fails_when_docs_fails() -> None:
+    assert _run_chain("success", "failure") != 0, "tests-ok exits 0 when docs fails"
+    assert _run_chain("success", "success") == 0
 
 
 # --- #454: the row gate is a required check, and a row re-runs it -------------
