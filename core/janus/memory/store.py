@@ -409,7 +409,7 @@ class JanusStore:
             snapshot_id=None,
         )
         rows = self._conn.execute(
-            f"SELECT * {where} AND value LIKE ? "  # noqa: S608  # where is built here
+            f"SELECT * {where} AND value LIKE ? "  # noqa: S608  # where is built from fixed clauses above; no user text is interpolated
             "ORDER BY published_at DESC, id ASC LIMIT ?",
             [*params, f"%{text}%", limit],
         ).fetchall()
