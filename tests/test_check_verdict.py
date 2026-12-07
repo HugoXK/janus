@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -781,3 +782,109 @@ def test_main_refuses_a_missing_required_context_by_name(
         in out
     ), out
     assert "MERGE OK" not in out
+
+
+# --- #651: an empty REST bucket is not a permission failure -----------------
+
+#: A fixed epoch so the rendered reset instant never depends on the run date.
+RATE_LIMIT_RESET = 1765153607
+RATE_LIMIT_RESET_ISO = datetime.fromtimestamp(
+    RATE_LIMIT_RESET, timezone.utc
+).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _http_error(
+    url: str = "https://api.github.com/repos/owner/repo/pulls/1",
+    *,
+    code: int = 403,
+    headers: dict[str, str] | None = None,
+    message: str = "API rate limit exceeded for user ID 1234567.",
+) -> urllib.error.HTTPError:
+    import io
+
+    return urllib.error.HTTPError(
+        url,
+        code,
+        "Forbidden",
+        headers or {},
+        io.BytesIO(json.dumps({"message": message}).encode()),
+    )
+
+
+def test_api_rate_limit_is_named_as_quota(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A quota 403 names the rate limit and the reset, not ``403: Forbidden``."""
+
+    def urlopen(request: Any, timeout: Any = None) -> Any:
+        raise _http_error(
+            request.full_url,
+            headers={
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": str(RATE_LIMIT_RESET),
+            },
+        )
+
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    out = capsys.readouterr().out
+    assert "rate limit" in out.lower(), out
+    assert RATE_LIMIT_RESET_ISO in out, out
+    assert "has no check run or status" not in out
+
+
+def test_required_contexts_rate_limit_is_named_as_quota(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The context read reports the same quota, under its own refusal prefix."""
+
+    def urlopen(request: Any, timeout: Any = None) -> Any:
+        path = request.full_url.split("/repos/owner/repo", 1)[1]
+        if path == "/pulls/1":
+            return _FakeResponse(_pr(["risk:T1"]))
+        if "check-runs" in path:
+            raise _http_error(
+                request.full_url,
+                headers={
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": str(RATE_LIMIT_RESET),
+                },
+            )
+        if path.startswith("/branches/main/protection") or path.startswith("/rulesets"):
+            raise _http_error(request.full_url, code=404, message="Not Found")
+        raise AssertionError(f"unexpected API url: {request.full_url}")
+
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setenv("GH_REPO", "owner/repo")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_checker.merge_gate, "_reviews", lambda *a, **k: [])
+    monkeypatch.setattr(_checker.review_gate, "_issue_comments", lambda *a, **k: [])
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    out = capsys.readouterr().out
+    assert f"DO NOT MERGE: cannot read the required contexts for owner/repo@{HEAD[:12]}" in out
+    assert "rate limit" in out.lower(), out
+    assert RATE_LIMIT_RESET_ISO in out, out
+    assert "403: Forbidden" not in out
+
+
+def test_api_forbidden_names_the_api_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A non-quota 403 keeps the API's own words and is not called a quota."""
+
+    def urlopen(request: Any, timeout: Any = None) -> Any:
+        raise _http_error(
+            request.full_url, message="Resource not accessible by integration"
+        )
+
+    monkeypatch.setenv("GH_TOKEN", "token-for-the-fake")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    assert _checker.main(["owner/repo", "1"]) == 1
+    out = capsys.readouterr().out
+    assert "Resource not accessible by integration" in out, out
+    assert "rate limit" not in out.lower(), out

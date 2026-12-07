@@ -166,10 +166,19 @@ jobs:
       - run: uv sync --extra dev --extra mcp
       - run: |
           uv run python -c "from janus.mcp.server import build_server; from janus.memory.store import JanusStore; build_server(JanusStore(':memory:')); print('mcp ok')"
-      # #451 AC11: the resource templates are the transport-level surface, so the
-      # panel tests that exercise read_resource must run against the installed
-      # SDK generation, not only in the default suite (which has no mcp extra).
-      - run: uv run pytest tests/test_mcp_dashboard_resources.py -o addopts='' -q
+      # #559 item 6: a skip is not green. The default suite has no mcp extra,
+      # so every gated file must be named here, and the version skips are
+      # pinned so a new one is a red diff instead of a silent pass.
+      - run: |
+          set -o pipefail
+          uv run pytest \
+            tests/test_mcp_dashboard_resources.py \
+            tests/test_mcp_as_of_carrier.py \
+            tests/test_mcp_paging.py \
+            tests/test_mcp_resources.py \
+            tests/test_mcp_compat.py \
+            -o addopts='' -q -rs | tee "$RUNNER_TEMP/mcp-pytest.log"
+          uv run python scripts/mcp_skip_baseline.py "$RUNNER_TEMP/mcp-pytest.log" --baseline 5
 
   mcp_v1:
     name: mcp-v1
@@ -184,7 +193,8 @@ jobs:
           uv run python -c "from janus.mcp.server import build_server; from janus.memory.store import JanusStore; build_server(JanusStore(':memory:')); print('mcp-v1 ok')"
       # Same tests on the other SDK generation: %20 must still reach the row and
       # %2520 must still be refused by name; only the ?as_of tests skip, with
-      # the version in the reason (#451 AC11).
+      # the version in the reason (#451 AC11). The v2-only files are covered by
+      # the `mcp` job above, not here.
       - run: uv run pytest tests/test_mcp_dashboard_resources.py -o addopts='' -q
 
   types:
