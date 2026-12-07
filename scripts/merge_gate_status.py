@@ -11,19 +11,59 @@ def _stamp(run: dict[str, Any]) -> str:
     return str(run.get("completed_at") or run.get("started_at") or "")
 
 
+def _run_id(run: dict[str, Any]) -> int:
+    """The check run's numeric id, or ``-1`` when the payload carries none.
+
+    GitHub's check-run ids are assigned in creation order and keep growing across
+    re-runs of one context, so between two runs whose ``completed_at`` is equal
+    the larger id is the attempt that started later (the one a re-run produced).
+    That is the second sort key ``#667`` asks for: a re-run normally lands in the
+    same second as the run it replaces, and the timestamps then carry no order.
+    """
+
+    raw = run.get("id")
+    if raw is None or isinstance(raw, bool):
+        return -1
+    if isinstance(raw, int):
+        return raw
+    try:
+        return int(str(raw))
+    except ValueError:
+        return -1
+
+
+def _order(run: dict[str, Any]) -> tuple[str, int, str]:
+    """Total order over the runs of one context: newest last.
+
+    ``html_url`` is the last key only so that a payload without ids still gets a
+    deterministic answer instead of falling back to the order GitHub happened to
+    return. Nothing here reads dict or set iteration order (``#667`` AC5).
+    """
+
+    return (_stamp(run), _run_id(run), str(run.get("html_url") or ""))
+
+
 def latest_runs(
     check_runs: list[dict[str, Any]],
     required: tuple[str, ...] = REQUIRED,
 ) -> dict[str, dict[str, Any]]:
+    """The newest run of each required context at this head.
+
+    Newest is ``(completed_at, id)``: the timestamp is only second-granular, so
+    two runs of one context routinely tie, and a payload-order tie-break let one
+    head read green or red depending on the page GitHub returned (``#667``).
+    """
+
     latest: dict[str, dict[str, Any]] = {}
+    keys: dict[str, tuple[str, int, str]] = {}
     for run in check_runs:
         name = run.get("name")
         if name not in required:
             continue
-        stamp = _stamp(run)
-        current = latest.get(name)
-        if current is None or stamp > str(current.get("_stamp") or ""):
-            latest[name] = {**run, "_stamp": stamp}
+        key = _order(run)
+        if name not in keys or key > keys[name]:
+            keys[name] = key
+            latest[name] = {**run, "_stamp": key[0]}
     return latest
 
 
@@ -46,7 +86,7 @@ def runs_by_context(
             continue
         grouped.setdefault(name, []).append(run)
     for runs in grouped.values():
-        runs.sort(key=_stamp)
+        runs.sort(key=_order)
     return grouped
 
 
@@ -69,11 +109,16 @@ def evaluate(
 ) -> tuple[list[str], list[tuple[str, dict[str, Any]]]]:
     latest = latest_runs(check_runs, required)
     missing = [name for name in required if name not in latest]
-    failed = [
-        (name, run)
-        for name, run in latest.items()
-        if run.get("conclusion") != "success"
-    ]
+    # Sorted, not payload order: two of the same fact must print the same lines
+    # (``#667`` AC1/AC5), and a refusal line's position is part of the output.
+    failed = sorted(
+        (
+            (name, run)
+            for name, run in latest.items()
+            if run.get("conclusion") != "success"
+        ),
+        key=lambda item: item[0],
+    )
     return missing, failed
 
 
@@ -132,9 +177,14 @@ def main() -> None:
                 # leaves the red one in place.
                 print(f"{name}: {len(grouped[name])} conclusions at this head:")
                 for attempt in grouped[name]:
+                    attempt_id = _run_id(attempt)
+                    # The id is the only handle `gh run rerun` accepts, and on a
+                    # same-second tie it is also the evidence of which attempt
+                    # is later (``#667`` AC3).
+                    ident = f" (id={attempt_id})" if attempt_id >= 0 else ""
                     print(
                         f"  {attempt.get('conclusion')} {_stamp(attempt)} "
-                        f"{attempt.get('html_url') or ''}"
+                        f"{attempt.get('html_url') or ''}{ident}"
                     )
                 print(
                     f"{name}: re-run the failing run, not the green one — "

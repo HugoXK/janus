@@ -116,3 +116,96 @@ def test_the_cli_names_every_conclusion_and_the_failing_run() -> None:
     assert "re-run the failing run, not the green one" in result.stdout
     # The old wording must be gone: it named no conclusion and no run.
     assert "checks not green" not in result.stdout
+
+
+# --- #667: timestamps are second-granular, so a re-run ties the row it replaces.
+TIE = "2026-12-07T06:00:00Z"
+
+
+def _tie_run(
+    run_id: int, conclusion: str, name: str = "tests-ok", stamp: str = TIE
+) -> dict:
+    """A run that differs from its twin only in id and conclusion (AC1 shape)."""
+
+    return {
+        "id": run_id,
+        "name": name,
+        "status": "completed",
+        "conclusion": conclusion,
+        "completed_at": stamp,
+        "html_url": f"https://x/{run_id}",
+    }
+
+
+def _green_rest() -> list[dict]:
+    return [
+        _run("merge-gate", "success", "2026-12-07T05:00:00Z"),
+        _run("review-gate", "success", "2026-12-07T05:00:00Z"),
+    ]
+
+
+def test_tied_timestamps_resolve_by_id_not_by_payload_order() -> None:
+    """AC1/AC2: the larger id is the later attempt, whatever order it arrives in."""
+
+    red_newer = [_tie_run(11, "failure"), _tie_run(10, "success"), *_green_rest()]
+    green_newer = [_tie_run(10, "failure"), _tie_run(11, "success"), *_green_rest()]
+
+    first = evaluate(red_newer)
+    second = evaluate(list(reversed(red_newer)))
+    third = evaluate(green_newer)
+    fourth = evaluate(list(reversed(green_newer)))
+
+    # Same two rows, two payload orders, one verdict.
+    assert first == second
+    assert third == fourth
+    # A red run that is the later attempt must still refuse the head.
+    assert [name for name, _ in first[1]] == ["tests-ok"]
+    assert first[0] == []
+    # A green run that is the later attempt clears it, and the stale red stays a
+    # named second attempt rather than a silent pass.
+    assert third[0] == []
+    assert third[1] == []
+
+
+def test_three_tied_runs_pick_the_highest_id_in_any_order() -> None:
+    """AC4: green-red-green in one second reads green; id, not position, decides."""
+
+    runs = [
+        _tie_run(12, "success"),
+        _tie_run(11, "failure"),
+        _tie_run(10, "success"),
+        *_green_rest(),
+    ]
+    for order in (runs, list(reversed(runs)), [runs[1], runs[0], runs[2], *runs[3:]]):
+        missing, failed = evaluate(order)
+        assert missing == []
+        assert failed == []
+
+
+def test_the_cli_prints_both_tied_attempts_with_their_ids() -> None:
+    """AC3: a tie must name each attempt's id, not one anonymous red row."""
+
+    runs = [
+        _tie_run(11, "failure"),
+        _tie_run(10, "success"),
+        *_green_rest(),
+    ]
+    script = Path(__file__).resolve().parents[1] / "scripts" / "merge_gate_status.py"
+
+    def run_once() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(script), "abc1234"],
+            input=json.dumps(runs),
+            capture_output=True,
+            text=True,
+        )
+
+    first = run_once()
+    second = run_once()
+
+    assert first.returncode == 1
+    assert "id=11" in first.stdout
+    assert "id=10" in first.stdout
+    assert "re-run the failing run, not the green one" in first.stdout
+    # AC5: the same input prints the same bytes twice.
+    assert first.stdout == second.stdout
