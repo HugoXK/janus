@@ -30,6 +30,8 @@
   --shimmer-edge: #d9e1e6;
   --shadow: rgba(9, 20, 26, .18);
   --backdrop: rgba(7, 16, 21, .42);
+  --cut-bg: #0c151a;
+  --cut-ink: #eef1f4;
   --display: ui-sans-serif, -apple-system, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --sans: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -62,6 +64,8 @@
   --shimmer-edge: #1a2630;
   --shadow: rgba(0, 0, 0, .62);
   --backdrop: rgba(0, 0, 0, .62);
+  --cut-bg: #1b2b34;
+  --cut-ink: #e6edf1;
 }
 
 * { box-sizing: border-box; }
@@ -798,12 +802,13 @@ tbody tr:hover td { background: var(--paper-deep); }
   justify-content: center;
   gap: 3px;
   padding: 12px 18px;
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--cut-bg);
+  color: var(--cut-ink);
+  box-shadow: inset 0 2px 0 var(--teal);
   text-align: center;
   white-space: nowrap;
 }
-.horizon-cut .kicker { color: var(--paper); opacity: .65; }
+.horizon-cut .kicker { color: var(--cut-ink); opacity: .65; }
 .horizon-cut b {
   font-family: var(--mono);
   font-size: 12px;
