@@ -103,6 +103,77 @@ def test_stale_row_blocks_merge(monkeypatch, capsys) -> None:
     assert OLD in out and HEAD in out
 
 
+def _at(sha: str, comment_id: int, stamp: str) -> dict:
+    """A row with a distinct comment id and `created_at`, for ranking tests."""
+
+    return {
+        "user": {"login": "HugoXK"},
+        "body": f"Security: no blocker at {sha}",
+        "created_at": stamp,
+        "id": comment_id,
+    }
+
+
+def test_a_newer_stale_row_does_not_shadow_a_covering_row(monkeypatch, capsys) -> None:
+    """#699: clearance is coverage of the head, not being the newest row.
+
+    `created_at` never moves on an edit, so a rebound row is always older than
+    any row posted after it. Ranking by that stamp alone made rebinding
+    invisible and let a later stale row veto a cleared head.
+    """
+
+    _install(
+        monkeypatch,
+        labels=["risk:T2"],
+        comments=[
+            _at(HEAD, 7101, "2026-12-04T02:00:00Z"),
+            _at(OLD, 7102, "2026-12-04T03:00:00Z"),
+        ],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert f"security row: comment 7101 at {HEAD}" in out
+
+
+def test_no_covering_row_still_refuses_from_the_newest_row(monkeypatch, capsys) -> None:
+    newer = "2222222222222222222222222222222222222222"
+    _install(
+        monkeypatch,
+        labels=["risk:T2"],
+        comments=[
+            _at(OLD, 7103, "2026-12-04T02:00:00Z"),
+            _at(newer, 7104, "2026-12-04T03:00:00Z"),
+        ],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "stale clearance" in out
+    assert newer in out and HEAD in out
+
+
+def test_the_695_shape_a_rebound_row_beats_a_later_stale_row(monkeypatch, capsys) -> None:
+    """#695: comment `7485559722` was edited in place to the new head after a
+    later-created row bound the older one. The edit must win."""
+
+    _install(
+        monkeypatch,
+        labels=["risk:T2"],
+        comments=[
+            _at(HEAD, 7485559722, "2026-12-07T14:42:31Z"),
+            _at(OLD, 7486238402, "2026-12-07T15:05:56Z"),
+        ],
+    )
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "695")
+
+    assert code == 0
+    assert f"security row: comment 7485559722 at {HEAD}" in out
+
+
 def test_short_sha_is_not_a_row(monkeypatch, capsys) -> None:
     _install(monkeypatch, labels=["risk:T2"], comments=[_row("abcdef1")])
 
