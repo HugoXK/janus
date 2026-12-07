@@ -259,11 +259,14 @@ class JanusStore:
         kind: Optional[ObservationKind],
         snapshot_id: Optional[str],
     ) -> tuple[str, str, list[object]]:
-        """The ``FROM/WHERE`` predicate both observation reads share.
+        """The ``FROM/WHERE`` predicate all three observation reads share.
 
-        ``query_observations_as_of()`` and ``count_observations_as_of()`` must
-        not drift: the list and its total have to describe the same window,
-        filters and validity cut.
+        ``query_observations_as_of()``, ``count_observations_as_of()`` and
+        ``search_observations()`` must not drift: the list, its total and the
+        text search have to describe the same window, filters and validity cut.
+        Callers append their own narrowing clause after the returned ``where``;
+        ``kind`` and ``snapshot_id`` are added here so they keep the same
+        parameter order as the shared cut.
         """
 
         if mode not in {"published", "observed"}:
@@ -344,9 +347,11 @@ class JanusStore:
         The same predicate, as one ``COUNT(*)``: a caller that reports a page has
         to be able to say how much it did not show without materialising the
         rest, and a hash-addressed snapshot may not imply its page is the record
-        (#510). The two queries must not drift; ``tests/test_snapshot_complete.py``
-        pins them against each other on the boundary fixtures. ``kind`` and
-        ``snapshot_id`` narrow the total exactly as they narrow the page.
+        (#510). The two queries must not drift: the inclusive ``valid_from`` and
+        exclusive ``valid_to`` edges are pinned on the list and the count by
+        ``tests/test_asof.py::test_count_and_list_share_the_validity_window``.
+        ``kind`` and ``snapshot_id`` narrow the total exactly as they narrow the
+        page.
         """
 
         _, where, params = self._observation_window(
@@ -387,21 +392,26 @@ class JanusStore:
         as_of: datetime,
         limit: int = 20,
     ) -> list[Observation]:
+        """Rows whose serialised ``value`` contains ``text``, as of the cut.
+
+        The as-of window, including the validity edges, comes from the shared
+        window helper below — this method only appends its own text filter — so
+        the text search cannot drift from the list and count paths.
+        """
+
         if limit < 0:
             raise ValueError("limit must be >= 0")
-        stamp = as_of_stamp(as_of)
+        _, where, params = self._observation_window(
+            entity_id,
+            as_of,
+            mode="published",
+            kind=None,
+            snapshot_id=None,
+        )
         rows = self._conn.execute(
-            """
-            SELECT * FROM observation
-            WHERE entity_id = ?
-              AND value LIKE ?
-              AND published_at <= ?
-              AND (valid_from IS NULL OR valid_from <= ?)
-              AND (valid_to IS NULL OR valid_to > ?)
-            ORDER BY published_at DESC, id ASC
-            LIMIT ?
-            """,
-            (entity_id, f"%{text}%", stamp, stamp, stamp, limit),
+            f"SELECT * {where} AND value LIKE ? "  # noqa: S608  # where is built here
+            "ORDER BY published_at DESC, id ASC LIMIT ?",
+            [*params, f"%{text}%", limit],
         ).fetchall()
         return [self._row_to_observation(row) for row in rows]
 
