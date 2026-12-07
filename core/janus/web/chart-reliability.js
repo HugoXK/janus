@@ -4,10 +4,13 @@
  * Pure function only: no clock, no random id, no transport. Stated probability
  * on x, observed frequency on y, the diagonal for perfect calibration. A dot's
  * radius encodes the bucket's count; an empty bucket is absent, never a dot at
- * zero. The same buckets always produce the same SVG bytes.
+ * zero. The same as-of instant and buckets always produce the same SVG bytes.
  *
- * This module is self-contained: it does not import the panel renderers in
- * `chart.js`, so it can be reviewed and merged on its own.
+ * A chart never draws an instant nobody chose: the caller supplies `asOf`, an
+ * ISO instant with an explicit timezone offset, and the caption carries it.
+ * A missing or timezone-less `asOf` is refused. This module is self-contained:
+ * it does not import the panel renderers in `chart.js` or the console wiring in
+ * `app.js`, so it can be reviewed and merged on its own.
  */
 
 const CAL_SIZE = 360;
@@ -25,6 +28,13 @@ function record(value, field) {
   return value;
 }
 
+function nonEmpty(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    fail(`${field} must be a non-empty string`);
+  }
+  return value.trim();
+}
+
 function finite(value, field) {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     fail(`${field} must be a finite number`);
@@ -32,18 +42,61 @@ function finite(value, field) {
   return value;
 }
 
+/** ISO instants compare as instants; a string without an offset is not dated. */
+function instant(value, field) {
+  const text = nonEmpty(value, field);
+  const parsed = Date.parse(text);
+  if (Number.isNaN(parsed)) fail(`${field} must be an ISO instant`);
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    fail(`${field} must include a timezone offset`);
+  }
+  return parsed;
+}
+
+/** The instant is data: escape it before it reaches the SVG. */
+function escapeXml(value) {
+  return String(value)
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
 /**
- * A reliability diagram: stated probability on x, observed frequency on y, the
- * diagonal for perfect calibration. A dot's radius encodes the bucket's count.
- * Empty buckets are not drawn and are not counted as measured.
+ * A reliability diagram at one chosen instant: stated probability on x,
+ * observed frequency on y, the diagonal for perfect calibration. A dot's radius
+ * encodes the bucket's count. Empty buckets are not drawn and are not counted
+ * as measured.
+ *
+ * `asOf` is the selector the console asked for; it dates the drawing and is
+ * carried by the caption. `buckets` is the reliability bucket list. Zero
+ * buckets is `empty` (no chart, no instant claim); buckets that exist but hold
+ * no settled forecast (all counts zero) is `not_materialized`.
  */
-export function reliabilityChart(buckets) {
+export function reliabilityChart(asOf, buckets) {
   try {
+    if (typeof asOf !== "string" || asOf.trim() === "") {
+      fail(
+        "an as-of selector is required; a chart cannot draw an instant nobody chose",
+      );
+    }
+    const selector = asOf.trim();
+    instant(selector, "asOf");
+
     if (!Array.isArray(buckets)) fail("reliability buckets must be an array");
+    if (buckets.length === 0) {
+      return {
+        state: "empty",
+        message: "No reliability buckets: a reliability diagram needs settled forecasts.",
+      };
+    }
+
     const usable = [];
     buckets.forEach((bucket, index) => {
       const item = record(bucket, `reliability[${index}]`);
@@ -68,8 +121,9 @@ export function reliabilityChart(buckets) {
 
     if (usable.length === 0) {
       return {
-        state: "empty",
-        message: "No populated bucket: a reliability diagram needs settled forecasts.",
+        state: "not_materialized",
+        asOf: selector,
+        message: `Not materialized: no settled forecasts at ${selector}`,
       };
     }
 
@@ -82,12 +136,16 @@ export function reliabilityChart(buckets) {
     const maxCount = usable.reduce((max, bucket) => Math.max(max, bucket.count), 0);
     const x = (value) => CAL_PAD + value * CAL_PLOT;
     const y = (value) => CAL_PAD + (1 - value) * CAL_PLOT;
+    const caption = escapeXml(selector);
 
     const parts = [
       `<svg class="chart-svg reliability-svg" xmlns="http://www.w3.org/2000/svg" ` +
-        `viewBox="0 0 ${CAL_SIZE} ${CAL_SIZE}" role="img">`,
-      `<title>Reliability diagram</title>`,
-      `<desc>Stated probability against observed frequency. The diagonal is perfect calibration.</desc>`,
+        `viewBox="0 0 ${CAL_SIZE} ${CAL_SIZE}" role="img" data-as-of="${caption}">`,
+      `<title>Reliability diagram at ${caption}</title>`,
+      `<desc>Stated probability against observed frequency at ${caption}. ` +
+        `The diagonal is perfect calibration.</desc>`,
+      `<text class="chart-meta" x="${CAL_PAD}" y="${CAL_PAD - 14}">` +
+        `as-of=${caption}</text>`,
       `<rect class="cal-frame" x="${CAL_PAD}" y="${CAL_PAD}" ` +
         `width="${CAL_PLOT}" height="${CAL_PLOT}"/>`,
     ];
@@ -146,7 +204,13 @@ export function reliabilityChart(buckets) {
     );
     parts.push("</svg>");
 
-    return { state: "ok", svg: parts.join(""), points: usable.length, maxCount };
+    return {
+      state: "ok",
+      svg: parts.join(""),
+      points: usable.length,
+      maxCount,
+      asOf: selector,
+    };
   } catch (error) {
     return { state: "error", message: errorMessage(error) };
   }
