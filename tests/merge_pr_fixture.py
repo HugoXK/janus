@@ -86,10 +86,9 @@ def _commit_empty(
 ) -> str:
     """One empty-tree commit with a fixed identity, so its sha never drifts.
 
-    ``merge-pr.sh`` refuses the merge record when the merge commit is not a
-    descendant of the gated head (#641), so the gated head has to be a commit
-    that exists in the checkout. The orphan commit exists too, but is not
-    reachable from it.
+    The default merge is the ``gh pr merge --merge`` shape: two parents,
+    ``^2 == HEAD`` and ``M != HEAD``. A single-parent commit let both F1 and F3
+    in #654 stay hidden.
     """
 
     ident = {
@@ -290,7 +289,6 @@ def build(
         _commit_empty(checkout, "2026-01-02T00:00:00+0000", "fixture orphan")
         == ORPHAN_HEAD
     )
-
     script_head = _head_commit(checkout, head)
     # Honest fixture (#654 AC5): `gh pr merge --merge` produces a *merge* commit
     # whose second parent is the merged head, so a single-parent commit that
@@ -322,6 +320,26 @@ def build(
 
 def merge_sha(tmp_path: Path) -> str:
     """The merge commit ``build()`` created, for assertions on the record body."""
+
+    return (tmp_path / "merge-sha").read_text(encoding="utf-8").strip()
+
+
+def commit_merge(
+    checkout: Path, *, first: str = "", second: str = ""
+) -> str:
+    """Build a deterministic two-parent commit for the identity tests (#654)."""
+
+    parents = tuple(parent for parent in (first, second) if parent)
+    return _commit_empty(
+        checkout,
+        "2026-01-05T00:00:00+0000",
+        "fixture merge under test",
+        parents=parents,
+    )
+
+
+def default_merge_sha(tmp_path: Path) -> str:
+    """The merge commit ``build()`` created for this lane."""
 
     return (tmp_path / "merge-sha").read_text(encoding="utf-8").strip()
 
@@ -381,7 +399,11 @@ def run(
     }
     env.pop("MERGE_PR_DRY_RUN", None)
     result = subprocess.run(
-        ["bash", str(checkout / "scripts" / "merge-pr.sh"), "12"],
+        [
+            "bash",
+            (checkout / "scripts" / "merge-pr.sh").as_posix(),
+            "12",
+        ],
         env=env,
         capture_output=True,
         text=True,

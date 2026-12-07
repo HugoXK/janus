@@ -89,12 +89,12 @@ def openapi_document() -> dict[str, Any]:
     for panel in ("market", "sector", "stock"):
         parameters: list[dict[str, Any]] = [
             {"name": "fixture", "in": "query", "schema": {"type": "string"}},
+            {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
         ]
         if panel == "stock":
             parameters.extend(
                 [
                     {"name": "entity_id", "in": "query", "required": True, "schema": {"type": "string"}},
-                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
                 ]
             )
         paths[f"/api/panels/{panel}"] = {

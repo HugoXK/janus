@@ -1862,6 +1862,66 @@ def test_next_run_takes_the_second_occurrence_on_a_fall_back_day(tmp_path: Path)
     assert previous <= now < upcoming
 
 
+def test_previous_run_takes_the_second_occurrence_on_a_fall_back_day(
+    tmp_path: Path,
+) -> None:
+    schedule = BriefSchedule(
+        at="01:30",
+        timezone="America/New_York",
+        entities=("ACME",),
+        output_dir=tmp_path / "out",
+        log_path=tmp_path / "out" / "run.log",
+    )
+    # 2026-11-01: 01:30 local happens twice — 05:30Z (EDT) and 06:30Z (EST).
+    # At 07:00Z both have passed, so "the last run" is the later instant.
+    now = datetime(2026, 11, 1, 7, 0, tzinfo=timezone.utc)
+
+    assert previous_run(schedule, now=now) == datetime(
+        2026, 11, 1, 6, 30, tzinfo=timezone.utc
+    )
+
+
+def test_previous_run_uses_the_first_occurrence_before_the_second_arrives(
+    tmp_path: Path,
+) -> None:
+    schedule = BriefSchedule(
+        at="01:30",
+        timezone="America/New_York",
+        entities=("ACME",),
+        output_dir=tmp_path / "out",
+        log_path=tmp_path / "out" / "run.log",
+    )
+    # 06:00Z sits between the two 01:30 arrivals: the second is still in the
+    # future, so the previous run is the first one rather than the later one.
+    now = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc)
+
+    previous = previous_run(schedule, now=now)
+
+    assert previous == datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
+    assert previous <= now
+
+
+def test_previous_run_returns_the_single_instant_on_an_ordinary_day(
+    tmp_path: Path,
+) -> None:
+    schedule = BriefSchedule(
+        at="01:30",
+        timezone="America/New_York",
+        entities=("ACME",),
+        output_dir=tmp_path / "out",
+        log_path=tmp_path / "out" / "run.log",
+    )
+    # No transition: 01:30 EST is 06:30Z on both days, and there is one instant
+    # per day, so a "two instants per day" regression cannot invent a second.
+    for now in (
+        datetime(2026, 11, 3, 7, 0, tzinfo=timezone.utc),
+        datetime(2026, 11, 5, 7, 0, tzinfo=timezone.utc),
+    ):
+        assert previous_run(schedule, now=now) == datetime(
+            2026, 11, 3 if now.day == 3 else 5, 6, 30, tzinfo=timezone.utc
+        )
+
+
 def test_spring_forward_nonexistent_time_still_resolves_after_now(tmp_path: Path) -> None:
     schedule = BriefSchedule(
         at="02:30",

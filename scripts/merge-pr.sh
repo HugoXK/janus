@@ -30,6 +30,31 @@ die() {
   exit 1
 }
 
+# `#650`: an empty bucket and a missing scope both arrive as 403. The body says
+# which, and `rate_limit` is free, so it can name the reset instant.
+is_rate_limit() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    *"rate limit"*) return 0 ;;
+  esac
+  return 1
+}
+
+rate_limit_message() {
+  local reset reset_at
+  reset="$(gh api rate_limit 2>/dev/null \
+    | jq -r '.resources.core.reset // .rate.reset // empty' 2>/dev/null || true)"
+  if [ -n "$reset" ]; then
+    reset_at="$(python3 -c 'import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$reset" 2>/dev/null || true)"
+    if [ -n "$reset_at" ]; then
+      printf 'GitHub API rate limit exceeded; the REST bucket resets at %s' "$reset_at"
+      return 0
+    fi
+    printf 'GitHub API rate limit exceeded; the REST bucket resets at epoch %s' "$reset"
+    return 0
+  fi
+  printf 'GitHub API rate limit exceeded'
+}
+
 GATE_SCRIPTS=(
   scripts/merge_gate_status.py
   scripts/check-verdict.py
@@ -105,6 +130,9 @@ check_labels
 for path in "${GATE_SCRIPTS[@]}"; do
   if ! payload="$(gh api "repos/$REPO/contents/$path?ref=main" 2>"$TMP/contents.err")"; then
     reason="$(tr '\n' ' ' <"$TMP/contents.err" | sed 's/  */ /g;s/^ //;s/ $//')"
+    if is_rate_limit "$reason"; then
+      die "refusing to gate: $(rate_limit_message) while reading $path at $REPO@main"
+    fi
     case "$reason" in
       *404*) die "cannot read $path at $REPO@main (404); refusing to gate" ;;
     esac
@@ -149,7 +177,21 @@ done
 #    seat_token closure) while `env -u PYTHONPATH` keeps every other directory
 #    off it. `-I` would imply `-P`, dropping the script directory and breaking
 #    the sibling imports.
-gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" \
+#
+#    `#650`: the old pipeline piped `gh`'s error body into the rollup, so a
+#    quota outage surfaced as "required checks are not green". Read the response
+#    first, name a rate limit when that is the cause, and only pipe JSON.
+if ! checks_payload="$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" 2>"$TMP/checks.err")"; then
+  reason="$(tr '\n' ' ' <"$TMP/checks.err" | sed 's/  */ /g;s/^ //;s/ $//')"
+  if is_rate_limit "$reason"; then
+    die "refusing to gate: $(rate_limit_message) while reading the required checks for $HEAD"
+  fi
+  die "cannot read the required checks for $HEAD (${reason:-no output}); refusing to gate"
+fi
+if ! printf '%s' "$checks_payload" | jq -e . >/dev/null 2>&1; then
+  die "cannot read the required checks for $HEAD (the response was not JSON); refusing to gate"
+fi
+printf '%s' "$checks_payload" \
   | env -u PYTHONPATH python3 -s "$GATE/merge_gate_status.py" "$HEAD" \
   || die "required checks are not green on $HEAD; refusing to merge"
 
@@ -218,11 +260,12 @@ write_merge_record() {
   echo "merge record: $REPO#$PR at $merge_sha"
 }
 
-# The record pairs the gated head with the merge commit, so the commit has to
-# descend from that head. Both record paths used to trust the sha the API
-# answered with (#641 D1), which a wrong PR or a force-push can make false.
+# The record pairs the gated head with the merge commit, so the merge commit
+# has to *be* the merge of that head, not merely contain it (#654). `gh pr merge
+# --merge` produces exactly two parents and `^2` is the merged head; ancestry
+# alone accepted a merge whose second parent was another branch.
 require_gated_head_ancestor() {
-  local merge_sha="$1"
+  local merge_sha="$1" second_parent
   if ! git -C "$ROOT" cat-file -e "$merge_sha^{commit}" 2>/dev/null; then
     # A shallow clone may not carry it yet; one fetch, so the refusal is actionable.
     git -C "$ROOT" fetch --quiet --no-tags origin "$merge_sha" >/dev/null 2>&1 || true
@@ -238,13 +281,12 @@ require_gated_head_ancestor() {
   # thing that says this merge commit merged *this* head: a merge commit whose
   # first parent is the gated head and whose second parent is somebody else
   # satisfies `--is-ancestor` and must not get the record.
-  local second_parent
-  if ! second_parent="$(git -C "$ROOT" rev-parse --verify --quiet "${merge_sha}^2")" \
+  if ! second_parent="$(git -C "$ROOT" rev-parse --verify --quiet "${merge_sha}^2" 2>/dev/null)" \
     || [ -z "$second_parent" ]; then
     die "merge commit ${merge_sha:0:12} has no second parent, so it is not a merge of gated head ${HEAD:0:12} for #$PR; the merge record was not written"
   fi
   if [ "$second_parent" != "$HEAD" ]; then
-    die "merge commit ${merge_sha:0:12} merged ${second_parent:0:12}, not gated head ${HEAD:0:12}, for #$PR; the merge record was not written"
+    die "merge commit ${merge_sha:0:12} has second parent ${second_parent:0:12}, not gated head ${HEAD:0:12}, for #$PR; the merge record was not written"
   fi
 }
 
