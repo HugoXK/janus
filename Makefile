@@ -1,4 +1,4 @@
-.PHONY: install install-hooks test lint sast fuzz format demo merge-pr release release-image clean backlog-check backlog-render
+.PHONY: install install-hooks test coverage schema lint sast fuzz format demo merge-pr release release-image clean backlog-check backlog-render
 
 install:
 	uv sync --extra dev
