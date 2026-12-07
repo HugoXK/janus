@@ -3,22 +3,41 @@
 The wrapper must not gate the POST on ``check-verdict``: that checker reads the
 verdicts, so a head with no verdict is red by construction and the first verdict
 makes it red again through the duplicate rule. The tests prove the wrapper
-posts at a head with no verdict, that a failing ``check-verdict`` binary is
-never invoked, and that the real refusals (empty body, a body that names another
-head, an unreadable head, a failed POST) still keep the review off the wire. No
-network: the fake ``gh`` records the argv.
+posts at a head with no verdict, that ``check-verdict`` is never invoked, and
+that the real refusals (empty body, a body that binds another head, an unreadable
+head, a failed POST) still keep the review off the wire. No network: the fake
+``gh`` records the argv.
+
+Head binding is the gate's rule on both sides (#669): a head that appears only
+inside a fenced block or a ``>`` quote binds nothing, and the wrapper refuses it
+instead of posting a review the gate will never count.
 """
 
 from __future__ import annotations
 
 import os
 import stat
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "post-review.sh"
+GATE = REPO_ROOT / ".github" / "scripts"
 
 HEAD = "a" * 40
+
+#: One entry per body shape the wrapper and the gate must agree on. Adding a
+#: shape is one line here, and the parity test below covers it by construction.
+PARITY_BODIES = {
+    "adjacent": f"Verdict: PASS at {HEAD}\n",
+    "request-changes": f"Verdict: REQUEST_CHANGES at {HEAD}\n",
+    "fenced-only": f"Verdict: PASS\n\n```text\ngated head {HEAD}\n```\n",
+    "quoted-only": f"Verdict: PASS\n\n> gated head {HEAD}\n",
+    "short-sha": f"Verdict: PASS at {HEAD[:7]}\n",
+    "old-head": f"Verdict: PASS at {'b' * 40}\n",
+    "verdict-in-fence": f"```text\nVerdict: PASS at {HEAD}\n```\n",
+    "sha-on-next-line": f"Verdict: PASS\n{HEAD}\n",
+}
 
 FAKE_GH = """#!/usr/bin/env bash
 set -euo pipefail
@@ -40,13 +59,14 @@ case "$*" in
 esac
 """
 
-# Stands in for any ``python3`` the wrapper might shell out to. It records the
-# call and fails: a ``check-verdict`` invocation must never happen before the
-# POST, so this file has to stay empty.
+# Stands in for ``python3``: it records the call, then runs the real interpreter.
+# The binding check legitimately needs ``python3`` now (#669, the gate parser), so
+# what this log proves is narrower and still the point: ``check-verdict`` is never
+# invoked before the POST, which is what #559 R1 forbade.
 FAKE_PY = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$GH_PY_LOG"
-exit 1
+exec "$REAL_PYTHON" "$@"
 """
 
 
@@ -61,6 +81,9 @@ def _run(
     no_head: bool = False,
     post_fail: bool = False,
     body: str = f"Verdict: PASS at {HEAD}\nSeat-token: " + "c" * 32 + "\n",
+    argv: list[str] | None = None,
+    event: str | None = None,
+    dry_run: bool = False,
 ):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -70,9 +93,19 @@ def _run(
     (checkout / "scripts").mkdir(parents=True, exist_ok=True)
     (checkout / "scripts" / "post-review.sh").write_text(SCRIPT.read_text(), encoding="utf-8")
     (checkout / "scripts" / "post-review.sh").chmod(0o755)
+    # The wrapper binds the body with the gate's own parser (#669), so the
+    # checkout has to carry the parser the gate runs.
+    gate = checkout / ".github" / "scripts"
+    gate.mkdir(parents=True, exist_ok=True)
+    for name in ("review_gate.py", "seat_token.py"):
+        (gate / name).write_text((GATE / name).read_text(), encoding="utf-8")
     body_file = tmp_path / "verdict.md"
     body_file.write_text(body, encoding="utf-8")
 
+    if argv is None:
+        argv = ["7", "--body-file", str(body_file)]
+        if event is not None:
+            argv += ["--event", event]
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -82,15 +115,18 @@ def _run(
         "GH_POSTED": str(tmp_path / "posted.json"),
         "GH_PY_LOG": str(tmp_path / "python.log"),
         "GH_HEAD": HEAD,
+        "REAL_PYTHON": sys.executable,
     }
     if no_head:
         env["GH_NO_HEAD"] = "1"
     if post_fail:
         env["GH_POST_FAIL"] = "1"
+    if dry_run:
+        env["POST_REVIEW_DRY_RUN"] = "1"
     import subprocess
 
     result = subprocess.run(
-        ["bash", str(checkout / "scripts" / "post-review.sh"), "7", "--body-file", str(body_file)],
+        ["bash", str(checkout / "scripts" / "post-review.sh"), *argv],
         env=env,
         capture_output=True,
         text=True,
@@ -111,7 +147,7 @@ def test_a_head_with_no_verdict_still_gets_the_review_posted(tmp_path) -> None:
     result, log, py_log = _run(tmp_path)
 
     assert result.returncode == 0, result.stderr
-    assert py_log == "", py_log  # check-verdict is never invoked before the POST
+    assert "check-verdict" not in py_log, py_log  # the checker stays out of the POST path
     assert len(_posts(log)) == 1
     assert f"review 4242 at {HEAD}" in result.stdout
     posted = (tmp_path / "posted.json").read_text()
@@ -139,7 +175,7 @@ def test_a_body_that_names_another_head_is_refused(tmp_path) -> None:
     result, log, py_log = _run(tmp_path, body=f"Verdict: PASS at {'b' * 40}\n")
 
     assert result.returncode != 0
-    assert py_log == "", py_log
+    assert "check-verdict" not in py_log, py_log
     assert _posts(log) == []
     assert "does not name" in result.stderr
     assert HEAD in result.stderr
@@ -151,6 +187,7 @@ def test_a_failed_post_is_nonzero(tmp_path) -> None:
     assert result.returncode != 0
     assert len(_posts(log)) == 1
     assert "no review posted" in result.stderr
+    assert "review 4242" not in result.stdout  # no quotable line without a review
 
 
 def test_an_empty_body_is_refused_before_any_gh_call(tmp_path) -> None:
@@ -159,3 +196,66 @@ def test_an_empty_body_is_refused_before_any_gh_call(tmp_path) -> None:
     assert result.returncode == 2
     assert log == ""
     assert "missing or empty" in result.stderr
+
+
+def test_a_fenced_only_head_is_refused(tmp_path) -> None:
+    """The gate strips fences, so a head quoted as an example binds nothing."""
+
+    body = f"Verdict: PASS\n\n```text\ngated head {HEAD}\n```\n"
+    result, log, _ = _run(tmp_path, body=body)
+
+    assert result.returncode == 1, result.stderr
+    assert _posts(log) == []
+    assert "adjacent to the verdict" in result.stderr
+    assert HEAD in result.stderr
+
+
+def test_a_quoted_head_is_refused(tmp_path) -> None:
+    """``>`` lines are stripped on both sides: a quote is not the verdict's own."""
+
+    result, log, _ = _run(tmp_path, body=f"Verdict: PASS\n\n> gated head {HEAD}\n")
+
+    assert result.returncode == 1, result.stderr
+    assert _posts(log) == []
+    assert "adjacent to the verdict" in result.stderr
+
+
+def test_dry_run_reports_the_head_without_posting(tmp_path) -> None:
+    result, log, _ = _run(tmp_path, dry_run=True)
+
+    assert result.returncode == 0, result.stderr
+    assert _posts(log) == []
+    assert f"would post review at {HEAD}" in result.stdout
+    assert "review 4242" not in result.stdout
+
+
+def test_usage_errors_still_exit_two(tmp_path) -> None:
+    for name, kwargs in {
+        "no-args": {"argv": []},
+        "no-body-flag": {"argv": ["7"]},
+        "bad-event": {"event": "LGTM"},
+    }.items():
+        case = tmp_path / name
+        case.mkdir()
+        result, log, _ = _run(case, **kwargs)
+
+        assert result.returncode == 2, (name, result.stderr)
+        assert log == "", (name, log)
+
+
+def test_the_wrapper_and_the_gate_accept_exactly_the_same_bodies(tmp_path) -> None:
+    """AC5: one accept set, so the two rules cannot drift apart again (#669)."""
+
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("review_gate", GATE / "review_gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+
+    for name, body in PARITY_BODIES.items():
+        case = tmp_path / name
+        case.mkdir()
+        result, log, _ = _run(case, body=body)
+        accepted = result.returncode == 0 and len(_posts(log)) == 1
+
+        assert accepted == (gate.bound_verdict(body, HEAD) is not None), (name, result.stderr)
