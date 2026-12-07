@@ -602,22 +602,12 @@ plugin. It is read-only:
 | `GET /api/theses` | Theses and falsifiers, cut at `?as_of=` |
 | `GET /api/forecasts` | Forecast ledger, cut at `?as_of=` |
 | `GET /api/calibrate` | Calibration report, cut at `?as_of=` |
-| `GET /api/entities` | Every entity with a stored row or a visible belief at `?as_of=`, with visible counts |
-| `GET /api/brief` | Brief for one entity; `?limit=` bounds the observation page |
+| `GET /api/brief` | Brief for one entity |
 | `GET /api/snapshot` | Hash-addressed as-of observation snapshot |
 | `GET /api/panels` | Available panels |
-| `GET /api/panels/market` | MarketDashboard at `?as_of=`, or `not_materialized` |
-| `GET /api/panels/sector` | SectorDashboard at `?as_of=` (one row with `?sector=`), or `not_materialized` |
-| `GET /api/panels/stock` | StockDashboard for `?entity_id=` at `?as_of=`, or `not_materialized` |
-
-Each panel route also accepts `?fixture=1` for the contract fixture the console
-uses as a labelled sample; the fixture never stands in for a stored
-materialization silently.
-
-`/api/forecasts` attaches `settled_at` only when the outcome was realized at or
-before the requested cut. A reader at an earlier instant therefore cannot learn
-from the route that a prediction was settled later; the console treats a row
-without `settled_at` as open, not as settled with a hidden date.
+| `GET /api/panels/market` | MarketDashboard or `not_materialized` |
+| `GET /api/panels/sector` | SectorDashboard or `not_materialized` |
+| `GET /api/panels/stock` | StockDashboard or `not_materialized` |
 
 When `JANUS_API_TOKEN` is set for `janus serve`, every `/api/*` route requires
 `Authorization: Bearer <token>`; `/health` remains open for readiness checks.
@@ -673,22 +663,11 @@ demands: a `write` or `admin` token can read, and `write` alone is refused
 everywhere until a writing route exists. `--audit-log` requires `--team-tokens`,
 because the legacy shared token is not audited.
 
-Panel routes accept `fixture=1` for contract-shaped sample data. The stock route
-requires `entity_id` and reads the latest feature materialization at or before
-`as_of`; market and sector routes return an explicit `not_materialized` payload
-with a hint until those features exist.
-
-## Console charts
-
-The no-build console (`core/janus/web/`) uses the same routes. `chart.js` holds
-three pure renderers. `panelChart(panel, payload, asOf)` gates a payload on the
-selected instant, drops rows dated after it, and returns one of `ok`,
-`not_materialized`, `stale`, `error`; a payload dated before the selector is
-drawn with its own `as_of` in the caption. `pointEvidence(payload, key)` lists
-the sources attached to a point, or says explicitly that none are attached.
-`reliabilityChart(buckets)` draws stated probability against observed
-frequency for settled forecasts. None of them reads a clock, invents an id, or
-inserts unescaped payload text.
+Panel routes accept `as_of` (a naive instant is refused) and `fixture=1` for
+contract-shaped sample data. A fixture answers at the requested instant. The
+stock route requires `entity_id` and reads the latest feature materialization at
+or before `as_of`; market and sector routes return an explicit
+`not_materialized` payload with a hint until those features exist.
 
 ## Panel renderers
 

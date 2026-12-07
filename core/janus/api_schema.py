@@ -40,16 +40,6 @@ def openapi_document() -> dict[str, Any]:
                 "responses": json_response,
             }
         },
-        "/api/entities": {
-            "get": {
-                "summary": "Entities with a record at the cut, with visible counts",
-                "security": security,
-                "parameters": [
-                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
-                ],
-                "responses": json_response,
-            }
-        },
         "/api/forecasts": {
             "get": {
                 "summary": "Forecast ledger",
@@ -77,7 +67,6 @@ def openapi_document() -> dict[str, Any]:
                 "parameters": [
                     {"name": "entity_id", "in": "query", "schema": {"type": "string"}},
                     {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
-                    {"name": "limit", "in": "query", "schema": {"type": "integer"}},
                 ],
                 "responses": json_response,
             }
@@ -100,12 +89,12 @@ def openapi_document() -> dict[str, Any]:
     for panel in ("market", "sector", "stock"):
         parameters: list[dict[str, Any]] = [
             {"name": "fixture", "in": "query", "schema": {"type": "string"}},
+            {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
         ]
         if panel == "stock":
             parameters.extend(
                 [
                     {"name": "entity_id", "in": "query", "required": True, "schema": {"type": "string"}},
-                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
                 ]
             )
         paths[f"/api/panels/{panel}"] = {
