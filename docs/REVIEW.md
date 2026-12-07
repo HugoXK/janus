@@ -31,7 +31,9 @@ session: <session-id>
   seat — otherwise the merge is refused naming both (#506: the verdict declared
   `Janus Reviewer 2` while the claim named `Janus Reviewer 1`).
 - `<40-hex head>` is the full head sha the token was issued for.
-- `<64 hex>` is `sha256(<raw token>)`. Only the hash is public.
+- `<64 hex>` is `sha256(<raw token>)`. Only the hash is public, and it must be a
+  digest the seat itself published at that head before the claim is minted
+  (#656) — see the order below.
 - `session:` is optional and names the DSH session that took the seat (#559
   item 4). The dispatcher resolves it against the live-session list it holds,
   and the binding line records `claim session <id> live`; when the gate has no
@@ -41,8 +43,43 @@ session: <session-id>
   claim that names a dead session is a seat nobody is actually holding. An
   empty `session:` line or two `session:` lines are refused as dispatch typos,
   like a malformed hash.
-- The claim comment must be the *first non-empty line* of the comment; quoting
-  it in prose or in a fenced block does not create a claim.
+- The dispatcher's `claim:` line must be the *first non-empty line* of that
+  comment; quoting it in prose or in a fenced block does not create a claim.
+  (A seat's publication is the other direction and is read anywhere in its
+  comment — see below.)
+
+The steps are ordered: **the seat publishes its digest → the dispatcher mints the
+claim quoting it → the seat submits the verdict.** sha256 is not invertible, so a
+claim minted before any seat published the digest can never be satisfied
+(`#652`/`#653`). The mint point refuses it (#656): `seat_token.py mint …` exits
+`1` naming the seat, the head and the missing publication, printing no `claim:`
+line; it exits `0` only when the review account published that exact digest at
+this head, and then its two lines are verbatim the claim the gate reads.
+
+A publication is a comment by the **review account** (`HugoXK-bot`), not a claim.
+It carries **exactly one bare digest line** anywhere in the body — the prose
+around it does not matter — and it names the head it is for. A `claim:` line is
+optional; when present it must name the same head. That is the shape #652
+comment `7469280566` used, prose first and the digest in a fenced mint template:
+
+```
+Seat digest for Janus Reviewer 1 — this is not a claim and binds nothing.
+…
+Seat-token-sha256: <64 hex>
+```
+
+Two bare digest lines, or two different digest values in one comment, publish
+nothing; two publications of different digests at the same head are refused as
+duplicates. A digest posted by the dispatcher (`HugoXK`) is not a publication —
+the two credentials stay disjoint. A fenced or quoted digest counts only because
+the *review account* wrote it for that head; a stranger's comment is never
+evidence.
+
+The gate reads the same publications. `verify()` — the parser behind
+`review_gate.evaluate()` and `merge_gate.py` — refuses a verdict unless the
+digest its claim carries was published by the review account for that head, and
+the refusal names that condition. A hand-typed `claim:` that was never minted
+from a publication therefore no longer binds a PASS.
 
 Claims are read from the PR over the API, never from a local file, so
 `auto-merge.sh`, a fresh clone and CI reach the same verdict for the same PR.

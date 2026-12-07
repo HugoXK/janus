@@ -11,6 +11,20 @@ Claim comment (written by the seat dispatcher, one seat per comment)::
     claim: <seat> at <40-hex head>
     Seat-token-sha256: <64 hex>
 
+Before a claim can be minted, the review account (`HugoXK-bot`) publishes the
+digest in a comment it authored — prose first, the digest on a bare line::
+
+    <any prose, naming the head it is for>
+    Seat-token-sha256: <64 hex>
+
+The comment names the head in its prose or in an optional `claim:` line (which,
+when present, must name the same head). Exactly one bare digest line is
+evidence; duplicate lines or duplicate digests are refused. A digest published
+by the dispatcher account is not a publication: the two credentials stay
+disjoint. `verify()` reads the same publications, so a verdict is refused when
+the digest its claim carries was never published by the review account for
+that head — a hand-typed #652-style claim no longer binds.
+
 Verdict body, exactly one bare line::
 
     Seat-token: <32 hex>
@@ -70,6 +84,11 @@ CLAIM_RE = re.compile(
     r"^claim:\s*(?P<seat>.+?)\s+at\s+(?P<head>[0-9a-fA-F]{40})\s*$", re.IGNORECASE
 )
 TOKEN_HASH_RE = re.compile(r"^Seat-token-sha256:\s*(?P<value>[0-9a-fA-F]{64})\s*$")
+# A seat publishes a digest in prose, sometimes in backticks (#656).
+PUBLISHED_HASH_RE = re.compile(
+    r"Seat-token-sha256:\s*`?(?P<value>[0-9a-fA-F]{64})", re.IGNORECASE
+)
+PUBLISHED_HEAD_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{8,40}(?![0-9a-fA-F])")
 TOKEN_LINE_RE = re.compile(r"^Seat-token:\s*(?P<value>\S*)\s*$", re.IGNORECASE)
 SESSION_RE = re.compile(r"^session:\s*(?P<value>\S+)\s*$", re.IGNORECASE)
 WRITTEN_BY_RE = re.compile(
@@ -100,6 +119,20 @@ REVIEWER_SEATS = ("Janus Reviewer 1", "Janus Reviewer 2")
 # the exact failure this module exists to close. A claim-shaped comment from any
 # other login is ignored, not refused.
 DISPATCHER_LOGINS = frozenset({"hugoxk"})
+
+# The review-side account whose publications `mint` reads (#656); a literal.
+SEAT_PUBLISHING_LOGINS = frozenset({"hugoxk-bot"})
+
+# The case the accounts are written in, for refusals a human reads.
+LOGIN_DISPLAY = {"hugoxk": "HugoXK", "hugoxk-bot": "HugoXK-bot"}
+
+
+def _logins(logins: "Sequence[str]") -> str:
+    """A refusal-ready list of logins, in their repository spelling."""
+
+    return ", ".join(
+        LOGIN_DISPLAY.get(login.casefold(), login) for login in sorted(logins)
+    )
 
 TOKEN_MISSING = (
     "seat: verdict has no bare `Seat-token:` line — a PASS needs "
@@ -450,6 +483,132 @@ def _text(value: object) -> Optional[str]:
     return text or None
 
 
+def _names_head(head: str, named: "Sequence[str]") -> bool:
+    """Whether *head* is named by any token in *named* (short shas are prefixes)."""
+
+    return any(head.startswith(token) for token in named)
+
+
+def _published_links(
+    body: str,
+) -> list[tuple[Optional[str], tuple[str, ...], str]]:
+    """``(seat, heads, digest)`` from a review account's publication, or ``[]``.
+
+    A publication is any comment the review account authored (the caller checks
+    the author) that carries exactly one digest. The digest is a bare
+    ``Seat-token-sha256: <64 hex>`` line anywhere in the body — prose before it,
+    around it, or a fence after it does not matter — and a backticked mention is
+    still read so the #671 shape keeps minting. The head is named in the prose,
+    or by an optional ``claim:`` line; when that line is present it alone binds
+    the publication, so it must name the head being minted. The seat is the
+    claim's label when there is a claim line, else a known ``Written-by:``
+    trailer; a publication that names no seat applies to the requested one.
+
+    Duplicates are not evidence: two bare digest lines, or two different digest
+    values, make the comment publish nothing. A fenced digest counts when the
+    comment around it names the head, because that is how #652 published.
+    """
+
+    text = body or ""
+    lines = [line.strip() for line in text.splitlines()]
+    bare = [match for line in lines if (match := TOKEN_HASH_RE.match(line))]
+    mentions = [match.group("value").lower() for match in PUBLISHED_HASH_RE.finditer(text)]
+    if not bare and not mentions:
+        return []
+    values = {match.group("value").lower() for match in bare} | set(mentions)
+    if len(values) != 1 or len(bare) > 1:
+        return []
+    digest = next(iter(values))
+    claims = [match for line in lines if (match := CLAIM_RE.match(line))]
+    claim_heads = {match.group("head").lower() for match in claims}
+    claim_seats = {match.group("seat").strip() for match in claims}
+    if len(claim_heads) > 1 or len(claim_seats) > 1:
+        return []
+    if claims:
+        return [(claims[0].group("seat").strip(), (claims[0].group("head").lower(),), digest)]
+    trailers = [
+        match.group("value") for line in lines if (match := WRITTEN_BY_RE.match(line))
+    ]
+    known = {name.casefold(): name for name in REVIEWER_SEATS}
+    seat = known.get(trailers[-1].strip().casefold()) if trailers else None
+    if seat is None:
+        # The #652 publication names the seat in prose rather than in a trailer;
+        # a known seat name is the only part of the prose that is evidence.
+        seat = next(
+            (name for name in REVIEWER_SEATS if name.casefold() in text.casefold()),
+            None,
+        )
+    heads = tuple(
+        dict.fromkeys(match.group(0).lower() for match in PUBLISHED_HEAD_RE.finditer(text))
+    )
+    return [(seat, heads, digest)]
+
+
+def mint(
+    head: str,
+    seat: str,
+    digest: str,
+    comments: "Sequence[object]",
+    *,
+    session: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """The claim a seat-published digest authorizes, or why it is refused (#656).
+
+    Forward-only: old-order claims still verify as before.
+    """
+
+    wanted = seat.strip()
+    wanted = next((n for n in REVIEWER_SEATS if n.casefold() == wanted.casefold()), wanted)
+    head, digest = head.strip().lower(), digest.strip().lower()
+    rows = _as_comments(comments)
+    published = [
+        link
+        for author, body, _at, _id in rows
+        if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
+        for link in _published_links(body)
+    ]
+    mine = [
+        link
+        for link in published
+        if link[0] is None or link[0].casefold() == wanted.casefold()
+    ]
+    at_head = [link for link in mine if _names_head(head, link[1])]
+    seen = {link[2] for link in at_head}
+    if len(seen) > 1:
+        return None, (
+            f"seat: the review account published {len(seen)} digests for {wanted} "
+            f"at {head} ({', '.join(sorted(seen))}); duplicate publications are "
+            "refused — one seat and head carry one digest"
+        )
+    if digest in seen:
+        lines = [f"claim: {wanted} at {head}", f"Seat-token-sha256: {digest}"]
+        if session:
+            lines.append(f"session: {session.strip()}")
+        return "\n".join(lines), None
+    if at_head:
+        return None, f"seat: no seat-published digest `{digest}` for {wanted} at {head}; published {', '.join(sorted(seen))}"
+    if mine:
+        heads = ", ".join(sorted({head_token for link in mine for head_token in link[1]}))
+        return None, f"seat: no seat-published digest for {wanted} at {head}; published at {heads} — one head only"
+    dispatcher = [
+        author
+        for author, body, _at, _id in rows
+        if author and author.strip().casefold() in DISPATCHER_LOGINS
+        and _published_links(body)
+    ]
+    note = (
+        f"; {_logins(set(dispatcher))} published a digest, but only "
+        f"the review account ({_logins(SEAT_PUBLISHING_LOGINS)}) may publish one"
+        if dispatcher
+        else ""
+    )
+    return None, (
+        f"seat: no seat-published digest at this head for {wanted} at {head} — a "
+        "claim must carry a digest a seat published first, or no verdict can "
+        f"ever satisfy it{note}"
+    )
+
+
 def _ordering_failure(
     at_head: "list[tuple[Claim, Optional[str]]]",
     verdict_at: Optional[str],
@@ -497,6 +656,76 @@ def _ordering_failure(
                 "the verdict"
             )
     return None
+
+
+def _publication_failure(
+    at_head: "list[tuple[Claim, Optional[str]]]",
+    claim_comments: "Sequence[object]",
+    head: str,
+    digest: str,
+) -> Optional[str]:
+    """The named reason the claim's digest has no review-account publication.
+
+    A claim is only as good as the publication it was minted from. The review
+    account must have posted the digest for this head before the claim can bind
+    a verdict; otherwise a hand-typed #652-style claim would still verify. The
+    operator CLI's bare bodies carry no author, so that local file path is
+    exempt exactly as it is for the ordering rule — a real PR comment always has
+    a login, and the gate always goes through the attributed path.
+    """
+
+    if any(author is None for _claim, author in at_head):
+        return None
+    seats = {claim.seat for claim, _ in at_head}
+    publications = [
+        link
+        for author, body, _at, _id in _as_comments(claim_comments)
+        if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
+        for link in _published_links(body)
+    ]
+    matching = [
+        link
+        for link in publications
+        if _names_head(head, link[1])
+        and (
+            link[0] is None
+            or any(link[0].casefold() == seat.casefold() for seat in seats)
+        )
+    ]
+    seen = {link[2] for link in matching}
+    if len(seen) > 1:
+        return (
+            f"seat: the review account published {len(seen)} digests for the "
+            f"claim at {head} ({', '.join(sorted(seen))}); duplicates are "
+            "refused — one seat and head carry one digest"
+        )
+    if digest in seen:
+        return None
+    seat = at_head[0][0].seat
+    logins = _logins(SEAT_PUBLISHING_LOGINS)
+    if matching:
+        return (
+            f"seat: the claim at {head} for {seat} carries "
+            f"Seat-token-sha256: {digest}, but the review account ({logins}) "
+            f"published {', '.join(sorted(seen))} for this head — this digest "
+            "was never published by the review account for this head, so the "
+            "claim cannot bind a verdict"
+        )
+    elsewhere = sorted(
+        {
+            token
+            for link in publications
+            for token in link[1]
+            if not head.startswith(token)
+        }
+    )
+    where = f" at {', '.join(elsewhere)}" if elsewhere else ""
+    return (
+        f"seat: no digest for the claim at {head} for {seat} was ever published "
+        f"by the review account ({logins}); it published none for this head"
+        f"{where}. A claim minted before its digest was published cannot bind a "
+        "verdict"
+    )
 
 
 def verify(
@@ -638,6 +867,9 @@ def verify(
             f"seat: seat {seat} has {len(hashes)} Seat-token-sha256 values at "
             f"{head}; a second token for the same seat and head is refused"
         )
+    publication = _publication_failure(at_head, claim_comments, head, digest)
+    if publication is not None:
+        return None, publication
     declared, declared_error = parse_reviewer(verdict_body)
     if declared_error is not None:
         return None, declared_error
@@ -650,6 +882,43 @@ def verify(
     return seat, f"seat: PASS bound to {seat} at {head[:7]}{session_note}"
 
 
+def mint_main(argv: Optional[list[str]] = None) -> int:
+    """``mint``: print the claim for a seat-published digest; never post it."""
+
+    parser = argparse.ArgumentParser(prog="seat_token.py mint")
+    parser.add_argument("--head", required=True, help="the PR's current head sha")
+    parser.add_argument("--seat", required=True, help="a reviewer seat name")
+    parser.add_argument("--digest", required=True, help="sha256 of the seat's token")
+    parser.add_argument(
+        "--comments", required=True, help='JSON array of {"login","body"} comments'
+    )
+    parser.add_argument("--session", help="the DSH session taking the seat")
+    args = parser.parse_args(argv)
+
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", args.head.strip()) or not re.fullmatch(r"[0-9a-fA-F]{64}", args.digest.strip()):
+        print(f"seat: --head/--digest must be 40/64 hex, got {args.head!r} / {args.digest!r}", file=sys.stderr)
+        return 2
+    if not any(
+        name.casefold() == args.seat.strip().casefold() for name in REVIEWER_SEATS
+    ):
+        print(f"seat: --seat must be one of {', '.join(REVIEWER_SEATS)}", file=sys.stderr)
+        return 2
+    try:
+        claims = json.loads(Path(args.comments).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"seat: cannot read --comments: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(claims, list):
+        print("seat: --comments must be a JSON array", file=sys.stderr)
+        return 2
+    body, error = mint(args.head, args.seat, args.digest, claims, session=args.session)
+    if error is not None:
+        print(error, file=sys.stderr)
+        return 1
+    print(body)
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     """CLI for the operator path: bodies are read from files, not arguments.
 
@@ -657,6 +926,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     array of comment bodies; ``--verdict`` is a file holding the verdict body.
     """
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "mint":
+        return mint_main(argv[1:])
     parser = argparse.ArgumentParser(description="verify a seat-token verdict")
     parser.add_argument("--head", required=True, help="the PR's current head sha")
     parser.add_argument("--verdict", required=True, help="file with the verdict body")

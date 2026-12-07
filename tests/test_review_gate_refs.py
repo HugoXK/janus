@@ -58,12 +58,20 @@ def _install(
         if route.startswith("/issues/15/comments"):
             return [
                 {
+                    "user": {"login": "HugoXK-bot"},
+                    "body": (
+                        "Seat digest for Janus Reviewer 1 — this is not a claim.\n"
+                        f"Head {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n"
+                    ),
+                    "created_at": "2026-12-03T22:59:00Z",
+                },
+                {
                     "user": {"login": "HugoXK"},
                     "body": f"claim: Janus Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
                     # A claim is stamped by the API; the gate refuses one it
                     # cannot show to precede the verdict (#545).
                     "created_at": "2026-12-03T23:00:00Z",
-                }
+                },
             ]
         raise AssertionError(f"unexpected path: {path}")
 

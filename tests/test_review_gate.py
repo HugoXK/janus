@@ -32,6 +32,22 @@ def _claim(head: str = HEAD) -> dict:
     }
 
 
+def _publication(
+    head: str = HEAD, token: str = SEAT_TOKEN, seat: str = "Janus Reviewer 1"
+) -> dict:
+    """The review account publishes the digest before the dispatcher claims it."""
+
+    return {
+        "user": {"login": "HugoXK-bot"},
+        "body": (
+            f"Seat digest for {seat} — this is not a claim.\n"
+            f"Head {head}\n"
+            f"Seat-token-sha256: {hashlib.sha256(token.encode()).hexdigest()}\n"
+        ),
+        "created_at": "2026-11-28T22:59:00Z",
+    }
+
+
 def _install(monkeypatch, *, author: str = "HugoXK", reviews=None, comments=None) -> None:
     monkeypatch.setenv("GH_REPO", "HugoXK/janus")
     monkeypatch.setenv("PR", "15")
@@ -43,7 +59,7 @@ def _install(monkeypatch, *, author: str = "HugoXK", reviews=None, comments=None
         if path.startswith("/pulls/15/reviews"):
             return reviews or []
         if path.startswith("/issues/15/comments"):
-            return [_claim(), *(comments or [])]
+            return [_publication(), _claim(), *(comments or [])]
         raise AssertionError(f"unexpected path: {path}")
 
     monkeypatch.setattr(review_gate, "_api", fake_api)
@@ -283,7 +299,7 @@ def _chatter(count: int) -> list[dict]:
 
 def test_a_claim_on_page_two_of_the_comments_is_found(monkeypatch) -> None:
     seen: list[str] = []
-    _install_pages(monkeypatch, {1: _chatter(100), 2: [_claim()]}, seen)
+    _install_pages(monkeypatch, {1: _chatter(100), 2: [_publication(), _claim()]}, seen)
 
     ok, detail = review_gate.evaluate()
 
@@ -482,16 +498,23 @@ def _install_seats(monkeypatch, *, labels: list[str], tokens: list[str]) -> None
     monkeypatch.setenv("GH_REPO", "HugoXK/janus")
     monkeypatch.setenv("PR", "15")
     monkeypatch.setenv("REVIEWER_LOGIN", "HugoXK-bot")
-    claims = [
-        {
-            "user": {"login": "HugoXK"},
-            "body": (
-                f"claim: Janus Reviewer {index + 1} at {HEAD}\n"
-                f"Seat-token-sha256: {hashlib.sha256(token.encode()).hexdigest()}\n"
-            ),
-            "created_at": "2026-11-28T23:00:00Z",
-        }
+    publications = [
+        _publication(token=token, seat=f"Janus Reviewer {index + 1}")
         for index, token in enumerate(tokens)
+    ]
+    claims = [
+        *publications,
+        *[
+            {
+                "user": {"login": "HugoXK"},
+                "body": (
+                    f"claim: Janus Reviewer {index + 1} at {HEAD}\n"
+                    f"Seat-token-sha256: {hashlib.sha256(token.encode()).hexdigest()}\n"
+                ),
+                "created_at": "2026-11-28T23:00:00Z",
+            }
+            for index, token in enumerate(tokens)
+        ],
     ]
     reviews = [
         {
