@@ -10,11 +10,14 @@ head, a failed POST) still keep the review off the wire. No network: the fake
 
 Head binding is the gate's rule on both sides (#669): a head that appears only
 inside a fenced block or a ``>`` quote binds nothing, and the wrapper refuses it
-instead of posting a review the gate will never count.
+instead of posting a review the gate will never count. The POST pins that head
+as ``commit_id`` and re-reads it just before posting (#679), so a push in the
+window cannot attach the review to a head the verdict line never names.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
@@ -45,7 +48,10 @@ printf '%s\\n' "$*" >> "$GH_LOG"
 case "$*" in
   "pr view "*"--json headRefOid"*)
     if [ -n "${GH_NO_HEAD:-}" ]; then echo ""; exit 0; fi
-    echo "$GH_HEAD" ;;
+    n="$(cat "$GH_VIEW_COUNT" 2>/dev/null || echo 0)"
+    n=$((n + 1))
+    printf '%s\n' "$n" > "$GH_VIEW_COUNT"
+    if [ -n "${GH_HEAD_2:-}" ] && [ "$n" -ge 2 ]; then echo "$GH_HEAD_2"; else echo "$GH_HEAD"; fi ;;
   "api --method POST "*"/pulls/"*"/reviews --input -")
     cat > "$GH_POSTED"
     if [ -n "${GH_POST_FAIL:-}" ]; then
@@ -80,6 +86,7 @@ def _run(
     *,
     no_head: bool = False,
     post_fail: bool = False,
+    head_after: str | None = None,
     body: str = f"Verdict: PASS at {HEAD}\nSeat-token: " + "c" * 32 + "\n",
     argv: list[str] | None = None,
     event: str | None = None,
@@ -114,6 +121,7 @@ def _run(
         "GH_LOG": str(tmp_path / "gh.log"),
         "GH_POSTED": str(tmp_path / "posted.json"),
         "GH_PY_LOG": str(tmp_path / "python.log"),
+        "GH_VIEW_COUNT": str(tmp_path / "views.count"),
         "GH_HEAD": HEAD,
         "REAL_PYTHON": sys.executable,
     }
@@ -121,6 +129,8 @@ def _run(
         env["GH_NO_HEAD"] = "1"
     if post_fail:
         env["GH_POST_FAIL"] = "1"
+    if head_after is not None:
+        env["GH_HEAD_2"] = head_after
     if dry_run:
         env["POST_REVIEW_DRY_RUN"] = "1"
     import subprocess
@@ -158,7 +168,34 @@ def test_the_review_is_posted_at_the_head_that_was_read(tmp_path) -> None:
     result, log, _ = _run(tmp_path)
 
     assert result.returncode == 0, result.stderr
-    assert len([line for line in log.splitlines() if line.startswith("pr view")]) == 1
+    # Read at the top, and re-read immediately before the POST (#679).
+    assert len([line for line in log.splitlines() if line.startswith("pr view")]) == 2
+
+
+def test_the_post_payload_pins_commit_id_to_the_verified_head(tmp_path) -> None:
+    """The body check is not the binding: the POST itself names the commit (#679)."""
+
+    result, _, _ = _run(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    posted = json.loads((tmp_path / "posted.json").read_text())
+    assert posted["commit_id"] == HEAD
+    assert posted["event"] == "APPROVE"
+    assert f"Verdict: PASS at {HEAD}" in posted["body"]
+
+
+def test_a_head_that_moves_before_the_post_is_refused(tmp_path) -> None:
+    """Re-read before the POST: a push in the window must not get a review."""
+
+    moved = "b" * 40
+    result, log, _ = _run(tmp_path, head_after=moved)
+
+    assert result.returncode != 0
+    assert _posts(log) == []
+    assert "moved from" in result.stderr
+    assert HEAD in result.stderr
+    assert moved in result.stderr
+    assert "review 4242" not in result.stdout
 
 
 def test_an_unreadable_head_is_refused_before_the_post(tmp_path) -> None:

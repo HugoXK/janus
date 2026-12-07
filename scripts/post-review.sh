@@ -17,6 +17,11 @@
 # #569's intent; the checker's verdict logic stays where it belongs, in the
 # merge path.
 #
+# The body check is necessary but not the binding (#679): GitHub attaches a
+# review to the PR's *current* head, not to the head this script read. The POST
+# therefore carries `commit_id: <checked sha>`, and the head is re-read just
+# before the POST; a push in that window refuses the review and names both shas.
+#
 # Usage: scripts/post-review.sh <pr> --body-file <file> [--event APPROVE]
 #
 # Exit 0 after exactly one review POST. A missing body, an unreadable head or a
@@ -121,8 +126,28 @@ if [ "${POST_REVIEW_DRY_RUN:-}" = "1" ]; then
   exit 0
 fi
 
-PAYLOAD="$(jq -cn --arg event "$EVENT" --rawfile body "$BODY" \
-  '{event: $event, body: $body}')"
+# Belt and braces for the same window (#679): the payload pins `commit_id`, but
+# a head that moved between the read at the top and this line means the verdict
+# was checked against a head that no longer exists. Refuse rather than post a
+# review at a head the body never names.
+if ! HEAD_AT_POST="$(gh pr view "$PR" -R "$REPO" --json headRefOid -q .headRefOid)"; then
+  printf 'post-review: could not re-read the head of #%s in %s; refusing to post\n' \
+    "$PR" "$REPO" >&2
+  exit 1
+fi
+if [ -z "$HEAD_AT_POST" ]; then
+  printf 'post-review: no headRefOid for #%s in %s before the POST; refusing to post\n' \
+    "$PR" "$REPO" >&2
+  exit 1
+fi
+if [ "$HEAD_AT_POST" != "$HEAD" ]; then
+  printf 'post-review: #%s moved from %s to %s between the verdict check and the POST; refusing to post\n' \
+    "$PR" "$HEAD" "$HEAD_AT_POST" >&2
+  exit 1
+fi
+
+PAYLOAD="$(jq -cn --arg event "$EVENT" --arg sha "$HEAD" --rawfile body "$BODY" \
+  '{event: $event, body: $body, commit_id: $sha}')"
 if ! RESPONSE="$(printf '%s' "$PAYLOAD" \
   | gh api --method POST "repos/$REPO/pulls/$PR/reviews" --input -)"; then
   printf 'post-review: review POST failed for #%s at %s; no review posted\n' \
