@@ -399,6 +399,7 @@ def test_a_claim_and_verdict_on_page_two_still_bind(
         "read_required_contexts",
         lambda *a, **k: (["tests-ok"], {"tests-ok"}),
     )
+    monkeypatch.setattr(_checker, "read_fence_provenance", lambda *a, **k: ([], []))
 
     assert _checker.main(["owner/repo", "1"]) == 0, capsys.readouterr().out
     assert "MERGE OK" in capsys.readouterr().out
@@ -462,6 +463,7 @@ def test_main_sets_gh_repo_before_reading_anything(
         "read_required_contexts",
         lambda *a, **k: (["tests-ok"], {"tests-ok"}),
     )
+    monkeypatch.setattr(_checker, "read_fence_provenance", lambda *a, **k: ([], []))
 
     assert _checker.main(["owner/repo", "1"]) == 1
     out = capsys.readouterr().out
@@ -489,10 +491,174 @@ def test_main_overrides_a_stale_gh_repo_in_the_environment(
         "read_required_contexts",
         lambda *a, **k: (["tests-ok"], {"tests-ok"}),
     )
+    monkeypatch.setattr(_checker, "read_fence_provenance", lambda *a, **k: ([], []))
 
     assert _checker.main(["owner/repo", "1"]) == 1
     assert os.environ["GH_REPO"] == "owner/repo"
     assert seen and all("/repos/owner/repo/" in url for url in seen), seen
+
+
+def _ruleset_payload(integration: Any) -> dict[str, Any]:
+    """The real fence ruleset, with the ``integration_id`` under test.
+
+    ``28843012`` is the live ruleset; its row carries no ``integration_id``
+    today, which is the bug this card fixes rather than a fixture choice.
+    """
+
+    row: dict[str, Any] = {"context": "chief-merge-authorization"}
+    if integration is not None:
+        row["integration_id"] = integration
+    else:
+        row["integration_id"] = None
+    return {
+        "id": 28843012,
+        "enforcement": "active",
+        "target": "branch",
+        "conditions": {"ref_name": {"include": ["~default_branch"]}},
+        "rules": [
+            {
+                "type": "required_status_checks",
+                "parameters": {"required_status_checks": [row]},
+            }
+        ],
+    }
+
+
+def _fence_status(login: str, kind: str) -> dict[str, Any]:
+    return {
+        "statuses": [
+            {
+                "context": "chief-merge-authorization",
+                "state": "success",
+                "creator": {"login": login, "type": kind},
+            }
+        ]
+    }
+
+
+def _run_with_fence(
+    monkeypatch: pytest.MonkeyPatch,
+    ruleset: dict[str, Any],
+    statuses: dict[str, Any],
+) -> int:
+    """Run ``main`` with a bound PASS and only the fence in question.
+
+    Everything else the checker reads is stubbed to a mergeable answer, so the
+    exit code is decided by the fence provenance alone.
+    """
+
+    import merge_gate
+    import review_gate
+
+    def fake_api(repo: str, path: str) -> Any:
+        assert repo == "owner/repo", path
+        if path == "/pulls/1":
+            return _pr()
+        if path == "/rulesets":
+            return [ruleset]
+        if path.startswith("/rulesets/"):
+            return ruleset
+        if path.startswith("/commits/"):
+            return statuses
+        raise AssertionError(f"unexpected API path: {path}")
+
+    monkeypatch.setattr(_checker, "_api", fake_api)
+    monkeypatch.setattr(merge_gate, "_reviews", lambda *a, **k: [_review()])
+    monkeypatch.setattr(review_gate, "_issue_comments", lambda *a, **k: [_claim()])
+    monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
+    monkeypatch.setattr(
+        _checker,
+        "read_required_contexts",
+        lambda *a, **k: (
+            ["chief-merge-authorization"],
+            {"chief-merge-authorization"},
+        ),
+    )
+    return _checker.main(["owner/repo", "1"])
+
+
+def test_fence_status_from_a_user_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AC2: a success posted by a user account is "open the fence yourself" (#607).
+
+    The context is present and green, so ``missing_contexts`` is satisfied. The
+    only thing wrong with it is who posted it, and no existing check looks.
+    """
+
+    rc = _run_with_fence(
+        monkeypatch,
+        _ruleset_payload(3114938),
+        _fence_status("HugoXK", "User"),
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "chief-merge-authorization" in out, out
+    assert "HugoXK" in out, out
+    assert "not by the GitHub App integration 3114938" in out, out
+
+
+def test_fence_status_from_the_authorizing_app_passes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AC2, other half: a status from the ruleset's app still merges."""
+
+    rc = _run_with_fence(
+        monkeypatch,
+        _ruleset_payload(3114938),
+        _fence_status("chief-merge[bot]", "Bot"),
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "MERGE OK" in out, out
+
+
+def test_fence_without_integration_id_warns_and_merges(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AC3 (amended, #609 ``(b)``): an unbound fence warns and does not refuse.
+
+    Today's live ruleset 28843012 is this shape, so refusing here would stop
+    every merge on the repository while naming a repository setting the gate
+    cannot fix. The warning still says what is not proven and names the ruleset,
+    and it must not read like the missing-context refusal: the status *is* there.
+    """
+
+    rc = _run_with_fence(
+        monkeypatch,
+        _ruleset_payload(None),
+        _fence_status("chief-merge[bot]", "Bot"),
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "MERGE OK" in out, out
+    assert "WARNING" in out, out
+    assert "28843012" in out, out
+    assert "chief-merge-authorization" in out, out
+    assert "provenance cannot be proven" in out, out
+    assert "has no check run or status at" not in out, out
+    assert "DO NOT MERGE" not in out, out
+
+
+def test_an_unbound_fence_accepts_any_poster_because_it_cannot_tell(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cost of the warning, pinned instead of implied.
+
+    With no ``integration_id`` the payload carries no app id to compare against,
+    so a user-posted success merges. This test exists so a later change cannot
+    quietly read as "provenance is checked everywhere"; the warning is the only
+    signal that it was not.
+    """
+
+    rc = _run_with_fence(
+        monkeypatch,
+        _ruleset_payload(None),
+        _fence_status("HugoXK", "User"),
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "WARNING" in out and "28843012" in out, out
 
 
 def test_a_token_that_matches_no_claim_quotes_the_reason() -> None:
