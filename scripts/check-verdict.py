@@ -33,6 +33,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -425,6 +426,39 @@ def evaluate(
     return failures
 
 
+def _iso_utc(epoch: object) -> Optional[str]:
+    """Render a ``X-RateLimit-Reset`` epoch as the instant an operator can read."""
+
+    try:
+        seconds = int(str(epoch).strip())
+    except (TypeError, ValueError):
+        return None
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _http_error_message(exc: urllib.error.HTTPError) -> str:
+    """Describe an HTTP refusal without turning a quota into a permission error.
+
+    ``403`` covers both a missing scope and an empty REST bucket; only the latter
+    carries ``X-RateLimit-Remaining: 0`` and a reset instant (#651).
+    """
+
+    headers = getattr(exc, "headers", None) or {}
+    remaining = headers.get("X-RateLimit-Remaining")
+    reset = headers.get("X-RateLimit-Reset")
+    detail = ""
+    try:
+        payload = json.loads(exc.read().decode() or "{}")
+        detail = str(payload.get("message") or "").strip() if isinstance(payload, dict) else ""
+    except (OSError, UnicodeDecodeError, ValueError):
+        detail = ""
+    if remaining == "0" or "rate limit" in detail.casefold():
+        when = _iso_utc(reset)
+        suffix = f"; resets at {when}" if when else ""
+        return f"GitHub API rate limit exceeded (HTTP {exc.code}){suffix}"
+    return f"GitHub API {exc.code}: {detail or exc.reason}"
+
+
 def _api(repo: str, path: str) -> Any:
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -442,7 +476,7 @@ def _api(repo: str, path: str) -> Any:
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # fixed https://api.github.com URL; scheme is not caller-chosen
             return json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}") from exc
+        raise RuntimeError(_http_error_message(exc)) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"GitHub API unreachable: {exc.reason}") from exc
 

@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -177,7 +178,13 @@ if ARGS[:2] == ["pr", "merge"]:
     emit("merged\\n")
 
 if ARGS and ARGS[0] == "api":
+    if ARGS[1:2] == ["rate_limit"]:
+        emit(json.dumps({"resources": {"core": {"reset": 1765153607}}}))
     url = next((arg for arg in ARGS if arg.startswith("repos/")), ARGS[1])
+    if os.environ.get("FAKE_GH_CONTENTS_RATE_LIMIT") and "/contents/" in url:
+        fail("gh: API rate limit exceeded for user ID 1234567. (HTTP 403)")
+    if os.environ.get("FAKE_GH_CHECKS_RATE_LIMIT") and "check-runs" in url:
+        fail("gh: API rate limit exceeded for user ID 1234567. (HTTP 403)")
     comments = re.match(r"repos/[^/]+/[^/]+/issues/[0-9]+/comments", url)
     if comments:
         posts = os.path.join(STATE, "comments.posts")
@@ -251,6 +258,8 @@ class Lane:
         (tmp_path / "tmp").mkdir()
         self.root.mkdir()
         self.bin.mkdir()
+        self.contents_rate_limit = False
+        self.checks_rate_limit = False
         _write(self.bin / "gh", FAKE_GH.replace("__PYTHON__", sys.executable))
         _write(self.bin / "python3", FAKE_PY.replace("__PYTHON__", sys.executable))
         _write(self.root / "scripts" / "merge-pr.sh", MERGE_PR.read_text())
@@ -302,6 +311,16 @@ class Lane:
         ]
         (self.state / "check-runs.json").write_text(json.dumps({"check_runs": runs}))
 
+    def set_contents_rate_limit(self) -> None:
+        """Make the contents read answer gh's real 403 quota shape."""
+
+        self.contents_rate_limit = True
+
+    def set_check_runs_rate_limit(self) -> None:
+        """Make the check-runs read answer gh's real 403 quota shape."""
+
+        self.checks_rate_limit = True
+
     # -- execution --------------------------------------------------------
     def run(
         self,
@@ -317,6 +336,8 @@ class Lane:
             "GH_TOKEN": "test-token",
             "FAKE_GH_STATE": str(self.state),
             "FAKE_PY_STATE": str(self.state),
+            "FAKE_GH_CONTENTS_RATE_LIMIT": "1" if self.contents_rate_limit else "",
+            "FAKE_GH_CHECKS_RATE_LIMIT": "1" if self.checks_rate_limit else "",
             "STUB_HEAD": HEAD_A,
             "TMPDIR": str(self.state.parent / "tmp"),
             "PYTHONPATH": pythonpath,
@@ -592,3 +613,39 @@ def test_j_forged_checker_is_refused_by_identity_not_by_404(lane: Lane) -> None:
     control = lane.run(dry_run=True)
     assert control.returncode == 0, control.stderr
     assert "MERGE OK" in control.stdout
+
+
+# --- #650: an empty REST bucket is not a broken repo and not red CI ---------
+
+RATE_LIMIT_RESET = 1765153607
+RATE_LIMIT_RESET_ISO = datetime.fromtimestamp(RATE_LIMIT_RESET, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_contents_rate_limit_is_named_as_quota(lane: Lane) -> None:
+    """A contents 403 names the quota and reset, never the generic 404 sentence."""
+
+    lane.set_contents_rate_limit()
+    result = lane.run()
+
+    assert result.returncode != 0
+    assert "rate limit" in result.stderr.lower(), result.stderr
+    assert RATE_LIMIT_RESET_ISO in result.stderr, result.stderr
+    assert "cannot read scripts/merge_gate_status.py" not in result.stderr
+    assert not any("merge_gate_status.py" in " ".join(call) for call in lane.copy_calls())
+    assert lane.merges() == []
+
+
+def test_check_runs_rate_limit_is_not_reported_as_red_ci(lane: Lane) -> None:
+    """A quota failure on the rollup read is an outage, not a failing check."""
+
+    lane.set_check_runs_rate_limit()
+    result = lane.run()
+
+    assert result.returncode != 0
+    assert "rate limit" in result.stderr.lower(), result.stderr
+    assert RATE_LIMIT_RESET_ISO in result.stderr, result.stderr
+    assert "required checks are not green" not in result.stderr
+    assert "JSONDecodeError" not in (result.stdout + result.stderr)
+    assert len(_digest_lines(result.stdout)) == 5, result.stdout
+    assert lane.merges() == []
+

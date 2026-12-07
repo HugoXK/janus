@@ -39,7 +39,10 @@ def test_a_merge_writes_one_record_with_the_gate_lines_and_row(tmp_path) -> None
     body = str(posts[0]["body"])
     assert body.startswith("## Merge record - owner/repo#12")
     assert f"gated head: {merge_pr_fixture.HEAD}" in body
-    assert f"merge commit: {merge_pr_fixture.HEAD}" in body
+    assert (
+        f"merge commit: {merge_pr_fixture.default_merge_sha(tmp_path)}" in body
+    )
+    assert merge_pr_fixture.default_merge_sha(tmp_path) != merge_pr_fixture.HEAD
     assert "security row: comment 7426738468 at" in body
     for path in merge_pr_fixture.GATE_PATHS:
         assert f"gate script {path} blob " in body
@@ -94,7 +97,10 @@ def test_a_branch_delete_failure_after_merge_still_writes_the_record(
     assert result.returncode == 0, result.stderr
     posts = _posted(tmp_path / "posted.jsonl")
     assert len(posts) == 1
-    assert f"merge commit: {merge_pr_fixture.HEAD}" in str(posts[0]["body"])
+    assert (
+        f"merge commit: {merge_pr_fixture.default_merge_sha(tmp_path)}"
+        in str(posts[0]["body"])
+    )
     combined = result.stdout + result.stderr
     assert "branch delete" in combined, combined
 
@@ -150,7 +156,10 @@ def test_a_rerun_after_a_failed_record_post_writes_it_once(tmp_path) -> None:
     assert "not merging again" in second.stdout
     posts = _posted(tmp_path / "posted.jsonl")
     assert len(posts) == 1
-    assert f"merge commit: {merge_pr_fixture.HEAD}" in str(posts[0]["body"])
+    assert (
+        f"merge commit: {merge_pr_fixture.default_merge_sha(tmp_path)}"
+        in str(posts[0]["body"])
+    )
 
 
 def test_marker_lookup_survives_more_than_one_page_of_comments(tmp_path) -> None:
@@ -177,3 +186,74 @@ def test_marker_lookup_survives_more_than_one_page_of_comments(tmp_path) -> None
     assert "already present" in second.stdout
     assert "--paginate" in log, log
     assert len(_posted(tmp_path / "posted.jsonl")) == 1
+
+
+# --- #654: the record proves identity, not merely containment ---------------
+
+
+def _two_parent_merge_of_another_head(tmp_path: Path) -> str:
+    """A merge whose first parent is the gated head and second is the orphan."""
+
+    checkout = merge_pr_fixture.build(tmp_path)[0]
+    return merge_pr_fixture.commit_merge(checkout, first=merge_pr_fixture.HEAD, second=merge_pr_fixture.ORPHAN_HEAD)
+
+
+def test_a_merged_rerun_refuses_a_merge_of_another_head(tmp_path) -> None:
+    """Containment is true (HEAD is `^1`), identity is false (`^2` is another head)."""
+
+    bad = _two_parent_merge_of_another_head(tmp_path)
+    result, _ = merge_pr_fixture.run(
+        tmp_path, extra_env={**MERGED_RERUN, "GH_MERGE_SHA": bad}
+    )
+
+    assert result.returncode != 0
+    assert "second parent" in result.stderr
+    assert merge_pr_fixture.HEAD[:12] in result.stderr
+    assert bad[:12] in result.stderr
+    assert "record was not written" in result.stderr
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+
+def test_a_fresh_merge_refuses_a_merge_of_another_head(tmp_path) -> None:
+    """The same guard runs on the fresh-merge path before the record POST."""
+
+    bad = _two_parent_merge_of_another_head(tmp_path)
+    result, log = merge_pr_fixture.run(tmp_path, extra_env={"GH_MERGE_SHA": bad})
+
+    assert result.returncode != 0
+    assert "second parent" in result.stderr
+    assert merge_pr_fixture.HEAD[:12] in result.stderr
+    assert bad[:12] in result.stderr
+    assert "record was not written" in result.stderr
+    assert any(line.startswith("pr merge") for line in log.splitlines())
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+
+def test_a_merge_commit_without_a_second_parent_is_refused(tmp_path) -> None:
+    """A one-parent commit is not the shape `gh pr merge --merge` produces."""
+
+    checkout = merge_pr_fixture.build(tmp_path)[0]
+    single = merge_pr_fixture.commit_merge(checkout, first=merge_pr_fixture.HEAD)
+    result, _ = merge_pr_fixture.run(tmp_path, extra_env={"GH_MERGE_SHA": single})
+
+    assert result.returncode != 0
+    assert "no second parent" in result.stderr
+    assert merge_pr_fixture.HEAD[:12] in result.stderr
+    assert single[:12] in result.stderr
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+
+def test_the_accept_path_pins_a_merge_that_is_not_the_gated_head(tmp_path) -> None:
+    """`M != HEAD` and `M^2 == HEAD`: reversing the ancestry arguments goes red."""
+
+    result, _ = merge_pr_fixture.run(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+    body = str(posts[0]["body"])
+    merge = merge_pr_fixture.default_merge_sha(tmp_path)
+    assert merge != merge_pr_fixture.HEAD
+    assert f"gated head: {merge_pr_fixture.HEAD}" in body
+    assert f"merge commit: {merge}" in body
+
