@@ -110,6 +110,18 @@ must equal the `Verdict: … at <sha>` head. The token line is parsed after fenc
 code blocks and `>`-quoted lines are stripped: a quoted example never counts as
 the verdict's own line, and it never shadows the real one either.
 
+The same rule binds the head, so reviewers post through
+`scripts/post-review.sh` rather than by hand: the body's `Verdict:` line must
+carry the full 40-hex head immediately after it (`Verdict: PASS at <sha>`). A
+head that appears only inside a fenced block or a `>` quote binds nothing, and
+the wrapper refuses it with `does not name <sha> adjacent to the verdict`
+instead of posting a review the gate will never count (#669).
+
+The POST itself carries that head as `commit_id`, and the wrapper re-reads the
+head immediately before posting: a push that lands between the check and the
+POST refuses the review with both shas named rather than attaching a verdict to
+a head its body never names (#679).
+
 The claim must also exist **before** the verdict, and the head must carry no
 more live verdicts than the tier's seat count: two `APPROVED` reviews by the same
 seat at one head are refused, with every live review id named so the older one
