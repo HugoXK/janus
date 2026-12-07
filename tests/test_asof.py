@@ -249,3 +249,46 @@ def test_search_observations_compares_the_instant_not_the_text() -> None:
     rows = store.search_observations("ACME", "close", cst)
 
     assert [row.id for row in rows] == ["past"]
+
+
+def _window_boundary_rows(as_of: datetime) -> list[Observation]:
+    """Five rows on the validity edges: A and D inside, B and C outside, E open."""
+
+    published = as_of - timedelta(days=1)
+    return [
+        _obs("A", published, valid_from=as_of),
+        _obs("B", published, valid_to=as_of),
+        _obs("C", published, valid_from=as_of + timedelta(seconds=1)),
+        _obs("D", published, valid_to=as_of + timedelta(seconds=1)),
+        _obs("E", published),
+    ]
+
+
+def test_search_observations_respects_the_validity_window() -> None:
+    store = JanusStore(":memory:")
+    as_of = datetime(2026, 1, 10, tzinfo=timezone.utc)
+    for row in _window_boundary_rows(as_of):
+        store.insert_observation(row)
+
+    rows = store.search_observations("ACME", "close", as_of)
+
+    # valid_from == as_of is in (<=), valid_to == as_of is out (>); the not-yet
+    # valid row is out and the still-valid row is in. Order is published_at DESC,
+    # id ASC and every row shares the same published_at.
+    assert [row.id for row in rows] == ["A", "D", "E"]
+
+
+@pytest.mark.parametrize("mode", ["published", "observed"])
+def test_count_and_list_share_the_validity_window(mode: str) -> None:
+    store = JanusStore(":memory:")
+    as_of = datetime(2026, 1, 10, tzinfo=timezone.utc)
+    for row in _window_boundary_rows(as_of):
+        store.insert_observation(row)
+
+    # Absolute count, not count == len(page): dropping valid_to from the shared
+    # predicate moves both sides to 4 and only the literal 3 catches it, while
+    # flipping <= to < moves both to 2.
+    assert store.count_observations_as_of("ACME", as_of, mode=mode) == 3
+    assert [
+        row.id for row in store.query_observations_as_of("ACME", as_of, mode=mode, limit=None)
+    ] == ["A", "D", "E"]
