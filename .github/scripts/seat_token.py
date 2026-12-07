@@ -71,10 +71,8 @@ CLAIM_RE = re.compile(
 )
 TOKEN_HASH_RE = re.compile(r"^Seat-token-sha256:\s*(?P<value>[0-9a-fA-F]{64})\s*$")
 # A seat publishes a digest in prose, sometimes in backticks (#656).
-PUBLISHED_HASH_RE = re.compile(
-    r"Seat-token-sha256:\s*`?(?P<value>[0-9a-fA-F]{64})", re.IGNORECASE
-)
-PUBLISHED_HEAD_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{8,40}(?![0-9a-fA-F])")
+PUBLISHED_DIGEST_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+FULL_HEAD_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{40}(?![0-9a-fA-F])")
 TOKEN_LINE_RE = re.compile(r"^Seat-token:\s*(?P<value>\S*)\s*$", re.IGNORECASE)
 SESSION_RE = re.compile(r"^session:\s*(?P<value>\S+)\s*$", re.IGNORECASE)
 WRITTEN_BY_RE = re.compile(
@@ -461,19 +459,15 @@ def _text(value: object) -> Optional[str]:
 def _published_links(body: str) -> list[tuple[str, str, str]]:
     """``(seat, head, digest)`` per head a seat publication names, or ``[]``.
 
-    The shape is a seat's own comment: prose first, digest on any line, head a
-    short sha in that prose, seat in the ``Written-by:`` trailer. One digest and
-    one known seat are required; each hex token is a head candidate and `mint`
-    keeps the ones naming the head it was asked about.
+    The shape is a seat's own comment: prose first, the digest on any line, seat
+    in the ``Written-by:`` trailer. One digest and one known seat are required;
+    a full 40-hex head in the comment must be the head being minted, and a
+    publication that names none is authorized by the claim, not by the comment.
     """
 
     text = strip_noise(body)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    digests = {
-        found.group("value").lower()
-        for line in lines
-        for found in PUBLISHED_HASH_RE.finditer(line)
-    }
+    digests = {found.group(0).lower() for found in PUBLISHED_DIGEST_RE.finditer(text)}
     claim = CLAIM_RE.match(lines[0]) if lines else None
     trailers = [found.group("value") for line in lines if (found := WRITTEN_BY_RE.match(line))]
     seat = trailers[-1] if trailers else (claim.group("seat") if claim else None)
@@ -482,8 +476,8 @@ def _published_links(body: str) -> list[tuple[str, str, str]]:
     if seat is None or len(digests) != 1:
         return []
     digest = next(iter(digests))
-    heads = dict.fromkeys(found.group(0).lower() for found in PUBLISHED_HEAD_RE.finditer(text))
-    return [(seat, head, digest) for head in heads]
+    heads = {found.group(0).lower() for found in FULL_HEAD_RE.finditer(text)}
+    return [(seat, head, digest) for head in heads or {""}]
 
 
 def mint(
@@ -509,7 +503,7 @@ def mint(
         for link in _published_links(body)
     ]
     mine = [link for link in published if link[0].casefold() == wanted.casefold()]
-    at_head = [link for link in mine if head.startswith(link[1])]
+    at_head = [link for link in mine if not link[1] or head.startswith(link[1])]
     if any(link[2] == digest for link in at_head):
         lines = [f"claim: {wanted} at {head}", f"Seat-token-sha256: {digest}"]
         if session:

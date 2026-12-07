@@ -946,13 +946,18 @@ REAL_PUBLICATION = (
 
 
 def test_mint_reads_a_digest_the_way_a_seat_publishes_one(tmp_path):
-    """The live #671 shape: prose first, short head, digest mid-line, trailer seat."""
+    """The live shapes: #671 names a short head, #652 names no head at all."""
 
-    body = REAL_PUBLICATION.format(short=MINT_HEAD[:8], digest=DIGEST_652)
-    result = _mint(tmp_path, [{"id": 7480560567, "login": "HugoXK-bot", "body": body}])
-    assert result.returncode == 0, result.stderr
-    claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
-    assert error is None and claim.head == MINT_HEAD and claim.token_sha256 == DIGEST_652
+    shapes = [
+        REAL_PUBLICATION.format(short=MINT_HEAD[:8], digest=DIGEST_652),
+        f"**Seat digest** — not a claim, binds nothing. I hold the token whose "
+        f"sha256 is `{DIGEST_652}`.\n\nWritten-by: {MINT_SEAT}\n",
+    ]
+    for body in shapes:
+        result = _mint(tmp_path, [{"id": 7480560567, "login": "HugoXK-bot", "body": body}])
+        assert result.returncode == 0, result.stderr
+        claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
+        assert error is None and claim.head == MINT_HEAD and claim.token_sha256 == DIGEST_652
 
 
 def test_a_fenced_or_unattributed_digest_publishes_nothing(tmp_path):
