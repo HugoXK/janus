@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -24,6 +25,14 @@ from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Drop ANSI styling and the line wrapping Rich applies to error panels."""
+
+    return " ".join(_ANSI.sub("", text).split())
 
 T0 = datetime(2026, 1, 2, 23, 59, 59, tzinfo=timezone.utc)
 
@@ -176,7 +185,7 @@ def test_ingest_rejects_a_naive_timestamp_or_reversed_window(
         ],
     )
     assert naive.exit_code == 2
-    assert "timezone offset" in naive.output
+    assert "timezone offset" in _plain(naive.output)
 
     reversed_window = runner.invoke(
         app,
@@ -186,7 +195,7 @@ def test_ingest_rejects_a_naive_timestamp_or_reversed_window(
         ],
     )
     assert reversed_window.exit_code == 2
-    assert "--start must not be after --end" in reversed_window.output
+    assert "--start must not be after --end" in _plain(reversed_window.output)
 
 
 def test_ingest_refuses_an_unknown_source(tmp_path: Path) -> None:

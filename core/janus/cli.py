@@ -1182,7 +1182,13 @@ def mcp_audit_stats(
         )
 
 
-def _stamp_option(value: str, option: str = "--as-of") -> datetime:
+def _stamp_option(
+    value: str,
+    option: str = "--as-of",
+    *,
+    window: bool = False,
+    end_of_day: bool = False,
+) -> datetime:
     """Parse a point-in-time argument, rejecting a naive timestamp.
 
     A naive timestamp is ambiguous: coercing it to UTC silently answers a
@@ -1190,13 +1196,34 @@ def _stamp_option(value: str, option: str = "--as-of") -> datetime:
     CLI entry point that takes a point in time goes through this helper so the
     failure is one typed usage error everywhere instead of a per-command
     behaviour.
+
+    A bare ``YYYY-MM-DD`` is accepted only for an ingestion window bound
+    (``window=True``), where it means midnight UTC at the start and the last
+    instant of that UTC day at the end because the option is documented as
+    inclusive. A timestamp that carries a time but no offset is still refused:
+    the same bytes would name two different instants.
     """
 
     try:
-        stamp = datetime.fromisoformat(value)
+        text = value
+        if window and len(value) == 10:
+            text = (
+                f"{value}T23:59:59.999999+00:00"
+                if end_of_day
+                else f"{value}T00:00:00+00:00"
+            )
+        stamp = datetime.fromisoformat(text)
     except ValueError as exc:
+        if window:
+            raise typer.BadParameter(
+                f"{option}: use an ISO timestamp or YYYY-MM-DD"
+            ) from exc
         raise typer.BadParameter(f"{option}: use an ISO timestamp") from exc
     if stamp.tzinfo is None:
+        if window:
+            raise typer.BadParameter(
+                f"{option} must include a timezone offset, or be a YYYY-MM-DD date"
+            )
         raise typer.BadParameter(
             f"{option} must include a timezone offset, e.g. 2026-02-01T00:00:00+00:00"
         )
@@ -1208,30 +1235,9 @@ def _as_of_option(value: str) -> datetime:
 
 
 def _window_option(value: str, option: str, *, end_of_day: bool = False) -> datetime:
-    """Parse an ingestion window bound.
+    """Parse an ingestion window bound through the one timestamp helper."""
 
-    A bare ``YYYY-MM-DD`` is midnight UTC at the start and the last instant of
-    that UTC day at the end, because the option is documented as inclusive. A
-    timestamp that carries a time but no offset is still refused: the same bytes
-    would name two different instants.
-    """
-
-    try:
-        stamp = datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise typer.BadParameter(f"{option}: use an ISO timestamp or YYYY-MM-DD") from exc
-    if stamp.tzinfo is None:
-        if len(value) == 10:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-            if end_of_day:
-                return stamp.replace(
-                    hour=23, minute=59, second=59, microsecond=999999
-                )
-            return stamp
-        raise typer.BadParameter(
-            f"{option} must include a timezone offset, or be a YYYY-MM-DD date"
-        )
-    return stamp
+    return _stamp_option(value, option, window=True, end_of_day=end_of_day)
 
 
 def _as_of_callback(value: Optional[str]) -> Optional[str]:
@@ -5645,6 +5651,8 @@ def features_materialize(
             typer.echo(f"error [entity-id]: {exc}", err=True)
             raise typer.Exit(code=1) from exc
     else:
+        if features is None:  # guarded above; narrows the type for the checker
+            raise typer.BadParameter("--features FILE is required without --from-store")
         body = _features_payload(features)
         resolved_source = source_hash
         try:

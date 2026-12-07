@@ -35,6 +35,7 @@ from janus.dx.asof_manifest import (  # noqa: E402
 WHY = {
     "version": "it prints the installed version and reads no store at all",
     "demo": "it runs on a fixture store it creates and discards",
+    "ingest": "it fetches an explicit window from a source and writes it; it selects no stored view",
     "serve": "the request that reaches it carries its own as_of",
     "schema": "it validates static metadata, which has no rows to cut",
     "config": "it reads and writes configuration, not store rows",
