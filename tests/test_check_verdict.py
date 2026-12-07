@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -888,3 +889,74 @@ def test_api_forbidden_names_the_api_message(
     out = capsys.readouterr().out
     assert "Resource not accessible by integration" in out, out
     assert "rate limit" not in out.lower(), out
+
+# --- #656: the mint point ----------------------------------------------------
+#
+# sha256 is not invertible, so a claim minted before a seat published its digest
+# can never be satisfied; #652/#653's live digests are the fixtures.
+
+MINT_HEAD = "958458e98e97a85d7bc272c7d522573022c8e915"  # #652's head
+OLD_HEAD = "14015cfbd19555ab8255c64c374a04471bfbf75f"  # #653's head
+DIGEST_652 = "3be04c9c6a58ea143fb8303f71a0eb9857c76992f770e97facad5cb74d45b49b"
+DIGEST_653 = "7db0c8b4077baa2736df63995f13cdb7b836e2e94af3e687a700f274cbc8375b"
+MINT_SEAT = "Janus Reviewer 1"
+
+
+def _published(login="HugoXK-bot", head=MINT_HEAD, digest=DIGEST_652, cid=1):
+    """The two lines a review account posts to publish a digest (not a claim)."""
+
+    return [{"id": cid, "login": login, "body": f"claim: {MINT_SEAT} at {head}\nSeat-token-sha256: {digest}\n"}]
+
+
+def _mint(tmp_path, comments, *, head=MINT_HEAD, digest=DIGEST_652, session=None):
+    path = tmp_path / "mint-comments.json"
+    path.write_text(json.dumps(comments), encoding="utf-8")
+    argv = [sys.executable, str(ROOT / ".github" / "scripts" / "seat_token.py"), "mint",
+            "--head", head, "--seat", MINT_SEAT, "--digest", digest, "--comments", str(path)]
+    if session is not None:
+        argv += ["--session", session]
+    return subprocess.run(argv, capture_output=True, text=True, cwd=ROOT)
+
+
+#: AC1/AC5/AC6: a seat-published digest or no claim, never a printed `claim:`
+#: line to paste. The live rows are the deleted #652/#653 claims, rebuilt from
+#: the digest and head the issue records.
+MINT_REFUSALS = [
+    ("empty", [], MINT_HEAD),
+    ("dispatcher", _published(login="HugoXK"), MINT_HEAD),
+    ("stranger", _published(login="passer-by"), MINT_HEAD),
+    ("live-652", _published(login="HugoXK", cid=7467177925), MINT_HEAD),
+    ("live-653", _published(login="HugoXK", cid=7467190617, head=OLD_HEAD, digest=DIGEST_653), OLD_HEAD),
+]
+
+
+@pytest.mark.parametrize(("label", "comments", "head"), MINT_REFUSALS)
+def test_mint_refuses_without_a_seat_published_digest(tmp_path, label, comments, head):
+    result = _mint(tmp_path, comments, head=head)
+    assert result.returncode == 1, (label, result)
+    assert "no seat-published digest at this head" in result.stderr, (label, result.stderr)
+    assert head in result.stderr and not any(
+        line.startswith("claim:") for line in result.stdout.splitlines()
+    )
+
+
+def test_mint_prints_the_claim_the_gate_will_read(tmp_path):
+    """AC2: the bytes mint prints are the bytes `parse_claim` accepts."""
+
+    result = _mint(tmp_path, _published())
+    assert result.returncode == 0, result
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    assert lines[:2] == [f"claim: {MINT_SEAT} at {MINT_HEAD}", f"Seat-token-sha256: {DIGEST_652}"], result.stdout
+    claim, error = seat_token.parse_claim(result.stdout, author="HugoXK")
+    assert error is None and (claim.seat, claim.head, claim.token_sha256) == (MINT_SEAT, MINT_HEAD, DIGEST_652)
+    assert seat_token.parse_claim(_mint(tmp_path, _published(), session="s-1").stdout, author="HugoXK")[0].session == "s-1"
+
+
+def test_mint_refuses_a_digest_that_is_not_the_one_published_at_this_head(tmp_path):
+    """AC3/AC4: a digest is one head and one seat; neither can be swapped."""
+
+    moved = _mint(tmp_path, _published(head=OLD_HEAD, digest=DIGEST_653), head=MINT_HEAD)
+    assert moved.returncode == 1 and OLD_HEAD in moved.stderr and MINT_HEAD in moved.stderr
+    swapped = _mint(tmp_path, _published(), digest="f" * 64)
+    assert swapped.returncode == 1 and DIGEST_652 in swapped.stderr and "f" * 64 in swapped.stderr
+    assert "Seat-token:" not in swapped.stdout

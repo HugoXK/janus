@@ -31,7 +31,9 @@ session: <session-id>
   seat — otherwise the merge is refused naming both (#506: the verdict declared
   `Janus Reviewer 2` while the claim named `Janus Reviewer 1`).
 - `<40-hex head>` is the full head sha the token was issued for.
-- `<64 hex>` is `sha256(<raw token>)`. Only the hash is public.
+- `<64 hex>` is `sha256(<raw token>)`. Only the hash is public, and it must be a
+  digest the seat itself published at that head before the claim is minted
+  (#656) — see the order below.
 - `session:` is optional and names the DSH session that took the seat (#559
   item 4). The dispatcher resolves it against the live-session list it holds,
   and the binding line records `claim session <id> live`; when the gate has no
@@ -43,6 +45,14 @@ session: <session-id>
   like a malformed hash.
 - The claim comment must be the *first non-empty line* of the comment; quoting
   it in prose or in a fenced block does not create a claim.
+
+The steps are ordered: **the seat publishes its digest → the dispatcher mints the
+claim quoting it → the seat submits the verdict.** sha256 is not invertible, so a
+claim minted before any seat published the digest can never be satisfied
+(`#652`/`#653`). The mint point refuses it (#656): `seat_token.py mint …` exits
+`1` naming the seat, the head and the missing publication, printing no `claim:`
+line; it exits `0` only when the review account published that exact digest at
+this head, and then its two lines are verbatim the claim the gate reads.
 
 Claims are read from the PR over the API, never from a local file, so
 `auto-merge.sh`, a fresh clone and CI reach the same verdict for the same PR.

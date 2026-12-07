@@ -101,6 +101,10 @@ REVIEWER_SEATS = ("Janus Reviewer 1", "Janus Reviewer 2")
 # other login is ignored, not refused.
 DISPATCHER_LOGINS = frozenset({"hugoxk"})
 
+# The review-side account that may publish a claim's digest (#656): mints must
+# not be self-issued, and `review_gate.py` imports us, so this is a literal.
+SEAT_PUBLISHING_LOGINS = frozenset({"hugoxk-bot"})
+
 TOKEN_MISSING = (
     "seat: verdict has no bare `Seat-token:` line — a PASS needs "
     "`Seat-token: <32 hex>` on its own line, bound to a claim at this head"
@@ -450,6 +454,69 @@ def _text(value: object) -> Optional[str]:
     return text or None
 
 
+def _published_link(body: str) -> Optional[tuple[str, str, str]]:
+    """``(seat, head, digest)`` from a seat-published digest, or ``None``."""
+
+    lines = [line.strip() for line in strip_noise(body).splitlines() if line.strip()]
+    match = CLAIM_RE.match(lines[0]) if lines else None
+    digests = [found for line in lines if (found := TOKEN_HASH_RE.match(line))]
+    if match is None or len(digests) != 1:
+        return None
+    return (
+        match.group("seat").strip(),
+        match.group("head").lower(),
+        digests[0].group("value").lower(),
+    )
+
+
+def mint(
+    head: str,
+    seat: str,
+    digest: str,
+    comments: "Sequence[object]",
+    *,
+    session: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """The claim a seat-published digest authorizes, or why it is refused (#656).
+
+    sha256 is not invertible, so minting before a seat published the digest only
+    produces a refusal; forward-only, old-order claims still verify as before.
+    """
+
+    wanted = seat.strip()
+    wanted = next((n for n in REVIEWER_SEATS if n.casefold() == wanted.casefold()), wanted)
+    head, digest = head.strip().lower(), digest.strip().lower()
+    published = [
+        link
+        for author, body, _at, _id in _as_comments(comments)
+        if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
+        and (link := _published_link(body))
+    ]
+    mine = [link for link in published if link[0].casefold() == wanted.casefold()]
+    at_head = [link for link in mine if link[1] == head]
+    if any(link[2] == digest for link in at_head):
+        lines = [f"claim: {wanted} at {head}", f"Seat-token-sha256: {digest}"]
+        if session:
+            lines.append(f"session: {session.strip()}")
+        return "\n".join(lines), None
+    if at_head:
+        seen = ", ".join(sorted({link[2] for link in at_head}))
+        return None, (
+            f"seat: no seat-published digest `{digest}` for {wanted} at {head}; the seat published {seen}"
+        )
+    if mine:
+        heads = ", ".join(sorted({link[1] for link in mine}))
+        return None, (
+            f"seat: no seat-published digest for {wanted} at {head}; the seat "
+            f"published one at {heads} — a digest is bound to its own head"
+        )
+    return None, (
+        f"seat: no seat-published digest at this head for {wanted} at {head} — a "
+        "claim must carry a digest a seat published first, or no verdict can "
+        "ever satisfy it"
+    )
+
+
 def _ordering_failure(
     at_head: "list[tuple[Claim, Optional[str]]]",
     verdict_at: Optional[str],
@@ -650,6 +717,43 @@ def verify(
     return seat, f"seat: PASS bound to {seat} at {head[:7]}{session_note}"
 
 
+def mint_main(argv: Optional[list[str]] = None) -> int:
+    """``mint``: print the claim for a seat-published digest; never post it."""
+
+    parser = argparse.ArgumentParser(prog="seat_token.py mint")
+    parser.add_argument("--head", required=True, help="the PR's current head sha")
+    parser.add_argument("--seat", required=True, help="a reviewer seat name")
+    parser.add_argument("--digest", required=True, help="sha256 of the seat's token")
+    parser.add_argument(
+        "--comments", required=True, help='JSON array of {"login","body"} comments'
+    )
+    parser.add_argument("--session", help="the DSH session taking the seat")
+    args = parser.parse_args(argv)
+
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", args.head.strip()) or not re.fullmatch(r"[0-9a-fA-F]{64}", args.digest.strip()):
+        print(f"seat: --head/--digest must be 40/64 hex, got {args.head!r} / {args.digest!r}", file=sys.stderr)
+        return 2
+    if not any(
+        name.casefold() == args.seat.strip().casefold() for name in REVIEWER_SEATS
+    ):
+        print(f"seat: --seat must be one of {', '.join(REVIEWER_SEATS)}", file=sys.stderr)
+        return 2
+    try:
+        claims = json.loads(Path(args.comments).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"seat: cannot read --comments: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(claims, list):
+        print("seat: --comments must be a JSON array", file=sys.stderr)
+        return 2
+    body, error = mint(args.head, args.seat, args.digest, claims, session=args.session)
+    if error is not None:
+        print(error, file=sys.stderr)
+        return 1
+    print(body)
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     """CLI for the operator path: bodies are read from files, not arguments.
 
@@ -657,6 +761,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     array of comment bodies; ``--verdict`` is a file holding the verdict body.
     """
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "mint":
+        return mint_main(argv[1:])
     parser = argparse.ArgumentParser(description="verify a seat-token verdict")
     parser.add_argument("--head", required=True, help="the PR's current head sha")
     parser.add_argument("--verdict", required=True, help="file with the verdict body")
