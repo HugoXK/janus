@@ -274,7 +274,15 @@ Release v0.2.0
   manifest is required and must describe the exact pack (sha256, scenario count,
   schema), two runs are byte-identical, and the command writes only `--out` —
   no `docs/` file is added or modified.
-
+- Web console charts: the no-build console draws market, sector and stock
+  panels as inline SVG gated on the masthead `as_of`, following the chart
+  contract from #150. A row dated after the selector is counted and dropped; a
+  payload dated before it is labelled with its own materialization time. Exact
+  values are buttons that reveal the
+  sources attached to a point, or say that none are attached. Calibration draws
+  a reliability diagram from settled forecasts only. `core/janus/web/chart.js`
+  and `core/janus/web/chart-reliability.js` are pure: no clock, no random id,
+  escaped payload text, byte-identical output for the same payload and instant.
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
   writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
   `run_id`, `entity_id`, `as_of`, parent/child nesting and a duration;

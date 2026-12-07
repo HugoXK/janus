@@ -235,12 +235,20 @@ def test_web_console_and_assets_are_served(base_url) -> None:
     for name, expected in (
         ("app.css", "text/css"),
         ("app.js", "text/javascript"),
+        ("chart.js", "text/javascript"),
+        ("chart-reliability.js", "text/javascript"),
         ("favicon.svg", "image/svg+xml"),
     ):
         status, content_type, body, _ = _get_text(f"{base_url}/assets/{name}")
         assert status == 200
         assert content_type.startswith(expected)
         assert body
+
+    # The console is split at the chart seams; a missing static entry must fail
+    # here rather than as a blank figure in a browser.
+    _, _, app_js, _ = _get_text(f"{base_url}/assets/app.js")
+    assert b'from "./chart.js"' in app_js
+    assert b'from "./chart-reliability.js"' in app_js
 
     status, content_type, body, _ = _get_text(f"{base_url}/favicon.svg")
     assert status == 200

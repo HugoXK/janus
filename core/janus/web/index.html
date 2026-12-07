@@ -21,7 +21,7 @@
     <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access">Local access</button>
     <form class="asof" id="asof-form">
       <label for="asof">as of</label>
-      <input id="asof" name="asof" type="datetime-local" step="60">
+      <input id="asof" name="asof" type="datetime-local" step="1">
       <button type="submit" class="quiet">Apply</button>
     </form>
   </div>
@@ -117,7 +117,7 @@
         <h2>Panels</h2>
       </div>
     </header>
-    <p class="page-note">A panel is materialized from stored features. When it is not, Janus says so and names the command instead of drawing a placeholder chart.</p>
+    <p class="page-note">A panel is materialized from stored features. When it is not, Janus says so and names the command instead of drawing a placeholder chart. A drawing is read at the masthead as-of; a row dated after that instant is counted and dropped, never drawn.</p>
     <div class="panel-index" id="panel-index"></div>
     <div id="panel-body"></div>
   </section>
@@ -129,6 +129,7 @@
         <h2>Calibration</h2>
       </div>
     </header>
+    <p class="page-note">Drawn from settled outcomes only. A dot's size is the number of forecasts in its probability bucket; the diagonal is perfect calibration.</p>
     <div id="calibration-body"></div>
   </section>
 </main>

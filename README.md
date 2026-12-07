@@ -325,6 +325,17 @@ time; the left page is what was believed then, the right page is what the ledger
 expected next. Choosing a ticker re-reads both pages at that instant, so the
 date is part of the question rather than chrome around it.
 
+Panels draw from the same instant. A bar chart is gated on the masthead
+`as_of`; a row dated after it is counted and dropped, never drawn, and a payload
+dated before it is labelled with its own materialization time. Every point is
+also a button: selecting one shows the source lines attached to it, or says
+plainly that the payload carries no per-point evidence. Calibration draws the
+reliability diagram from settled forecasts only, so an empty bucket is absent
+rather than a dot at zero. The drawing code is pure
+(`core/janus/web/chart.js` and `core/janus/web/chart-reliability.js`): no
+clock, no random id, escaped payload text, and byte-identical output for the
+same payload and instant.
+
 It calls only the documented `/api/*` routes and is read-only. With the token
 generated at startup, a same-origin deployment can inject the bearer token at
 its proxy and the browser never sees it; a local instance instead asks for the

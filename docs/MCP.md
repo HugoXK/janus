@@ -668,6 +668,19 @@ requires `entity_id` and reads the latest feature materialization at or before
 `as_of`; market and sector routes return an explicit `not_materialized` payload
 with a hint until those features exist.
 
+## Console charts
+
+The no-build console (`core/janus/web/`) uses the same routes. `chart.js` holds
+the panel and evidence renderers; `chart-reliability.js` holds the calibration
+diagram. `panelChart(panel, payload, asOf)` gates a payload on the selected
+instant, drops rows dated after it, and returns one of `ok`,
+`not_materialized`, `stale`, `error`; a payload dated before the selector is
+drawn with its own `as_of` in the caption. `pointEvidence(payload, key)` lists
+the sources attached to a point, or says explicitly that none are attached.
+`reliabilityChart(buckets)` draws stated probability against observed
+frequency for settled forecasts. None of them reads a clock, invents an id, or
+inserts unescaped payload text.
+
 ## Panel renderers
 
 `dsh-plugin/src/panel-render.ts` turns a panel descriptor plus whatever the
