@@ -16,6 +16,12 @@
 # contents read that failed, or a gate script that lost the capability the
 # merge path needs is a refusal, never a silent pass.
 #
+# Capability is what a copy *does*, not what its source says (#668): step 2 runs
+# `scripts/gate_probe.py` over the copies with fixed fixtures and reads back the
+# return codes and messages. A file that only names `--require-security-row` or
+# the three required contexts in prose used to satisfy the old greps and then
+# gate nothing.
+#
 # Usage: scripts/merge-pr.sh <pr-number>
 #        MERGE_PR_DRY_RUN=1 scripts/merge-pr.sh <pr-number>
 set -euo pipefail
@@ -62,7 +68,6 @@ GATE_SCRIPTS=(
   .github/scripts/review_gate.py
   .github/scripts/seat_token.py
 )
-REQUIRED_CONTEXTS=(tests-ok review-gate merge-gate)
 # The five hash lines the record quotes, in the order they were printed.
 GATE_LINES=()
 
@@ -157,20 +162,42 @@ for path in "${GATE_SCRIPTS[@]}"; do
   GATE_LINES+=("$gate_line")
 done
 
-# 2. The copies must still be able to do the job the merge path asks of them.
-#    `merge_gate.py` ignores flags it does not know, so an old copy would gate
-#    nothing and still exit 0.
-grep -q -- '--require-security-row' "$GATE/merge_gate.py" \
-  || die "gate script .github/scripts/merge_gate.py does not implement --require-security-row; refusing to gate"
-
-missing=""
-for context in "${REQUIRED_CONTEXTS[@]}"; do
-  if ! grep -q -- "$context" "$GATE/merge_gate_status.py"; then
-    missing="${missing:+$missing, }$context"
+# 2. The copies must still be able to do the job the merge path asks of them,
+#    and that is decided by behaviour, not by source text (#668). The probe is
+#    fetched from `main` with the same blob check as the gate scripts, so a
+#    drifted local probe cannot vouch for a copy it did not verify.
+PROBE_PATH=scripts/gate_probe.py
+if ! probe_payload="$(gh api "repos/$REPO/contents/$PROBE_PATH?ref=main" 2>"$TMP/contents.err")"; then
+  reason="$(tr '\n' ' ' <"$TMP/contents.err" | sed 's/  */ /g;s/^ //;s/ $//')"
+  if is_rate_limit "$reason"; then
+    die "refusing to gate: $(rate_limit_message) while reading $PROBE_PATH at $REPO@main"
   fi
-done
-[ -z "$missing" ] \
-  || die "gate script scripts/merge_gate_status.py does not name required contexts $missing; refusing to gate"
+  die "cannot read $PROBE_PATH at $REPO@main (${reason:-no output}); refusing to gate"
+fi
+probe_blob="$(printf '%s' "$probe_payload" | jq -r '.sha // empty')"
+[ -n "$probe_blob" ] || die "cannot read $PROBE_PATH at $REPO@main (no blob); refusing to gate"
+[ "$(git -C "$ROOT" hash-object -- "$PROBE_PATH" 2>/dev/null || true)" = "$probe_blob" ] \
+  || die "$PROBE_PATH differs from $REPO@main; refusing to gate with an unverified probe"
+printf '%s' "$probe_payload" | jq -r '.content' | base64 -d >"$GATE/gate_probe.py" 2>/dev/null \
+  || die "cannot decode $PROBE_PATH at $REPO@main; refusing to gate"
+echo "probe script $PROBE_PATH blob $probe_blob sha256 $(sha256sum "$GATE/gate_probe.py" | cut -d' ' -f1)"
+
+# A probe that cannot run, times out, or refuses a capability is a refusal that
+# names the command and the exit code (#668 AC5); it never degrades to "skip
+# this capability and merge anyway".
+PROBE_RC=0
+PROBE_OUTPUT="$(env -u PYTHONPATH timeout 60 python3 -s "$GATE/gate_probe.py" \
+  --gate-dir "$GATE" 2>&1)" || PROBE_RC=$?
+if [ "$PROBE_RC" -ne 0 ]; then
+  printf '%s\n' "$PROBE_OUTPUT" >&2
+  die "gate capability probe failed (rc $PROBE_RC) for $GATE/gate_probe.py --gate-dir $GATE; refusing to gate"
+fi
+printf '%s\n' "$PROBE_OUTPUT"
+# A probe that prints nothing is a broken probe, not a pass: the merge path
+# reads a per-capability verdict, and "no output" is the one shape that could be
+# mistaken for silence-by-success.
+printf '%s\n' "$PROBE_OUTPUT" | grep -q '^capability .*: ok' \
+  || die "gate capability probe printed no capability verdict for $GATE/gate_probe.py --gate-dir $GATE; refusing to gate"
 
 # 3. Run the copies, not the checkout. `-s` keeps the script's own directory on
 #    `sys.path` (that is the only source of the merge_gate/review_gate/
