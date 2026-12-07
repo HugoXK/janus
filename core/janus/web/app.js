@@ -901,12 +901,17 @@ async function loadCalibration({ force = false } = {}) {
     return;
   }
   setStatus("Reading calibration…");
+  /* Calibration is drawn from settled forecasts, so it is cut at the same
+   * selector the reliability diagram will name. `selectedAsOf()` is a full ISO
+   * instant; the chart refuses a missing or timezone-less value on its own. */
+  const asOf = selectedAsOf();
   try {
-    state.calibration = await api("/api/calibrate");
+    const report = await api(`/api/calibrate?as_of=${encodeURIComponent(asOf)}`);
+    state.calibration = { ...report, as_of: asOf };
     renderCalibration();
     setStatus(
       state.calibration.n > 0
-        ? `Calibration over ${state.calibration.n} settled forecasts`
+        ? `Calibration over ${state.calibration.n} settled forecasts at ${displayStamp(asOf)}`
         : "Calibration has no settled forecasts yet.",
     );
   } catch (error) {
@@ -943,7 +948,7 @@ function renderCalibration() {
   }
   body.append(head);
 
-  const curve = reliabilityChart(report.reliability || []);
+  const curve = reliabilityChart(report.as_of, report.reliability || []);
   const curveSection = el("section", { class: "cal-section" });
   curveSection.append(el("h3", { text: "Reliability diagram" }));
   if (curve.state === "ok") {
@@ -1063,6 +1068,7 @@ for (const button of document.querySelectorAll(".tabs button[data-view]")) {
 function applyAsOf() {
   state.asOf = $("#asof").value || null;
   state.brief = null;
+  state.calibration = null;
   syncURL();
   if (state.view === "panels" && state.panelId) {
     openPanel(state.panelId, { cache: true });
@@ -1070,6 +1076,8 @@ function applyAsOf() {
     loadPanels({ force: true });
   } else if (state.view === "today") {
     loadBrief({ force: true });
+  } else if (state.view === "calibration") {
+    loadCalibration({ force: true });
   }
 }
 

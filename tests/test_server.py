@@ -264,6 +264,11 @@ def test_web_console_and_assets_are_served(base_url) -> None:
     _, _, app_js, _ = _get_text(f"{base_url}/assets/app.js")
     assert b'from "./chart.js"' in app_js
     assert b'from "./chart-reliability.js"' in app_js
+    # `reliabilityChart(asOf, buckets)` refuses an undated selector. The panel
+    # must read settled forecasts at a real ISO cut and pass that same instant,
+    # not a bare date that the renderer would reject.
+    assert b"/api/calibrate?as_of=" in app_js
+    assert b"reliabilityChart(report.as_of, report.reliability" in app_js
 
     status, content_type, body, _ = _get_text(f"{base_url}/favicon.svg")
     assert status == 200
