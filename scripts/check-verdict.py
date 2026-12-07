@@ -336,6 +336,37 @@ def missing_contexts(required: list[str], present: set[str]) -> list[str]:
     return [name for name in required if name not in present]
 
 
+def commit_status_rows(payload: object) -> list[dict[str, str]]:
+    """One row per commit status at the head: context, creator, state (#607).
+
+    ``context`` alone answers "is the name present"; it cannot answer "who
+    posted it". The ruleset fence is a commit status, and any account with
+    ``statuses:write`` can post one, so the fence's provenance has to be read
+    from the payload rather than assumed from its name.
+    """
+
+    rows: list[dict[str, str]] = []
+    if not isinstance(payload, dict):
+        return rows
+    for row in payload.get("statuses") or []:
+        if not isinstance(row, dict):
+            continue
+        context = str(row.get("context") or "").strip()
+        if not context:
+            continue
+        creator = row.get("creator")
+        creator = creator if isinstance(creator, dict) else {}
+        rows.append(
+            {
+                "context": context,
+                "creator_login": str(creator.get("login") or "").strip(),
+                "creator_type": str(creator.get("type") or "").strip(),
+                "state": str(row.get("state") or "").strip(),
+            }
+        )
+    return rows
+
+
 def commit_status_names(payload: object) -> set[str]:
     """Every commit-status context reported for the head.
 
@@ -346,37 +377,16 @@ def commit_status_names(payload: object) -> set[str]:
     (#559 R1).
     """
 
-    names: set[str] = set()
-    if not isinstance(payload, dict):
-        return names
-    for row in payload.get("statuses") or []:
-        if not isinstance(row, dict):
-            continue
-        name = str(row.get("context") or "").strip()
-        if name:
-            names.add(name)
-    return names
+    return {row["context"] for row in commit_status_rows(payload)}
 
 
-def read_required_contexts(repo: str, head: str) -> tuple[list[str], set[str]]:
-    """Read the union rules and the head's contexts over the API.
+def _ruleset_details(repo: str) -> list[dict[str, Any]]:
+    """Every active ruleset, with its rules inline.
 
-    "Present" is the union of the head's check runs and its commit statuses:
-    GitHub reports the two populations separately and a required context can
-    live in either (the ruleset fence is a status, the CI rows are check runs).
-
-    A 404 from branch protection is "no protection configured", not a failure; a
-    ruleset whose list entry does not embed its rules is fetched by id. Every
-    other API error is raised so ``main()`` can refuse instead of merging on a
-    partially read rule set.
+    A list entry may carry ``rules`` or only metadata, in which case the rules
+    are fetched by id. A 404 from ``/rulesets`` means "none configured" and is
+    an empty list, not a failure.
     """
-
-    protection: object = None
-    try:
-        protection = _api(repo, f"/branches/{DEFAULT_BRANCH}/protection")
-    except RuntimeError as exc:
-        if "404" not in str(exc):
-            raise
 
     try:
         listed = _api(repo, "/rulesets")
@@ -400,12 +410,188 @@ def read_required_contexts(repo: str, head: str) -> tuple[list[str], set[str]]:
         detail = _api(repo, f"/rulesets/{ruleset_id}")
         if isinstance(detail, dict):
             details.append(detail)
+    return details
+
+
+def read_required_contexts(repo: str, head: str) -> tuple[list[str], set[str]]:
+    """Read the union rules and the head's contexts over the API.
+
+    "Present" is the union of the head's check runs and its commit statuses:
+    GitHub reports the two populations separately and a required context can
+    live in either (the ruleset fence is a status, the CI rows are check runs).
+
+    A 404 from branch protection is "no protection configured", not a failure; a
+    ruleset whose list entry does not embed its rules is fetched by id. Every
+    other API error is raised so ``main()`` can refuse instead of merging on a
+    partially read rule set.
+    """
+
+    protection: object = None
+    try:
+        protection = _api(repo, f"/branches/{DEFAULT_BRANCH}/protection")
+    except RuntimeError as exc:
+        if "404" not in str(exc):
+            raise
+
+    details = _ruleset_details(repo)
 
     payload = _api(repo, f"/commits/{head}/check-runs?per_page=100")
     statuses = _api(repo, f"/commits/{head}/status?per_page=100")
     return (
         required_contexts(protection, details),
         check_run_names(payload) | commit_status_names(statuses),
+    )
+
+
+def fence_bindings(details: object) -> list[dict[str, Any]]:
+    """The ruleset-declared status contexts and the app each one is bound to.
+
+    A ruleset's ``required_status_checks`` row carries an optional
+    ``integration_id``. That id is the *only* trustworthy statement about who is
+    allowed to post the context: a row without one accepts a success from any
+    account with ``statuses:write``, so the fence it describes is a name, not a
+    gate (#607).
+    """
+
+    bindings: list[dict[str, Any]] = []
+    for ruleset in details or []:
+        if not isinstance(ruleset, dict):
+            continue
+        if str(ruleset.get("enforcement") or "").casefold() != "active":
+            continue
+        for rule in ruleset.get("rules") or []:
+            if not isinstance(rule, dict):
+                continue
+            if str(rule.get("type") or "").casefold() != "required_status_checks":
+                continue
+            parameters = rule.get("parameters") or {}
+            for row in parameters.get("required_status_checks") or []:
+                if not isinstance(row, dict):
+                    continue
+                context = str(row.get("context") or "").strip()
+                if not context:
+                    continue
+                raw = row.get("integration_id")
+                integration = raw if isinstance(raw, int) else None
+                bindings.append(
+                    {
+                        "ruleset": ruleset.get("id"),
+                        "context": context,
+                        "integration_id": integration,
+                    }
+                )
+    return bindings
+
+
+def fence_provenance_failures(
+    bindings: object, rows: object
+) -> list[str]:
+    """Refuse a fence status that does not come from the app the ruleset names.
+
+    ``missing_contexts`` asks whether the name is there; this asks who put it
+    there. One refusal lives here: a success posted by a user account, which is
+    the exact shape of "open the fence yourself" rather than a missing piece.
+
+    A context the ruleset declares *without* an ``integration_id`` is not a
+    refusal (Lead's ``(b)`` amendment, #609). Ruleset 28843012 declares no app
+    today, so failing closed there refused every merge on the repository while
+    naming a setting the operator cannot fix from the gate's output. That shape
+    is reported by ``fence_provenance_warnings`` instead.
+    """
+
+    failures: list[str] = []
+    seen: set[str] = set()
+    status_rows = [row for row in rows or [] if isinstance(row, dict)]
+    for binding in bindings or []:
+        if not isinstance(binding, dict):
+            continue
+        context = str(binding.get("context") or "").strip()
+        if not context or context in seen:
+            continue
+        seen.add(context)
+        posted = [
+            row
+            for row in status_rows
+            if str(row.get("context") or "") == context
+            and str(row.get("state") or "").casefold() == "success"
+        ]
+        if not posted:
+            continue
+        integration = binding.get("integration_id")
+        if integration is None:
+            continue
+        for row in posted:
+            creator_type = str(row.get("creator_type") or "")
+            login = str(row.get("creator_login") or "unknown")
+            if creator_type.casefold() == "bot" and login.endswith("[bot]"):
+                continue
+            failures.append(
+                f"required context '{context}' was posted by {login} "
+                f"({creator_type or 'unknown'}), not by the GitHub App "
+                f"integration {integration} the ruleset requires"
+            )
+    return failures
+
+
+def fence_provenance_warnings(bindings: object, rows: object) -> list[str]:
+    """One warning per ruleset that declares a fence context with no app bound.
+
+    An undeclared ``integration_id`` means GitHub accepts a success from any
+    account with ``statuses:write``, so this gate can only merge on the name.
+    That is worth saying out loud once per ruleset — with the ruleset id and the
+    contexts — instead of refusing, because ruleset 28843012 is in exactly that
+    shape today and a refusal there stops every merge at a setting this gate
+    cannot read or change (#607, #609 ``(b)``).
+    """
+
+    unbound: dict[Any, list[str]] = {}
+    status_rows = [row for row in rows or [] if isinstance(row, dict)]
+    for binding in bindings or []:
+        if not isinstance(binding, dict) or binding.get("integration_id") is not None:
+            continue
+        context = str(binding.get("context") or "").strip()
+        if not context:
+            continue
+        posted = any(
+            str(row.get("context") or "") == context
+            and str(row.get("state") or "").casefold() == "success"
+            for row in status_rows
+        )
+        if not posted:
+            continue
+        contexts = unbound.setdefault(binding.get("ruleset"), [])
+        if context not in contexts:
+            contexts.append(context)
+    return [
+        f"ruleset {ruleset_id} declares "
+        + ", ".join(f"'{context}'" for context in contexts)
+        + " without an integration_id, so the status provenance cannot be "
+        "proven; merging on the name alone (a declared app that does not match "
+        "is still refused)"
+        for ruleset_id, contexts in unbound.items()
+    ]
+
+
+def read_fence_provenance(repo: str, head: str) -> tuple[list[str], list[str]]:
+    """Read the head's statuses and the rulesets' fence bindings, then judge them.
+
+    Returns ``(failures, warnings)``: a bound context posted by the wrong
+    account refuses the merge, an unbound context is reported once per ruleset
+    and the merge goes ahead. Read alongside ``read_required_contexts`` rather
+    than folded into it: that function answers "which names are required and
+    which are present", and this one answers "who posted the one that opens the
+    fence". Threading a fourth value through the first would make every existing
+    caller carry a question it does not ask.
+    """
+
+    bindings = fence_bindings(_ruleset_details(repo))
+    if not bindings:
+        return [], []
+    payload = _api(repo, f"/commits/{head}/status?per_page=100")
+    rows = commit_status_rows(payload)
+    return (
+        fence_provenance_failures(bindings, rows),
+        fence_provenance_warnings(bindings, rows),
     )
 
 
@@ -532,7 +718,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"{args.repo}@{head[:12]}: {exc}"
         )
         return 1
+    try:
+        fence_failures, fence_warnings = read_fence_provenance(args.repo, head)
+    except RuntimeError as exc:
+        print(
+            f"DO NOT MERGE: cannot read the fence provenance for "
+            f"{args.repo}@{head[:12]}: {exc}"
+        )
+        return 1
+    # An unbound fence context is reported, not refused: the merge proceeds and
+    # the line names the ruleset to fix. Deliberate — see read_fence_provenance.
+    for warning in fence_warnings:
+        print(f"WARNING: {warning}")
     row_failures = security_row_failures(args.repo, args.pr, Path(args.merge_gate))
+    row_failures = [*row_failures, *fence_failures]
     row_failures = [
         *row_failures,
         *(
