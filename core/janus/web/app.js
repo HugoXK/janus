@@ -1,3 +1,6 @@
+import { panelChart, pointEvidence } from "./chart.js";
+import { reliabilityChart } from "./chart-reliability.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
 
 function el(tag, attrs = {}, ...children) {
@@ -76,6 +79,7 @@ const state = {
   panels: null,
   calibration: null,
   panelId: null,
+  panelAbort: null,
   panelFixture: false,
 };
 
@@ -103,12 +107,19 @@ function displayStamp(value) {
 function toInputValue(value) {
   const date = parseDate(value) || new Date();
   const pad = (n) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function toApiValue(value) {
   const date = parseDate(value);
   return date ? date.toISOString() : null;
+}
+
+/* The one instant a panel read and its chart share. The masthead input always
+ * has a value (it is initialised to the load time), so a panel is never drawn
+ * without a selector and the request and the gate cannot drift apart. */
+function selectedAsOf() {
+  return toApiValue(state.asOf || $("#asof").value) || new Date().toISOString();
 }
 
 function utcStamp(value) {
@@ -119,6 +130,15 @@ function utcStamp(value) {
 
 const num = (value, digits = 3) =>
   typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
+
+const valueText = (value) => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  const magnitude = Math.abs(value);
+  if (magnitude >= 1000) return value.toFixed(0);
+  if (magnitude >= 10) return value.toFixed(1);
+  if (magnitude >= 1) return value.toFixed(2);
+  return value.toFixed(3);
+};
 
 const pct = (value) =>
   typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(0)}%` : "—";
@@ -404,7 +424,7 @@ function renderToday(brief) {
 
   $("#gutter-date").textContent = utcStamp(asOf);
   $("#memory-count").textContent = `${observations.length} ${observations.length === 1 ? "entry" : "entries"}`;
-  $("#memory-note").textContent = `What was knowable about ${entity} at this date, in publication order.`;
+  $("#memory-note").textContent = `What was visible about ${entity} at this date, in publication order.`;
   $("#foresight-count").textContent = `${theses.length} ${theses.length === 1 ? "thesis" : "theses"}`;
 
   clear(memoryList);
@@ -622,8 +642,8 @@ async function loadPanels({ force = false } = {}) {
   try {
     state.panels = await api("/api/panels");
     renderPanelIndex();
-    const first = state.panels[0]?.id;
-    if (!state.panelId && first) openPanel(first);
+    if (state.panelId) openPanel(state.panelId);
+    else if (state.panels[0]?.id) openPanel(state.panels[0].id);
     setStatus(`${state.panels.length} panels`);
   } catch (error) {
     setStatus(error.message, { error: true, retry: () => loadPanels({ force: true }) });
@@ -646,26 +666,37 @@ function renderPanelIndex() {
 }
 
 async function openPanel(id, { cache = false } = {}) {
+  if (state.panelAbort) state.panelAbort.abort();
+  const controller = new AbortController();
+  state.panelAbort = controller;
   state.panelId = id;
   state.panelFixture = cache ? state.panelFixture : false;
   renderPanelIndex();
   const entry = (state.panels || []).find((panel) => panel.id === id);
+  const asOf = selectedAsOf();
   const body = clear($("#panel-body"));
   body.append(el("p", { class: "page-note", text: entry ? entry.hint : "" }));
+  body.append(
+    el("p", { class: "chart-loading", text: `Reading ${id} at ${displayStamp(asOf)}…` }),
+  );
 
   const params = new URLSearchParams();
   if (id === "stock" && state.entity) params.set("entity_id", state.entity);
   if (state.panelFixture) params.set("fixture", "1");
-  setStatus(`Reading the ${id} panel…`);
+  params.set("as_of", asOf);
+  setStatus(`Reading the ${id} panel at ${displayStamp(asOf)}…`);
   try {
-    const payload = await api(`/api/panels/${id}${params.size ? `?${params}` : ""}`);
-    renderPanel(id, payload);
+    const payload = await api(`/api/panels/${id}?${params.toString()}`, {
+      signal: controller.signal,
+    });
+    renderPanel(id, payload, asOf);
     setStatus(
       payload.status === "not_materialized"
-        ? `The ${id} panel is not materialized.`
+        ? `The ${id} panel is not materialized at ${displayStamp(asOf)}.`
         : `${id} panel at ${displayStamp(payload.as_of)}`,
     );
   } catch (error) {
+    if (error.name === "AbortError") return;
     setStatus(error.message, { error: true, retry: () => openPanel(id) });
     const note = el("p", { class: "empty" });
     if (id === "stock" && error.status === 400) {
@@ -679,7 +710,7 @@ async function openPanel(id, { cache = false } = {}) {
   }
 }
 
-function renderPanel(id, payload) {
+function renderPanel(id, payload, asOf) {
   const body = clear($("#panel-body"));
   const sheet = el("section", { class: "panel-sheet" });
   sheet.append(el("h3", { text: id }));
@@ -697,6 +728,12 @@ function renderPanel(id, payload) {
       el("span", { text: "features " }, el("strong", { text: String(payload.features_hash || "—") })),
     );
     sheet.append(meta);
+    const view = panelChart(id, payload, asOf || selectedAsOf());
+    if (view.state === "ok") {
+      sheet.append(renderChartCard(id, view, payload));
+    } else {
+      sheet.append(el("p", { class: "empty", text: view.message }));
+    }
     const kv = el("dl", { class: "kv" });
     for (const [key, value] of Object.entries(payload)) {
       if (["as_of", "features_hash", "status", "panel", "hint"].includes(key)) continue;
@@ -726,7 +763,7 @@ function renderPanel(id, payload) {
         text: state.panelFixture ? "Hide sample payload" : "Show sample payload",
         onclick: () => {
           state.panelFixture = !state.panelFixture;
-          openPanel(id);
+          openPanel(id, { cache: true });
         },
       }),
     );
@@ -760,6 +797,102 @@ function renderPanel(id, payload) {
   body.append(sheet);
 }
 
+/* A chart is a figure with three parts: the drawing, the instant it belongs
+ * to, and the exact values as buttons. The buttons are the keyboard path to
+ * the same evidence a click on a bar reaches. */
+function renderChartCard(id, view, payload) {
+  const figure = el("figure", { class: "chart-card" });
+  const canvas = el("div", { class: "chart-canvas" });
+  canvas.innerHTML = view.svg;
+  figure.append(canvas);
+
+  const caption = el("figcaption", { class: "chart-caption" });
+  caption.append(
+    el("span", {}, "as of ", el("b", { text: displayStamp(view.payloadAsOf) })),
+    el("span", {}, "features ", el("code", { text: String(payload.features_hash || "—") })),
+  );
+  if (!view.provenance.sources.length) {
+    caption.append(el("span", { text: "no per-point evidence attached" }));
+  }
+  if (view.dropped > 0) {
+    caption.append(
+      el("span", {
+        class: "flag",
+        text: `${view.dropped} future ${view.dropped === 1 ? "row" : "rows"} hidden`,
+      }),
+    );
+  }
+  if (!view.sameInstant) {
+    caption.append(
+      el("span", {
+        text: `read at ${displayStamp(view.selector)} · latest visible materialization`,
+      }),
+    );
+  }
+  figure.append(caption);
+
+  const points = view.series.flatMap((series) => series.points);
+  if (points.length === 0) return figure;
+
+  const list = el("ul", { class: "chart-points", "aria-label": `${id} chart values` });
+  const evidence = el("div", { class: "point-evidence", "aria-live": "polite" });
+  const buttons = new Map();
+
+  const select = (key) => {
+    figure.dataset.selected = key;
+    for (const [buttonKey, button] of buttons) {
+      button.setAttribute("aria-pressed", buttonKey === key ? "true" : "false");
+    }
+    for (const bar of canvas.querySelectorAll(".bar")) {
+      bar.classList.toggle("is-selected", bar.dataset.point === key);
+    }
+    renderPointEvidence(evidence, payload, key);
+  };
+
+  for (const point of points) {
+    const button = el(
+      "button",
+      { type: "button", "aria-pressed": "false", onclick: () => select(point.key) },
+      el("span", { text: point.label }),
+      el("span", { class: "v", text: valueText(point.value) }),
+    );
+    buttons.set(point.key, button);
+    list.append(el("li", {}, button));
+  }
+  figure.append(list, evidence);
+
+  canvas.addEventListener("click", (event) => {
+    const target = event.target.closest?.("[data-point]");
+    if (target) select(target.dataset.point);
+  });
+
+  return figure;
+}
+
+function renderPointEvidence(node, payload, pointKey) {
+  clear(node);
+  const view = pointEvidence(payload, pointKey);
+  node.append(el("p", { class: "kicker", text: `evidence · ${pointKey}` }));
+  if (view.state === "ok") {
+    const list = el("ul");
+    for (const item of view.evidence) {
+      list.append(
+        el(
+          "li",
+          {},
+          el("code", { text: item.source_id }),
+          document.createTextNode(
+            ` · ${item.kind} · published ${displayStamp(item.published_at)}`,
+          ),
+        ),
+      );
+    }
+    node.append(list);
+  } else {
+    node.append(el("p", { class: "page-note", text: view.message }));
+  }
+}
+
 /* ------------------------------------------------------------------ calibration */
 
 async function loadCalibration({ force = false } = {}) {
@@ -768,12 +901,17 @@ async function loadCalibration({ force = false } = {}) {
     return;
   }
   setStatus("Reading calibration…");
+  /* Calibration is drawn from settled forecasts, so it is cut at the same
+   * selector the reliability diagram will name. `selectedAsOf()` is a full ISO
+   * instant; the chart refuses a missing or timezone-less value on its own. */
+  const asOf = selectedAsOf();
   try {
-    state.calibration = await api("/api/calibrate");
+    const report = await api(`/api/calibrate?as_of=${encodeURIComponent(asOf)}`);
+    state.calibration = { ...report, as_of: asOf };
     renderCalibration();
     setStatus(
       state.calibration.n > 0
-        ? `Calibration over ${state.calibration.n} settled forecasts`
+        ? `Calibration over ${state.calibration.n} settled forecasts at ${displayStamp(asOf)}`
         : "Calibration has no settled forecasts yet.",
     );
   } catch (error) {
@@ -810,9 +948,31 @@ function renderCalibration() {
   }
   body.append(head);
 
+  const curve = reliabilityChart(report.as_of, report.reliability || []);
+  const curveSection = el("section", { class: "cal-section" });
+  curveSection.append(el("h3", { text: "Reliability diagram" }));
+  if (curve.state === "ok") {
+    const figure = el("figure", { class: "chart-card reliability" });
+    const canvas = el("div", { class: "chart-canvas narrow" });
+    canvas.innerHTML = curve.svg;
+    figure.append(
+      canvas,
+      el("figcaption", { class: "chart-caption" },
+        el("span", {
+          text: `${curve.points} populated ${curve.points === 1 ? "bucket" : "buckets"}; dot size is settled forecasts.`,
+        }),
+        el("span", { text: "Above the diagonal: underconfident. Below: overconfident." }),
+      ),
+    );
+    curveSection.append(figure);
+  } else {
+    curveSection.append(el("p", { class: "empty", text: curve.message }));
+  }
+  body.append(curveSection);
+
   const buckets = (report.reliability || []).filter((bucket) => bucket.count > 0);
   const section = el("section", { class: "cal-section" });
-  section.append(el("h3", { text: "Reliability" }));
+  section.append(el("h3", { text: "Reliability buckets" }));
   if (buckets.length === 0) {
     section.append(el("p", { class: "empty", text: "No populated bucket." }));
   } else {
@@ -905,20 +1065,28 @@ for (const button of document.querySelectorAll(".tabs button[data-view]")) {
 
 /* ------------------------------------------------------------------ boot */
 
+function applyAsOf() {
+  state.asOf = $("#asof").value || null;
+  state.brief = null;
+  state.calibration = null;
+  syncURL();
+  if (state.view === "panels" && state.panelId) {
+    openPanel(state.panelId, { cache: true });
+  } else if (state.view === "panels") {
+    loadPanels({ force: true });
+  } else if (state.view === "today") {
+    loadBrief({ force: true });
+  } else if (state.view === "calibration") {
+    loadCalibration({ force: true });
+  }
+}
+
 $("#asof-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  state.asOf = $("#asof").value || null;
-  state.brief = null;
-  syncURL();
-  loadBrief({ force: true });
+  applyAsOf();
 });
 
-$("#asof").addEventListener("change", () => {
-  state.asOf = $("#asof").value || null;
-  state.brief = null;
-  syncURL();
-  loadBrief({ force: true });
-});
+$("#asof").addEventListener("change", applyAsOf);
 
 readURL();
 $("#asof").value = toInputValue(state.asOf);

@@ -24,6 +24,8 @@ STATIC_FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "chart.js": "text/javascript; charset=utf-8",
+    "chart-reliability.js": "text/javascript; charset=utf-8",
     "favicon.svg": "image/svg+xml",
 }
 WEB_CSP = (

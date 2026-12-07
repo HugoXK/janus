@@ -581,6 +581,112 @@ details.row[open] > summary { border-bottom: 1px dashed var(--rule); }
 .panel-actions label { display: inline-flex; align-items: center; gap: 7px; border-color: var(--rule-strong); }
 .panel-actions input[type="text"] { border: 0; border-bottom: 1px solid var(--rule-strong); background: none; font-family: var(--mono); font-size: 12px; width: 110px; padding: 2px; }
 
+/* ---------------------------------------------------------------- charts */
+
+.chart-loading {
+  margin: 18px 0 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: .06em;
+  color: var(--muted);
+}
+
+.chart-card { margin: 18px 0 0; }
+
+.chart-canvas {
+  border: 1px solid var(--rule);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .45), rgba(255, 255, 255, 0) 65%),
+    var(--paper-deep);
+  padding: 10px 12px 2px;
+  overflow-x: auto;
+}
+.chart-canvas.narrow { max-width: 440px; }
+
+.chart-svg { display: block; width: 100%; height: auto; min-width: 420px; }
+.chart-canvas.narrow .chart-svg { min-width: 300px; }
+
+.chart-svg text {
+  font-family: var(--mono);
+  font-size: 10px;
+  fill: var(--muted);
+  letter-spacing: .02em;
+}
+.chart-svg .chart-meta { fill: var(--muted); font-size: 9.5px; letter-spacing: .04em; }
+.chart-svg .lane-label { fill: var(--ink-soft); font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; }
+.chart-svg .axis { stroke: var(--rule-strong); stroke-width: 1; }
+.chart-svg .bar { fill: var(--teal); opacity: .82; cursor: pointer; }
+.chart-svg .bar[data-sign="neg"] { fill: var(--amber); }
+.chart-svg .bar:hover { opacity: 1; }
+.chart-svg .bar.is-selected { opacity: 1; stroke: var(--ink); stroke-width: 1.5; }
+.chart-svg .point-label { fill: var(--ink-soft); }
+.chart-svg .point-value { fill: var(--ink); font-variant-numeric: tabular-nums; }
+
+.chart-caption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: .03em;
+  color: var(--muted);
+}
+.chart-caption b, .chart-caption code { color: var(--ink-soft); font-weight: 500; }
+.chart-caption code { background: none; padding: 0; }
+.chart-caption .flag { color: #8a631f; }
+
+.chart-points {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+}
+.chart-points button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  padding: 5px 8px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: .03em;
+  color: var(--ink-soft);
+}
+.chart-points button:hover { border-color: var(--ink-soft); }
+.chart-points button[aria-pressed="true"] { border-color: var(--ink); background: var(--paper-deep); color: var(--ink); }
+.chart-points .v { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.point-evidence {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--teal);
+  background: var(--paper-deep);
+}
+.point-evidence:empty { display: none; }
+.point-evidence p { margin: 0; }
+.point-evidence ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-soft);
+}
+.point-evidence li { margin-bottom: 3px; }
+.point-evidence code { font-family: var(--mono); background: none; padding: 0; color: var(--ink); }
+
+.chart-svg .grid { stroke: var(--rule); stroke-width: 1; }
+.chart-svg .cal-frame { fill: none; stroke: var(--rule-strong); }
+.chart-svg .diagonal { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 4 4; opacity: .45; }
+.chart-svg .tick { font-size: 9.5px; }
+.chart-svg .axis-title { font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; }
+.chart-svg .cal-point { fill: var(--teal); opacity: .78; stroke: var(--paper); stroke-width: 1.5; }
+.chart-svg .cal-point[data-gap="over"] { fill: var(--alert); }
+.chart-svg .cal-point[data-gap="even"] { fill: var(--muted); }
+
 /* ---------------------------------------------------------------- calibration */
 
 .cal-head { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; padding: 26px 0 20px; }
@@ -679,4 +785,7 @@ tbody tr:hover td { background: var(--paper-deep); }
   .cal-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cal-head { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wordmark { font-size: 21px; }
+  .chart-canvas { padding: 8px 6px 0; }
+  .chart-svg { min-width: 360px; }
+  .chart-canvas.narrow { max-width: 100%; }
 }

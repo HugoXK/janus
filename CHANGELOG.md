@@ -274,6 +274,15 @@ Release v0.2.0
   manifest is required and must describe the exact pack (sha256, scenario count,
   schema), two runs are byte-identical, and the command writes only `--out` —
   no `docs/` file is added or modified.
+- Web console charts: the no-build console draws market, sector and stock
+  panels as inline SVG gated on the masthead `as_of`, following the chart
+  contract from #150. A row dated after the selector is counted and dropped; a
+  payload dated before it is labelled with its own materialization time. Exact
+  values are buttons that reveal the
+  sources attached to a point, or say that none are attached. Calibration draws
+  a reliability diagram from settled forecasts only. `core/janus/web/chart.js`
+  and `core/janus/web/chart-reliability.js` are pure: no clock, no random id,
+  escaped payload text, byte-identical output for the same payload and instant.
 - Panel routes: `/api/panels/{panel}?fixture=1` answers at the requested
   `as_of` instead of a fixed sample instant, and a naive instant is a `400`.
   The OpenAPI document now names `as_of` on all three panel routes, not only
