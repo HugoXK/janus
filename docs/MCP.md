@@ -663,10 +663,11 @@ demands: a `write` or `admin` token can read, and `write` alone is refused
 everywhere until a writing route exists. `--audit-log` requires `--team-tokens`,
 because the legacy shared token is not audited.
 
-Panel routes accept `fixture=1` for contract-shaped sample data. The stock route
-requires `entity_id` and reads the latest feature materialization at or before
-`as_of`; market and sector routes return an explicit `not_materialized` payload
-with a hint until those features exist.
+Panel routes accept `as_of` (a naive instant is refused) and `fixture=1` for
+contract-shaped sample data. A fixture answers at the requested instant. The
+stock route requires `entity_id` and reads the latest feature materialization at
+or before `as_of`; market and sector routes return an explicit
+`not_materialized` payload with a hint until those features exist.
 
 ## Panel renderers
 

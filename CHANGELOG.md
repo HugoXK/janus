@@ -274,7 +274,10 @@ Release v0.2.0
   manifest is required and must describe the exact pack (sha256, scenario count,
   schema), two runs are byte-identical, and the command writes only `--out` —
   no `docs/` file is added or modified.
-
+- Panel routes: `/api/panels/{panel}?fixture=1` answers at the requested
+  `as_of` instead of a fixed sample instant, and a naive instant is a `400`.
+  The OpenAPI document now names `as_of` on all three panel routes, not only
+  the stock route.
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
   writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
   `run_id`, `entity_id`, `as_of`, parent/child nesting and a duration;
