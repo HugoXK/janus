@@ -362,8 +362,9 @@ diagram from settled forecasts only, so an empty bucket is absent rather than a
 dot at zero. When a panel is not materialized, the desk offers a clearly
 labelled contract fixture and keeps a sample-data banner on screen; it never
 presents the fixture as stored data. The drawing code is pure
-(`core/janus/web/chart.js`): no clock, no random id, escaped payload text, and
-byte-identical output for the same payload and instant.
+(`core/janus/web/chart.js` and `core/janus/web/chart-reliability.js`): no
+clock, no random id, escaped payload text, and byte-identical output for the
+same payload and instant.
 
 It calls only the documented `/api/*` routes and is read-only. With the token
 generated at startup, a same-origin deployment can inject the bearer token at

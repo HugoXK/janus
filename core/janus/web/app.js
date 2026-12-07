@@ -245,6 +245,32 @@ function setTheme(next) {
   syncThemeControl();
 }
 
+/* The reliability module carries no translator: the console hands it the
+ * wording, and the module fills in the instant and the bucket values. */
+function reliabilityLabels() {
+  return {
+    title: t("Reliability diagram at {asOf}", "可靠性图 · 时点 {asOf}"),
+    description: t(
+      "Stated probability against observed frequency at {asOf}. The diagonal is perfect calibration.",
+      "横轴为陈述概率，纵轴为观测频率，时点 {asOf}。对角线表示完美校准。",
+    ),
+    empty: t(
+      "No reliability buckets: a reliability diagram needs settled forecasts.",
+      "没有可靠性分桶：可靠性图需要已结算的预测。",
+    ),
+    notMaterialized: t(
+      "Not materialized: no settled forecasts at {asOf}",
+      "未物化：时点 {asOf} 没有已结算预测。",
+    ),
+    point: t(
+      "stated {predicted} · observed {observed} · n={count}",
+      "陈述 {predicted} · 观测 {observed} · n={count}",
+    ),
+    stated: t("stated probability", "陈述概率"),
+    observed: t("observed frequency", "观测频率"),
+  };
+}
+
 const num = (value, digits = 3) =>
   typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
 
@@ -2176,7 +2202,7 @@ function renderOverview() {
         el("div", {}, el("dt", { text: t("settled", "已结算") }), el("dd", { text: String(calibration.n) })),
       ),
     );
-    const curve = reliabilityChart(data.asOf, calibration.reliability || []);
+    const curve = reliabilityChart(data.asOf, calibration.reliability || [], reliabilityLabels());
     if (curve.state === "ok") {
       const canvas = el("div", { class: "chart-canvas narrow" });
       canvas.innerHTML = curve.svg;
@@ -2419,13 +2445,21 @@ async function loadCalibration({ force = false } = {}) {
     return;
   }
   setStatus(() => t("Reading calibration…", "正在读取校准…"));
+  /* Calibration is drawn from settled forecasts, so it is cut at the same
+   * selector the reliability diagram will name. `selectedAsOf()` is a full ISO
+   * instant; the chart refuses a missing or timezone-less value on its own. */
+  const asOf = selectedAsOf();
   try {
-    state.calibration = await api("/api/calibrate");
+    const report = await api(`/api/calibrate?as_of=${encodeURIComponent(asOf)}`);
+    state.calibration = { ...report, as_of: asOf };
     renderCalibration();
     setStatus(
       () =>
         state.calibration.n > 0
-          ? t(`Calibration over ${state.calibration.n} settled forecasts`, `校准基于 ${state.calibration.n} 条已结算预测`)
+          ? t(
+              `Calibration over ${state.calibration.n} settled forecasts at ${displayStamp(asOf)}`,
+              `校准基于 ${state.calibration.n} 条已结算预测 · 时点 ${displayStamp(asOf)}`,
+            )
           : t("Calibration has no settled forecasts yet.", "校准还没有已结算预测。"),
     );
   } catch (error) {
@@ -2462,7 +2496,7 @@ function renderCalibration() {
   }
   body.append(head);
 
-  const curve = reliabilityChart(selectedAsOf(), report.reliability || []);
+  const curve = reliabilityChart(selectedAsOf(), report.reliability || [], reliabilityLabels());
   const curveSection = el("section", { class: "cal-section" });
   curveSection.append(el("h3", { text: t("Reliability diagram", "可靠性图") }));
   if (curve.state === "ok") {

@@ -334,8 +334,8 @@ Release v0.2.0
   values are buttons that reveal the
   sources attached to a point, or say that none are attached. Calibration draws
   a reliability diagram from settled forecasts only. `core/janus/web/chart.js`
-  is pure: no clock, no random id, escaped payload text, byte-identical output
-  for the same payload and instant.
+  and `core/janus/web/chart-reliability.js` are pure: no clock, no random id,
+  escaped payload text, byte-identical output for the same payload and instant.
 - Panel routes: `/api/panels/{panel}?fixture=1` answers at the requested
   `as_of` instead of a fixed sample instant, and a naive instant is a `400`.
   The OpenAPI document now names `as_of` on all three panel routes, not only
