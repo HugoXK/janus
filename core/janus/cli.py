@@ -900,6 +900,121 @@ def serve(
         server.server_close()
 
 
+@app.command()
+def ingest(
+    source: str = typer.Option(
+        ..., "--source", help="tiingo|yfinance|fred|sec_edgar|gdelt|rss"
+    ),
+    entities: str = typer.Option(
+        ..., "--entities", help="Comma-separated entity ids the source should fetch"
+    ),
+    start: str = typer.Option(..., "--start", help="First instant, inclusive"),
+    end: str = typer.Option(..., "--end", help="Last instant, inclusive"),
+    feed: Optional[list[str]] = typer.Option(
+        None, "--feed", help="RSS/Atom feed URL; repeat for more than one"
+    ),
+    vintage: Optional[str] = typer.Option(
+        None, "--vintage", help="ALFRED vintage date for FRED"
+    ),
+    retries: int = typer.Option(3, "--retries", help="Per-entity fetch retries"),
+    concurrency: int = typer.Option(
+        1, "--concurrency", help="Maximum fetches in flight"
+    ),
+    config: Optional[Path] = typer.Option(
+        None, "--config", help="Explicit config file"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Fetch observations from a shipped adapter and write them to the store.
+
+    The scheduler owns persistence and the licence gate runs before a request,
+    so a refused source leaves no observation row behind. A per-entity fetch
+    failure becomes a dead letter and is reported in the run summary instead of
+    aborting the rest of the batch.
+    """
+
+    from .data.licensing import LicenseRefusal
+    from .data.registry import SourceUnavailable, build_source
+    from .data.scheduler import IngestionScheduler
+    from .memory.entities import EntityIdError, check_entity_id
+
+    first = _window_option(start, "--start")
+    last = _window_option(end, "--end", end_of_day=True)
+    if first > last:
+        raise typer.BadParameter("--start must not be after --end")
+    if concurrency < 1:
+        raise typer.BadParameter("--concurrency must be at least 1")
+    if retries < 0:
+        raise typer.BadParameter("--retries must not be negative")
+
+    wanted: list[str] = []
+    for raw in entities.split(","):
+        value = raw.strip()
+        if not value:
+            continue
+        try:
+            entity = check_entity_id(value)
+        except EntityIdError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        if entity not in wanted:
+            wanted.append(entity)
+    if not wanted:
+        raise typer.BadParameter("--entities needs at least one entity id")
+
+    settings = load_settings(config_path=config)
+    try:
+        adapter = build_source(source, settings, feeds=feed, vintage=vintage)
+    except SourceUnavailable as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    except OSError as exc:
+        raise typer.BadParameter(f"cannot prepare the source cache: {exc}") from exc
+
+    store = _open_store(db or settings.database)
+    scheduler = IngestionScheduler(
+        store,
+        retries=retries,
+        max_concurrency=concurrency,
+        settings=settings,
+    )
+    try:
+        result = scheduler.run(adapter, wanted, first, last)
+    finally:
+        close = getattr(adapter, "close", None)
+        if callable(close):
+            close()
+
+    if isinstance(result, LicenseRefusal):
+        typer.echo(
+            f"error [license]: source {result.source!r} refused "
+            f"code={result.code} run={result.run_id}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+    payload = {
+        "run_id": result.run_id,
+        "source": result.source,
+        "entities": wanted,
+        "start": first.astimezone(timezone.utc).isoformat(),
+        "end": last.astimezone(timezone.utc).isoformat(),
+        "fetched": result.fetched,
+        "stored": result.stored,
+        "failed": result.failed,
+        "dead_letters": result.dead_letters,
+    }
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(
+            f"{payload['source']} {payload['run_id']} "
+            f"fetched={payload['fetched']} stored={payload['stored']} "
+            f"failed={payload['failed']} dead_letters={payload['dead_letters']}"
+        )
+    if result.failed:
+        raise typer.Exit(code=1)
+
+
 def _scoped_authorizer(db: Optional[str]):
     from .mcp.auth import authorizer_from_env
 
@@ -1067,7 +1182,13 @@ def mcp_audit_stats(
         )
 
 
-def _stamp_option(value: str, option: str = "--as-of") -> datetime:
+def _stamp_option(
+    value: str,
+    option: str = "--as-of",
+    *,
+    window: bool = False,
+    end_of_day: bool = False,
+) -> datetime:
     """Parse a point-in-time argument, rejecting a naive timestamp.
 
     A naive timestamp is ambiguous: coercing it to UTC silently answers a
@@ -1075,13 +1196,34 @@ def _stamp_option(value: str, option: str = "--as-of") -> datetime:
     CLI entry point that takes a point in time goes through this helper so the
     failure is one typed usage error everywhere instead of a per-command
     behaviour.
+
+    A bare ``YYYY-MM-DD`` is accepted only for an ingestion window bound
+    (``window=True``), where it means midnight UTC at the start and the last
+    instant of that UTC day at the end because the option is documented as
+    inclusive. A timestamp that carries a time but no offset is still refused:
+    the same bytes would name two different instants.
     """
 
     try:
-        stamp = datetime.fromisoformat(value)
+        text = value
+        if window and len(value) == 10:
+            text = (
+                f"{value}T23:59:59.999999+00:00"
+                if end_of_day
+                else f"{value}T00:00:00+00:00"
+            )
+        stamp = datetime.fromisoformat(text)
     except ValueError as exc:
+        if window:
+            raise typer.BadParameter(
+                f"{option}: use an ISO timestamp or YYYY-MM-DD"
+            ) from exc
         raise typer.BadParameter(f"{option}: use an ISO timestamp") from exc
     if stamp.tzinfo is None:
+        if window:
+            raise typer.BadParameter(
+                f"{option} must include a timezone offset, or be a YYYY-MM-DD date"
+            )
         raise typer.BadParameter(
             f"{option} must include a timezone offset, e.g. 2026-02-01T00:00:00+00:00"
         )
@@ -1090,6 +1232,12 @@ def _stamp_option(value: str, option: str = "--as-of") -> datetime:
 
 def _as_of_option(value: str) -> datetime:
     return _stamp_option(value, "--as-of")
+
+
+def _window_option(value: str, option: str, *, end_of_day: bool = False) -> datetime:
+    """Parse an ingestion window bound through the one timestamp helper."""
+
+    return _stamp_option(value, option, window=True, end_of_day=end_of_day)
 
 
 def _as_of_callback(value: Optional[str]) -> Optional[str]:
@@ -5359,11 +5507,77 @@ def _features_payload(path: Path) -> dict[str, Any]:
     return body
 
 
+def _pair_options(
+    values: Optional[list[str]], option: str
+) -> Optional[list[tuple[str, str]]]:
+    """Parse repeatable ``SYMBOL=NAME`` pairs; a bare value keeps the symbol."""
+
+    if not values:
+        return None
+    from .memory.entities import EntityIdError, check_entity_id
+
+    pairs: list[tuple[str, str]] = []
+    for raw in values:
+        symbol, _, label = raw.partition("=")
+        symbol = symbol.strip()
+        label = label.strip() or symbol
+        if not symbol:
+            raise typer.BadParameter(f"{option}: expected SYMBOL or SYMBOL=NAME")
+        try:
+            symbol = check_entity_id(symbol, label=f"{option} symbol")
+        except EntityIdError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        pairs.append((symbol, label))
+    return pairs
+
+
+def _symbols_option(value: Optional[str], option: str) -> Optional[list[str]]:
+    if value is None:
+        return None
+    from .memory.entities import EntityIdError, check_entity_id
+
+    symbols: list[str] = []
+    for raw in value.split(","):
+        symbol = raw.strip()
+        if not symbol:
+            continue
+        try:
+            symbol = check_entity_id(symbol, label=f"{option} symbol")
+        except EntityIdError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        if symbol not in symbols:
+            symbols.append(symbol)
+    if not symbols:
+        raise typer.BadParameter(f"{option} needs at least one symbol")
+    return symbols
+
+
 @features_app.command("materialize")
 def features_materialize(
     entity_id: str = typer.Option(..., "--entity-id", help="Entity the vector is about"),
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time stamp of the vector"),
-    features: Path = typer.Option(..., "--features", help="Declared feature JSON object"),
+    features: Optional[Path] = typer.Option(
+        None, "--features", help="Declared feature JSON object"
+    ),
+    from_store: bool = typer.Option(
+        False,
+        "--from-store",
+        help="Compute the vector from observations already stored at --as-of",
+    ),
+    benchmark: Optional[str] = typer.Option(
+        None, "--benchmark", help="Benchmark symbol for relative strength (default SPY)"
+    ),
+    universe: Optional[str] = typer.Option(
+        None,
+        "--universe",
+        help="Comma-separated symbols whose breadth the market vector measures",
+    ),
+    sector: Optional[list[str]] = typer.Option(
+        None, "--sector", help="SYMBOL=NAME for the sector map; repeatable"
+    ),
+    index: Optional[list[str]] = typer.Option(
+        None, "--index", help="SYMBOL=LABEL for market levels; repeatable"
+    ),
     version: str = typer.Option("v1", "--version", help="Feature-set version"),
     source_hash: str = typer.Option(
         "", "--source-hash", help="Digest of the input snapshot the vector came from"
@@ -5376,27 +5590,84 @@ def features_materialize(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Store one feature vector at an as-of instant; a conflict is not silent."""
+    """Store one feature vector, either declared or computed from the store.
+
+    ``--features FILE`` stores a vector the operator already computed.
+    ``--from-store`` is the bridge from ingestion to the console: it builds
+    ``panel:market``, ``panel:sector`` or a stock vector out of the price rows
+    visible at ``--as-of``. The panel ids are only meaningful with
+    ``--from-store``, because no JSON file can know which rows were ingested.
+    """
 
     from .analysis.feature_store import FeatureConflict, FeatureStore
+    from .analysis.panel_features import build_features, materialize_build
     from .memory.entities import EntityIdError
 
     stamp = _as_of_option(as_of)
-    body = _features_payload(features)
-    feature_store = FeatureStore(_open_store(db))
-    try:
-        digest = feature_store.materialize(
-            entity_id,
-            stamp,
-            body,
-            version=version,
-            source_hash=source_hash,
-            allow_revision=allow_revision,
+    if from_store and features is not None:
+        raise typer.BadParameter("--features and --from-store are mutually exclusive")
+    if not from_store and features is None:
+        raise typer.BadParameter(
+            "pass --features FILE, or --from-store to compute from observations"
         )
-    except (EntityIdError, FeatureConflict) as exc:
-        kind = "entity-id" if isinstance(exc, EntityIdError) else "conflict"
-        typer.echo(f"error [{kind}]: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+    if from_store and source_hash:
+        raise typer.BadParameter(
+            "--source-hash is derived from the visible observations with --from-store"
+        )
+
+    feature_store = FeatureStore(_open_store(db))
+    if from_store:
+        try:
+            build = build_features(
+                feature_store.store,
+                entity_id,
+                stamp,
+                benchmark=benchmark,
+                universe=_symbols_option(universe, "--universe"),
+                indices=_pair_options(index, "--index"),
+                sectors=_pair_options(sector, "--sector"),
+            )
+        except EntityIdError as exc:
+            typer.echo(f"error [entity-id]: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        except ValueError as exc:
+            typer.echo(f"error [features]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        body = build.features
+        resolved_source = build.source_hash()
+        try:
+            digest = materialize_build(
+                feature_store,
+                entity_id,
+                stamp,
+                build,
+                version=version,
+                allow_revision=allow_revision,
+            )
+        except FeatureConflict as exc:
+            typer.echo(f"error [conflict]: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        except EntityIdError as exc:
+            typer.echo(f"error [entity-id]: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+    else:
+        if features is None:  # guarded above; narrows the type for the checker
+            raise typer.BadParameter("--features FILE is required without --from-store")
+        body = _features_payload(features)
+        resolved_source = source_hash
+        try:
+            digest = feature_store.materialize(
+                entity_id,
+                stamp,
+                body,
+                version=version,
+                source_hash=source_hash,
+                allow_revision=allow_revision,
+            )
+        except (EntityIdError, FeatureConflict) as exc:
+            kind = "entity-id" if isinstance(exc, EntityIdError) else "conflict"
+            typer.echo(f"error [{kind}]: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
 
     normalised = stamp.astimezone(timezone.utc).isoformat()
     with feature_store.store.locked():
@@ -5409,7 +5680,7 @@ def features_materialize(
         "as_of": normalised,
         "version": version,
         "features_hash": digest,
-        "source_hash": source_hash,
+        "source_hash": resolved_source,
         "computed_at": row["computed_at"] if row else "",
     }
     if as_json:
@@ -5417,7 +5688,7 @@ def features_materialize(
         return
     typer.echo(
         f"materialized {entity_id} as_of {payload['as_of']} version {version} "
-        f"features_hash {digest} source_hash {source_hash or '-'} "
+        f"features_hash {digest} source_hash {resolved_source or '-'} "
         f"names {len(body)}"
     )
 

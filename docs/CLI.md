@@ -27,6 +27,29 @@ janus --show-completion
 top-level name exists because the evaluation is a first-class loop step, not a
 sub-step of `eval`.
 
+## Data commands
+
+Two commands sit outside the six groups because they are the write path into
+the read models:
+
+| Command | What it writes | Docs |
+| --- | --- | --- |
+| `janus ingest` | Observations from one shipped adapter via the scheduler | `docs/INGESTION.md` |
+| `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
+
+`janus ingest` takes `--source`, `--entities`, `--start` and `--end`
+(`YYYY-MM-DD` for a whole UTC day, or an ISO timestamp with an offset), plus
+`--feed` for RSS and `--vintage` for FRED. Unknown sources and missing provider
+keys are exit `2`; a licence refusal is exit `3`; a dead letter is reported
+while the rest of the batch is stored and the command exits `1`. `--json` emits
+the run summary.
+
+`--from-store` reads observations, never the clock: the vector is built from
+rows visible at `--as-of`, and too little history is an exit `2` refusal. The
+same instant over the same rows is idempotent; a different vector at an
+existing instant is a `conflict` (exit `1`) until `--allow-revision` is given.
+`--features FILE` remains the path for a vector computed elsewhere.
+
 ## `--as-of`, and what "now" means
 
 In these six groups, every command that selects a point-in-time view takes

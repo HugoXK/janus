@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, time as dt_time, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from ..memory.entities import check_entity_id
@@ -77,9 +77,12 @@ class YFinanceSource(DataSource):
             ) from exc
 
         ticker = yf.Ticker(entity_id)
+        # yfinance treats ``end`` as exclusive while every other adapter and
+        # the CLI window treat the named day as included, so ask for the day
+        # after the caller's end date.
         return ticker.history(
             start=start.date(),
-            end=(end.date()).isoformat(),
+            end=(end.date() + timedelta(days=1)).isoformat(),
             auto_adjust=False,
         )
 

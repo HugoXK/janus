@@ -118,6 +118,66 @@ scheduler-driven window: it returns `(as_of - lookback, as_of)` and rejects a
 naive `as_of`. No caller in `core/` wires it yet; the scheduler's
 `run(start, end)` still takes an explicit window.
 
+## Command line
+
+`janus ingest` is the write side. It builds one shipped adapter from its name,
+runs it through `IngestionScheduler` (the licence gate, retries, dead letters
+and the `ingestion_run` record all still apply), and prints the run summary:
+
+```bash
+# Prices: Tiingo needs TIINGO_API_KEY; yfinance needs no key.
+janus ingest --source tiingo --entities SPY,QQQ,IWM,XLK,XLF \
+  --start 2025-01-01 --end 2026-12-07
+
+# Macro: FRED series ids; --vintage selects an ALFRED vintage.
+janus ingest --source fred --entities CPIAUCSL,UNRATE \
+  --start 2025-01-01 --end 2026-12-07 --vintage 2026-12-01
+
+# Filings: set SEC_USER_AGENT to a descriptive contact string.
+janus ingest --source sec_edgar --entities AAPL,MSFT \
+  --start 2025-01-01 --end 2026-12-07
+
+# Feeds: RSS needs at least one --feed (repeatable).
+janus ingest --source rss --entities ACME \
+  --feed https://example.com/ir/feed.xml \
+  --start 2025-01-01 --end 2026-12-07
+```
+
+Bare `YYYY-MM-DD` window bounds mean the whole UTC day: `--start 2025-01-01`
+begins at midnight and `--end 2026-12-07` runs through that day's last instant.
+A timestamp that carries a time but no offset is refused. A missing provider key
+or an unknown source is exit `2`, a licence refusal is exit `3` and leaves no
+observation row, and a per-entity fetch failure is a dead letter with exit `1`
+while the rest of the batch is still stored. Add `--json` for the
+machine-readable summary.
+
+`janus ingest` stores observations; it does not compute dashboards. The second
+step materialises the vectors the console reads from *those* rows:
+
+```bash
+# The market panel: regime, breadth over --universe, volatility, index levels.
+janus features materialize --from-store --entity-id panel:market \
+  --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY \
+  --universe SPY,QQQ,IWM
+
+# The sector rotation map: 11 SPDR ETFs by default, or repeat --sector.
+janus features materialize --from-store --entity-id panel:sector \
+  --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY \
+  --sector XLK=Technology --sector XLF=Financials
+
+# A stock page's price and indicator vector.
+janus features materialize --from-store --entity-id ACME \
+  --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY
+```
+
+The build only sees rows with `published_at <= --as-of`. Re-running the same
+instant over the same rows is idempotent (same `features_hash` and
+`source_hash`); a different vector at an already-stored instant is a `conflict`
+unless `--allow-revision` says otherwise. The market vector needs 200 visible
+closes and the sector vector needs 84 per symbol — a shorter series is a typed
+refusal naming the symbol, never a zeroed row. The stored panel echoes its own
+`as_of`; the console still applies its own cut on top.
+
 ## Blob store
 
 Raw documents are stored by SHA-256 in `core/janus/data/blob.py`. Identical
@@ -316,6 +376,8 @@ daily brief or the scheduler run report.
 
 ## Tests
 
+- `tests/test_ingest_cli.py`
+- `tests/test_features_from_store.py`
 - `tests/test_gdelt.py`
 - `tests/test_gdelt_enrich.py`
 - `tests/test_rss.py`

@@ -25,10 +25,11 @@
 ---
 
 > **Status:** `v0.1.0` scaffold. The point-in-time store, indicator engine,
-> prediction ledger, calibration primitives, persona profile, and DSH plugin
-> skeleton are in place. Live data adapters, the market / sector / stock
-> dashboards, the full forecast engine, and the review workflow are next. This is
-> research tooling: not investment advice, and it does not execute trades.
+> prediction ledger, calibration primitives, persona profile, DSH plugin
+> skeleton, six free-source adapters, and the CLI ingest → feature → console
+> path are in place. The full forecast engine and the review workflow are next.
+> This is research tooling: not investment advice, and it does not execute
+> trades.
 
 Janus is a market agent with two faces. **Memory** records what you believed,
 what you knew, and how it turned out. **Foresight** turns that record into
@@ -122,6 +123,8 @@ No performance claims yet. The scaffold proves the invariants:
 | Published and observed query modes, snapshots, pagination | `tests/test_asof.py` |
 | As-of properties hold under generated inputs | `tests/test_asof_hypothesis.py` |
 | Tiingo maps adjusted prices and re-ingestion is idempotent | `tests/test_tiingo.py` |
+| Every shipped adapter is reachable through `janus ingest` and the scheduler | `tests/test_ingest_cli.py` |
+| Stored prices materialise the market, sector and stock panels point-in-time | `tests/test_features_from_store.py` |
 | Entity graph resolves ticker/CIK/names and is exposed via CLI + MCP | `tests/test_entities.py` |
 | Security master and universe membership are point-in-time | `tests/test_security_master.py` |
 | Corporate actions drive an explicit, replayable price adjustment | `tests/test_corporate_actions.py` |
@@ -372,6 +375,36 @@ its proxy and the browser never sees it; a local instance instead asks for the
 token once and keeps it in the tab, with an opt-in "remember on this device". The page sends a strict `default-src 'self'` policy, needs no network
 beyond its own origin, is keyboard-navigable, and holds at 375 px with
 `prefers-reduced-motion` respected.
+
+### Real data
+
+The console never fetches on its own. Two commands bridge the shipped adapters
+to the read models, and both stay inside the point-in-time rules:
+
+```bash
+# 1. Write observations. Tiingo needs TIINGO_API_KEY; omit --vintage for FRED.
+janus ingest --source tiingo --entities SPY,QQQ,IWM,XLK,XLF \
+  --start 2025-01-01 --end 2026-12-07
+
+# 2. Materialise what the desk reads from those rows.
+janus features materialize --from-store --entity-id panel:market \
+  --as-of 2026-12-08T00:00:00+00:00 --universe SPY,QQQ,IWM
+janus features materialize --from-store --entity-id panel:sector \
+  --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY \
+  --sector XLK=Technology --sector XLF=Financials
+janus features materialize --from-store --entity-id ACME \
+  --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY
+```
+
+`--from-store` sees only rows with `published_at <= --as-of`, so materialising
+an earlier instant cannot borrow a later print. The same instant over the same
+rows is idempotent (same hashes); a different vector at an existing instant is
+a `conflict` until `--allow-revision`. Too little history is a typed refusal,
+never a zeroed panel: the market vector needs 200 visible closes and each
+sector symbol needs 84. With no `--sector`, the sector vector expects the 11
+SPDR ETFs. `--index SYMBOL=LABEL` adds another ingested symbol's level under
+the label you give it. Without a materialised vector the desk keeps showing the
+labelled contract fixture.
 
 ## Demo
 

@@ -6,6 +6,19 @@ Release v0.2.0
 
 ## [Unreleased]
 
+### Added
+
+- Data pipeline: `janus ingest` runs a shipped adapter through the existing
+  scheduler (retries, dead letters, licence gate) and writes observations, so
+  the six adapters are reachable from the CLI instead of tests only.
+  `janus features materialize --from-store` builds `panel:market`,
+  `panel:sector` or a stock vector out of the price rows visible at `--as-of`
+  and stores it with a digest of those rows. Too little history is a typed
+  refusal, a repeated instant with the same rows is idempotent, and the console
+  banner plus the MCP hints now name the command that actually writes a panel.
+  `--end YYYY-MM-DD` includes that whole UTC day, and yfinance's exclusive end
+  is translated so a daily ingest does not silently drop the final session.
+
 ### Security
 
 - MCP: one store per caller behind `JANUS_MCP_ISOLATION` (#574, #575). With the

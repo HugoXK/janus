@@ -23,7 +23,7 @@
 
 ---
 
-> **状态：** `v0.1.0` 脚手架。point-in-time 存储、技术指标引擎、预测账本、校准原语、人设画像、DSH 插件骨架已经就位。实时数据适配器、大盘/行业/个股看板、完整预测引擎、复盘工作流是下一步。这是研究工具，不是投资建议，也不执行交易。
+> **状态：** `v0.1.0` 脚手架。point-in-time 存储、技术指标引擎、预测账本、校准原语、人设画像、DSH 插件骨架已经就位。数据适配器和大盘/行业/个股看板已接通 store；完整预测引擎、复盘工作流仍在推进。这是研究工具，不是投资建议，也不执行交易。
 
 Janus 有两张脸。**Memory** 记录你相信过什么、当时知道什么、后来对不对；**Foresight** 把这份记录变成关于未来的、可校准的概率。
 
@@ -67,6 +67,8 @@ Janus 是罗马神话里的门神、过渡之神、开端与终结之神，**Jan
 | published / observed 两种模式、快照、分页 | `tests/test_asof.py` |
 | as-of 性质在生成输入下成立 | `tests/test_asof_hypothesis.py` |
 | Tiingo 复权字段正确，重复摄入幂等 | `tests/test_tiingo.py` |
+| 每个已交付适配器都能通过 `janus ingest` 进入 scheduler | `tests/test_ingest_cli.py` |
+| 已存储行情可按 point-in-time 物化出大盘、行业与个股面板 | `tests/test_features_from_store.py` |
 | 实体图能解析 ticker、CIK、名称 | `tests/test_entities.py` |
 | provenance trace 与 as-of 搜索 | `tests/test_provenance.py` |
 | yfinance 复权字段映射 | `tests/test_yfinance.py` |
@@ -226,6 +228,34 @@ uv run janus serve --port 8801
 信念原文）不翻译。日期按所选语言确定格式化（`7 Dec 2026`、
 `2026年12月7日`），不跟随浏览器区域设置。页眉还可切换亮色与暗色，选择保存在
 `janus.theme`，启动脚本在首帧前应用，暗色读者不会先看到一闪而过的亮色。
+
+### 真实数据
+
+控制台自己不发请求。两个命令把仓库里的适配器和读模型接起来，且都遵守
+point-in-time 规则：
+
+```bash
+# 1. 写入观察。Tiingo 需要 TIINGO_API_KEY；FRED 可加 --vintage。
+janus ingest --source tiingo --entities SPY,QQQ,IWM,XLK,XLF \
+  --start 2025-01-01 --end 2026-12-07
+
+# 2. 用这些行物化研究台要读的向量。
+janus features materialize --from-store --entity-id panel:market \
+  --as-of 2026-12-08T00:00:00+00:00 --universe SPY,QQQ,IWM
+janus features materialize --from-store --entity-id panel:sector \
+  --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY \
+  --sector XLK=Technology --sector XLF=Financials
+janus features materialize --from-store --entity-id ACME \
+  --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY
+```
+
+`--from-store` 只读 `published_at <= --as-of` 的行，所以物化过去的时点不会
+借用后来才发布的行情。同一时点、同一批行重复物化是幂等的（哈希相同）；
+同一时点写入不同向量会报 `conflict`，要显式 `--allow-revision`。历史不足
+会明确拒绝，而不是画成 0：大盘向量至少需要 200 条可见收盘价，行业每个代码
+至少 84 条。不传 `--sector` 时按 11 只 SPDR 行业 ETF 计算。`--index
+SYMBOL=LABEL` 会把另一个已摄入代码的点位以你给的名字加入大盘。没有物化向量时，
+研究台继续显示带标注的契约示例。
 
 ## Demo 输出
 

@@ -209,6 +209,9 @@
   "fundamentals quality": {
     "as_of": "--as-of"
   },
+  "ingest": {
+    "time_free": "Fetch observations from a shipped adapter and write them to the store \u2014 it fetches an explicit window from a source and writes it; it selects no stored view"
+  },
   "keys init": {
     "time_free": "Create the first data key for a plaintext store (needs a master key) \u2014 the keyring is administrative state, not a store view"
   },
