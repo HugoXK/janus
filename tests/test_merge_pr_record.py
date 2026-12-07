@@ -39,9 +39,7 @@ def test_a_merge_writes_one_record_with_the_gate_lines_and_row(tmp_path) -> None
     body = str(posts[0]["body"])
     assert body.startswith("## Merge record - owner/repo#12")
     assert f"gated head: {merge_pr_fixture.HEAD}" in body
-    assert (
-        f"merge commit: {merge_pr_fixture.default_merge_sha(tmp_path)}" in body
-    )
+    assert f"merge commit: {merge_pr_fixture.default_merge_sha(tmp_path)}" in body
     assert merge_pr_fixture.default_merge_sha(tmp_path) != merge_pr_fixture.HEAD
     assert "security row: comment 7426738468 at" in body
     for path in merge_pr_fixture.GATE_PATHS:
@@ -258,13 +256,10 @@ def test_the_accept_path_pins_a_merge_that_is_not_the_gated_head(tmp_path) -> No
     assert f"merge commit: {merge}" in body
 
 
-
 # --- #702: the gate tree that cannot bind the merge must refuse first --------
 
 
-def test_a_history_less_tree_without_a_remote_refuses_before_the_merge(
-    tmp_path,
-) -> None:
+def test_a_history_less_tree_without_a_remote_refuses_before_the_merge(tmp_path) -> None:
     """Tonight's gate tree had no commits and no origin; the merge must not run."""
 
     result, log = merge_pr_fixture.run(tmp_path, historyless=True)
@@ -280,9 +275,7 @@ def test_a_history_less_tree_without_a_remote_refuses_before_the_merge(
 def test_a_history_less_tree_with_a_remote_writes_the_record(tmp_path) -> None:
     """A reachable origin carrying the merge commit is enough to bind it."""
 
-    result, _ = merge_pr_fixture.run(
-        tmp_path, historyless=True, with_remote=True
-    )
+    result, _ = merge_pr_fixture.run(tmp_path, historyless=True, with_remote=True)
 
     assert result.returncode == 0, result.stderr
     posts = _posted(tmp_path / "posted.jsonl")
@@ -347,15 +340,11 @@ def test_a_blocked_merge_endpoint_refuses_and_a_clean_retry_merges(tmp_path) -> 
     assert len(_posted(tmp_path / "posted.jsonl")) == 1
 
 
-def test_the_record_is_complete_in_one_write_including_the_size_exception(
-    tmp_path,
-) -> None:
+def test_the_record_is_complete_in_one_write_including_the_size_exception(tmp_path) -> None:
     """Verdict id, cma status id, checker rc and the exception land with it (#702)."""
 
     exception = "Lead exception: 5 files — mkdocs.yml nav line required"
-    result, _ = merge_pr_fixture.run(
-        tmp_path, args=("--size-exception", exception)
-    )
+    result, _ = merge_pr_fixture.run(tmp_path, args=("--size-exception", exception))
 
     assert result.returncode == 0, result.stderr
     posts = _posted(tmp_path / "posted.jsonl")
@@ -376,14 +365,57 @@ def test_a_truncated_gated_head_refuses_the_record_with_no_comment(tmp_path) -> 
     checks = merge_pr_fixture.default_check_runs(head=bad)
 
     result, _ = merge_pr_fixture.run(
-        tmp_path,
-        check_runs=checks,
-        head=bad,
-        extra_env={"GH_HEAD": bad},
+        tmp_path, check_runs=checks, head=bad, extra_env={"GH_HEAD": bad}
     )
 
     assert result.returncode != 0
     assert "gated head" in result.stderr
     assert bad in result.stderr
     assert "not 40 lowercase hex" in result.stderr
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+
+def test_a_multiline_size_exception_cannot_forge_record_lines(tmp_path) -> None:
+    """AC10: the exception is one line, so it cannot add a second row/head."""
+
+    injected = "Lead exception: 5 files\nsecurity row: comment 9999 at " + "a" * 40
+    result, _ = merge_pr_fixture.run(tmp_path, args=("--size-exception", injected))
+
+    assert result.returncode == 0, result.stderr
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+    lines = str(posts[0]["body"]).splitlines()
+    assert sum(line.startswith("gated head:") for line in lines) == 1
+    assert sum(line.startswith("security row:") for line in lines) == 1
+    assert any(line.startswith("lead size exception: ") for line in lines)
+
+
+def test_the_not_required_sentinel_is_carried_verbatim(tmp_path) -> None:
+    """AC12: sub-T2 needs no row; the sentinel must not be read as a binding row."""
+
+    result, log = merge_pr_fixture.run(
+        tmp_path, extra_env={"STUB_SECURITY_ROW": "security row: not required"}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert any(line.startswith("pr merge") for line in log.splitlines()), log
+    body = str(_posted(tmp_path / "posted.jsonl")[0]["body"])
+    assert "security row: not required" in body
+
+
+def test_a_mismatched_security_row_refuses_before_the_merge(tmp_path) -> None:
+    """AC11: a row bound to another head must not be merged and discovered later."""
+
+    other = "abcdef1234567890abcdef1234567890abcdef12"
+    result, log = merge_pr_fixture.run(
+        tmp_path,
+        check_runs=merge_pr_fixture.default_check_runs(head=other),
+        extra_env={"GH_HEAD": other},
+    )
+
+    assert result.returncode != 0
+    assert "security row binds" in result.stderr
+    assert other in result.stderr
+    assert merge_pr_fixture.HEAD in result.stderr
+    assert not any(line.startswith("pr merge") for line in log.splitlines()), log
     assert _posted(tmp_path / "posted.jsonl") == []

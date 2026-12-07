@@ -53,7 +53,11 @@ GATE_STUB = (
     '        print("merge veto: blocked")\n'
     "        return 1\n"
     "    head = os.environ.get('STUB_HEAD', '')\n"
-    "    print('security row: comment 7426738468 at ' + head)\n"
+    "    row = os.environ.get('STUB_SECURITY_ROW')\n"
+    "    if row:\n"
+    "        print(row)\n"
+    "    else:\n"
+    "        print('security row: comment 7426738468 at ' + head)\n"
     '    print("merge veto: clear")\n'
     "    return 0\n"
     "\n"
@@ -354,17 +358,13 @@ def build(
     script_head = _head_commit(checkout, head)
 
     if historyless:
-        # #702: tonight's gate tree was seven copied files plus `git init` — no
-        # commits and no remote, so `git cat-file` for the merge commit failed
-        # after the merge had already landed. With a remote, the merge commit is
-        # reachable from `refs/heads/merged` and the script may fetch it.
+        # #702: tonight's gate tree was seven copied files plus `git init`. With
+        # a remote the merge commit is reachable from `refs/heads/merged`.
         bare = tmp_path / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
         subprocess.run(
-            [
-                "git", "-C", str(checkout), "push", "-q", str(bare),
-                f"{merge_commit}:refs/heads/merged",
-            ],
+            ["git", "-C", str(checkout), "push", "-q", str(bare),
+             f"{merge_commit}:refs/heads/merged"],
             check=True,
         )
         subprocess.run(
@@ -374,10 +374,8 @@ def build(
         shutil.rmtree(checkout / ".git")
         subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
         if with_remote:
-            subprocess.run(
-                ["git", "-C", str(checkout), "remote", "add", "origin", str(bare)],
-                check=True,
-            )
+            subprocess.run(["git", "-C", str(checkout), "remote", "add",
+                            "origin", str(bare)], check=True)
     checks = tmp_path / "checks.json"
     runs = (
         check_runs
@@ -428,12 +426,8 @@ def run(
     args: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     checkout, bin_dir, log, script_head = build(
-        tmp_path,
-        conclusion=conclusion,
-        check_runs=check_runs,
-        head=head,
-        historyless=historyless,
-        with_remote=with_remote,
+        tmp_path, conclusion=conclusion, check_runs=check_runs, head=head,
+        historyless=historyless, with_remote=with_remote,
     )
     scratch = tmp_path / "tmp"
     scratch.mkdir(exist_ok=True)
@@ -443,30 +437,13 @@ def run(
     reviews_path = tmp_path / "reviews.json"
     if not reviews_path.exists():
         reviews_path.write_text(
-            json.dumps(
-                [
-                    {
-                        "id": 7001,
-                        "state": "APPROVED",
-                        "commit_id": HEAD,
-                        "user": {"login": "HugoXK-bot"},
-                    }
-                ]
-            ),
+            json.dumps([{"id": 7001, "state": "APPROVED", "commit_id": HEAD}]),
             encoding="utf-8",
         )
     statuses_path = tmp_path / "statuses.json"
     if not statuses_path.exists():
         statuses_path.write_text(
-            json.dumps(
-                [
-                    {
-                        "id": 8001,
-                        "context": "chief-merge-authorization",
-                        "state": "success",
-                    }
-                ]
-            ),
+            json.dumps([{"id": 8001, "context": "chief-merge-authorization"}]),
             encoding="utf-8",
         )
     labels_path = tmp_path / "labels.json"
