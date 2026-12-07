@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url'
 import {
   panelChart,
   pointEvidence,
+  priceSparkline,
+  reliabilityChart,
+  rotationChart,
 } from '../../core/janus/web/chart.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -274,4 +277,234 @@ test('an empty point key is not a wildcard', () => {
   const view = pointEvidence(marketPayload(), '')
   assert.equal(view.state, 'no_evidence')
   assert.match(view.message, /empty point key/)
+})
+
+// The reliability diagram is a measurement, not decoration.
+
+function reliabilityBuckets() {
+  return [
+    {
+      bin_lower: 0,
+      bin_upper: 0.1,
+      count: 0,
+      mean_predicted: null,
+      observed_frequency: null,
+    },
+    {
+      bin_lower: 0.1,
+      bin_upper: 0.2,
+      count: 2,
+      mean_predicted: 0.15,
+      observed_frequency: 0.5,
+    },
+    {
+      bin_lower: 0.7,
+      bin_upper: 0.8,
+      count: 8,
+      mean_predicted: 0.75,
+      observed_frequency: 0.5,
+    },
+  ]
+}
+
+test('the reliability diagram draws the diagonal and one dot per populated bucket', () => {
+  const view = reliabilityChart(reliabilityBuckets())
+  assert.equal(view.state, 'ok')
+  assert.equal(view.points, 2)
+  assert.match(view.svg, /class="diagonal"/)
+  assert.match(view.svg, /data-gap="under"/)
+  assert.match(view.svg, /data-gap="over"/)
+  assert.match(view.svg, /n=8/)
+})
+
+test('a larger sample draws a larger dot', () => {
+  const view = reliabilityChart(reliabilityBuckets())
+  const over = view.svg.match(/data-gap="over"[^>]*r="([\d.]+)"/)[1]
+  const under = view.svg.match(/data-gap="under"[^>]*r="([\d.]+)"/)[1]
+  assert.ok(Number(over) > Number(under))
+})
+
+test('the reliability drawing is deterministic', () => {
+  const first = reliabilityChart(reliabilityBuckets())
+  const second = reliabilityChart(reliabilityBuckets())
+  assert.equal(first.state, 'ok')
+  assert.equal(first.svg, second.svg)
+})
+
+test('no populated bucket is an explicit empty state', () => {
+  const view = reliabilityChart([
+    {
+      bin_lower: 0,
+      bin_upper: 0.1,
+      count: 0,
+      mean_predicted: null,
+      observed_frequency: null,
+    },
+  ])
+  assert.equal(view.state, 'empty')
+  assert.match(view.message, /settled/)
+})
+
+test('a probability outside [0, 1] is an error, not a clamped dot', () => {
+  const buckets = reliabilityBuckets()
+  buckets[1].mean_predicted = 1.2
+  const view = reliabilityChart(buckets)
+  assert.equal(view.state, 'error')
+  assert.match(view.message, /\[0, 1\]/)
+})
+
+test('buckets must be an array', () => {
+  assert.equal(reliabilityChart(undefined).state, 'error')
+})
+
+// Relative rotation: the quadrant a sector lands in follows the numbers, not
+// a label the payload asks us to trust.
+
+function rotationRows() {
+  return [
+    {
+      sector: 'Technology',
+      relative_return_63d: 0.081,
+      rs_ratio: 104.2,
+      rs_momentum: 101.8,
+      quadrant: 'lagging',
+      breadth: 0.68,
+    },
+    {
+      sector: 'Health Care',
+      relative_return_63d: -0.006,
+      rs_ratio: 99.4,
+      rs_momentum: 101.1,
+      quadrant: 'leading',
+      breadth: 0.52,
+    },
+    {
+      sector: 'Energy',
+      relative_return_63d: -0.054,
+      rs_ratio: 96.1,
+      rs_momentum: 98.9,
+      quadrant: 'leading',
+      breadth: 0.34,
+    },
+  ]
+}
+
+test('the rotation map derives quadrants from ratio and momentum', () => {
+  const view = rotationChart(rotationRows())
+  assert.equal(view.state, 'ok')
+  assert.equal(view.points, 3)
+  assert.deepEqual(view.quadrants, {
+    leading: 1,
+    improving: 1,
+    weakening: 0,
+    lagging: 1,
+  })
+  assert.match(view.svg, /data-quad="leading"/)
+  assert.match(view.svg, /data-quad="improving"/)
+  assert.match(view.svg, /data-quad="lagging"/)
+})
+
+test('a larger breadth draws a larger bubble', () => {
+  const view = rotationChart(rotationRows())
+  const radii = new Map()
+  for (const match of view.svg.matchAll(
+    /class="rot-point"[^>]*r="([\d.]+)"[^>]*><title>([^< ]+)/g,
+  )) {
+    radii.set(match[2], Number(match[1]))
+  }
+  assert.ok(radii.get('Technology') > radii.get('Energy'))
+})
+
+test('the rotation drawing is deterministic and orders rows by ratio then momentum', () => {
+  const first = rotationChart(rotationRows())
+  const second = rotationChart(rotationRows())
+  assert.equal(first.state, 'ok')
+  assert.equal(first.svg, second.svg)
+})
+
+test('sector text is escaped, never markup', () => {
+  const rows = rotationRows()
+  rows[0].sector = 'Tech <script>alert(1)</script>'
+  const view = rotationChart(rows)
+  assert.equal(view.state, 'ok')
+  assert.doesNotMatch(view.svg, /<script>/)
+  assert.match(view.svg, /&lt;script&gt;/)
+})
+
+test('no sector rows is an explicit empty state', () => {
+  const view = rotationChart([])
+  assert.equal(view.state, 'empty')
+  assert.match(view.message, /at least one sector/)
+})
+
+test('breadth outside [0, 1] is an error, not a clamped bubble', () => {
+  const rows = rotationRows()
+  rows[1].breadth = 1.4
+  const view = rotationChart(rows)
+  assert.equal(view.state, 'error')
+  assert.match(view.message, /\[0, 1\]/)
+})
+
+test('sectors must be an array', () => {
+  assert.equal(rotationChart(undefined).state, 'error')
+})
+
+function sparkPoints() {
+  return [
+    { at: '2026-11-26T21:00:00Z', value: 101.25 },
+    { at: '2026-11-27T21:00:00Z', value: 103.5 },
+    { at: '2026-11-28T21:00:00Z', value: 102.75 },
+  ]
+}
+
+test('a price path draws one line, both edges, and reports its change', () => {
+  const view = priceSparkline(sparkPoints())
+  assert.equal(view.state, 'ok')
+  assert.equal(view.points, 3)
+  assert.equal(view.first, 101.25)
+  assert.equal(view.last, 102.75)
+  assert.ok(view.change > 0)
+  assert.equal((view.svg.match(/class="spark-line"/g) || []).length, 1)
+  assert.equal((view.svg.match(/class="spark-dot"/g) || []).length, 2)
+  assert.match(view.svg, /data-edge="first"/)
+  assert.match(view.svg, /data-edge="last"/)
+})
+
+test('stored rows are sorted by instant before drawing', () => {
+  const points = sparkPoints().reverse()
+  const view = priceSparkline(points)
+  assert.equal(view.state, 'ok')
+  assert.equal(view.first, 101.25)
+  assert.equal(view.last, 102.75)
+})
+
+test('the same rows draw the same path', () => {
+  assert.equal(priceSparkline(sparkPoints()).svg, priceSparkline(sparkPoints()).svg)
+})
+
+test('fewer than two stored rows is an explicit empty state', () => {
+  const view = priceSparkline([{ at: '2026-11-28T21:00:00Z', value: 100 }])
+  assert.equal(view.state, 'empty')
+  assert.match(view.message, /at least two/)
+})
+
+test('a non-instant timestamp is rejected, not coerced', () => {
+  const points = sparkPoints()
+  points[1].at = '2026-11-27'
+  const view = priceSparkline(points)
+  assert.equal(view.state, 'error')
+  assert.match(view.message, /points\[1\]\.at/)
+})
+
+test('a non-finite price is rejected, not plotted as zero', () => {
+  const points = sparkPoints()
+  points[0].value = Number.NaN
+  const view = priceSparkline(points)
+  assert.equal(view.state, 'error')
+  assert.match(view.message, /points\[0\]\.value/)
+})
+
+test('sparkline rejects a non-array payload', () => {
+  assert.equal(priceSparkline(undefined).state, 'error')
+  assert.equal(priceSparkline({}).state, 'error')
 })

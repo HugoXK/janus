@@ -82,5 +82,6 @@ nav:
       - "JAN-907": backlog/JAN-907.md
   - Competitive:
       - "2026-12-01 — Market-agent memo: point-in-time memory is the capability, not the analysis": competitive/2026-12-01-market-agent-memory.md
+      - "2026-12-07 — Research-console UI: what to borrow, what to refuse": competitive/2026-12-07-research-console-ui.md
   - Releases:
       - "Releases": releases/README.md

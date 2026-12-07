@@ -18,14 +18,30 @@
     <span class="tagline">Look back to reason forward.</span>
   </div>
   <div class="masthead-tools">
-    <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access">Local access</button>
-    <form class="asof" id="asof-form">
+    <button type="button" class="search-open" id="search-open" aria-haspopup="dialog" aria-controls="palette">
+      <span class="search-glyph" aria-hidden="true">⌕</span>
+      <span>Search</span>
+      <kbd>⌘K</kbd>
+    </button>
+    <div class="asof">
       <label for="asof">as of</label>
-      <input id="asof" name="asof" type="datetime-local" step="60">
-      <button type="submit" class="quiet">Apply</button>
-    </form>
+      <button type="button" class="asof-step" id="asof-prev" aria-label="One day earlier">‹</button>
+      <input id="asof" name="asof" type="datetime-local" step="1">
+      <button type="button" class="asof-step" id="asof-next" aria-label="One day later">›</button>
+      <button type="button" class="quiet" id="asof-now">Now</button>
+    </div>
+    <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access">Local access</button>
   </div>
 </header>
+
+<nav class="tabs" aria-label="Sections">
+  <button type="button" id="tab-overview" data-view="overview" aria-current="page">The desk</button>
+  <button type="button" id="tab-entities" data-view="entities">Entities</button>
+  <button type="button" id="tab-ledger" data-view="ledger">Ledger</button>
+  <button type="button" id="tab-panels" data-view="panels">Panels</button>
+  <button type="button" id="tab-calibration" data-view="calibration">Calibration</button>
+  <span class="tabs-note" id="tabs-note">Read-only · local-first</span>
+</nav>
 
 <section class="access" id="access" hidden aria-labelledby="access-title">
   <h2 id="access-title">Connect to the local ledger</h2>
@@ -54,47 +70,38 @@
 <p class="status" id="status" role="status" aria-live="polite"></p>
 
 <main id="main" tabindex="-1">
-  <section class="view" id="view-today" aria-labelledby="tab-today">
-    <div class="first-run" id="first-run" hidden>
-      <p class="kicker">No entity selected</p>
-      <h2>Memory is kept per entity.</h2>
-      <p>Add a ticker or entity id to the watchlist. Every observation, thesis, and forecast below is read at one point in time, so the date in the masthead is part of the question.</p>
-      <div class="examples" id="first-run-examples"></div>
-    </div>
+  <section class="view" id="view-overview" aria-labelledby="tab-overview">
+    <div id="overview-body"></div>
+  </section>
 
-    <div class="spread" id="spread" hidden>
-      <section class="page memory" aria-labelledby="memory-title">
-        <header class="page-head">
-          <h2 id="memory-title">Memory</h2>
-          <span class="count" id="memory-count"></span>
-        </header>
-        <p class="page-note" id="memory-note"></p>
-        <ol class="ledger" id="memory-list"></ol>
-        <p class="empty" id="memory-empty" hidden></p>
-      </section>
+  <section class="view" id="view-entities" aria-labelledby="tab-entities" hidden>
+    <div id="entities-body"></div>
+  </section>
 
-      <div class="gutter" aria-hidden="true">
-        <span class="gutter-line"></span>
-        <time class="gutter-date" id="gutter-date"></time>
-      </div>
+  <section class="view" id="view-entity" hidden>
+    <div id="entity-body"></div>
+  </section>
 
-      <section class="page foresight" aria-labelledby="foresight-title">
-        <header class="page-head">
-          <h2 id="foresight-title">Foresight</h2>
-          <span class="count" id="foresight-count"></span>
-        </header>
-        <p class="lede" id="lede"></p>
-        <div id="foresight-body"></div>
-      </section>
-    </div>
+  <section class="view" id="view-thesis" hidden>
+    <div id="thesis-body"></div>
   </section>
 
   <section class="view" id="view-ledger" aria-labelledby="tab-ledger" hidden>
     <header class="view-head">
       <div>
         <p class="kicker">Every entry, one page</p>
-        <h2 id="ledger-title">Ledger</h2>
+        <h1 id="ledger-title">Ledger</h1>
       </div>
+    </header>
+    <div class="filter-bar">
+      <label class="filter grow">Find
+        <input id="ledger-search" type="search" placeholder="statement, assumption, id" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="filter">Entity
+        <select id="ledger-entity">
+          <option value="all">all</option>
+        </select>
+      </label>
       <label class="filter">Status
         <select id="ledger-filter">
           <option value="all">all</option>
@@ -105,8 +112,9 @@
           <option value="closed">closed</option>
         </select>
       </label>
-    </header>
-    <p class="page-note">A row opens in place. Assumptions, catalysts, risks, and falsifiers are part of the entry, not a tooltip.</p>
+      <span class="filter-count" id="ledger-count"></span>
+    </div>
+    <p class="page-note">A row opens in place. Assumptions, catalysts, risks, and falsifiers are part of the entry, not a tooltip. Open the page to link one belief on its own.</p>
     <div id="ledger-body"></div>
   </section>
 
@@ -114,10 +122,10 @@
     <header class="view-head">
       <div>
         <p class="kicker">Market · sector · stock</p>
-        <h2>Panels</h2>
+        <h1>Panels</h1>
       </div>
     </header>
-    <p class="page-note">A panel is materialized from stored features. When it is not, Janus says so and names the command instead of drawing a placeholder chart.</p>
+    <p class="page-note">A panel is materialized from stored features. When it is not, Janus says so and names the command instead of drawing a placeholder chart. A drawing is read at the masthead as-of; a row dated after that instant is counted and dropped, never drawn.</p>
     <div class="panel-index" id="panel-index"></div>
     <div id="panel-body"></div>
   </section>
@@ -126,24 +134,28 @@
     <header class="view-head">
       <div>
         <p class="kicker">Settled forecasts only</p>
-        <h2>Calibration</h2>
+        <h1>Calibration</h1>
       </div>
     </header>
+    <p class="page-note">Drawn from settled outcomes only. A dot's size is the number of forecasts in its probability bucket; the diagonal is perfect calibration.</p>
     <div id="calibration-body"></div>
   </section>
 </main>
 
-<nav class="tabs" aria-label="Sections">
-  <button type="button" id="tab-today" data-view="today" aria-current="page">Today</button>
-  <button type="button" id="tab-ledger" data-view="ledger">Ledger</button>
-  <button type="button" id="tab-panels" data-view="panels">Panels</button>
-  <button type="button" id="tab-calibration" data-view="calibration">Calibration</button>
-  <span class="tabs-note" id="tabs-note">Read-only · local-first</span>
-</nav>
-
 <footer class="colophon">
   <p>Janus records what was believed, when it was known, and how it turned out. A probability is not advice.</p>
 </footer>
+
+<dialog class="palette" id="palette" aria-labelledby="palette-title">
+  <h2 class="sr-only" id="palette-title">Search Janus</h2>
+  <form class="palette-search" id="palette-form" method="dialog">
+    <span class="search-glyph" aria-hidden="true">⌕</span>
+    <input id="palette-input" type="search" placeholder="Entity, belief, or section" aria-label="Search entity, belief, or section" autocomplete="off" spellcheck="false">
+    <button type="button" class="palette-close" id="palette-close" aria-label="Close search">Esc</button>
+  </form>
+  <div class="palette-results" id="palette-results" role="listbox" aria-label="Search results"></div>
+  <p class="palette-note"><span>↑ ↓</span> move <span>↵</span> open <span>esc</span> close</p>
+</dialog>
 
 <script type="module" src="/assets/app.js"></script>
 </body>

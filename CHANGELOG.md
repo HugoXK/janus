@@ -165,6 +165,45 @@ Release v0.2.0
 
 ### Added
 
+- Web console: the desk becomes a multi-scene research console. **Entities** is
+  a coverage index from the new `/api/entities` route: it unions entities with
+  a stored observation and entities with a visible belief at the masthead cut,
+  and counts observations, beliefs, probabilities and settled rows with the
+  store's as-of predicates. **Entity** is a full record — a sparkline over
+  stored closes, a filterable observation/belief timeline, the forecast book,
+  and a provenance card naming the cut, kinds, sources, snapshot hash and row
+  ceiling. **Thesis** is a page with assumptions, catalysts, risks and
+  falsifiers, its recorded probabilities, and older/newer navigation. The
+  ledger gained free-text and entity filters and links every row to its own
+  page. A global search palette (`/` or `⌘K`) searches sections, panels,
+  entities and beliefs; hash routes (`#/desk`, `#/entities`, `#/entity/ACME`,
+  `#/thesis/<id>`, `#/ledger`, `#/panels/<id>`, `#/calibration`) carry the
+  `as_of` cut and keep old query links working; the masthead has day-step
+  buttons and `Now`, and each view sets `document.title`. Dates are formatted
+  deterministically in English rather than the browser locale. `[hidden]` now
+  wins over layout `display`, so an empty state no longer leaves stale columns
+  visible. `/api/brief` accepts `?limit=`, and `/api/forecasts` adds
+  `settled_at` only when the settlement is inside the cut.
+- Web console: a point-in-time desk as the landing view. The new `overview`
+  route reads the market panel, the sector cross-section, calibration, theses,
+  forecasts and the watchlist at the masthead `as_of`; it renders a five-card
+  KPI strip, a situation card (indices, regime probabilities, breadth and
+  volatility meters), the reliability diagram, a sector rotation map with a
+  quadrant legend and an exact-value table, per-entity counts, and the latest
+  beliefs. A panel that is not materialized falls back to its contract fixture
+  behind a persistent sample-data banner, never silently. The navigation is now
+  a sticky top bar (`The desk`, `Entities`, `Ledger`, `Panels`, `Calibration`), and
+  the sector panel draws the rotation map instead of an eleven-label bar lane.
+  `rotationChart` joins `panelChart` and `reliabilityChart` in
+  `core/janus/web/chart.js`; the fixture sector cross-section now carries eleven
+  GICS-shaped rows, and the market fixture carries regime probabilities. The
+  strict `style-src 'self'` policy is preserved: progress values use attributes,
+  not inline styles. The web API now serves the materialized market and sector
+  vectors through `market_panel`/`sector_panel` instead of always answering
+  `not_materialized`; a live payload echoes the vector's own `as_of` and puts
+  the caller's instant in `requested_as_of`, and
+  `/api/panels/sector?sector=` selects one row. `docs/competitive/2026-12-07-research-console-ui.md` records the design
+  read behind the layout.
 - Memory: the store names its backend seam (#577). `core/janus/memory/backends/`
   holds `BackendError`, `resolve_backend(dsn)` and `available_backends()`, with
   the moved `sqlite3.connect` in `backends/sqlite.py`; `JanusStore` opens its
@@ -274,7 +313,15 @@ Release v0.2.0
   manifest is required and must describe the exact pack (sha256, scenario count,
   schema), two runs are byte-identical, and the command writes only `--out` —
   no `docs/` file is added or modified.
-
+- Web console charts: the no-build console draws market, sector and stock
+  panels as inline SVG gated on the masthead `as_of`, following the chart
+  contract from #150. A row dated after the selector is counted and dropped; a
+  payload dated before it is labelled with its own materialization time. Exact
+  values are buttons that reveal the
+  sources attached to a point, or say that none are attached. Calibration draws
+  a reliability diagram from settled forecasts only. `core/janus/web/chart.js`
+  is pure: no clock, no random id, escaped payload text, byte-identical output
+  for the same payload and instant.
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
   writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
   `run_id`, `entity_id`, `as_of`, parent/child nesting and a duration;

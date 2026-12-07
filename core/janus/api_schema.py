@@ -40,6 +40,16 @@ def openapi_document() -> dict[str, Any]:
                 "responses": json_response,
             }
         },
+        "/api/entities": {
+            "get": {
+                "summary": "Entities with a record at the cut, with visible counts",
+                "security": security,
+                "parameters": [
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
+        },
         "/api/forecasts": {
             "get": {
                 "summary": "Forecast ledger",
@@ -67,6 +77,7 @@ def openapi_document() -> dict[str, Any]:
                 "parameters": [
                     {"name": "entity_id", "in": "query", "schema": {"type": "string"}},
                     {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer"}},
                 ],
                 "responses": json_response,
             }

@@ -1,13 +1,10 @@
 /**
- * As-of-gated panel chart primitives for the no-build console.
+ * As-of-gated chart primitives for the no-build console.
  *
  * Pure functions only: no clock, no random id, no transport. The same panel
  * payload and selector always produce the same SVG bytes, so a drawing can be
  * asserted in a test and compared in a screenshot. Payload text is data, never
  * markup: every value that reaches the SVG is escaped.
- *
- * This module draws panels and their point evidence. The reliability diagram is
- * `chart-reliability.js`; it imports none of the panel code.
  *
  * The console and the DSH plugin speak the same four states: `ok`,
  * `not_materialized`, `stale`, `error`. A chart never draws an instant nobody
@@ -24,6 +21,14 @@ const ZERO = 62;
 const MAX_BAR = 34;
 const PLOT_WIDTH = WIDTH - PAD * 2;
 const LABEL_LIMIT = 18;
+
+const CAL_SIZE = 360;
+const CAL_PAD = 44;
+const CAL_PLOT = CAL_SIZE - CAL_PAD * 2;
+
+const ROT_SIZE = 560;
+const ROT_PAD = 54;
+const ROT_PLOT = ROT_SIZE - ROT_PAD * 2;
 
 function fail(message) {
   throw new Error(message);
@@ -417,5 +422,351 @@ export function pointEvidence(payload, pointKey) {
       pointKey: key,
       message: `no evidence for ${key}: ${errorMessage(error)}`,
     };
+  }
+}
+
+/**
+ * Relative rotation: RS ratio on x, RS momentum on y, both centred on 100.
+ * Top-right is leading, top-left improving, bottom-right weakening,
+ * bottom-left lagging. Bubble area grows with breadth.
+ */
+export function rotationChart(sectors) {
+  try {
+    if (!Array.isArray(sectors)) fail("sectors must be an array");
+    const rows = [];
+    sectors.forEach((row, index) => {
+      const item = record(row, `sectors[${index}]`);
+      const sector = nonEmpty(item.sector, `sectors[${index}].sector`);
+      const ratio = finite(item.rs_ratio, `sectors[${index}].rs_ratio`);
+      const momentum = finite(item.rs_momentum, `sectors[${index}].rs_momentum`);
+      const breadth = finite(item.breadth, `sectors[${index}].breadth`);
+      const relative = finite(
+        item.relative_return_63d,
+        `sectors[${index}].relative_return_63d`,
+      );
+      if (breadth < 0 || breadth > 1) {
+        fail(`sectors[${index}].breadth must stay inside [0, 1]`);
+      }
+      const quadrant =
+        ratio >= 100 && momentum >= 100
+          ? "leading"
+          : ratio < 100 && momentum >= 100
+            ? "improving"
+            : ratio >= 100 && momentum < 100
+              ? "weakening"
+              : "lagging";
+      rows.push({ sector, ratio, momentum, breadth, relative, quadrant });
+    });
+
+    if (rows.length === 0) {
+      return {
+        state: "empty",
+        message: "No sector rows: a rotation map needs at least one sector.",
+      };
+    }
+
+    rows.sort(
+      (left, right) =>
+        left.ratio - right.ratio ||
+        left.momentum - right.momentum ||
+        (left.sector < right.sector ? -1 : left.sector > right.sector ? 1 : 0),
+    );
+    const deviation = rows.reduce(
+      (max, row) =>
+        Math.max(max, Math.abs(row.ratio - 100), Math.abs(row.momentum - 100)),
+      0,
+    );
+    const span = Math.max(2, Math.ceil(deviation * 1.25));
+    const x = (value) => ROT_PAD + ((value - (100 - span)) / (span * 2)) * ROT_PLOT;
+    const y = (value) =>
+      ROT_PAD + ((100 + span - value) / (span * 2)) * ROT_PLOT;
+
+    const quadrants = { leading: 0, improving: 0, weakening: 0, lagging: 0 };
+    for (const row of rows) quadrants[row.quadrant] += 1;
+
+    const half = ROT_PLOT / 2;
+    const parts = [
+      `<svg class="chart-svg rotation-svg" xmlns="http://www.w3.org/2000/svg" ` +
+        `viewBox="0 0 ${ROT_SIZE} ${ROT_SIZE}" role="img">`,
+      `<title>Relative rotation of ${rows.length} sectors</title>`,
+      `<desc>RS ratio against RS momentum, both centred on 100. Bubbles grow with breadth.</desc>`,
+      `<rect class="rot-quad" data-quad="improving" x="${ROT_PAD}" y="${ROT_PAD}" width="${half}" height="${half}"/>`,
+      `<rect class="rot-quad" data-quad="leading" x="${ROT_PAD + half}" y="${ROT_PAD}" width="${half}" height="${half}"/>`,
+      `<rect class="rot-quad" data-quad="lagging" x="${ROT_PAD}" y="${ROT_PAD + half}" width="${half}" height="${half}"/>`,
+      `<rect class="rot-quad" data-quad="weakening" x="${ROT_PAD + half}" y="${ROT_PAD + half}" width="${half}" height="${half}"/>`,
+    ];
+
+    for (const tick of [100 - span, 100, 100 + span]) {
+      parts.push(
+        `<line class="grid" x1="${x(tick).toFixed(2)}" y1="${ROT_PAD}" ` +
+          `x2="${x(tick).toFixed(2)}" y2="${ROT_PAD + ROT_PLOT}"/>`,
+        `<line class="grid" x1="${ROT_PAD}" y1="${y(tick).toFixed(2)}" ` +
+          `x2="${ROT_PAD + ROT_PLOT}" y2="${y(tick).toFixed(2)}"/>`,
+        `<text class="tick" x="${x(tick).toFixed(2)}" y="${ROT_PAD + ROT_PLOT + 16}" ` +
+          `text-anchor="middle">${tick}</text>`,
+        `<text class="tick" x="${ROT_PAD - 10}" y="${(y(tick) + 3).toFixed(2)}" ` +
+          `text-anchor="end">${tick}</text>`,
+      );
+    }
+
+    const labels = [
+      ["improving", ROT_PAD + 10, ROT_PAD + 18, "start"],
+      ["leading", ROT_PAD + ROT_PLOT - 10, ROT_PAD + 18, "end"],
+      ["lagging", ROT_PAD + 10, ROT_PAD + ROT_PLOT - 10, "start"],
+      ["weakening", ROT_PAD + ROT_PLOT - 10, ROT_PAD + ROT_PLOT - 10, "end"],
+    ];
+    for (const [name, lx, ly, anchor] of labels) {
+      parts.push(
+        `<text class="rot-label" x="${lx}" y="${ly}" text-anchor="${anchor}">${name}</text>`,
+      );
+    }
+
+    // Names live in the legend below the drawing, not on the bubbles: a real
+    // cross-section clusters near the centre, and eleven labels there collide
+    // into unreadable strings. The `<title>` keeps each bubble identifiable on
+    // hover and to a screen reader.
+    rows.forEach((row) => {
+      const radius = 7 + 9 * Math.sqrt(row.breadth);
+      const cx = x(row.ratio);
+      const cy = y(row.momentum);
+      parts.push(
+        `<circle class="rot-point" data-quad="${row.quadrant}" ` +
+          `data-sector="${escapeXml(row.sector)}" ` +
+          `cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${radius.toFixed(2)}">` +
+          `<title>${escapeXml(row.sector)} · RS ratio ${row.ratio.toFixed(1)} · ` +
+          `momentum ${row.momentum.toFixed(1)} · breadth ${(row.breadth * 100).toFixed(0)}% · ` +
+          `63d ${(row.relative * 100).toFixed(1)}%</title>` +
+          `</circle>`,
+      );
+    });
+
+    parts.push(
+      `<text class="axis-title" x="${ROT_PAD + ROT_PLOT / 2}" y="${ROT_SIZE - 12}" ` +
+        `text-anchor="middle">RS ratio</text>`,
+      `<text class="axis-title" x="16" y="${ROT_PAD + ROT_PLOT / 2}" ` +
+        `text-anchor="middle" transform="rotate(-90 16 ${ROT_PAD + ROT_PLOT / 2})">` +
+        `RS momentum</text>`,
+      "</svg>",
+    );
+
+    return {
+      state: "ok",
+      svg: parts.join(""),
+      points: rows.length,
+      span,
+      quadrants,
+      rows: rows.map((row) => ({ ...row })),
+    };
+  } catch (error) {
+    return { state: "error", message: errorMessage(error) };
+  }
+}
+
+/**
+ * A reliability diagram: stated probability on x, observed frequency on y, the
+ * diagonal for perfect calibration. A dot's radius encodes the bucket's count.
+ * Empty buckets are not drawn and are not counted as measured.
+ */
+export function reliabilityChart(buckets) {
+  try {
+    if (!Array.isArray(buckets)) fail("reliability buckets must be an array");
+    const usable = [];
+    buckets.forEach((bucket, index) => {
+      const item = record(bucket, `reliability[${index}]`);
+      const count = finite(item.count, `reliability[${index}].count`);
+      if (!Number.isInteger(count) || count < 0) {
+        fail(`reliability[${index}].count must be a non-negative integer`);
+      }
+      if (count === 0) return;
+      const predicted = finite(
+        item.mean_predicted,
+        `reliability[${index}].mean_predicted`,
+      );
+      const observed = finite(
+        item.observed_frequency,
+        `reliability[${index}].observed_frequency`,
+      );
+      if (predicted < 0 || predicted > 1 || observed < 0 || observed > 1) {
+        fail(`reliability[${index}] must stay inside [0, 1]`);
+      }
+      usable.push({ count, predicted, observed });
+    });
+
+    if (usable.length === 0) {
+      return {
+        state: "empty",
+        message: "No populated bucket: a reliability diagram needs settled forecasts.",
+      };
+    }
+
+    usable.sort(
+      (left, right) =>
+        left.predicted - right.predicted ||
+        left.observed - right.observed ||
+        left.count - right.count,
+    );
+    const maxCount = usable.reduce((max, bucket) => Math.max(max, bucket.count), 0);
+    const x = (value) => CAL_PAD + value * CAL_PLOT;
+    const y = (value) => CAL_PAD + (1 - value) * CAL_PLOT;
+
+    const parts = [
+      `<svg class="chart-svg reliability-svg" xmlns="http://www.w3.org/2000/svg" ` +
+        `viewBox="0 0 ${CAL_SIZE} ${CAL_SIZE}" role="img">`,
+      `<title>Reliability diagram</title>`,
+      `<desc>Stated probability against observed frequency. The diagonal is perfect calibration.</desc>`,
+      `<rect class="cal-frame" x="${CAL_PAD}" y="${CAL_PAD}" ` +
+        `width="${CAL_PLOT}" height="${CAL_PLOT}"/>`,
+    ];
+
+    for (const tick of [0, 0.25, 0.5, 0.75, 1]) {
+      parts.push(
+        `<line class="grid" x1="${x(tick).toFixed(2)}" y1="${CAL_PAD}" ` +
+          `x2="${x(tick).toFixed(2)}" y2="${CAL_PAD + CAL_PLOT}"/>`,
+      );
+      parts.push(
+        `<line class="grid" x1="${CAL_PAD}" y1="${y(tick).toFixed(2)}" ` +
+          `x2="${CAL_PAD + CAL_PLOT}" y2="${y(tick).toFixed(2)}"/>`,
+      );
+      if (tick === 0 || tick === 0.5 || tick === 1) {
+        parts.push(
+          `<text class="tick" x="${x(tick).toFixed(2)}" ` +
+            `y="${CAL_PAD + CAL_PLOT + 18}" text-anchor="middle">${tick.toFixed(1)}</text>`,
+        );
+        parts.push(
+          `<text class="tick" x="${CAL_PAD - 10}" y="${(y(tick) + 3).toFixed(2)}" ` +
+            `text-anchor="end">${tick.toFixed(1)}</text>`,
+        );
+      }
+    }
+
+    parts.push(
+      `<line class="diagonal" x1="${CAL_PAD}" y1="${CAL_PAD + CAL_PLOT}" ` +
+        `x2="${CAL_PAD + CAL_PLOT}" y2="${CAL_PAD}"/>`,
+    );
+
+    for (const bucket of usable) {
+      const radius = 3 + 6 * Math.sqrt(bucket.count / maxCount);
+      const gap =
+        bucket.observed < bucket.predicted
+          ? "over"
+          : bucket.observed > bucket.predicted
+            ? "under"
+            : "even";
+      parts.push(
+        `<circle class="cal-point" data-gap="${gap}" ` +
+          `cx="${x(bucket.predicted).toFixed(2)}" cy="${y(bucket.observed).toFixed(2)}" ` +
+          `r="${radius.toFixed(2)}">` +
+          `<title>stated ${bucket.predicted.toFixed(2)} · observed ${bucket.observed.toFixed(2)} · n=${bucket.count}</title>` +
+          `</circle>`,
+      );
+    }
+
+    parts.push(
+      `<text class="axis-title" x="${CAL_PAD + CAL_PLOT / 2}" y="${CAL_SIZE - 8}" ` +
+        `text-anchor="middle">stated probability</text>`,
+    );
+    parts.push(
+      `<text class="axis-title" x="14" y="${CAL_PAD + CAL_PLOT / 2}" ` +
+        `text-anchor="middle" transform="rotate(-90 14 ${CAL_PAD + CAL_PLOT / 2})">` +
+        `observed frequency</text>`,
+    );
+    parts.push("</svg>");
+
+    return { state: "ok", svg: parts.join(""), points: usable.length, maxCount };
+  } catch (error) {
+    return { state: "error", message: errorMessage(error) };
+  }
+}
+
+/**
+ * A sparkline over stored observations, not a market series.
+ *
+ * The caller passes rows it already read at one cut. The drawing is scaled to
+ * the rows given, so a reader cannot mistake the first point for "the start of
+ * history": the caption states the window and the count. Two points are the
+ * minimum; one point is not a line and is refused rather than drawn flat.
+ */
+export function priceSparkline(points) {
+  try {
+    if (!Array.isArray(points)) fail("sparkline points must be an array");
+    const usable = points.map((point, index) => {
+      const item = record(point, `points[${index}]`);
+      return {
+        at: instant(item.at, `points[${index}].at`),
+        value: finite(item.value, `points[${index}].value`),
+      };
+    });
+    usable.sort((left, right) => left.at - right.at || left.value - right.value);
+    if (usable.length < 2) {
+      return {
+        state: "empty",
+        message: "A line needs at least two stored observations.",
+      };
+    }
+
+    const width = 720;
+    const height = 150;
+    const padX = 14;
+    const padTop = 18;
+    const padBottom = 20;
+    const low = Math.min(...usable.map((point) => point.value));
+    const high = Math.max(...usable.map((point) => point.value));
+    const spread = high - low;
+    const pad = spread === 0 ? Math.max(Math.abs(high) * 0.01, 0.01) : spread * 0.08;
+    const floor = low - pad;
+    const ceiling = high + pad;
+    const x = (at) =>
+      usable[0].at === usable.at(-1).at
+        ? padX + (width - padX * 2) / 2
+        : padX +
+          ((at - usable[0].at) / (usable.at(-1).at - usable[0].at)) *
+            (width - padX * 2);
+    const y = (value) =>
+      padTop +
+      (1 - (value - floor) / (ceiling - floor)) * (height - padTop - padBottom);
+
+    const line = usable
+      .map((point, index) => `${index === 0 ? "M" : "L"}${x(point.at).toFixed(2)},${y(point.value).toFixed(2)}`)
+      .join(" ");
+    const area =
+      `${line} L${x(usable.at(-1).at).toFixed(2)},${(height - padBottom).toFixed(2)} ` +
+      `L${x(usable[0].at).toFixed(2)},${(height - padBottom).toFixed(2)} Z`;
+    const first = usable[0].value;
+    const last = usable.at(-1).value;
+    const change = first === 0 ? null : (last - first) / Math.abs(first);
+    const changeText =
+      change === null ? "" : `, change ${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)} percent`;
+
+    const parts = [
+      `<svg class="chart-svg spark-svg" xmlns="http://www.w3.org/2000/svg" ` +
+        `viewBox="0 0 ${width} ${height}" role="img">`,
+      `<title>Stored observations</title>`,
+      `<desc>${usable.length} stored observations, first ${first}, last ${last}${changeText}.</desc>`,
+      `<line class="spark-base" x1="${padX}" y1="${(height - padBottom).toFixed(2)}" ` +
+        `x2="${width - padX}" y2="${(height - padBottom).toFixed(2)}"/>`,
+      `<path class="spark-area" d="${area}"/>`,
+      `<path class="spark-line" d="${line}"/>`,
+    ];
+    for (const [index, point] of usable.entries()) {
+      if (index !== 0 && index !== usable.length - 1) continue;
+      parts.push(
+        `<circle class="spark-dot" data-edge="${index === 0 ? "first" : "last"}" ` +
+          `cx="${x(point.at).toFixed(2)}" cy="${y(point.value).toFixed(2)}" r="${index === 0 ? 2.5 : 3.5}"/>`,
+      );
+    }
+    parts.push("</svg>");
+
+    return {
+      state: "ok",
+      svg: parts.join(""),
+      points: usable.length,
+      first,
+      last,
+      change,
+      from: usable[0].at,
+      to: usable.at(-1).at,
+    };
+  } catch (error) {
+    return { state: "error", message: errorMessage(error) };
   }
 }

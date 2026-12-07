@@ -24,6 +24,7 @@ STATIC_FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "chart.js": "text/javascript; charset=utf-8",
     "favicon.svg": "image/svg+xml",
 }
 WEB_CSP = (
@@ -137,20 +138,86 @@ def _fixture(panel: str) -> dict[str, Any]:
             volatility={"percentile": 0.41, "vix": 16.8},
             indices={"SPX": 6025.0, "NDX": 21480.0},
             features_hash="fixture-market",
+            regime_probabilities={"risk-on": 0.58, "neutral": 0.29, "risk-off": 0.13},
+            regime_stability=0.76,
+            regime_model="fixture",
             drift=_fixture_drift(as_of),
         )
     elif panel == "sector":
         import pandas as pd
 
+        # A full GICS-shaped cross-section, so the rotation map is exercised
+        # with more than a diagonal pair. Technology stays first and leading:
+        # the contract test for the fixture pins that row.
         sectors = pd.DataFrame(
             {
-                "relative_return_63d": [0.081, -0.024],
-                "rs_ratio": [104.2, 96.1],
-                "rs_momentum": [101.8, 98.9],
-                "quadrant": ["leading", "lagging"],
-                "breadth": [0.68, 0.34],
+                "relative_return_63d": [
+                    0.081,
+                    0.052,
+                    0.037,
+                    0.024,
+                    -0.006,
+                    0.011,
+                    -0.018,
+                    -0.021,
+                    -0.030,
+                    -0.038,
+                    -0.054,
+                ],
+                "rs_ratio": [
+                    104.2,
+                    102.1,
+                    101.6,
+                    100.9,
+                    99.4,
+                    100.2,
+                    98.8,
+                    99.1,
+                    98.2,
+                    97.6,
+                    96.1,
+                ],
+                "rs_momentum": [
+                    101.8,
+                    101.2,
+                    100.9,
+                    100.4,
+                    101.1,
+                    99.3,
+                    100.3,
+                    99.4,
+                    98.7,
+                    98.9,
+                    98.9,
+                ],
+                "quadrant": [
+                    "leading",
+                    "leading",
+                    "leading",
+                    "leading",
+                    "improving",
+                    "weakening",
+                    "improving",
+                    "lagging",
+                    "lagging",
+                    "lagging",
+                    "lagging",
+                ],
+                "breadth": [0.68, 0.61, 0.57, 0.55, 0.52, 0.48, 0.44, 0.41, 0.39, 0.36, 0.34],
             },
-            index=["Technology", "Energy"],
+            index=[
+                "Technology",
+                "Communication Services",
+                "Industrials",
+                "Financials",
+                "Health Care",
+                "Consumer Discretionary",
+                "Consumer Staples",
+                "Materials",
+                "Real Estate",
+                "Utilities",
+                "Energy",
+            ],
         )
         dashboard = build_sector_dashboard(
             as_of=as_of,
@@ -371,8 +438,17 @@ class JanusHandler(BaseHTTPRequestHandler):
                 if params.get("fixture") in {"1", "true", "yes"}:
                     self._json(200, _fixture(panel))
                     return
-                if panel != "stock":
-                    self._json(200, _not_materialized(panel))
+                if panel == "market":
+                    self._json(200, self.service.market_panel(_as_of(params)))
+                    return
+                if panel == "sector":
+                    self._json(
+                        200,
+                        self.service.sector_panel(
+                            _as_of(params),
+                            name=params.get("sector") or None,
+                        ),
+                    )
                     return
                 entity_id = params.get("entity_id", "")
                 if not entity_id:
@@ -386,6 +462,9 @@ class JanusHandler(BaseHTTPRequestHandler):
                     )
                 else:
                     self._json(200, dashboard)
+                return
+            if parsed.path == "/api/entities":
+                self._json(200, self.service.entity_index(_as_of(params)))
                 return
             if parsed.path == "/api/as_of":
                 entity_id = params.get("entity_id", "")
@@ -416,27 +495,44 @@ class JanusHandler(BaseHTTPRequestHandler):
                 )
                 return
             if parsed.path == "/api/forecasts":
-                self._json(
-                    200,
-                    [
-                        prediction.model_dump(mode="json")
-                        for prediction in self.service.store.list_predictions(
-                            thesis_id=params.get("thesis_id") or None,
-                            as_of=_strict_as_of(params),
-                        )
-                    ],
-                )
+                cut = _strict_as_of(params)
+                rows = [
+                    prediction.model_dump(mode="json")
+                    for prediction in self.service.store.list_predictions(
+                        thesis_id=params.get("thesis_id") or None,
+                        as_of=cut,
+                    )
+                ]
+                # An outcome is attached to the prediction row, but a reader at
+                # a cut must not learn that it was realized later. The extra
+                # field names the settlement instant only when it is inside the
+                # cut; the console uses that, never `outcome_id` alone.
+                for row in rows:
+                    outcome_id = row.get("outcome_id")
+                    if not outcome_id:
+                        continue
+                    outcome = self.service.store.get_outcome(str(outcome_id))
+                    if outcome is not None and (cut is None or outcome.realized_at <= cut):
+                        row["settled_at"] = outcome.realized_at.isoformat()
+                    else:
+                        # At an earlier cut the prediction is open, even if the
+                        # store now knows its outcome. Clearing the id keeps
+                        # the response honest instead of merely omitting the
+                        # settlement date.
+                        row["outcome_id"] = None
+                self._json(200, rows)
                 return
             if parsed.path == "/api/calibrate":
                 self._json(200, self.service.calibrate(as_of=_strict_as_of(params)))
                 return
             if parsed.path == "/api/brief":
+                limit = int(params["limit"]) if params.get("limit") else 10
                 self._json(
                     200,
                     self.service.brief(
                         params.get("entity_id", ""),
                         params.get("as_of"),
-                        limit=10,
+                        limit=limit,
                     ),
                 )
                 return

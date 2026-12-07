@@ -320,10 +320,43 @@ console stay reachable without the token, and the `/metrics` per-path counter is
 capped (extra paths fold into one overflow bucket) so it cannot be grown without
 bound. Binding stays loopback-only: none of this makes the server safe to expose.
 
-The design is one ledger read at one instant. The masthead carries the `as of`
-time; the left page is what was believed then, the right page is what the ledger
-expected next. Choosing a ticker re-reads both pages at that instant, so the
-date is part of the question rather than chrome around it.
+The design is one ledger read at one instant. The default **desk** answers the
+scanning question: a KPI strip for regime, breadth, volatility, calibration and
+coverage (each KPI opens the panel or page that explains it); a situation card
+with index levels and regime probabilities; a sector rotation map (RS ratio
+against RS momentum, bubbles sized by breadth) with a leader/laggard line and a
+table of exact values; the reliability diagram; the watchlist; and the latest
+beliefs. The masthead carries the `as of` time with day-step buttons and `Now`,
+and every card obeys it. A shareable hash route pins what you were reading:
+`#/desk`, `#/entities`, `#/entity/ACME`, `#/thesis/<id>`, `#/ledger`,
+`#/panels/market`, `#/calibration`, with `?as_of=` attached to the hash. Old
+`?view=&entity=` links still resolve. `Search` (`/` or `⌘K`) searches sections,
+panels, entities and beliefs in one list, and per-view `document.title` keeps
+tabs distinguishable.
+
+The drill-downs are pages, not sidebars: **Entities** is a filterable coverage
+index that unions every entity with an observation and every entity with a
+visible belief; **Entity** is one record with a stored price path, a filterable
+timeline of observations and beliefs, the forecast book and a provenance card;
+**Thesis** is one belief with its assumptions, catalysts, risks and falsifiers,
+its recorded probabilities and older/newer navigation. **Ledger** adds a
+free-text filter and an entity filter over every belief and opens each row in
+place. Dates are rendered in one deterministic English form (`7 Dec 2026`,
+`7 Dec 2026 · 11:05`), never the browser locale.
+
+Panels draw from the same instant. A chart is gated on the masthead `as_of`; a
+row dated after it is counted and dropped, never drawn, and a payload dated
+before it is labelled with its own materialization time. Every point is also a
+button: selecting one shows the source lines attached to it, or says plainly
+that the payload carries no per-point evidence. A sector panel is a
+cross-section, so it draws the rotation map and its exact-value table instead of
+forcing eleven names into one bar lane. Calibration draws the reliability
+diagram from settled forecasts only, so an empty bucket is absent rather than a
+dot at zero. When a panel is not materialized, the desk offers a clearly
+labelled contract fixture and keeps a sample-data banner on screen; it never
+presents the fixture as stored data. The drawing code is pure
+(`core/janus/web/chart.js`): no clock, no random id, escaped payload text, and
+byte-identical output for the same payload and instant.
 
 It calls only the documented `/api/*` routes and is read-only. With the token
 generated at startup, a same-origin deployment can inject the bearer token at

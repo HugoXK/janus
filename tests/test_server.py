@@ -81,6 +81,36 @@ def test_brief(base_url) -> None:
     assert payload["sector"]["status"] == "not_materialized"
 
 
+def test_brief_limit_bounds_the_observation_page(base_url) -> None:
+    payload = _get(f"{base_url}/api/brief?entity_id=ACME&limit=1")
+    assert len(payload["observations"]) <= 1
+
+
+def test_entity_index_lists_entities_with_stored_rows(base_url) -> None:
+    payload = _get(f"{base_url}/api/entities")
+    assert payload["as_of"].endswith("+00:00") or payload["as_of"].endswith("Z")
+    row = next(item for item in payload["entities"] if item["entity_id"] == "ACME")
+    assert row["observations"] >= 1
+    assert "theses" in row and "forecasts" in row and "settled" in row
+    assert row["last_published_at"]
+
+
+def test_entity_index_unions_thesis_only_entities(cut_base_url) -> None:
+    cut = _get(f"{cut_base_url}/api/entities?as_of={CUT}")
+    row = next(item for item in cut["entities"] if item["entity_id"] == "ACME")
+    assert row["theses"] == 1
+    assert row["forecasts"] == 1
+    # The outcome was realized before the cut, so it is settled inside it.
+    assert row["settled"] == 1
+    uncut = next(
+        item
+        for item in _get(f"{cut_base_url}/api/entities")["entities"]
+        if item["entity_id"] == "ACME"
+    )
+    assert uncut["theses"] == 2
+    assert uncut["forecasts"] == 2
+
+
 def test_panel_index(base_url) -> None:
     payload = _get(f"{base_url}/api/panels")
     assert {row["id"] for row in payload} == {"market", "sector", "stock"}
@@ -112,8 +142,22 @@ def test_panel_fixtures_match_contracts(base_url) -> None:
     }
     assert market["drift"]["thresholds"]["brier"] == 0.05
     assert market["drift"]["digest"]
+    # The desk reads these two beyond the base contract: a probability split
+    # for the regime bar and a full cross-section for the rotation map.
+    assert market["regime_probabilities"] == {
+        "risk-on": 0.58,
+        "neutral": 0.29,
+        "risk-off": 0.13,
+    }
     assert sector["benchmark"] == "SPX"
+    assert len(sector["sectors"]) == 11
     assert sector["sectors"][0]["quadrant"] == "leading"
+    assert {row["quadrant"] for row in sector["sectors"]} == {
+        "leading",
+        "improving",
+        "weakening",
+        "lagging",
+    }
     assert stock["entity_id"] == "AAPL"
     assert stock["features_hash"] == "fixture-stock"
 
@@ -136,6 +180,61 @@ def test_stock_panel_reports_missing_features(base_url) -> None:
     )
     assert payload["status"] == "not_materialized"
     assert payload["entity_id"] == "MISSING"
+
+
+def test_market_and_sector_panels_use_materialized_features() -> None:
+    store = JanusStore(":memory:")
+    as_of = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    features = FeatureStore(store)
+    features.materialize(
+        "panel:market",
+        as_of,
+        {
+            "regime": "risk-on",
+            "breadth": {"percent_above_ma": 0.62, "mcclellan": 12.4},
+            "volatility": {"percentile": 0.41, "vix": 16.8},
+            "indices": {"SPX": 6025.0},
+            "regime_probabilities": {"risk-on": 0.58, "neutral": 0.29},
+            "regime_stability": 0.76,
+        },
+    )
+    features.materialize(
+        "panel:sector",
+        as_of,
+        {
+            "benchmark": "SPX",
+            "sectors": [
+                {
+                    "sector": "Technology",
+                    "relative_return_63d": 0.081,
+                    "rs_ratio": 104.2,
+                    "rs_momentum": 101.8,
+                    "quadrant": "leading",
+                    "breadth": 0.68,
+                }
+            ],
+        },
+    )
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    cut = "2026-01-03T00:00:00%2B00:00"
+    try:
+        market = _get(f"{url}/api/panels/market?as_of={cut}")
+        assert market["regime"] == "risk-on"
+        assert market["regime_probabilities"]["risk-on"] == 0.58
+        assert market["as_of"].startswith("2026-01-02")
+        assert market["requested_as_of"].startswith("2026-01-03")
+
+        sector = _get(f"{url}/api/panels/sector?as_of={cut}")
+        assert sector["benchmark"] == "SPX"
+        assert sector["sectors"][0]["sector"] == "Technology"
+        assert sector["sectors"][0]["quadrant"] == "leading"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 def test_stock_panel_requires_entity(base_url) -> None:
@@ -235,12 +334,30 @@ def test_web_console_and_assets_are_served(base_url) -> None:
     for name, expected in (
         ("app.css", "text/css"),
         ("app.js", "text/javascript"),
+        ("chart.js", "text/javascript"),
         ("favicon.svg", "image/svg+xml"),
     ):
         status, content_type, body, _ = _get_text(f"{base_url}/assets/{name}")
         assert status == 200
         assert content_type.startswith(expected)
         assert body
+
+    # The console is split at the chart seam; a missing static entry must fail
+    # here rather than as a blank figure in a browser.
+    _, _, app_js, _ = _get_text(f"{base_url}/assets/app.js")
+    assert b'from "./chart.js"' in app_js
+    assert b"rotationChart" in app_js
+    assert b"priceSparkline" in app_js
+
+    # The desk is the landing view, and its chart module is wired by name.
+    _, _, index_html, _ = _get_text(f"{base_url}/")
+    assert b'id="view-overview"' in index_html
+    assert b'data-view="overview"' in index_html
+    assert b'id="view-entities"' in index_html
+    assert b'id="view-entity"' in index_html
+    assert b'id="view-thesis"' in index_html
+    assert b'id="palette"' in index_html
+    assert b'id="ledger-search"' in index_html
 
     status, content_type, body, _ = _get_text(f"{base_url}/favicon.svg")
     assert status == 200
@@ -588,3 +705,69 @@ def test_openapi_contract_lists_the_as_of_cut_on_the_three_routes(
         as_of = next(item for item in parameters if item["name"] == "as_of")
         assert as_of["in"] == "query"
         assert as_of["schema"] == {"type": "string", "format": "date-time"}
+
+
+@pytest.fixture()
+def late_settlement_base_url():
+    """A prediction visible before ``CUT`` whose outcome lands after it."""
+
+    store = JanusStore(":memory:")
+    store.insert_thesis(
+        Thesis(
+            id="th-open",
+            entity_id="ACME",
+            horizon="1M",
+            statement="open at the cut",
+            created_at=BEFORE_CUT,
+            as_of=BEFORE_CUT,
+        )
+    )
+    store.insert_prediction(
+        Prediction(
+            id="pred-open",
+            thesis_id="th-open",
+            target="direction",
+            horizon="1M",
+            probability=0.6,
+            model_version="logit-v1",
+            features_hash="features-open",
+            created_at=BEFORE_CUT,
+            as_of=BEFORE_CUT,
+        )
+    )
+    store.insert_outcome(
+        Outcome(
+            id="out-open",
+            prediction_id="pred-open",
+            realized_value={"direction": "up"},
+            realized_at=AFTER_CUT,
+            source="fixture",
+            score=1.0,
+        )
+    )
+    store.attach_outcome("pred-open", "out-open")
+    server = make_server(store, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield url
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_a_later_settlement_is_not_visible_at_the_cut(late_settlement_base_url) -> None:
+    cut = _get(f"{late_settlement_base_url}/api/forecasts?as_of={CUT}")
+    assert [row["id"] for row in cut] == ["pred-open"]
+    assert cut[0]["outcome_id"] is None
+    assert "settled_at" not in cut[0]
+
+    now = _get(f"{late_settlement_base_url}/api/forecasts")
+    assert now[0]["outcome_id"] == "out-open"
+    assert now[0]["settled_at"].startswith("2026-03-01")
+
+    brief = _get(f"{late_settlement_base_url}/api/brief?entity_id=ACME&as_of={CUT}")
+    assert brief["forecasts"][0]["outcome_id"] is None
+    assert "settled_at" not in brief["forecasts"][0]
