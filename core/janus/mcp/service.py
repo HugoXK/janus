@@ -657,14 +657,28 @@ class JanusService:
 
         Read from the store rather than through ``list_forecasts``: the brief is
         a snapshot, so the #492 page bound must not cut it (#509).
+
+        A row whose outcome was realized after ``stamp`` is served as open: its
+        ``outcome_id`` is cleared and no ``settled_at`` is added, so a brief at
+        an earlier instant cannot reveal a later settlement. A row settled at or
+        before the cut carries ``settled_at``, the field the console reads.
         """
 
         self.require_read("janus_forecast_list")
-        return [
-            _dump(prediction)
-            for prediction in self.store.list_predictions()
-            if prediction.as_of <= stamp
-        ]
+        rows: list[dict[str, Any]] = []
+        for prediction in self.store.list_predictions():
+            if prediction.as_of > stamp:
+                continue
+            row = _dump(prediction)
+            outcome_id = row.get("outcome_id")
+            if outcome_id:
+                outcome = self.store.get_outcome(str(outcome_id))
+                if outcome is not None and outcome.realized_at <= stamp:
+                    row["settled_at"] = outcome.realized_at.isoformat()
+                else:
+                    row["outcome_id"] = None
+            rows.append(row)
+        return rows
 
     def thesis_transition(
         self,
@@ -2011,6 +2025,71 @@ class JanusService:
             "total_at_as_of": total,
             "snapshot_hash": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         }
+
+    def entity_index(self, as_of: str | datetime | None = None) -> dict[str, Any]:
+        """Every entity with a record at the cut, and the counts visible then.
+
+        The console needs a coverage view that does not silently omit an entity
+        just because it has observations but no thesis, or a thesis but no
+        observation. Both populations are unioned at the same instant, and the
+        totals come from the store's as-of predicates rather than from a
+        post-filtered page. The newest row is read with ``limit=1`` so the
+        index does not materialise each entity's whole history.
+        """
+
+        self.require_read("janus_entity_list")
+        stamp = _parse_time(as_of) if as_of is not None else datetime.now(timezone.utc)
+        theses = self._theses_visible_at(stamp)
+        forecasts = self._forecasts_visible_at(stamp)
+        entity_ids = set(self.store.entities_with_observations_as_of(stamp))
+        entity_ids.update(
+            thesis["entity_id"]
+            for thesis in theses
+            if thesis.get("entity_id")
+        )
+        rows: list[dict[str, Any]] = []
+        for entity_id in sorted(entity_ids):
+            observations = self.store.count_observations_as_of(entity_id, stamp)
+            newest = self.store.query_observations_as_of(
+                entity_id, stamp, limit=1, newest_first=True
+            )
+            entity_theses = [
+                thesis for thesis in theses if thesis.get("entity_id") == entity_id
+            ]
+            thesis_ids = {thesis["id"] for thesis in entity_theses}
+            probabilities = [
+                forecast
+                for forecast in forecasts
+                if forecast.get("thesis_id") in thesis_ids
+            ]
+            settled = sum(
+                1 for forecast in probabilities if forecast.get("settled_at")
+            )
+            last = newest[0] if newest else None
+            value = getattr(last, "value", None) or {}
+            rows.append(
+                {
+                    "entity_id": entity_id,
+                    "observations": observations,
+                    "theses": len(entity_theses),
+                    "forecasts": len(probabilities),
+                    "settled": settled,
+                    "last_published_at": (
+                        last.published_at.isoformat() if last is not None else None
+                    ),
+                    "last_kind": last.kind if last is not None else None,
+                    "last_source": last.source if last is not None else None,
+                    "last_title": value.get("title"),
+                }
+            )
+        rows.sort(
+            key=lambda row: (
+                str(row.get("last_published_at") or ""),
+                row["entity_id"],
+            ),
+            reverse=True,
+        )
+        return serve({"as_of": stamp.isoformat(), "entities": rows}, "stored")
 
     def stock_dashboard(
         self, entity_id: str, as_of: str | datetime

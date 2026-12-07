@@ -1,5 +1,22 @@
-import { panelChart, pointEvidence } from "./chart.js";
+import {
+  panelChart,
+  pointEvidence,
+  priceSparkline,
+  rotationChart,
+  setChartLocale,
+} from "./chart.js";
 import { reliabilityChart } from "./chart-reliability.js";
+import {
+  LOCALE_KEY,
+  THEME_KEY,
+  detectLocale,
+  formatDate,
+  formatRange,
+  formatStamp,
+  isLocale,
+  parseDate,
+  translator,
+} from "./i18n.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -53,6 +70,29 @@ function writeJSON(key, value) {
   }
 }
 
+function readValue(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeValue(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage may be disabled; the session still works */
+  }
+}
+
+/* The reader's language and theme are independent of the cut. The locale is
+ * chosen from the browser on a first visit and then remembered; the theme is
+ * already resolved by `theme.js` before the first paint. */
+let locale = detectLocale(readValue(LOCALE_KEY), navigator.languages || navigator.language);
+let t = translator(locale);
+let theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+
 function getToken() {
   return sessionStorage.getItem(STORE.token) || localStorage.getItem(STORE.token) || "";
 }
@@ -72,43 +112,53 @@ const state = {
   watchlist: readJSON(STORE.watchlist, []),
   entity: null,
   asOf: null,
-  view: "today",
-  brief: null,
-  briefKey: null,
+  view: "overview",
+  overview: null,
+  overviewAbort: null,
+  entityData: null,
+  entityKey: null,
+  entityFilter: "all",
+  entityAbort: null,
+  entities: null,
+  entitiesKey: null,
+  entitiesQuery: "",
+  entitiesPinnedOnly: false,
+  thesisId: null,
+  thesisAbort: null,
   ledger: null,
+  ledgerEntity: "all",
+  ledgerQuery: "",
   panels: null,
   calibration: null,
   panelId: null,
   panelAbort: null,
   panelFixture: false,
+  panelView: null,
+  searchIndex: null,
+  searchKey: null,
 };
 
 /* ------------------------------------------------------------------ format */
 
-const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const stampFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-function parseDate(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
 function displayDate(value) {
-  const date = parseDate(value);
-  return date ? dateFmt.format(date) : "—";
+  return formatDate(value, locale);
 }
 
 function displayStamp(value) {
-  const date = parseDate(value);
-  return date ? stampFmt.format(date) : "—";
+  return formatStamp(value, locale);
 }
 
-function toInputValue(value) {
+function displayRange(from, to) {
+  return formatRange(from, to, locale);
+}
+
+function toLocalInputValue(value) {
   const date = parseDate(value) || new Date();
   const pad = (n) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
+
+const toInputValue = toLocalInputValue;
 
 function toApiValue(value) {
   const date = parseDate(value);
@@ -122,10 +172,103 @@ function selectedAsOf() {
   return toApiValue(state.asOf || $("#asof").value) || new Date().toISOString();
 }
 
-function utcStamp(value) {
-  const date = parseDate(value);
-  if (!date) return "";
-  return `${date.toISOString().slice(0, 10)} · ${date.toISOString().slice(11, 16)} UTC`;
+/* ------------------------------------------------------------ preferences */
+
+function syncThemeControl() {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = theme;
+  const button = $("#theme-toggle");
+  if (!button) return;
+  button.setAttribute("aria-checked", String(dark));
+  const glyph = button.querySelector("[data-theme-glyph]");
+  if (glyph) glyph.textContent = dark ? "☀" : "☾";
+  /* The visible word names the action; the accessible name names the switch. */
+  const label = button.querySelector("[data-theme-label]");
+  if (label) label.textContent = dark
+    ? t("Light", "亮色")
+    : t("Dark", "暗色");
+}
+
+/* Every static label carries both readings as data attributes. Replacing
+ * `textContent` on a leaf is safe; the two filter labels wrap an input, so
+ * their text lives in an inner span rather than on the label itself. */
+function syncStaticText() {
+  const zh = locale === "zh";
+  document.documentElement.lang = zh ? "zh-CN" : "en";
+  for (const node of document.querySelectorAll("[data-en]")) {
+    const next = zh ? node.dataset.zh : node.dataset.en;
+    if (next !== undefined) node.textContent = next;
+  }
+  for (const node of document.querySelectorAll("[data-en-placeholder]")) {
+    node.placeholder = zh ? node.dataset.zhPlaceholder : node.dataset.enPlaceholder;
+  }
+  for (const node of document.querySelectorAll("[data-en-aria]")) {
+    node.setAttribute("aria-label", zh ? node.dataset.zhAria : node.dataset.enAria);
+  }
+  for (const button of document.querySelectorAll("[data-locale-btn]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.localeBtn === locale));
+  }
+  syncThemeControl();
+}
+
+function renderCurrent() {
+  if (state.view === "overview" && state.overview) renderOverview();
+  else if (state.view === "entities" && state.entities) renderEntities();
+  else if (state.view === "entity" && state.entityData) renderEntity();
+  else if (state.view === "thesis" && state.ledger) {
+    renderThesis(state.ledger.theses, state.ledger.forecasts);
+  } else if (state.view === "ledger") renderLedger();
+  else if (state.view === "panels" && state.panelView) {
+    renderPanelIndex();
+    renderPanel(state.panelView.id, state.panelView.payload, state.panelView.asOf);
+  } else if (state.view === "calibration" && state.calibration) renderCalibration();
+  else showView(state.view, { fromHash: true });
+  setTabsNote();
+}
+
+function setLocale(next) {
+  if (!isLocale(next) || next === locale) return;
+  locale = next;
+  t = translator(locale);
+  writeValue(LOCALE_KEY, locale);
+  setChartLocale(locale);
+  syncStaticText();
+  syncTitle();
+  renderWatchlist();
+  renderCurrent();
+  refreshStatus();
+}
+
+function setTheme(next) {
+  theme = next === "dark" ? "dark" : "light";
+  writeValue(THEME_KEY, theme);
+  syncThemeControl();
+}
+
+/* The reliability module carries no translator: the console hands it the
+ * wording, and the module fills in the instant and the bucket values. */
+function reliabilityLabels() {
+  return {
+    title: t("Reliability diagram at {asOf}", "可靠性图 · 时点 {asOf}"),
+    description: t(
+      "Stated probability against observed frequency at {asOf}. The diagonal is perfect calibration.",
+      "横轴为陈述概率，纵轴为观测频率，时点 {asOf}。对角线表示完美校准。",
+    ),
+    empty: t(
+      "No reliability buckets: a reliability diagram needs settled forecasts.",
+      "没有可靠性分桶：可靠性图需要已结算的预测。",
+    ),
+    notMaterialized: t(
+      "Not materialized: no settled forecasts at {asOf}",
+      "未物化：时点 {asOf} 没有已结算预测。",
+    ),
+    point: t(
+      "stated {predicted} · observed {observed} · n={count}",
+      "陈述 {predicted} · 观测 {observed} · n={count}",
+    ),
+    stated: t("stated probability", "陈述概率"),
+    observed: t("observed frequency", "观测频率"),
+  };
 }
 
 const num = (value, digits = 3) =>
@@ -147,10 +290,37 @@ function summarize(value) {
   if (value === null || value === undefined) return "—";
   if (typeof value !== "object") return String(value);
   const entries = Object.entries(value).slice(0, 3);
-  if (entries.length === 0) return "empty";
+  if (entries.length === 0) return t("empty", "空");
   return entries
     .map(([key, item]) => `${key} ${typeof item === "object" ? "…" : String(item)}`)
     .join(" · ");
+}
+
+function panelLabel(id) {
+  return {
+    market: t("market", "大盘"),
+    sector: t("sector", "行业"),
+    stock: t("stock", "个股"),
+  }[id] || id;
+}
+
+function statusLabel(status) {
+  return {
+    active: t("active", "有效"),
+    strengthened: t("strengthened", "增强"),
+    weakened: t("weakened", "减弱"),
+    broken: t("broken", "破裂"),
+    closed: t("closed", "关闭"),
+  }[status] || status;
+}
+
+function quadrantLabel(name) {
+  return {
+    leading: t("leading", "领先"),
+    improving: t("improving", "改善"),
+    weakening: t("weakening", "走弱"),
+    lagging: t("lagging", "落后"),
+  }[name] || name;
 }
 
 /* ------------------------------------------------------------------ network */
@@ -177,7 +347,7 @@ async function api(path, options = {}) {
   });
   if (response.status === 401) {
     setAccessOpen(true);
-    throw new ApiError("The ledger needs a bearer token.", 401);
+    throw new ApiError(t("The ledger needs a bearer token.", "账本需要持有者令牌。"), 401);
   }
   const text = await response.text();
   let payload = null;
@@ -192,7 +362,7 @@ async function api(path, options = {}) {
         ? payload.message
         : payload && typeof payload === "object" && payload.error
           ? String(payload.error)
-          : `Request failed (${response.status})`;
+          : t(`Request failed (${response.status})`, `请求失败（${response.status}）`);
     throw new ApiError(message, response.status, payload);
   }
   return payload;
@@ -202,7 +372,7 @@ async function api(path, options = {}) {
 
 const statusNode = $("#status");
 
-function setStatus(text, options = {}) {
+function renderStatus(text, options) {
   clear(statusNode);
   statusNode.dataset.error = options.error ? "true" : "false";
   if (!text) return;
@@ -210,9 +380,23 @@ function setStatus(text, options = {}) {
   if (options.retry) {
     statusNode.append(
       document.createTextNode(" · "),
-      el("button", { type: "button", text: "Retry", onclick: options.retry }),
+      el("button", { type: "button", text: t("Retry", "重试"), onclick: options.retry }),
     );
   }
+}
+
+/* A status is remembered as a builder, not as a finished sentence, so a
+ * language change redraws the same reading instead of leaving English text on
+ * a Chinese page. */
+let lastStatus = null;
+
+function setStatus(text, options = {}) {
+  lastStatus = { build: typeof text === "function" ? text : () => text, options };
+  renderStatus(lastStatus.build(), options);
+}
+
+function refreshStatus() {
+  if (lastStatus) renderStatus(lastStatus.build(), lastStatus.options);
 }
 
 /* ------------------------------------------------------------------ access */
@@ -235,8 +419,11 @@ $("#token-form").addEventListener("submit", (event) => {
   putToken(token, $("#token-remember").checked);
   $("#token").value = "";
   setAccessOpen(false);
-  setStatus("Token stored for this tab.");
-  if (state.view === "today") loadBrief({ force: true });
+  setStatus(() => t("Token stored for this tab.", "令牌已保存在当前标签页。"));
+  if (state.view === "overview") loadOverview({ force: true });
+  else if (state.view === "entity") loadEntity({ force: true });
+  else if (state.view === "entities") loadEntities({ force: true });
+  else if (state.view === "thesis") loadThesis({ force: true });
   else if (state.view === "ledger") loadLedger({ force: true });
   else if (state.view === "panels") loadPanels({ force: true });
   else loadCalibration({ force: true });
@@ -244,7 +431,7 @@ $("#token-form").addEventListener("submit", (event) => {
 
 $("#token-clear").addEventListener("click", () => {
   dropToken();
-  setStatus("Token cleared from this browser.");
+  setStatus(() => t("Token cleared from this browser.", "已从本浏览器清除令牌。"));
 });
 
 /* ------------------------------------------------------------------ watchlist */
@@ -266,13 +453,13 @@ function renderWatchlist() {
         class: "pick",
         text: entity,
         "aria-pressed": active ? "true" : "false",
-        onclick: () => selectEntity(entity),
+        onclick: () => openEntity(entity),
       }),
       el("button", {
         type: "button",
         class: "drop",
         text: "×",
-        "aria-label": `Remove ${entity}`,
+        "aria-label": t(`Remove ${entity}`, `移除 ${entity}`),
         onclick: () => removeEntity(entity),
       }),
     );
@@ -286,22 +473,34 @@ function addEntity(raw) {
   if (!state.watchlist.includes(entity)) {
     state.watchlist.push(entity);
     saveWatchlist();
+    state.overview = null;
+    state.entities = null;
+    state.searchIndex = null;
   }
   renderWatchlist();
-  selectEntity(entity);
+  // Pinning a ticker on the desk keeps the desk: the card is the thing that
+  // just changed. Everywhere else, adding one opens its record.
+  if (state.view === "overview") loadOverview({ force: true });
+  else if (state.view === "entities") loadEntities({ force: true });
+  else openEntity(entity);
 }
 
 function removeEntity(entity) {
   state.watchlist = state.watchlist.filter((item) => item !== entity);
   saveWatchlist();
+  state.overview = null;
+  state.entities = null;
+  state.searchIndex = null;
   if (state.entity === entity) {
     state.entity = null;
-    state.brief = null;
-    state.briefKey = null;
+    state.entityData = null;
+    state.entityKey = null;
     syncURL();
-    renderTodayEmpty();
+    if (state.view === "entity") showView("entities");
   }
   renderWatchlist();
+  if (state.view === "overview") loadOverview({ force: true });
+  else if (state.view === "entities") loadEntities({ force: true });
 }
 
 $("#add-form").addEventListener("submit", (event) => {
@@ -315,228 +514,822 @@ $("#add-form").addEventListener("submit", (event) => {
 
 let syncing = false;
 
+function routeHash() {
+  const raw = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+  const [pathPart, queryPart] = raw.split("?");
+  const params = new URLSearchParams(queryPart || location.search);
+  const segments = pathPart.replace(/^\/+/, "").split("/").filter(Boolean);
+  const route = { view: "overview", entity: null, thesisId: null, panelId: null };
+  if (segments[0] === "entity" && segments[1]) {
+    route.view = "entity";
+    route.entity = decodeURIComponent(segments[1]).toUpperCase();
+  } else if (segments[0] === "thesis" && segments[1]) {
+    route.view = "thesis";
+    route.thesisId = decodeURIComponent(segments[1]);
+  } else if (segments[0] === "entities") {
+    route.view = "entities";
+  } else if (segments[0] === "ledger") {
+    route.view = "ledger";
+  } else if (segments[0] === "panels") {
+    route.view = "panels";
+    route.panelId = segments[1] ? decodeURIComponent(segments[1]) : null;
+  } else if (segments[0] === "calibration") {
+    route.view = "calibration";
+  } else if (segments[0] === "desk" || segments[0] === "overview") {
+    route.view = "overview";
+  } else {
+    // Legacy query links (`?view=today&entity=ACME`) keep working.
+    const legacy = params.get("view") || "";
+    if (legacy === "today") route.view = "entity";
+    else if (["overview", "ledger", "panels", "calibration"].includes(legacy)) {
+      route.view = legacy;
+    }
+    if (params.get("entity")) route.entity = params.get("entity").toUpperCase();
+    if (route.view === "entity" && !route.entity) route.view = "entities";
+  }
+  if (route.view === "entity" && !route.entity) route.view = "entities";
+  route.asOf = params.get("as_of") || "";
+  return route;
+}
+
 function syncURL() {
   if (syncing) return;
-  const params = new URLSearchParams();
-  if (state.entity) params.set("entity", state.entity);
-  if (state.asOf) params.set("as_of", state.asOf);
-  if (state.view !== "today") params.set("view", state.view);
-  const query = params.toString();
-  history.replaceState(null, "", query ? `?${query}` : location.pathname);
+  const asOf = state.asOf ? `?as_of=${encodeURIComponent(state.asOf)}` : "";
+  let hash = "#/desk";
+  if (state.view === "entities") hash = "#/entities";
+  else if (state.view === "entity" && state.entity) {
+    hash = `#/entity/${encodeURIComponent(state.entity)}`;
+  } else if (state.view === "thesis" && state.thesisId) {
+    hash = `#/thesis/${encodeURIComponent(state.thesisId)}`;
+  } else if (state.view === "ledger") hash = "#/ledger";
+  else if (state.view === "panels") {
+    hash = state.panelId ? `#/panels/${encodeURIComponent(state.panelId)}` : "#/panels";
+  } else if (state.view === "calibration") hash = "#/calibration";
+  history.replaceState(null, "", `${location.pathname}${hash}${asOf}`);
 }
 
 function readURL() {
-  const params = new URLSearchParams(location.search);
-  const entity = (params.get("entity") || "").toUpperCase();
-  const asOf = params.get("as_of") || "";
-  const view = params.get("view") || "today";
-  if (entity) {
-    if (!state.watchlist.includes(entity)) {
-      state.watchlist.unshift(entity);
-      saveWatchlist();
-    }
-    state.entity = entity;
-  }
-  state.asOf = asOf || null;
-  state.view = ["today", "ledger", "panels", "calibration"].includes(view) ? view : "today";
+  const route = routeHash();
+  state.view = route.view;
+  state.entity = route.view === "entity" ? route.entity : null;
+  state.thesisId = route.view === "thesis" ? route.thesisId : null;
+  state.panelId = route.panelId || state.panelId;
+  state.asOf = route.asOf || null;
   $("#asof").value = toInputValue(state.asOf);
+  setTabsNote();
 }
 
-/* ------------------------------------------------------------------ today */
-
-const firstRun = $("#first-run");
-const spread = $("#spread");
-const memoryList = $("#memory-list");
-const foresightBody = $("#foresight-body");
-const memoryEmpty = $("#memory-empty");
-
-function renderExamples() {
-  const box = $("#first-run-examples");
-  clear(box);
-  for (const entity of ["ACME", "SPY", "NVDA"]) {
-    box.append(
-      el("button", {
-        type: "button",
-        text: entity,
-        onclick: () => addEntity(entity),
-      }),
-    );
-  }
+function setTabsNote(text = null) {
+  const note = $("#tabs-note");
+  if (!note) return;
+  const cut = displayStamp(selectedAsOf());
+  note.textContent = text || t(`Read-only · cut ${cut}`, `只读 · 时点 ${cut}`);
 }
 
-function renderTodayEmpty() {
-  firstRun.hidden = false;
-  spread.hidden = true;
-  clear(chips);
+window.addEventListener("hashchange", () => {
+  if (syncing) return;
+  readURL();
   renderWatchlist();
+  showView(state.view, { fromHash: true });
+});
+
+/* ------------------------------------------------------------------ shared */
+
+function breadcrumb(items) {
+  const nav = el("nav", { class: "crumbs", "aria-label": t("Breadcrumb", "路径") });
+  items.forEach((item, index) => {
+    if (index > 0) nav.append(el("span", { class: "crumb-sep", "aria-hidden": "true", text: "/" }));
+    if (item.href) nav.append(el("a", { href: item.href, text: item.label }));
+    else nav.append(el("span", { "aria-current": "page", text: item.label }));
+  });
+  return nav;
 }
 
-function selectEntity(entity) {
-  state.entity = entity;
-  state.brief = null;
-  state.briefKey = null;
+function pageHeading({ kicker, title, sub = null, actions = null, crumbs = null }) {
+  const head = el("header", { class: "page-heading" });
+  const copy = el("div", { class: "page-heading-copy" });
+  if (crumbs) copy.append(crumbs);
+  copy.append(el("p", { class: "kicker", text: kicker }), el("h1", { text: title }));
+  if (sub) copy.append(el("p", { class: "page-sub", text: sub }));
+  head.append(copy);
+  if (actions) head.append(actions);
+  return head;
+}
+
+function metric(label, value, note = null, tone = null) {
+  const box = el("div", { class: "metric", dataset: tone ? { tone } : {} });
+  box.append(
+    el("p", { class: "kicker", text: label }),
+    el("strong", { text: value }),
+  );
+  if (note) box.append(el("span", { text: note }));
+  return box;
+}
+
+function skeleton(text, lines = 3) {
+  const box = el("div", { class: "loading-block" });
+  box.append(el("p", { class: "kicker", text }));
+  const bars = el("div", { class: "skeleton", "aria-hidden": "true" });
+  for (let index = 0; index < lines; index += 1) bars.append(el("span", {}));
+  box.append(bars);
+  return box;
+}
+
+function emptyCard(title, body, action = null) {
+  const box = el("div", { class: "empty-card" });
+  box.append(el("h3", { text: title }), el("p", { text: body }));
+  if (action) box.append(action);
+  return box;
+}
+
+function card(title, kicker, ...children) {
+  const box = el("section", { class: "panel-card" });
+  const head = el("header", { class: "panel-card-head" });
+  if (kicker) head.append(el("p", { class: "kicker", text: kicker }));
+  head.append(el("h2", { text: title }));
+  box.append(head);
+  for (const child of children.flat()) {
+    if (child !== null && child !== undefined && child !== false) box.append(child);
+  }
+  return box;
+}
+
+/* ------------------------------------------------------------------ entity */
+
+function openEntity(entity) {
+  state.entity = String(entity || "").toUpperCase();
+  state.entityData = null;
+  state.entityKey = null;
+  state.entityFilter = "all";
+  state.view = "entity";
   renderWatchlist();
   syncURL();
-  showView("today");
-  loadBrief({ force: true });
+  showView("entity");
 }
 
-async function loadBrief({ force = false } = {}) {
+function observationTitle(observation, entity) {
+  const value = observation.value || {};
+  if (value.title) return value.title;
+  if (typeof value.close === "number") return t(`Close ${valueText(value.close)}`, `收盘 ${valueText(value.close)}`);
+  return `${observation.kind} · ${entity}`;
+}
+
+function observationSummary(observation) {
+  const value = observation.value || {};
+  const entries = Object.entries(value).filter(([key]) => key !== "title");
+  if (entries.length === 0) return t("No fields recorded.", "没有记录字段。");
+  if (entries.length === 1 && entries[0][0] === "close" && typeof entries[0][1] === "number") {
+    // The title already states the close; repeating it under the heading reads
+    // like a second, independent value.
+    return "";
+  }
+  return entries
+    .slice(0, 4)
+    .map(([key, item]) => `${key} ${typeof item === "object" ? "…" : String(item)}`)
+    .join(" · ");
+}
+
+async function loadEntity({ force = false } = {}) {
   if (!state.entity) {
-    renderTodayEmpty();
+    showView("entities");
     return;
   }
-  firstRun.hidden = true;
-  spread.hidden = false;
   const key = `${state.entity}|${state.asOf || ""}`;
-  if (!force && state.brief && state.briefKey === key) return;
+  if (!force && state.entityData && state.entityKey === key) {
+    renderEntity();
+    return;
+  }
+  if (state.entityAbort) state.entityAbort.abort();
+  const controller = new AbortController();
+  state.entityAbort = controller;
 
-  setStatus(`Reading ${state.entity}…`);
-  const params = new URLSearchParams({ entity_id: state.entity });
-  if (state.asOf) params.set("as_of", toApiValue(state.asOf));
+  const body = clear($("#entity-body"));
+  body.append(skeleton(t(`Reading ${state.entity} at ${displayStamp(selectedAsOf())}…`, `正在读取 ${state.entity} · 时点 ${displayStamp(selectedAsOf())}…`), 4));
+  setStatus(() => t(`Reading ${state.entity}…`, `正在读取 ${state.entity}…`));
+
+  const cut = state.asOf ? `&as_of=${encodeURIComponent(toApiValue(state.asOf))}` : "";
   try {
-    const brief = await api(`/api/brief?${params.toString()}`);
-    state.brief = brief;
-    state.briefKey = key;
-    renderToday(brief);
-    const asOf = brief.as_of;
-    setStatus(`${state.entity} at ${displayStamp(asOf)} · ${brief.observations.length} observations · ${brief.theses.length} theses`);
+    const [snapshot, brief] = await Promise.all([
+      api(`/api/snapshot?entity_id=${encodeURIComponent(state.entity)}${cut}`, { signal: controller.signal }),
+      api(`/api/brief?entity_id=${encodeURIComponent(state.entity)}${cut}&limit=20`, { signal: controller.signal }),
+    ]);
+    state.entityData = { snapshot, brief };
+    state.entityKey = key;
+    renderEntity();
+    const visibleTheses = (brief.theses || []).filter((item) => item.entity_id === state.entity).length;
+    const visibleRows = snapshot.count ?? snapshot.observations.length;
+    setStatus(
+      t(
+        `${state.entity} · ${visibleRows} observations · ${visibleTheses} theses at ${displayStamp(snapshot.as_of)}`,
+        `${state.entity} · ${visibleRows} 条观察 · ${visibleTheses} 条信念 · 时点 ${displayStamp(snapshot.as_of)}`,
+      ),
+    );
   } catch (error) {
     if (error.name === "AbortError") return;
-    setStatus(error.message, { error: true, retry: () => loadBrief({ force: true }) });
-    if (!state.brief) {
-      clear(memoryList).append(
-        el("li", { class: "empty", text: `Could not read ${state.entity}. ${error.message}` }),
-      );
-      clear(foresightBody);
-      $("#lede").textContent = "";
-    }
+    clear(body).append(
+      emptyCard(
+        t(`Could not read ${state.entity}`, `无法读取 ${state.entity}`),
+        error.message,
+        el("button", { type: "button", class: "button", text: t("Retry", "重试"), onclick: () => loadEntity({ force: true }) }),
+      ),
+    );
+    setStatus(error.message, { error: true, retry: () => loadEntity({ force: true }) });
   }
 }
 
-function renderToday(brief) {
+function entityThesisItem(thesis, forecasts, entity) {
+  const item = el("li", { class: "rail-item" });
+  const related = forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
+  item.append(
+    el("a", { class: "rail-link", href: `#/thesis/${encodeURIComponent(thesis.id)}`, text: thesis.statement }),
+    el("div", { class: "entry-meta" },
+      el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
+      el("span", { text: thesis.horizon }),
+      el("span", { text: t(`${related.length} ${related.length === 1 ? "probability" : "probabilities"}`, `${related.length} 个概率`) }),
+    ),
+  );
+  if (thesis.falsifiers?.length) {
+    item.append(el("p", { class: "rail-note", text: t(`Falsifier: ${thesis.falsifiers[0]}`, `反证条件：${thesis.falsifiers[0]}`) }));
+  }
+  return item;
+}
+
+function forecastTable(forecasts) {
+  if (forecasts.length === 0) {
+    return el("p", { class: "page-note", text: t("No probability is attached to this belief at the cut.", "此时点这条信念没有附带概率。") });
+  }
+  const table = el("table", { class: "data-table" });
+  table.append(
+    el("thead", {}, el("tr", {},
+      el("th", { text: t("target", "目标") }),
+      el("th", { text: t("horizon", "期限") }),
+      el("th", { class: "num", text: t("prob", "概率") }),
+      el("th", { text: t("state", "状态") }),
+      el("th", { text: t("as of", "时点") }),
+    )),
+  );
+  const tbody = el("tbody");
+  for (const forecast of [...forecasts].sort((a, b) => String(b.as_of).localeCompare(String(a.as_of)))) {
+    tbody.append(el("tr", {},
+      el("td", { text: forecast.target }),
+      el("td", { text: forecast.horizon }),
+      el("td", { class: "num", text: forecast.probability === null ? "—" : forecast.probability.toFixed(2) }),
+      el("td", {}, forecast.settled_at
+        ? el("span", { class: "tag", dataset: { status: "closed" }, text: t("settled", "已结算") })
+        : el("span", { class: "tag", dataset: { status: "active" }, text: t("open", "未结算") })),
+      el("td", { text: displayDate(forecast.as_of) }),
+    ));
+  }
+  table.append(tbody);
+  return el("div", { class: "table-scroll" }, table);
+}
+
+function renderEntity() {
+  const data = state.entityData;
+  if (!data) return;
   const entity = state.entity;
-  const asOf = brief.as_of;
-  const observations = brief.observations || [];
+  const snapshot = data.snapshot || {};
+  const brief = data.brief || {};
+  const observations = Array.isArray(snapshot.observations) ? snapshot.observations : [];
   const theses = (brief.theses || []).filter((item) => item.entity_id === entity);
   const thesisIds = new Set(theses.map((item) => item.id));
   const forecasts = (brief.forecasts || []).filter((item) => thesisIds.has(item.thesis_id));
+  const body = clear($("#entity-body"));
 
-  $("#gutter-date").textContent = utcStamp(asOf);
-  $("#memory-count").textContent = `${observations.length} ${observations.length === 1 ? "entry" : "entries"}`;
-  $("#memory-note").textContent = `What was visible about ${entity} at this date, in publication order.`;
-  $("#foresight-count").textContent = `${theses.length} ${theses.length === 1 ? "thesis" : "theses"}`;
-
-  clear(memoryList);
-  if (observations.length === 0) {
-    memoryEmpty.hidden = false;
-    memoryEmpty.replaceChildren(
-      document.createTextNode(`No observation for ${entity} at or before ${displayDate(asOf)}. `),
-      el("code", { text: "janus ingest" }),
-      document.createTextNode(" writes one; until then this page stays empty rather than guessed."),
-    );
-  } else {
-    memoryEmpty.hidden = true;
-    for (const observation of observations) {
-      const item = el("li", { class: "entry" });
-      const time = el("time", {
-        datetime: observation.published_at,
-        text: displayDate(observation.published_at),
-      });
-      const body = el("div", { class: "entry-body" });
-      body.append(
-        el("span", { class: "kind", text: observation.kind }),
-        el("h3", { text: observation.value?.title || `${observation.kind} · ${entity}` }),
-        el("p", { text: summarize(observation.value) }),
-        el("div", { class: "entry-meta" },
-          el("span", { text: "source " }, el("strong", { text: observation.source })),
-          observation.unit ? el("span", { text: "unit " }, el("strong", { text: observation.unit })) : null,
-          el("span", { text: "confidence " }, el("strong", { text: pct(observation.confidence) })),
-        ),
-      );
-      item.append(time, body);
-      memoryList.append(item);
-    }
-  }
-
-  const lede = $("#lede");
-  clear(lede);
-  if (observations.length === 0 && theses.length === 0) {
-    lede.append(
-      document.createTextNode("Nothing was written down for "),
-      el("b", { text: entity }),
-      document.createTextNode(" at this point in time."),
-    );
-  } else {
-    lede.append(
-      document.createTextNode("As of "),
-      el("em", { text: displayDate(asOf) }),
-      document.createTextNode(", "),
-      el("b", { text: entity }),
-      document.createTextNode(" rests on "),
-      el("b", { text: String(observations.length) }),
-      document.createTextNode(observations.length === 1 ? " observation" : " observations"),
-      document.createTextNode(" and "),
-      el("b", { text: String(theses.length) }),
-      document.createTextNode(theses.length === 1 ? " open thesis" : " open theses"),
-      document.createTextNode("."),
-    );
-  }
-
-  clear(foresightBody);
-  if (theses.length === 0) {
-    foresightBody.append(
-      el("p", { class: "empty", text: "No thesis for this entity at this as-of. The ledger only shows beliefs that were written down, never ones inferred after the fact." }),
-    );
-  } else {
-    const entries = el("ol", { class: "entries" });
-    for (const thesis of theses) {
-      const related = forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
-      const item = el("li", { class: "entry" });
-      const body = el("div", { class: "entry-body" });
-      body.append(
-        el("span", { class: "kind", text: "thesis" }),
-        el("h3", { text: thesis.statement }),
-        el("div", { class: "entry-meta" },
-          el("span", { class: "tag", dataset: { status: thesis.status }, text: thesis.status }),
-          el("span", { text: "horizon " }, el("strong", { text: thesis.horizon })),
-          el("span", { text: "as of " }, el("strong", { text: displayDate(thesis.as_of) })),
-        ),
-      );
-      if (thesis.falsifiers?.length) {
-        const falsifier = el("p", { class: "falsifier" });
-        falsifier.append(el("span", { text: "what would change my mind" }), document.createTextNode(thesis.falsifiers[0]));
-        body.append(falsifier);
-      }
-      if (related.length) {
-        const list = el("div", { class: "entry-meta", style: "margin-top:8px" });
-        for (const forecast of related) {
-          list.append(
-            el("span", {},
-              el("span", { class: "prob", text: forecast.probability === null ? "—" : forecast.probability.toFixed(2) }),
-              el("small", { text: ` ${forecast.target} · ${forecast.horizon}` }),
-            ),
-          );
-        }
-        body.append(list);
-      }
-      item.append(
-        el("time", { datetime: thesis.created_at, text: displayDate(thesis.created_at) }),
-        body,
-      );
-      entries.append(item);
-    }
-    foresightBody.append(entries);
-  }
-
-  const calibration = brief.calibration || {};
-  const strip = el("dl", { class: "cal-strip" });
-  strip.append(
-    el("div", {}, el("dt", { text: "settled" }), el("dd", {}, String(calibration.n ?? 0), el("span", { text: " forecasts" }))),
-    el("div", {}, el("dt", { text: "brier" }), el("dd", { text: num(calibration.brier) })),
-    el("div", {}, el("dt", { text: "ece" }), el("dd", { text: num(calibration.ece) })),
+  const pinned = state.watchlist.includes(entity);
+  const actions = el("div", { class: "heading-actions" });
+  actions.append(
+    el("button", {
+      type: "button",
+      class: "button",
+      text: pinned ? t("Unpin", "取消关注") : t("Pin to watchlist", "加入关注列表"),
+      "aria-pressed": pinned ? "true" : "false",
+      onclick: () => (pinned ? removeEntity(entity) : addEntity(entity)),
+    }),
+    el("button", {
+      type: "button",
+      class: "button quiet",
+      text: t("Open in ledger", "在账本中打开"),
+      onclick: () => {
+        state.ledgerEntity = entity;
+        state.ledgerQuery = "";
+        showView("ledger");
+      },
+    }),
   );
-  foresightBody.append(strip);
+
+  body.append(
+    pageHeading({
+      kicker: t("Entity record", "实体档案"),
+      title: entity,
+      sub: t("Observations, beliefs and probabilities that were visible at one instant. Counts are the rows stored at this cut, not a live feed.", "某个时点上可见的观察、信念与概率。计数是此刻存储的行，而不是实时行情。"),
+      actions,
+      crumbs: breadcrumb([
+        { label: t("The desk", "研究台"), href: "#/desk" },
+        { label: t("Entities", "实体"), href: "#/entities" },
+        { label: entity },
+      ]),
+    }),
+  );
+
+  const priceRows = observations
+    .filter((row) => row.value && typeof row.value.close === "number")
+    .sort((a, b) => String(a.published_at).localeCompare(String(b.published_at)));
+  const first = priceRows[0];
+  const last = priceRows[priceRows.length - 1];
+  const change = first && last && first.value.close !== 0
+    ? (last.value.close - first.value.close) / Math.abs(first.value.close)
+    : null;
+  const settled = forecasts.filter((forecast) => forecast.settled_at).length;
+  const sources = [...new Set(observations.map((row) => row.source).filter(Boolean))].sort();
+  const kinds = [...new Set(observations.map((row) => row.kind).filter(Boolean))].sort();
+  const openTheses = theses.filter((thesis) => ["active", "strengthened", "weakened"].includes(thesis.status));
+
+  const metrics = el("div", { class: "metric-row" });
+  metrics.append(
+    metric(
+      t("last close", "最近收盘"),
+      last ? valueText(last.value.close) : "—",
+      change === null
+        ? t("no two price rows at this cut", "此时点没有两条价格记录")
+        : t(`${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% over ${priceRows.length} stored rows`, `${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% · 基于 ${priceRows.length} 条存储记录`),
+      change === null ? null : change >= 0 ? "teal" : "amber",
+    ),
+    metric(t("observations", "观察"), String(snapshot.total_at_as_of ?? observations.length), snapshot.truncated ? t("truncated at the read ceiling", "在读取上限处截断") : t("stored rows visible here", "此处可见的存储行")),
+    metric(t("beliefs", "信念"), String(theses.length), t(`${openTheses.length} still open`, `${openTheses.length} 条仍有效`)),
+    metric(t("probabilities", "概率"), String(forecasts.length), t(`${settled} settled`, `${settled} 条已结算`)),
+    metric(t("window", "时间窗"), first && last ? displayRange(first.published_at, last.published_at) : "—", t("publication window", "发布窗口")),
+  );
+  body.append(metrics);
+
+  const grid = el("div", { class: "entity-grid" });
+  const main = el("div", { class: "entity-main" });
+
+  if (priceRows.length >= 2) {
+    const spark = priceSparkline(priceRows.map((row) => ({ at: row.published_at, value: row.value.close })));
+    const priceCard = card(t("Observed price path", "观察到的价格路径"), t("Stored, not quoted", "存储值，非报价"));
+    if (spark.state === "ok") {
+      const canvas = el("div", { class: "chart-canvas spark-canvas" });
+      canvas.innerHTML = spark.svg;
+      priceCard.append(
+        canvas,
+        el("p", { class: "chart-caption" },
+          el("span", { text: t(`${spark.points} stored observations`, `${spark.points} 条存储观察`) }),
+          el("span", { text: `${displayDate(spark.from)} → ${displayDate(spark.to)}` }),
+          el("span", { text: t(`sources ${sources.join(", ") || "—"}`, `来源 ${sources.join(", ") || "—"}`) }),
+        ),
+      );
+    } else {
+      priceCard.append(el("p", { class: "empty", text: spark.message }));
+    }
+    main.append(priceCard);
+  }
+
+  const filters = el("div", { class: "segmented", role: "group", "aria-label": t("Timeline filter", "时间线筛选") });
+  for (const [key, label, count] of [
+    ["all", t("All", "全部"), observations.length + theses.length],
+    ["observation", t("Observations", "观察"), observations.length],
+    ["belief", t("Beliefs", "信念"), theses.length],
+  ]) {
+    filters.append(
+      el("button", {
+        type: "button",
+        text: `${label} ${count}`,
+        "aria-pressed": state.entityFilter === key ? "true" : "false",
+        onclick: () => {
+          state.entityFilter = key;
+          renderEntity();
+        },
+      }),
+    );
+  }
+
+  const timeline = card(t("Timeline", "时间线"), t("One record, newest first", "同一档案，最新在前"), filters);
+  const items = [];
+  if (state.entityFilter !== "belief") {
+    for (const observation of observations) {
+      items.push({ at: observation.published_at, kind: "observation", observation });
+    }
+  }
+  if (state.entityFilter !== "observation") {
+    for (const thesis of theses) {
+      items.push({ at: thesis.created_at, kind: "belief", thesis });
+    }
+  }
+  items.sort((left, right) => String(right.at).localeCompare(String(left.at)));
+
+  if (items.length === 0) {
+    timeline.append(
+      el("p", { class: "page-note", text: t("Nothing in this slice at the cut. The page stays empty rather than inferring an event.", "此时点这一分类没有记录。页面保持为空，不推断事件。") }),
+    );
+  } else {
+    const list = el("ol", { class: "timeline" });
+    for (const item of items) {
+      const node = el("li", { class: "timeline-item", dataset: { kind: item.kind } });
+      node.append(el("span", { class: "timeline-mark", "aria-hidden": "true" }));
+      const box = el("div", { class: "timeline-body" });
+      if (item.kind === "observation") {
+        const observation = item.observation;
+        const summaryText = observationSummary(observation);
+        box.append(
+          el("div", { class: "timeline-meta" },
+            el("time", { datetime: observation.published_at, text: displayStamp(observation.published_at) }),
+            el("span", { class: "kind", text: observation.kind }),
+            el("span", { text: t(`source ${observation.source || "—"}`, `来源 ${observation.source || "—"}`) }),
+            el("span", { text: t(`confidence ${pct(observation.confidence)}`, `置信度 ${pct(observation.confidence)}`) }),
+          ),
+          el("h3", { text: observationTitle(observation, entity) }),
+        );
+        if (summaryText) box.append(el("p", { text: summaryText }));
+        if (observation.raw_uri) {
+          box.append(el("p", { class: "source-line" }, el("code", { text: observation.raw_uri })));
+        }
+      } else {
+        const thesis = item.thesis;
+        const related = forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
+        box.append(
+          el("div", { class: "timeline-meta" },
+            el("time", { datetime: thesis.created_at, text: displayStamp(thesis.created_at) }),
+            el("span", { class: "kind", text: t("belief", "信念") }),
+            el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
+            el("span", { text: t(`horizon ${thesis.horizon}`, `期限 ${thesis.horizon}`) }),
+          ),
+          el("h3", {}, el("a", { href: `#/thesis/${encodeURIComponent(thesis.id)}`, text: thesis.statement })),
+        );
+        if (thesis.falsifiers?.length) {
+          box.append(el("p", { class: "falsifier" },
+            el("span", { text: t("what would change my mind", "什么会改变判断") }),
+            thesis.falsifiers[0],
+          ));
+        }
+        if (related.length) {
+          const probs = el("div", { class: "prob-row" });
+          for (const forecast of related) {
+            probs.append(
+              el("span", { class: "prob" },
+                el("span", { text: forecast.probability === null ? "—" : forecast.probability.toFixed(2) }),
+                el("small", { text: ` ${forecast.target} · ${forecast.horizon}` }),
+              ),
+            );
+          }
+          box.append(probs);
+        }
+      }
+      node.append(box);
+      list.append(node);
+    }
+    timeline.append(list);
+  }
+  main.append(timeline);
+  grid.append(main);
+
+  const rail = el("aside", { class: "entity-rail" });
+  const beliefCard = card(t("Beliefs", "信念"), t("Recorded at this cut", "此刻记录"));
+  if (theses.length === 0) {
+    beliefCard.append(
+      el("p", { class: "page-note", text: t("No belief was recorded for this entity at the cut. Observations alone are not a thesis.", "此时点该实体没有记录信念。只有观察不构成信念。") }),
+      el("a", { class: "text-link", href: "#/ledger", text: t("Read the ledger →", "查看账本 →") }),
+    );
+  } else {
+    const list = el("ol", { class: "rail-list" });
+    for (const thesis of [...theses].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))) {
+      list.append(entityThesisItem(thesis, forecasts, entity));
+    }
+    beliefCard.append(list);
+  }
+  rail.append(beliefCard);
+
+  const forecastCard = card(t("Forecast book", "预测簿"), t("Recorded probabilities", "记录的概率"));
+  forecastCard.append(forecastTable(forecasts));
+  rail.append(forecastCard);
+
+  const provenance = card(t("Coverage", "覆盖"), t("What this page read", "本页读取了什么"));
+  provenance.append(
+    el("dl", { class: "provenance" },
+      el("div", {}, el("dt", { text: t("cut", "时点") }), el("dd", { text: displayStamp(snapshot.as_of) })),
+      el("div", {}, el("dt", { text: t("kinds", "类型") }), el("dd", { text: kinds.join(", ") || "—" })),
+      el("div", {}, el("dt", { text: t("sources", "来源") }), el("dd", { text: sources.join(", ") || "—" })),
+      el("div", {}, el("dt", { text: t("snapshot", "快照") }),
+        el("dd", {}, el("code", { title: snapshot.snapshot_hash || "", text: (snapshot.snapshot_hash || "—").slice(0, 16) }))),
+      el("div", {}, el("dt", { text: t("rows", "行数") }),
+        el("dd", { text: t(`${snapshot.count ?? observations.length} of ${snapshot.total_at_as_of ?? observations.length}${snapshot.truncated ? " · truncated" : ""}`, `${snapshot.count ?? observations.length} / ${snapshot.total_at_as_of ?? observations.length}${snapshot.truncated ? " · 已截断" : ""}`) })),
+    ),
+    el("p", { class: "page-note", text: t("No quote provider is queried on this page. Every value above is a stored row read at the masthead instant.", "本页不查询任何报价源。上面的每个值都是在页首时点读取的存储行。") }),
+  );
+  rail.append(provenance);
+  grid.append(rail);
+  body.append(grid);
+}
+
+/* ------------------------------------------------------------------ entities */
+
+async function loadEntities({ force = false } = {}) {
+  const key = state.asOf || "";
+  if (!force && state.entities && state.entitiesKey === key) {
+    renderEntities();
+    return;
+  }
+  const body = clear($("#entities-body"));
+  body.append(skeleton(t(`Reading coverage at ${displayStamp(selectedAsOf())}…`, `正在读取覆盖 · 时点 ${displayStamp(selectedAsOf())}…`), 4));
+  setStatus(() => t("Reading entity coverage…", "正在读取实体覆盖…"));
+  try {
+    const payload = await api(`/api/entities?${asOfParam(state.asOf ? toApiValue(state.asOf) : null)}`);
+    state.entities = payload;
+    state.entitiesKey = key;
+    renderEntities();
+    const rows = payload.entities || [];
+    setStatus(() => t(`${rows.length} entities with a record at ${displayStamp(payload.as_of)}`, `${rows.length} 个实体有记录 · 时点 ${displayStamp(payload.as_of)}`));
+  } catch (error) {
+    clear(body).append(
+      emptyCard(
+        t("Could not read coverage", "无法读取覆盖"),
+        error.message,
+        el("button", { type: "button", class: "button", text: t("Retry", "重试"), onclick: () => loadEntities({ force: true }) }),
+      ),
+    );
+    setStatus(error.message, { error: true, retry: () => loadEntities({ force: true }) });
+  }
+}
+
+function renderEntities() {
+  const payload = state.entities;
+  if (!payload) return;
+  const rows = payload.entities || [];
+  const body = clear($("#entities-body"));
+
+  const totalObservations = rows.reduce((sum, row) => sum + (row.observations || 0), 0);
+  const totalTheses = rows.reduce((sum, row) => sum + (row.theses || 0), 0);
+  const totalForecasts = rows.reduce((sum, row) => sum + (row.forecasts || 0), 0);
+  const pinnedOnly = state.entitiesPinnedOnly;
+  const query = state.entitiesQuery.trim().toLowerCase();
+  const filtered = rows.filter((row) => {
+    if (pinnedOnly && !state.watchlist.includes(row.entity_id)) return false;
+    if (query && !row.entity_id.toLowerCase().includes(query)) return false;
+    return true;
+  });
+
+  const aside = el("dl", { class: "heading-stats" },
+    el("div", {}, el("dt", { text: t("entities", "实体") }), el("dd", { text: String(rows.length) })),
+    el("div", {}, el("dt", { text: t("observations", "观察") }), el("dd", { text: String(totalObservations) })),
+    el("div", {}, el("dt", { text: t("beliefs", "信念") }), el("dd", { text: String(totalTheses) })),
+    el("div", {}, el("dt", { text: t("probabilities", "概率") }), el("dd", { text: String(totalForecasts) })),
+  );
+  body.append(
+    pageHeading({
+      kicker: t("Coverage at this cut", "此刻覆盖"),
+      title: t("Entities", "实体"),
+      sub: t("Every entity with a stored observation, a recorded belief, or both. Pin the ones you return to; the watchlist stays in this browser.", "所有拥有已存储观察、已记录信念或两者兼有的实体。把常看的实体加入关注；关注列表仅保存在本浏览器。"),
+      actions: aside,
+    }),
+  );
+
+  const bar = el("div", { class: "filter-bar" });
+  const search = el("input", {
+    type: "search",
+    placeholder: t("entity id", "实体代码"),
+    "aria-label": t("Filter entity id", "按实体代码筛选"),
+    autocomplete: "off",
+    spellcheck: "false",
+    value: state.entitiesQuery,
+    oninput: (event) => {
+      state.entitiesQuery = event.target.value;
+      renderEntities();
+      const next = $("#entities-body input[type=search]");
+      if (next) {
+        next.focus();
+        next.setSelectionRange(next.value.length, next.value.length);
+      }
+    },
+  });
+  bar.append(
+    el("label", { class: "filter grow" }, t("Filter", "筛选"), search),
+    el("button", {
+      type: "button",
+      class: "filter-button",
+      text: t(`Pinned ${state.watchlist.length}`, `已关注 ${state.watchlist.length}`),
+      "aria-pressed": pinnedOnly ? "true" : "false",
+      onclick: () => {
+        state.entitiesPinnedOnly = !state.entitiesPinnedOnly;
+        renderEntities();
+      },
+    }),
+    el("span", { class: "filter-count", text: t(`${filtered.length} of ${rows.length}`, `${filtered.length} / ${rows.length}`) }),
+  );
+  body.append(bar);
+
+  if (rows.length === 0) {
+    body.append(
+      emptyCard(
+        t("No records at this cut", "此时点没有记录"),
+        t("No observation or thesis is visible at the masthead instant. Move the cut forward, or ingest a row.", "页首时点上没有可见的观察或信念。把时点向后移，或先写入一行。"),
+        el("button", { type: "button", class: "button", text: t("Reset to now", "重置为现在"), onclick: () => setAsOfNow() }),
+      ),
+    );
+    return;
+  }
+  if (filtered.length === 0) {
+    body.append(el("p", { class: "empty", text: t("No entity matches this filter. The list is not padded with placeholder rows.", "没有实体匹配此筛选。列表不会用占位行填充。") }));
+    return;
+  }
+
+  const table = el("table", { class: "data-table entity-table" });
+  table.append(
+    el("thead", {}, el("tr", {},
+      el("th", { text: t("entity", "实体") }),
+      el("th", { class: "num", text: t("obs", "观察") }),
+      el("th", { class: "num", text: t("beliefs", "信念") }),
+      el("th", { class: "num", text: t("probs", "概率") }),
+      el("th", { class: "num", text: t("settled", "已结算") }),
+      el("th", { text: t("last entry", "最近记录") }),
+      el("th", { text: "" }),
+    )),
+  );
+  const tbody = el("tbody");
+  for (const row of filtered) {
+    const pinned = state.watchlist.includes(row.entity_id);
+    tbody.append(
+      el("tr", {},
+        el("td", {}, el("a", { class: "entity-link", href: `#/entity/${encodeURIComponent(row.entity_id)}`, text: row.entity_id })),
+        el("td", { class: "num", text: String(row.observations) }),
+        el("td", { class: "num", text: String(row.theses) }),
+        el("td", { class: "num", text: String(row.forecasts) }),
+        el("td", { class: "num", text: String(row.settled) }),
+        el("td", {},
+          row.last_published_at
+            ? el("span", {},
+                el("span", { class: "kind", text: row.last_kind || "row" }),
+                document.createTextNode(` · ${displayDate(row.last_published_at)}`),
+                row.last_source ? document.createTextNode(` · ${row.last_source}`) : null,
+              )
+            : el("span", { class: "muted", text: t("beliefs only", "仅信念") }),
+        ),
+        el("td", { class: "row-actions" },
+          el("button", {
+            type: "button",
+            class: "pin-button",
+            text: pinned ? t("Unpin", "取消") : t("Pin", "关注"),
+            "aria-label": t(`${pinned ? "Unpin" : "Pin"} ${row.entity_id}`, `${pinned ? "取消关注" : "关注"} ${row.entity_id}`),
+            onclick: () => (pinned ? removeEntity(row.entity_id) : addEntity(row.entity_id)),
+          }),
+        ),
+      ),
+    );
+  }
+  table.append(tbody);
+  body.append(el("div", { class: "table-scroll" }, table));
+}
+
+/* ------------------------------------------------------------------ thesis */
+
+async function loadThesis({ force = false } = {}) {
+  if (!state.thesisId) {
+    showView("ledger");
+    return;
+  }
+  const body = clear($("#thesis-body"));
+  body.append(skeleton(t("Reading the belief…", "正在读取信念…"), 4));
+  if (state.thesisAbort) state.thesisAbort.abort();
+  const controller = new AbortController();
+  state.thesisAbort = controller;
+  try {
+    const cut = state.asOf ? `?as_of=${encodeURIComponent(toApiValue(state.asOf))}` : "";
+    const [theses, forecasts] = await Promise.all([
+      api(`/api/theses${cut}`, { signal: controller.signal }),
+      api(`/api/forecasts${cut}`, { signal: controller.signal }),
+    ]);
+    state.ledger = { theses, forecasts };
+    renderThesis(theses, forecasts);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    clear(body).append(
+      emptyCard(
+        t("Could not read this belief", "无法读取这条信念"),
+        error.message,
+        el("button", { type: "button", class: "button", text: t("Retry", "重试"), onclick: () => loadThesis({ force: true }) }),
+      ),
+    );
+    setStatus(error.message, { error: true, retry: () => loadThesis({ force: true }) });
+  }
+}
+
+function thesisSection(title, items, emptyText) {
+  const section = el("section", { class: "thesis-section" });
+  section.append(el("h2", { text: title }));
+  if (!items || items.length === 0) {
+    section.append(el("p", { class: "page-note", text: emptyText }));
+  } else {
+    section.append(el("ul", {}, ...items.map((item) => el("li", { text: item }))));
+  }
+  return section;
+}
+
+function renderThesis(theses, forecasts) {
+  const body = clear($("#thesis-body"));
+  const thesis = theses.find((item) => item.id === state.thesisId);
+  if (!thesis) {
+    setStatus(() => t("This belief is not visible at the masthead cut.", "这条信念在页首时点不可见。"));
+    body.append(
+      pageHeading({
+        kicker: t("Belief record", "信念记录"),
+        title: t("Not visible at this cut", "此时点不可见"),
+        crumbs: breadcrumb([{ label: t("The desk", "研究台"), href: "#/desk" }, { label: t("Ledger", "账本"), href: "#/ledger" }, { label: t("Belief", "信念") }]),
+      }),
+      emptyCard(
+        t("This belief is outside the cut", "这条信念在时点之外"),
+        t("A thesis written after the masthead instant is not shown, even when it exists in the store today. Move the cut forward or read the ledger at now.", "晚于页首时点写入的信念不会显示，即使它今天已存在于存储中。把时点向后移，或按当前时间读取账本。"),
+        el("button", { type: "button", class: "button", text: t("Reset to now", "重置为现在"), onclick: () => setAsOfNow() }),
+      ),
+    );
+    return;
+  }
+  const related = forecasts.filter((item) => item.thesis_id === thesis.id);
+  const settled = related.filter((item) => item.settled_at).length;
+  setStatus(
+    () => t(
+      `${thesis.entity_id} · ${statusLabel(thesis.status)} · ${related.length} recorded ${related.length === 1 ? "probability" : "probabilities"} at ${displayStamp(thesis.as_of)}`,
+      `${thesis.entity_id} · ${statusLabel(thesis.status)} · ${related.length} 个记录概率 · 时点 ${displayStamp(thesis.as_of)}`,
+    ),
+  );
+  const sorted = [...theses].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  const index = sorted.findIndex((item) => item.id === thesis.id);
+  const newer = index > 0 ? sorted[index - 1] : null;
+  const older = index >= 0 && index < sorted.length - 1 ? sorted[index + 1] : null;
+
+  const actions = el("div", { class: "heading-actions" });
+  actions.append(
+    el("a", { class: "button quiet", href: `#/entity/${encodeURIComponent(thesis.entity_id)}`, text: t(`Open ${thesis.entity_id} →`, `打开 ${thesis.entity_id} →`) }),
+    el("button", {
+      type: "button",
+      class: "button quiet",
+      text: t("Back to ledger", "返回账本"),
+      onclick: () => {
+        state.ledgerEntity = thesis.entity_id;
+        showView("ledger");
+      },
+    }),
+  );
+
+  body.append(
+    pageHeading({
+      kicker: t("Belief record", "信念记录"),
+      title: thesis.statement,
+      sub: t(`Written ${displayDate(thesis.created_at)} · horizon ${thesis.horizon} · ${related.length} recorded ${related.length === 1 ? "probability" : "probabilities"}`, `写于 ${displayDate(thesis.created_at)} · 期限 ${thesis.horizon} · ${related.length} 个记录概率`),
+      actions,
+      crumbs: breadcrumb([
+        { label: t("The desk", "研究台"), href: "#/desk" },
+        { label: t("Ledger", "账本"), href: "#/ledger" },
+        { label: thesis.entity_id },
+      ]),
+    }),
+  );
+
+  const meta = el("div", { class: "thesis-meta" });
+  meta.append(
+    el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
+    el("span", {}, el("span", { class: "kicker", text: t("entity ", "实体 ") }), el("a", { href: `#/entity/${encodeURIComponent(thesis.entity_id)}`, text: thesis.entity_id })),
+    el("span", { class: "kicker", text: t(`id ${thesis.id.slice(0, 12)}`, `编号 ${thesis.id.slice(0, 12)}`) }),
+    el("span", { class: "kicker", text: t(`as of ${displayStamp(thesis.as_of)}`, `时点 ${displayStamp(thesis.as_of)}`) }),
+  );
+  body.append(meta);
+
+  const grid = el("div", { class: "thesis-grid" });
+  const main = el("div", { class: "thesis-main" });
+  main.append(
+    thesisSection(t("Assumptions", "前提"), thesis.assumptions, t("None recorded. A belief without stated assumptions is weaker, not cleaner.", "没有记录。没有写明前提的信念更弱，而不是更干净。")),
+    thesisSection(t("Catalysts", "催化剂"), thesis.catalysts, t("None recorded.", "没有记录。")),
+    thesisSection(t("Risks", "风险"), thesis.risks, t("None recorded.", "没有记录。")),
+    thesisSection(t("Falsifiers", "反证条件"), thesis.falsifiers, t("None recorded. Without a falsifier this cannot be marked wrong.", "没有记录。没有反证条件，就无法判定这条信念错了。")),
+  );
+  grid.append(main);
+
+  const rail = el("aside", { class: "thesis-rail" });
+  const record = card(t("Recorded probabilities", "记录的概率"), t(`${settled} settled`, `${settled} 条已结算`));
+  record.append(forecastTable(related));
+  rail.append(record);
+
+  const provenance = card(t("Provenance", "来源"), t("Immutable record", "不可变记录"));
+  provenance.append(
+    el("dl", { class: "provenance" },
+      el("div", {}, el("dt", { text: t("thesis", "信念") }), el("dd", {}, el("code", { text: thesis.id }))),
+      el("div", {}, el("dt", { text: t("created", "创建") }), el("dd", { text: displayStamp(thesis.created_at) })),
+      el("div", {}, el("dt", { text: t("as of", "时点") }), el("dd", { text: displayStamp(thesis.as_of) })),
+      el("div", {}, el("dt", { text: t("persona", "角色") }), el("dd", { text: thesis.persona_id || "—" })),
+    ),
+  );
+  rail.append(provenance);
+
+  const nav = el("nav", { class: "thesis-nav", "aria-label": t("Belief navigation", "信念导航") });
+  nav.append(
+    older
+      ? el("a", { class: "text-link", href: `#/thesis/${encodeURIComponent(older.id)}`, text: t("← Older belief", "← 更早的信念") })
+      : el("span", { class: "muted", text: t("No older belief", "没有更早的信念") }),
+    newer
+      ? el("a", { class: "text-link", href: `#/thesis/${encodeURIComponent(newer.id)}`, text: t("Newer belief →", "更新的信念 →") })
+      : el("span", { class: "muted", text: t("No newer belief", "没有更新的信念") }),
+  );
+  rail.append(nav);
+  grid.append(rail);
+  body.append(grid);
 }
 
 /* ------------------------------------------------------------------ ledger */
@@ -546,42 +1339,122 @@ async function loadLedger({ force = false } = {}) {
     renderLedger();
     return;
   }
-  setStatus("Reading the ledger…");
+  const body = clear($("#ledger-body"));
+  body.append(skeleton(t(`Reading the ledger at ${displayStamp(selectedAsOf())}…`, `正在读取账本 · 时点 ${displayStamp(selectedAsOf())}…`), 4));
+  setStatus(() => t("Reading the ledger…", "正在读取账本…"));
   try {
-    const [theses, forecasts] = await Promise.all([api("/api/theses"), api("/api/forecasts")]);
+    const cut = state.asOf ? `?as_of=${encodeURIComponent(toApiValue(state.asOf))}` : "";
+    const [theses, forecasts] = await Promise.all([
+      api(`/api/theses${cut}`),
+      api(`/api/forecasts${cut}`),
+    ]);
     state.ledger = { theses, forecasts };
     renderLedger();
-    setStatus(`${theses.length} theses · ${forecasts.length} recorded probabilities`);
+    setStatus(() => t(`${theses.length} theses · ${forecasts.length} recorded probabilities`, `${theses.length} 条信念 · ${forecasts.length} 个记录概率`));
   } catch (error) {
+    clear(body).append(
+      emptyCard(
+        t("Could not read the ledger", "无法读取账本"),
+        error.message,
+        el("button", { type: "button", class: "button", text: t("Retry", "重试"), onclick: () => loadLedger({ force: true }) }),
+      ),
+    );
     setStatus(error.message, { error: true, retry: () => loadLedger({ force: true }) });
   }
 }
 
+function ledgerEntities(theses) {
+  return [...new Set(theses.map((thesis) => thesis.entity_id).filter(Boolean))].sort();
+}
+
 function renderLedger() {
-  const body = $("#ledger-body");
-  clear(body);
+  const body = clear($("#ledger-body"));
   if (!state.ledger) return;
-  const filter = $("#ledger-filter").value;
-  const theses = [...state.ledger.theses]
-    .filter((thesis) => filter === "all" || thesis.status === filter)
+  const status = $("#ledger-filter").value;
+  const select = $("#ledger-entity");
+  const entities = ledgerEntities(state.ledger.theses);
+  const current = state.ledgerEntity && entities.includes(state.ledgerEntity)
+    ? state.ledgerEntity
+    : "all";
+  const options = ["all", ...entities];
+  if (select.dataset.options !== options.join("\u0000")) {
+    select.replaceChildren(
+      ...options.map((entity) =>
+        el("option", { value: entity, text: entity === "all" ? t("all entities", "全部实体") : entity }),
+      ),
+    );
+    select.dataset.options = options.join("\u0000");
+  }
+  select.value = current;
+  state.ledgerEntity = current;
+  const query = state.ledgerQuery.trim().toLowerCase();
+  const filtered = [...state.ledger.theses]
+    .filter((thesis) => status === "all" || thesis.status === status)
+    .filter((thesis) => current === "all" || thesis.entity_id === current)
+    .filter((thesis) => {
+      if (!query) return true;
+      const haystack = [
+        thesis.statement,
+        thesis.entity_id,
+        thesis.id,
+        ...(thesis.assumptions || []),
+        ...(thesis.catalysts || []),
+        ...(thesis.risks || []),
+        ...(thesis.falsifiers || []),
+      ].join(" ").toLowerCase();
+      return haystack.includes(query);
+    })
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-  if (theses.length === 0) {
+
+  const count = $("#ledger-count");
+  if (count) count.textContent = t(`${filtered.length} of ${state.ledger.theses.length}`, `${filtered.length} / ${state.ledger.theses.length}`);
+
+  if (state.ledger.theses.length === 0) {
     body.append(
-      el("p", { class: "empty", text: "No thesis matches this filter. A thesis is a belief with assumptions and falsifiers; the ledger does not summarize positions it was never given." }),
+      emptyCard(
+        t("No belief is visible at this cut", "此时点没有可见信念"),
+        t("The ledger records beliefs; it does not invent one to fill the page. Move the cut forward, or record a belief and return.", "账本只记录信念，不会为了填满页面而虚构一条。把时点向后移，或记录一条信念后再回来。"),
+        el("button", { type: "button", class: "button", text: t("Reset to now", "重置为现在"), onclick: () => setAsOfNow() }),
+      ),
     );
     return;
   }
-  const list = el("div");
-  for (const thesis of theses) {
-    const forecasts = state.ledger.forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
-    const row = el("details", { class: "row" });
-    row.append(
-      el("summary", {},
-        el("span", { class: "row-time", text: displayDate(thesis.created_at) }),
-        el("span", { class: "row-title", text: thesis.statement }),
-        el("span", { class: "tag", dataset: { status: thesis.status }, text: thesis.status }),
+  if (filtered.length === 0) {
+    body.append(
+      emptyCard(
+        t("No belief matches", "没有匹配的信念"),
+        t("The ledger does not summarize positions it was never given. Clear a filter or record a belief at this cut.", "账本不会总结它从未收到的立场。清除筛选，或在此刻记录一条信念。"),
+        el("button", {
+          type: "button",
+          class: "button",
+          text: t("Clear filters", "清除筛选"),
+          onclick: () => {
+            state.ledgerQuery = "";
+            state.ledgerEntity = "all";
+            $("#ledger-search").value = "";
+            $("#ledger-filter").value = "all";
+            renderLedger();
+          },
+        }),
       ),
     );
+    return;
+  }
+
+  const list = el("div", { class: "ledger-list" });
+  for (const thesis of filtered) {
+    const forecasts = state.ledger.forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
+    const settled = forecasts.filter((forecast) => forecast.settled_at).length;
+    const row = el("details", { class: "row" });
+    const summary = el("summary", {});
+    summary.append(
+      el("span", { class: "row-time", text: displayDate(thesis.created_at) }),
+      el("span", { class: "row-title", text: thesis.statement }),
+      el("span", { class: "row-entity", text: thesis.entity_id || "—" }),
+      el("span", { class: "row-counts", text: t(`${forecasts.length}p · ${settled}s`, `${forecasts.length} 概率 · ${settled} 结算`) }),
+      el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
+    );
+    row.append(summary);
     const detail = el("div", { class: "row-detail" });
     const group = (title, items, wide = false) => {
       if (!items || items.length === 0) return;
@@ -589,46 +1462,28 @@ function renderLedger() {
       box.append(el("h4", { text: title }), el("ul", {}, ...items.map((item) => el("li", { text: item }))));
       detail.append(box);
     };
-    group("assumptions", thesis.assumptions);
-    group("catalysts", thesis.catalysts);
-    group("risks", thesis.risks);
-    group("falsifiers", thesis.falsifiers, true);
-    const forecastBox = el("div", { class: "wide" });
-    forecastBox.append(el("h4", { text: "recorded probabilities" }));
-    if (forecasts.length === 0) {
-      forecastBox.append(el("p", { class: "page-note", text: "No forecast recorded for this thesis." }));
-    } else {
-      const table = el("table");
-      table.append(
-        el("thead", {}, el("tr", {},
-          el("th", { text: "target" }),
-          el("th", { text: "horizon" }),
-          el("th", { class: "num", text: "probability" }),
-          el("th", { text: "model" }),
-          el("th", { text: "as of" }),
-        )),
-      );
-      const tbody = el("tbody");
-      for (const forecast of forecasts) {
-        tbody.append(el("tr", {},
-          el("td", { text: forecast.target }),
-          el("td", { text: forecast.horizon }),
-          el("td", { class: "num", text: forecast.probability === null ? "—" : forecast.probability.toFixed(2) }),
-          el("td", { text: forecast.model_version }),
-          el("td", { text: displayDate(forecast.as_of) }),
-        ));
-      }
-      table.append(tbody);
-      forecastBox.append(table);
+    group(t("assumptions", "前提"), thesis.assumptions);
+    group(t("catalysts", "催化剂"), thesis.catalysts);
+    group(t("risks", "风险"), thesis.risks);
+    group(t("falsifiers", "反证条件"), thesis.falsifiers, true);
+    if (!thesis.assumptions?.length && !thesis.catalysts?.length && !thesis.risks?.length && !thesis.falsifiers?.length) {
+      detail.append(el("p", { class: "page-note wide", text: t("No assumptions, catalysts, risks, or falsifiers were recorded with this thesis.", "这条信念没有记录前提、催化剂、风险或反证条件。") }));
     }
+    const forecastBox = el("div", { class: "wide" });
+    forecastBox.append(el("h4", { text: t("recorded probabilities", "记录的概率") }));
+    forecastBox.append(forecastTable(forecasts));
+    const open = el("a", {
+      class: "text-link",
+      href: `#/thesis/${encodeURIComponent(thesis.id)}`,
+      text: t("Open as a page →", "打开独立页面 →"),
+    });
+    forecastBox.append(open);
     detail.append(forecastBox);
     row.append(detail);
     list.append(row);
   }
   body.append(list);
 }
-
-$("#ledger-filter").addEventListener("change", renderLedger);
 
 /* ------------------------------------------------------------------ panels */
 
@@ -638,13 +1493,13 @@ async function loadPanels({ force = false } = {}) {
     if (state.panelId) openPanel(state.panelId, { cache: true });
     return;
   }
-  setStatus("Reading the panel index…");
+  setStatus(() => t("Reading the panel index…", "正在读取面板索引…"));
   try {
     state.panels = await api("/api/panels");
     renderPanelIndex();
     if (state.panelId) openPanel(state.panelId);
     else if (state.panels[0]?.id) openPanel(state.panels[0].id);
-    setStatus(`${state.panels.length} panels`);
+    setStatus(() => t(`${state.panels.length} panels`, `${state.panels.length} 个面板`));
   } catch (error) {
     setStatus(error.message, { error: true, retry: () => loadPanels({ force: true }) });
   }
@@ -657,7 +1512,7 @@ function renderPanelIndex() {
     box.append(
       el("button", {
         type: "button",
-        text: panel.id,
+        text: panelLabel(panel.id),
         "aria-pressed": state.panelId === panel.id ? "true" : "false",
         onclick: () => openPanel(panel.id),
       }),
@@ -672,28 +1527,31 @@ async function openPanel(id, { cache = false } = {}) {
   state.panelId = id;
   state.panelFixture = cache ? state.panelFixture : false;
   renderPanelIndex();
+  syncURL();
   const entry = (state.panels || []).find((panel) => panel.id === id);
   const asOf = selectedAsOf();
   const body = clear($("#panel-body"));
   body.append(el("p", { class: "page-note", text: entry ? entry.hint : "" }));
   body.append(
-    el("p", { class: "chart-loading", text: `Reading ${id} at ${displayStamp(asOf)}…` }),
+    el("p", { class: "chart-loading", text: t(`Reading ${panelLabel(id)} at ${displayStamp(asOf)}…`, `正在读取${panelLabel(id)} · 时点 ${displayStamp(asOf)}…`) }),
   );
 
   const params = new URLSearchParams();
   if (id === "stock" && state.entity) params.set("entity_id", state.entity);
   if (state.panelFixture) params.set("fixture", "1");
   params.set("as_of", asOf);
-  setStatus(`Reading the ${id} panel at ${displayStamp(asOf)}…`);
+  setStatus(() => t(`Reading the ${panelLabel(id)} panel at ${displayStamp(asOf)}…`, `正在读取${panelLabel(id)}面板 · 时点 ${displayStamp(asOf)}…`));
   try {
     const payload = await api(`/api/panels/${id}?${params.toString()}`, {
       signal: controller.signal,
     });
     renderPanel(id, payload, asOf);
+    state.panelView = { id, payload, asOf };
     setStatus(
-      payload.status === "not_materialized"
-        ? `The ${id} panel is not materialized at ${displayStamp(asOf)}.`
-        : `${id} panel at ${displayStamp(payload.as_of)}`,
+      () =>
+        payload.status === "not_materialized"
+          ? t(`The ${panelLabel(id)} panel is not materialized at ${displayStamp(asOf)}.`, `${panelLabel(id)}面板在 ${displayStamp(asOf)} 尚未物化。`)
+          : t(`${panelLabel(id)} panel at ${displayStamp(payload.as_of)}`, `${panelLabel(id)}面板 · 时点 ${displayStamp(payload.as_of)}`),
     );
   } catch (error) {
     if (error.name === "AbortError") return;
@@ -701,7 +1559,11 @@ async function openPanel(id, { cache = false } = {}) {
     const note = el("p", { class: "empty" });
     if (id === "stock" && error.status === 400) {
       note.append(
-        document.createTextNode(`The stock panel needs an entity. ${state.entity ? `Using ${state.entity} produced no materialized features.` : "Add one to the watchlist first."}`),
+        document.createTextNode(
+          state.entity
+            ? t(`The stock panel needs an entity. Using ${state.entity} produced no materialized features.`, `个股面板需要一个实体。使用 ${state.entity} 没有找到已物化特征。`)
+            : t("The stock panel needs an entity. Add one to the watchlist first.", "个股面板需要一个实体。请先加入关注列表。"),
+        ),
       );
     } else {
       note.textContent = error.message;
@@ -713,26 +1575,63 @@ async function openPanel(id, { cache = false } = {}) {
 function renderPanel(id, payload, asOf) {
   const body = clear($("#panel-body"));
   const sheet = el("section", { class: "panel-sheet" });
-  sheet.append(el("h3", { text: id }));
+  sheet.append(el("h3", { text: panelLabel(id) }));
   if (payload.status === "not_materialized") {
     sheet.append(
-      el("p", { class: "kicker", text: "not materialized" }),
-      el("p", { class: "hint", text: payload.hint || "No stored features at this point in time." }),
+      el("p", { class: "kicker", text: t("not materialized", "尚未物化") }),
+      el("p", { class: "hint", text: payload.hint || t("No stored features at this point in time.", "此时点没有已存储特征。") }),
     );
     if (payload.entity_id) {
-      sheet.append(el("p", { class: "page-note", text: `entity ${payload.entity_id}` }));
+      sheet.append(el("p", { class: "page-note", text: t(`entity ${payload.entity_id}`, `实体 ${payload.entity_id}`) }));
     }
   } else {
     const meta = el("div", { class: "entry-meta" },
-      el("span", { text: "as of " }, el("strong", { text: displayStamp(payload.as_of) })),
-      el("span", { text: "features " }, el("strong", { text: String(payload.features_hash || "—") })),
+      el("span", { text: t("as of ", "时点 ") }, el("strong", { text: displayStamp(payload.as_of) })),
+      el("span", { text: t("features ", "特征 ") }, el("strong", { text: String(payload.features_hash || "—") })),
     );
     sheet.append(meta);
-    const view = panelChart(id, payload, asOf || selectedAsOf());
-    if (view.state === "ok") {
-      sheet.append(renderChartCard(id, view, payload));
-    } else {
-      sheet.append(el("p", { class: "empty", text: view.message }));
+    // A sector panel is a cross-section, not a time series: eleven names in
+    // one bar lane collide into an unreadable label row. The rotation map and
+    // its table carry the same values, so the lane is skipped when the map
+    // drew successfully.
+    let rotationDrawn = false;
+    if (id === "sector" && Array.isArray(payload.sectors)) {
+      const rotation = rotationChart(payload.sectors);
+      if (rotation.state === "ok") {
+        rotationDrawn = true;
+        const figure = el("figure", { class: "chart-card" });
+        const canvas = el("div", { class: "chart-canvas" });
+        canvas.innerHTML = rotation.svg;
+        const legend = el("div", { class: "quad-legend" });
+        for (const [name, count] of Object.entries(rotation.quadrants)) {
+          legend.append(
+            el("span", { class: "quad-chip", dataset: { quad: name } },
+              el("b", { text: String(count) }),
+              document.createTextNode(` ${quadrantLabel(name)}`),
+            ),
+          );
+        }
+        figure.append(
+          canvas,
+          el("figcaption", { class: "chart-caption" },
+            el("span", { text: t(`rotation · ${rotation.points} sectors`, `轮动 · ${rotation.points} 个行业`) }),
+            el("span", { text: t("ratio ≥ 100 and momentum ≥ 100 leads", "比值 ≥ 100 且动量 ≥ 100 为领先") }),
+          ),
+          legend,
+          rotationLegend(rotation),
+        );
+        sheet.append(figure);
+      } else {
+        sheet.append(el("p", { class: "empty", text: rotation.message }));
+      }
+    }
+    if (!rotationDrawn) {
+      const view = panelChart(id, payload, asOf || selectedAsOf());
+      if (view.state === "ok") {
+        sheet.append(renderChartCard(id, view, payload));
+      } else {
+        sheet.append(el("p", { class: "empty", text: view.message }));
+      }
     }
     const kv = el("dl", { class: "kv" });
     for (const [key, value] of Object.entries(payload)) {
@@ -749,7 +1648,7 @@ function renderPanel(id, payload, asOf) {
     sheet.append(kv);
     sheet.append(
       el("details", {},
-        el("summary", { class: "quiet", text: "Raw payload" }),
+        el("summary", { class: "quiet", text: t("Raw payload", "原始载荷") }),
         el("pre", { class: "raw", text: JSON.stringify(payload, null, 2) }),
       ),
     );
@@ -760,7 +1659,7 @@ function renderPanel(id, payload, asOf) {
     actions.append(
       el("button", {
         type: "button",
-        text: state.panelFixture ? "Hide sample payload" : "Show sample payload",
+        text: state.panelFixture ? t("Hide sample payload", "隐藏示例载荷") : t("Show sample payload", "显示示例载荷"),
         onclick: () => {
           state.panelFixture = !state.panelFixture;
           openPanel(id, { cache: true });
@@ -769,12 +1668,12 @@ function renderPanel(id, payload, asOf) {
     );
   }
   if (id === "stock") {
-    const input = el("input", { type: "text", value: state.entity || "", "aria-label": "Entity for the stock panel", placeholder: "entity id" });
+    const input = el("input", { type: "text", value: state.entity || "", "aria-label": t("Entity for the stock panel", "个股面板的实体"), placeholder: t("entity id", "实体代码") });
     actions.append(
-      el("label", {}, document.createTextNode("entity"), input),
+      el("label", {}, document.createTextNode(t("entity", "实体")), input),
       el("button", {
         type: "button",
-        text: "Read panel",
+        text: t("Read panel", "读取面板"),
         onclick: () => {
           const entity = input.value.trim().toUpperCase();
           if (!entity) return;
@@ -791,7 +1690,7 @@ function renderPanel(id, payload, asOf) {
     );
   }
   if (state.panelFixture && payload.status !== "not_materialized") {
-    sheet.append(el("p", { class: "page-note", text: "Sample contract payload. It is not stored data and is never presented as such." }));
+    sheet.append(el("p", { class: "page-note", text: t("Sample contract payload. It is not stored data and is never presented as such.", "示例契约载荷。它不是已存储数据，也绝不会被当作存储数据展示。") }));
   }
   sheet.append(actions);
   body.append(sheet);
@@ -808,24 +1707,24 @@ function renderChartCard(id, view, payload) {
 
   const caption = el("figcaption", { class: "chart-caption" });
   caption.append(
-    el("span", {}, "as of ", el("b", { text: displayStamp(view.payloadAsOf) })),
-    el("span", {}, "features ", el("code", { text: String(payload.features_hash || "—") })),
+    el("span", {}, t("as of ", "时点 "), el("b", { text: displayStamp(view.payloadAsOf) })),
+    el("span", {}, t("features ", "特征 "), el("code", { text: String(payload.features_hash || "—") })),
   );
   if (!view.provenance.sources.length) {
-    caption.append(el("span", { text: "no per-point evidence attached" }));
+    caption.append(el("span", { text: t("no per-point evidence attached", "没有附带逐点证据") }));
   }
   if (view.dropped > 0) {
     caption.append(
       el("span", {
         class: "flag",
-        text: `${view.dropped} future ${view.dropped === 1 ? "row" : "rows"} hidden`,
+        text: t(`${view.dropped} future ${view.dropped === 1 ? "row" : "rows"} hidden`, `已隐藏 ${view.dropped} 条未来记录`),
       }),
     );
   }
   if (!view.sameInstant) {
     caption.append(
       el("span", {
-        text: `read at ${displayStamp(view.selector)} · latest visible materialization`,
+        text: t(`read at ${displayStamp(view.selector)} · latest visible materialization`, `读取于 ${displayStamp(view.selector)} · 最近可见的物化结果`),
       }),
     );
   }
@@ -834,7 +1733,7 @@ function renderChartCard(id, view, payload) {
   const points = view.series.flatMap((series) => series.points);
   if (points.length === 0) return figure;
 
-  const list = el("ul", { class: "chart-points", "aria-label": `${id} chart values` });
+  const list = el("ul", { class: "chart-points", "aria-label": t(`${panelLabel(id)} chart values`, `${panelLabel(id)}图表数值`) });
   const evidence = el("div", { class: "point-evidence", "aria-live": "polite" });
   const buttons = new Map();
 
@@ -872,7 +1771,7 @@ function renderChartCard(id, view, payload) {
 function renderPointEvidence(node, payload, pointKey) {
   clear(node);
   const view = pointEvidence(payload, pointKey);
-  node.append(el("p", { class: "kicker", text: `evidence · ${pointKey}` }));
+  node.append(el("p", { class: "kicker", text: t(`evidence · ${pointKey}`, `证据 · ${pointKey}`) }));
   if (view.state === "ok") {
     const list = el("ul");
     for (const item of view.evidence) {
@@ -882,7 +1781,7 @@ function renderPointEvidence(node, payload, pointKey) {
           {},
           el("code", { text: item.source_id }),
           document.createTextNode(
-            ` · ${item.kind} · published ${displayStamp(item.published_at)}`,
+            t(` · ${item.kind} · published ${displayStamp(item.published_at)}`, ` · ${item.kind} · 发布于 ${displayStamp(item.published_at)}`),
           ),
         ),
       );
@@ -893,6 +1792,651 @@ function renderPointEvidence(node, payload, pointKey) {
   }
 }
 
+/* ------------------------------------------------------------------ overview */
+
+/* The desk is the landing read: one instant, the market state, the sector
+ * rotation, the ledger that was visible then, and the track record. A panel
+ * that is not materialized falls back to its contract fixture, but the
+ * fallback is never silent: the banner below survives every render. */
+
+const OVERVIEW_WATCH_LIMIT = 6;
+
+function asOfParam(asOf) {
+  return asOf ? `as_of=${encodeURIComponent(asOf)}` : "";
+}
+
+async function readPanelAt(id, asOf, signal) {
+  const live = await api(`/api/panels/${id}?${asOfParam(asOf)}`, { signal });
+  if (live && live.status !== "not_materialized") {
+    return { payload: live, sample: false };
+  }
+  const sample = await api(`/api/panels/${id}?fixture=1&${asOfParam(asOf)}`, { signal });
+  return { payload: sample, sample: true };
+}
+
+async function loadOverview({ force = false } = {}) {
+  if (state.overview && !force) {
+    renderOverview();
+    return;
+  }
+  if (state.overviewAbort) state.overviewAbort.abort();
+  const controller = new AbortController();
+  state.overviewAbort = controller;
+  const asOf = selectedAsOf();
+
+  const body = clear($("#overview-body"));
+  body.append(
+    el("p", { class: "chart-loading", text: t(`Reading the desk at ${displayStamp(asOf)}…`, `正在读取研究台 · 时点 ${displayStamp(asOf)}…`) }),
+  );
+  setStatus(() => t(`Reading the desk at ${displayStamp(asOf)}…`, `正在读取研究台 · 时点 ${displayStamp(asOf)}…`));
+
+  try {
+    const [market, sector, calibration, theses, forecasts, entities] = await Promise.all([
+      readPanelAt("market", asOf, controller.signal),
+      readPanelAt("sector", asOf, controller.signal),
+      api(`/api/calibrate?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
+      api(`/api/theses?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
+      api(`/api/forecasts?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
+      api(`/api/entities?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
+    ]);
+
+    const briefs = await Promise.all(
+      state.watchlist.slice(0, OVERVIEW_WATCH_LIMIT).map((entity) =>
+        api(
+          `/api/brief?entity_id=${encodeURIComponent(entity)}&${asOfParam(asOf)}`,
+          { signal: controller.signal },
+        )
+          .then((brief) => ({ entity, brief, error: null }))
+          .catch((error) => ({ entity, brief: null, error })),
+      ),
+    );
+
+    state.overview = {
+      asOf,
+      market: market.payload,
+      marketSample: market.sample,
+      sector: sector.payload,
+      sectorSample: sector.sample,
+      calibration,
+      theses: Array.isArray(theses) ? theses : [],
+      forecasts: Array.isArray(forecasts) ? forecasts : [],
+      entities: entities && Array.isArray(entities.entities) ? entities.entities : null,
+      briefs,
+      readAt: new Date().toISOString(),
+    };
+    renderOverview();
+    setStatus(
+      t(
+        `${market.payload.regime || "no regime"} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
+        `${market.payload.regime || "无状态"} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
+      ),
+    );
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    body.append(el("p", { class: "empty", text: error.message }));
+    setStatus(error.message, { error: true, retry: () => loadOverview({ force: true }) });
+  }
+}
+
+function deskCard({ kicker, title, className = "", note = null }) {
+  const section = el("section", { class: `desk-card ${className}`.trim() });
+  const head = el("header", { class: "desk-card-head" });
+  head.append(
+    el("div", {},
+      el("p", { class: "kicker", text: kicker }),
+      el("h2", { text: title }),
+    ),
+  );
+  section.append(head);
+  if (note) section.append(el("p", { class: "desk-note", text: note }));
+  return section;
+}
+
+/* The map carries bubbles; the table carries names and exact values. Two
+ * sectors an eighth of a point apart would collide as SVG text, so the names
+ * are not drawn on the bubbles at all. */
+function rotationLegend(view) {
+  const table = el("table", { class: "rot-table" });
+  table.append(
+    el("thead", {}, el("tr", {},
+      el("th", { text: t("sector", "行业") }),
+      el("th", { class: "num", text: t("RS ratio", "相对强弱比") }),
+      el("th", { class: "num", text: t("momentum", "动量") }),
+      el("th", { class: "num", text: t("breadth", "广度") }),
+      el("th", { class: "num", text: "63d" }),
+      el("th", { text: t("quadrant", "象限") }),
+    )),
+  );
+  const tbody = el("tbody");
+  const rows = [...(view.rows || [])].sort(
+    (left, right) =>
+      right.ratio - left.ratio ||
+      right.momentum - left.momentum ||
+      (left.sector < right.sector ? -1 : left.sector > right.sector ? 1 : 0),
+  );
+  for (const row of rows) {
+    tbody.append(
+      el("tr", { dataset: { quad: row.quadrant } },
+        el("td", {}, el("span", { class: "rot-dot", dataset: { quad: row.quadrant } }), row.sector),
+        el("td", { class: "num", text: row.ratio.toFixed(1) }),
+        el("td", { class: "num", text: row.momentum.toFixed(1) }),
+        el("td", { class: "num", text: pct(row.breadth) }),
+        el("td", { class: "num", text: `${row.relative >= 0 ? "+" : ""}${(row.relative * 100).toFixed(1)}%` }),
+        el("td", { text: quadrantLabel(row.quadrant) }),
+      ),
+    );
+  }
+  table.append(tbody);
+  return el("div", { class: "table-scroll" }, table);
+}
+
+function deskKpi(label, value, note, tone = null, onclick = null) {
+  const tag = onclick ? "button" : "div";
+  const card = el(tag, {
+    class: "desk-kpi",
+    dataset: tone ? { tone } : {},
+    type: onclick ? "button" : null,
+    onclick,
+  });
+  card.append(
+    el("p", { class: "kicker", text: label }),
+    el("strong", { class: "desk-kpi-value", text: value }),
+    el("span", { class: "desk-kpi-note", text: note }),
+  );
+  return card;
+}
+
+function meter(label, value, detail, tone = "teal") {
+  const wrap = el("div", { class: "meter", dataset: { tone } });
+  const head = el("div", { class: "meter-head" });
+  head.append(
+    el("span", { class: "kicker", text: label }),
+    el("strong", { text: pct(value) }),
+  );
+  const width = typeof value === "number" && Number.isFinite(value)
+    ? Math.min(100, Math.max(0, value * 100))
+    : 0;
+  // A <progress> carries the value as an attribute, so the strict
+  // `style-src 'self'` policy stays intact: no inline style anywhere.
+  const bar = el("progress", {
+    max: "100",
+    value: width.toFixed(1),
+    "aria-label": `${label} ${pct(value)}`,
+  });
+  wrap.append(head, bar, el("p", { class: "desk-note", text: detail }));
+  return wrap;
+}
+
+function renderOverview() {
+  const data = state.overview;
+  if (!data) return;
+  const body = clear($("#overview-body"));
+  const market = data.market || {};
+  const sector = data.sector || {};
+  const sample = data.marketSample || data.sectorSample;
+
+  const settledForecasts = data.forecasts.filter((forecast) => forecast.settled_at).length;
+  const openForecasts = Math.max(0, data.forecasts.length - settledForecasts);
+
+  /* The two faces of the instrument: what the record believed at the cut, and
+   * what is still waiting for an outcome. The cut sits between them because it
+   * is the same instant for both. */
+  const horizon = el("div", { class: "desk-horizon" },
+    el("div", { class: "horizon-side", dataset: { look: "back" } },
+      el("span", { class: "kicker", text: t("Looking back", "回望") }),
+      el("strong", { text: String(data.theses.length) }),
+      el("span", { text: t("beliefs visible", "条可见信念") }),
+    ),
+    el("div", { class: "horizon-cut" },
+      el("span", { class: "kicker", text: t("as of · local", "时点 · 本地") }),
+      el("b", { text: displayStamp(data.asOf) }),
+      el("small", { text: t(`read ${displayStamp(data.readAt)}`, `读取 ${displayStamp(data.readAt)}`) }),
+    ),
+    el("div", { class: "horizon-side", dataset: { look: "forward" } },
+      el("span", { class: "kicker", text: t("Looking forward", "向前") }),
+      el("strong", { text: String(openForecasts) }),
+      el("span", { text: t(`${settledForecasts} settled`, `${settledForecasts} 条已结算`) }),
+    ),
+  );
+
+  const head = el("header", { class: "desk-head" });
+  head.append(
+    el("div", { class: "desk-head-copy" },
+      el("p", { class: "kicker", text: t("Point-in-time read", "时点读数") }),
+      el("h1", { text: t("The desk", "研究台") }),
+      el("p", {
+        class: "desk-sub",
+        text: t("Market state, sector rotation, the ledger visible at this instant, and the record of how earlier probabilities scored. Every card shares the masthead as-of.", "此刻的市场状态、行业轮动、可见账本，以及早先概率的计分记录。每张卡片都共享页首时点。"),
+      }),
+    ),
+    horizon,
+  );
+  body.append(head);
+
+  if (sample) {
+    const parts = [];
+    const commands = [];
+    if (data.marketSample) {
+      parts.push(t("market panel", "大盘面板"));
+      commands.push("panel:market");
+    }
+    if (data.sectorSample) {
+      parts.push(t("sector map", "行业地图"));
+      commands.push("panel:sector");
+    }
+    const joined = parts.length === 2 ? parts.join(t(" and ", "与")) : parts[0] || t("panel", "面板");
+    const banner = el("p", { class: "sample-banner", role: "note" });
+    banner.append(
+      el("strong", { text: t("Sample market data.", "示例市场数据。") }),
+      document.createTextNode(
+        t(
+          ` The ${joined} shown here ${parts.length === 2 ? "are contract fixtures" : "is a contract fixture"}, not stored data. Run `,
+          ` 此处展示的${joined}是契约示例，不是已存储数据。运行 `,
+        ),
+      ),
+      el("code", { text: "janus features materialize" }),
+      document.createTextNode(t(" for ", " 以生成 ")),
+    );
+    commands.forEach((command, index) => {
+      if (index > 0) banner.append(document.createTextNode(t(" and ", " 与 ")));
+      banner.append(el("code", { text: command }));
+    });
+    banner.append(document.createTextNode(t(" to read live panels.", "，然后读取实时面板。")));
+    body.append(banner);
+  }
+
+  const calibration = data.calibration;
+  const volatilityPercentile = market.volatility?.percentile;
+  const volatilityTone =
+    typeof volatilityPercentile === "number" && volatilityPercentile >= 0.8
+      ? "alert"
+      : "amber";
+  const kpis = el("div", { class: "desk-kpis" });
+  const openMarket = () => {
+    state.panelId = "market";
+    showView("panels");
+  };
+  const entityRows = data.entities || [];
+  const entityCount = data.entities === null ? null : entityRows.length;
+  kpis.append(
+    deskKpi(
+      t("regime", "状态"),
+      String(market.regime || "—"),
+      market.regime_stability === null || market.regime_stability === undefined
+        ? t("rule-based label", "规则标签")
+        : t(`stability ${num(market.regime_stability, 2)}`, `稳定性 ${num(market.regime_stability, 2)}`),
+      "amber",
+      openMarket,
+    ),
+    deskKpi(
+      t("breadth", "广度"),
+      pct(market.breadth?.percent_above_ma),
+      market.breadth?.mcclellan === undefined
+        ? t("share above long MA", "高于长期均线的比例")
+        : `McClellan ${num(market.breadth.mcclellan, 1)}`,
+      null,
+      openMarket,
+    ),
+    deskKpi(
+      t("volatility", "波动"),
+      valueText(market.volatility?.vix),
+      volatilityPercentile === undefined
+        ? "VIX"
+        : t(`VIX · ${pct(volatilityPercentile)} percentile`, `VIX · ${pct(volatilityPercentile)} 分位`),
+      volatilityTone,
+      openMarket,
+    ),
+    deskKpi(
+      t("calibration", "校准"),
+      calibration && calibration.n > 0 ? num(calibration.brier) : "—",
+      calibration && calibration.n > 0
+        ? t(`Brier over ${calibration.n} settled`, `Brier · ${calibration.n} 条已结算`)
+        : t("no settled forecasts yet", "尚无已结算预测"),
+      "teal",
+      () => showView("calibration"),
+    ),
+    deskKpi(
+      t("coverage", "覆盖"),
+      entityCount === null ? "—" : t(`${entityCount} ${entityCount === 1 ? "entity" : "entities"}`, `${entityCount} 个实体`),
+      entityCount === null
+        ? t("coverage index unavailable", "覆盖索引不可用")
+        : t(`${data.theses.length} theses · ${data.forecasts.length} probabilities`, `${data.theses.length} 条信念 · ${data.forecasts.length} 个概率`),
+      null,
+      () => showView("entities"),
+    ),
+  );
+  body.append(kpis);
+
+  const grid = el("div", { class: "desk-grid" });
+
+  const situation = deskCard({
+    kicker: t("Market state", "市场状态"),
+    title: t("Situation", "态势"),
+    className: "span-2",
+    note: t("Index levels are the materialization's own values, not a live quote.", "指数点位来自物化结果本身，不是实时报价。"),
+  });
+  const indices = market.indices || {};
+  const indexRow = el("div", { class: "index-row" });
+  const names = Object.keys(indices).sort();
+  if (names.length === 0) {
+    indexRow.append(el("p", { class: "empty", text: t("No index values in this payload.", "此载荷没有指数数值。") }));
+  }
+  for (const name of names) {
+    indexRow.append(
+      el("div", { class: "index-tile" },
+        el("span", { class: "kicker", text: name }),
+        el("strong", { text: valueText(indices[name]) }),
+      ),
+    );
+  }
+  situation.append(indexRow);
+
+  const probabilities = market.regime_probabilities || {};
+  const regimeOrder = ["risk-on", "neutral", "risk-off"];
+  const probNames = Object.keys(probabilities).sort((left, right) => {
+    const leftIndex = regimeOrder.indexOf(left);
+    const rightIndex = regimeOrder.indexOf(right);
+    if (leftIndex !== -1 || rightIndex !== -1) {
+      return (leftIndex === -1 ? regimeOrder.length : leftIndex) -
+        (rightIndex === -1 ? regimeOrder.length : rightIndex);
+    }
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  if (probNames.length > 0) {
+    const block = el("div", { class: "regime-block" });
+    block.append(el("p", { class: "kicker", text: t("regime probabilities", "状态概率") }));
+    const list = el("div", { class: "regime-list" });
+    for (const name of probNames) {
+      const value = Math.max(0, probabilities[name] || 0);
+      const row = el("div", { class: "regime-row", dataset: { regime: name } });
+      row.append(
+        el("span", { class: "regime-name", text: name }),
+        el("progress", {
+          max: "100",
+          value: (value * 100).toFixed(1),
+          "aria-label": t(`${name} ${pct(value)}`, `${name} ${pct(value)}`),
+        }),
+        el("span", { class: "regime-pct", text: pct(value) }),
+      );
+      list.append(row);
+    }
+    block.append(list);
+    if (market.regime_model) {
+      block.append(el("p", { class: "desk-note", text: t(`model ${market.regime_model}`, `模型 ${market.regime_model}`) }));
+    }
+    situation.append(block);
+  }
+
+  const meters = el("div", { class: "meter-row" });
+  if (market.breadth?.percent_above_ma !== undefined) {
+    meters.append(
+      meter(
+        t("breadth", "广度"),
+        market.breadth.percent_above_ma,
+        t("Share of constituents above their long moving average.", "高于长期均线的成分股比例。"),
+      ),
+    );
+  }
+  if (market.volatility?.percentile !== undefined) {
+    meters.append(
+      meter(
+        t("volatility percentile", "波动分位"),
+        market.volatility.percentile,
+        t("Where current volatility sits in its own history.", "当前波动率在其自身历史中的位置。"),
+        volatilityTone,
+      ),
+    );
+  }
+  if (meters.childElementCount > 0) situation.append(meters);
+  grid.append(situation);
+
+  const calibrationCard = deskCard({
+    kicker: t("Track record", "历史计分"),
+    title: t("Calibration", "校准"),
+  });
+  if (calibration && calibration.n > 0) {
+    calibrationCard.append(
+      el("dl", { class: "cal-strip desk-cal-strip" },
+        el("div", {}, el("dt", { text: t("brier", "Brier") }), el("dd", { text: num(calibration.brier) })),
+        el("div", {}, el("dt", { text: t("ece", "ECE") }), el("dd", { text: num(calibration.ece) })),
+        el("div", {}, el("dt", { text: t("settled", "已结算") }), el("dd", { text: String(calibration.n) })),
+      ),
+    );
+    const curve = reliabilityChart(data.asOf, calibration.reliability || [], reliabilityLabels());
+    if (curve.state === "ok") {
+      const canvas = el("div", { class: "chart-canvas narrow" });
+      canvas.innerHTML = curve.svg;
+      calibrationCard.append(canvas);
+    } else {
+      calibrationCard.append(el("p", { class: "empty", text: curve.message }));
+    }
+    calibrationCard.append(
+      el("button", {
+        type: "button",
+        class: "text-link",
+        text: t("Open calibration →", "打开校准 →"),
+        onclick: () => showView("calibration"),
+      }),
+    );
+  } else {
+    calibrationCard.append(
+      el("p", { class: "page-note", text: t("No settled forecasts at this cut. The curve stays empty until an outcome is recorded; a drawing without outcomes would be decoration.", "此时点没有已结算预测。在记录结果之前曲线保持为空；没有结果的图形只是装饰。") }),
+      el("button", {
+        type: "button",
+        class: "text-link",
+        text: t("Open calibration →", "打开校准 →"),
+        onclick: () => showView("calibration"),
+      }),
+    );
+  }
+  grid.append(calibrationCard);
+
+  const rotation = deskCard({
+    kicker: t("Relative rotation", "相对轮动"),
+    title: t("Sector map", "行业地图"),
+    className: "span-2",
+    note: t("RS ratio against RS momentum, both centred on 100. Bubble area grows with breadth. Top-right leads; bottom-left lags.", "相对强弱比对相对动量，两者均以 100 为中心。气泡面积随广度增长。右上领先，左下落后。"),
+  });
+  const rotationView = rotationChart(Array.isArray(sector.sectors) ? sector.sectors : []);
+  if (rotationView.state === "ok") {
+    const canvas = el("div", { class: "chart-canvas" });
+    canvas.innerHTML = rotationView.svg;
+    rotation.append(canvas);
+    const legend = el("div", { class: "quad-legend" });
+    for (const [name, count] of Object.entries(rotationView.quadrants)) {
+      legend.append(
+        el("span", { class: "quad-chip", dataset: { quad: name } },
+          el("b", { text: String(count) }),
+          document.createTextNode(` ${quadrantLabel(name)}`),
+        ),
+      );
+    }
+    const byRelative = [...rotationView.rows].sort((a, b) => b.relative - a.relative);
+    const leader = byRelative[0] || null;
+    const laggard = byRelative[byRelative.length - 1] || null;
+    const call = el("p", { class: "rotation-call" });
+    if (leader) {
+      call.append(el("span", {}, el("span", { class: "kicker", text: t("leads ", "领先 ") }), `${leader.sector} ${leader.relative >= 0 ? "+" : ""}${(leader.relative * 100).toFixed(1)}%`));
+    }
+    if (laggard) {
+      call.append(el("span", {}, el("span", { class: "kicker", text: t("lags ", "落后 ") }), `${laggard.sector} ${laggard.relative >= 0 ? "+" : ""}${(laggard.relative * 100).toFixed(1)}%`));
+    }
+    rotation.append(
+      legend,
+      call,
+      el("p", { class: "chart-caption" },
+        el("span", { text: t(`as of ${displayStamp(sector.as_of || data.asOf)}`, `时点 ${displayStamp(sector.as_of || data.asOf)}`) }),
+        el("span", { text: t(`features ${String(sector.features_hash || "—")}`, `特征 ${String(sector.features_hash || "—")}`) }),
+        el("span", { text: t(`benchmark ${String(sector.benchmark || "—")}`, `基准 ${String(sector.benchmark || "—")}`) }),
+      ),
+      rotationLegend(rotationView),
+    );
+  } else {
+    rotation.append(el("p", { class: "empty", text: rotationView.message }));
+  }
+  grid.append(rotation);
+
+  const watch = deskCard({
+    kicker: t("Watchlist", "关注列表"),
+    title: t("Entities", "实体"),
+    note: state.watchlist.length > OVERVIEW_WATCH_LIMIT
+      ? t(`Showing the first ${OVERVIEW_WATCH_LIMIT} of ${state.watchlist.length} entities. Counts are the rows visible at this instant, not the store's current totals.`, `显示前 ${OVERVIEW_WATCH_LIMIT} 个实体，共 ${state.watchlist.length} 个。计数是此刻可见的行，不是存储的当前总量。`)
+      : t("Counts are the rows visible at this instant, not the store's current totals.", "计数是此刻可见的行，不是存储的当前总量。"),
+  });
+  if (data.briefs.length === 0) {
+    watch.append(
+      el("p", { class: "page-note", text: t("No entity is pinned. Add a ticker above to keep its record on the desk; the full coverage list lives under Entities.", "没有关注任何实体。在上方加入代码即可把其记录留在研究台；完整覆盖列表在实体页。") }),
+      el("div", { class: "examples" },
+        ...["ACME", "SPY", "NVDA"].map((entity) =>
+          el("button", {
+            type: "button",
+            text: entity,
+            onclick: () => addEntity(entity),
+          }),
+        ),
+        el("a", { class: "text-link", href: "#/entities", text: t("Browse entities →", "浏览实体 →") }),
+      ),
+    );
+  } else {
+    const list = el("ul", { class: "watch-table" });
+    for (const entry of data.briefs) {
+      const brief = entry.brief;
+      const item = el("li", {});
+      if (!brief) {
+        item.append(
+          el("span", { class: "watch-name", text: entry.entity }),
+          el("span", { class: "watch-error", text: entry.error?.message || t("unreadable", "无法读取") }),
+        );
+      } else {
+        const indexRow = entityRows.find((row) => row.entity_id === entry.entity);
+        const observations = Array.isArray(brief.observations) ? brief.observations : [];
+        const theses = data.theses.filter((thesis) => thesis.entity_id === entry.entity);
+        const thesisIds = new Set(theses.map((thesis) => thesis.id));
+        const probabilities = data.forecasts.filter((forecast) =>
+          thesisIds.has(forecast.thesis_id),
+        );
+        const latest = observations.reduce((newest, row) => {
+          if (!newest) return row;
+          return String(row.published_at) > String(newest.published_at) ? row : newest;
+        }, null);
+        item.append(
+          el("button", {
+            type: "button",
+            class: "watch-open",
+            onclick: () => openEntity(entry.entity),
+            "aria-label": t(`Open ${entry.entity}`, `打开 ${entry.entity}`),
+          },
+            el("span", { class: "watch-name", text: entry.entity }),
+            el("span", { class: "watch-meta", text: t(`${indexRow?.observations ?? observations.length} obs`, `${indexRow?.observations ?? observations.length} 观察`) }),
+            el("span", { class: "watch-meta", text: t(`${indexRow?.theses ?? theses.length} theses`, `${indexRow?.theses ?? theses.length} 信念`) }),
+            el("span", { class: "watch-meta", text: t(`${indexRow?.forecasts ?? probabilities.length} probs`, `${indexRow?.forecasts ?? probabilities.length} 概率`) }),
+          ),
+        );
+        item.append(
+          el("span", {
+            class: "watch-latest",
+            text: indexRow?.last_published_at
+              ? `${indexRow.last_kind || t("row", "记录")} · ${displayDate(indexRow.last_published_at)}`
+              : latest
+                ? `${latest.kind} · ${displayDate(latest.published_at)}`
+                : t("no observations at this cut", "此时点没有观察"),
+          }),
+        );
+      }
+      list.append(item);
+    }
+    watch.append(list);
+    watch.append(el("a", { class: "text-link", href: "#/entities", text: t("All entities →", "全部实体 →") }));
+  }
+  const coverage = deskCard({
+    kicker: t("Coverage", "覆盖"),
+    title: t("Latest stored rows", "最近存储行"),
+  });
+  if (entityRows.length === 0) {
+    coverage.append(
+      el("p", {
+        class: "page-note",
+        text: entityCount === null
+          ? t("The coverage index is unavailable at this cut. The desk does not guess entity names.", "此时点覆盖索引不可用。研究台不会猜测实体名称。")
+          : t("No entity has a stored row at this cut.", "此时点没有实体拥有存储行。"),
+      }),
+    );
+  } else {
+    const latestRows = [...entityRows]
+      .filter((row) => row.last_published_at)
+      .sort((a, b) => String(b.last_published_at).localeCompare(String(a.last_published_at)))
+      .slice(0, 5);
+    const list = el("ul", { class: "coverage-list" });
+    for (const row of latestRows) {
+      list.append(
+        el("li", { class: "coverage-item" },
+          el("a", { class: "coverage-link", href: `#/entity/${encodeURIComponent(row.entity_id)}`, text: row.entity_id }),
+          el("span", { class: "coverage-meta", text: `${row.last_kind || t("row", "记录")} · ${displayDate(row.last_published_at)}` }),
+          el("span", { class: "coverage-counts", text: t(`${row.observations} obs · ${row.theses} beliefs`, `${row.observations} 观察 · ${row.theses} 信念`) }),
+        ),
+      );
+    }
+    coverage.append(list);
+  }
+  coverage.append(
+    el("a", { class: "text-link", href: "#/entities", text: t("Browse coverage →", "浏览覆盖 →") }),
+  );
+
+  // The watchlist and the coverage snapshot share the third column, so the
+  // rotation card keeps its two-column map and the column does not leave a
+  // half-screen hole under the watch rows.
+  const deskRail = el("div", { class: "desk-rail" });
+  deskRail.append(watch, coverage);
+  grid.append(deskRail);
+
+  const recent = deskCard({
+    kicker: t("The ledger", "账本"),
+    title: t("Latest beliefs", "最新信念"),
+    className: "full",
+  });
+  const sorted = [...data.theses]
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+    .slice(0, 5);
+  if (sorted.length === 0) {
+    recent.append(
+      el("p", { class: "page-note", text: t("No thesis is visible at this cut. The ledger records beliefs; it does not invent one to fill the page.", "此时点没有可见信念。账本只记录信念，不会为了填满页面而虚构一条。") }),
+    );
+  } else {
+    const list = el("ol", { class: "belief-list" });
+    for (const thesis of sorted) {
+      const related = data.forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
+      const item = el("li", {});
+      item.append(
+        el("time", { datetime: thesis.created_at, text: displayDate(thesis.created_at) }),
+        el("div", { class: "belief-body" },
+          el("p", { class: "belief-statement" },
+            el("a", { href: `#/thesis/${encodeURIComponent(thesis.id)}`, text: thesis.statement }),
+          ),
+          el("div", { class: "entry-meta" },
+            el("a", { href: `#/entity/${encodeURIComponent(thesis.entity_id)}`, text: thesis.entity_id || "—" }),
+            el("span", { text: thesis.horizon || t("no horizon", "无期限") }),
+            el("span", { text: t(`${related.length} probs`, `${related.length} 概率`) }),
+            el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
+          ),
+        ),
+      );
+      list.append(item);
+    }
+    recent.append(list);
+  }
+  recent.append(
+    el("button", {
+      type: "button",
+      class: "text-link",
+      text: t("Open the ledger →", "打开账本 →"),
+      onclick: () => showView("ledger"),
+    }),
+  );
+  grid.append(recent);
+
+  body.append(grid);
+}
+
 /* ------------------------------------------------------------------ calibration */
 
 async function loadCalibration({ force = false } = {}) {
@@ -900,7 +2444,7 @@ async function loadCalibration({ force = false } = {}) {
     renderCalibration();
     return;
   }
-  setStatus("Reading calibration…");
+  setStatus(() => t("Reading calibration…", "正在读取校准…"));
   /* Calibration is drawn from settled forecasts, so it is cut at the same
    * selector the reliability diagram will name. `selectedAsOf()` is a full ISO
    * instant; the chart refuses a missing or timezone-less value on its own. */
@@ -910,9 +2454,13 @@ async function loadCalibration({ force = false } = {}) {
     state.calibration = { ...report, as_of: asOf };
     renderCalibration();
     setStatus(
-      state.calibration.n > 0
-        ? `Calibration over ${state.calibration.n} settled forecasts at ${displayStamp(asOf)}`
-        : "Calibration has no settled forecasts yet.",
+      () =>
+        state.calibration.n > 0
+          ? t(
+              `Calibration over ${state.calibration.n} settled forecasts at ${displayStamp(asOf)}`,
+              `校准基于 ${state.calibration.n} 条已结算预测 · 时点 ${displayStamp(asOf)}`,
+            )
+          : t("Calibration has no settled forecasts yet.", "校准还没有已结算预测。"),
     );
   } catch (error) {
     setStatus(error.message, { error: true, retry: () => loadCalibration({ force: true }) });
@@ -926,18 +2474,18 @@ function renderCalibration() {
 
   if (!report.n) {
     body.append(
-      el("p", { class: "lede", text: "No settled forecasts yet." }),
-      el("p", { class: "empty", text: "Brier score is the mean squared error of a probability; ECE is the gap between stated confidence and observed frequency. Both need outcomes, so this page stays empty until a forecast is settled. An empty curve would be a drawing, not a measurement." }),
+      el("p", { class: "lede", text: t("No settled forecasts yet.", "尚无已结算预测。") }),
+      el("p", { class: "empty", text: t("Brier score is the mean squared error of a probability; ECE is the gap between stated confidence and observed frequency. Both need outcomes, so this page stays empty until a forecast is settled. An empty curve would be a drawing, not a measurement.", "Brier 分数是概率的均方误差；ECE 是陈述置信度与实际频率之间的差距。两者都需要结果，因此在有预测结算之前本页保持为空。空曲线只是图形，不是测量。") }),
     );
     return;
   }
 
   const head = el("dl", { class: "cal-head" });
   for (const [label, value, suffix] of [
-    ["settled", String(report.n), " forecasts"],
-    ["brier", num(report.brier), ""],
-    ["log loss", num(report.log_loss), ""],
-    ["ece", num(report.ece), ""],
+    [t("settled", "已结算"), String(report.n), t(" forecasts", " 条预测")],
+    [t("brier", "Brier"), num(report.brier), ""],
+    [t("log loss", "对数损失"), num(report.log_loss), ""],
+    [t("ece", "ECE"), num(report.ece), ""],
   ]) {
     head.append(
       el("div", {},
@@ -948,9 +2496,9 @@ function renderCalibration() {
   }
   body.append(head);
 
-  const curve = reliabilityChart(report.as_of, report.reliability || []);
+  const curve = reliabilityChart(selectedAsOf(), report.reliability || [], reliabilityLabels());
   const curveSection = el("section", { class: "cal-section" });
-  curveSection.append(el("h3", { text: "Reliability diagram" }));
+  curveSection.append(el("h3", { text: t("Reliability diagram", "可靠性图") }));
   if (curve.state === "ok") {
     const figure = el("figure", { class: "chart-card reliability" });
     const canvas = el("div", { class: "chart-canvas narrow" });
@@ -959,31 +2507,43 @@ function renderCalibration() {
       canvas,
       el("figcaption", { class: "chart-caption" },
         el("span", {
-          text: `${curve.points} populated ${curve.points === 1 ? "bucket" : "buckets"}; dot size is settled forecasts.`,
+          text: t(`${curve.points} populated ${curve.points === 1 ? "bucket" : "buckets"}; dot size is settled forecasts.`, `${curve.points} 个非空分桶；圆点大小表示已结算预测数。`),
         }),
-        el("span", { text: "Above the diagonal: underconfident. Below: overconfident." }),
+        el("span", { text: t("Above the diagonal: underconfident. Below: overconfident.", "对角线之上：信心不足。之下：过度自信。") }),
       ),
     );
     curveSection.append(figure);
   } else {
     curveSection.append(el("p", { class: "empty", text: curve.message }));
   }
-  body.append(curveSection);
+  const guide = el("aside", { class: "cal-section cal-guide" });
+  guide.append(
+    el("h3", { text: t("How to read it", "如何阅读") }),
+    el("p", { class: "page-note", text: t("Each dot is one probability bucket. Its x is the probability the ledger stated; its y is the frequency that actually happened. A bucket with no settled forecast is absent, never drawn at zero.", "每个圆点是一个概率分桶。横轴是账本陈述的概率，纵轴是实际发生的频率。没有已结算预测的分桶不会出现，也绝不会画在零位。") }),
+    el("dl", { class: "provenance" },
+      el("div", {}, el("dt", { text: t("brier", "Brier") }), el("dd", { text: t("mean squared error of the stated probability; lower is better", "陈述概率的均方误差；越低越好") })),
+      el("div", {}, el("dt", { text: t("ece", "ECE") }), el("dd", { text: t("expected calibration error; the average gap between stated and observed", "期望校准误差；陈述与实际之间的平均差距") })),
+      el("div", {}, el("dt", { text: t("gap", "差距") }), el("dd", { text: t("observed minus stated; positive means underconfident", "实际减陈述；正值表示信心不足") })),
+    ),
+  );
+  const figureRow = el("div", { class: "cal-figure-row" });
+  figureRow.append(curveSection, guide);
+  body.append(figureRow);
 
   const buckets = (report.reliability || []).filter((bucket) => bucket.count > 0);
   const section = el("section", { class: "cal-section" });
-  section.append(el("h3", { text: "Reliability buckets" }));
+  section.append(el("h3", { text: t("Reliability buckets", "可靠性分桶") }));
   if (buckets.length === 0) {
-    section.append(el("p", { class: "empty", text: "No populated bucket." }));
+    section.append(el("p", { class: "empty", text: t("No populated bucket.", "没有非空分桶。") }));
   } else {
     const table = el("table");
     table.append(
       el("thead", {}, el("tr", {},
-        el("th", { text: "bucket" }),
+        el("th", { text: t("bucket", "分桶") }),
         el("th", { class: "num", text: "n" }),
-        el("th", { class: "num", text: "mean probability" }),
-        el("th", { class: "num", text: "observed frequency" }),
-        el("th", { class: "num", text: "gap" }),
+        el("th", { class: "num", text: t("mean probability", "平均概率") }),
+        el("th", { class: "num", text: t("observed frequency", "实际频率") }),
+        el("th", { class: "num", text: t("gap", "差距") }),
       )),
     );
     const tbody = el("tbody");
@@ -1002,25 +2562,25 @@ function renderCalibration() {
   }
   body.append(section);
 
-  for (const [key, title] of [
-    ["by_horizon", "By horizon"],
-    ["by_regime", "By regime"],
-    ["by_persona", "By persona"],
+  for (const [key, title, field] of [
+    ["by_horizon", t("By horizon", "按期限"), t("horizon", "期限")],
+    ["by_regime", t("By regime", "按状态"), t("regime", "状态")],
+    ["by_persona", t("By persona", "按角色"), t("persona", "角色")],
   ]) {
     const groups = report[key] || {};
     const entries = Object.entries(groups);
     const part = el("section", { class: "cal-section" });
     part.append(el("h3", { text: title }));
     if (entries.length === 0) {
-      part.append(el("p", { class: "empty", text: "No settled slice in this dimension." }));
+      part.append(el("p", { class: "empty", text: t("No settled slice in this dimension.", "此维度没有已结算切片。") }));
     } else {
       const table = el("table");
       table.append(
         el("thead", {}, el("tr", {},
-          el("th", { text: key.replace("by_", "") }),
+          el("th", { text: field }),
           el("th", { class: "num", text: "n" }),
-          el("th", { class: "num", text: "brier" }),
-          el("th", { class: "num", text: "ece" }),
+          el("th", { class: "num", text: t("brier", "Brier") }),
+          el("th", { class: "num", text: t("ece", "ECE") }),
         )),
       );
       const tbody = el("tbody");
@@ -1039,20 +2599,272 @@ function renderCalibration() {
   }
 }
 
+/* ------------------------------------------------------------------ search */
+
+const palette = $("#palette");
+const paletteInput = $("#palette-input");
+const paletteResults = $("#palette-results");
+let paletteRows = [];
+let paletteIndex = 0;
+
+function paletteReveal() {
+  const row = paletteResults.querySelector(".palette-item[aria-selected='true']");
+  if (row) row.scrollIntoView({ block: "nearest" });
+}
+
+function paletteClose() {
+  if (palette?.open) palette.close();
+  paletteRows = [];
+  paletteIndex = 0;
+}
+
+async function loadSearchIndex() {
+  const key = state.asOf || "";
+  if (state.searchIndex && state.searchKey === key) return state.searchIndex;
+  const cut = state.asOf ? `?as_of=${encodeURIComponent(toApiValue(state.asOf))}` : "";
+  const [entities, theses] = await Promise.all([
+    api(`/api/entities${cut}`).catch(() => ({ entities: [] })),
+    api(`/api/theses${cut}`).catch(() => []),
+  ]);
+  state.searchIndex = {
+    entities: entities.entities || [],
+    theses: Array.isArray(theses) ? theses : [],
+  };
+  state.searchKey = key;
+  return state.searchIndex;
+}
+
+function paletteItems(index, query) {
+  const q = query.trim().toLowerCase();
+  const rows = [];
+  const match = (text) => !q || String(text || "").toLowerCase().includes(q);
+  for (const [view, label, hint] of [
+    ["overview", t("The desk", "研究台"), t("market state, rotation, latest beliefs", "市场状态、轮动、最新信念")],
+    ["entities", t("Entities", "实体"), t("coverage at this cut", "此刻覆盖")],
+    ["ledger", t("Ledger", "账本"), t("every belief, one page", "每条信念，同一页")],
+    ["calibration", t("Calibration", "校准"), t("how earlier probabilities scored", "早先概率的计分")],
+  ]) {
+    if (match(label) || match(hint)) rows.push({ kind: "view", id: view, label, hint });
+  }
+  for (const panel of ["market", "sector", "stock"]) {
+    if (match(panel) || match("panel")) {
+      rows.push({ kind: "panel", id: panel, label: t(`${panel} panel`, `${panelLabel(panel)}面板`), hint: t("materialized features", "已物化特征") });
+    }
+  }
+  if (index) {
+    for (const entity of index.entities) {
+      if (!match(entity.entity_id)) continue;
+      rows.push({
+        kind: "entity",
+        id: entity.entity_id,
+        label: entity.entity_id,
+        hint: t(`${entity.observations} obs · ${entity.theses} beliefs · ${entity.forecasts} probs`, `${entity.observations} 观察 · ${entity.theses} 信念 · ${entity.forecasts} 概率`),
+      });
+    }
+    for (const thesis of index.theses) {
+      if (!match(thesis.statement) && !match(thesis.entity_id) && !match(thesis.id)) continue;
+      rows.push({
+        kind: "thesis",
+        id: thesis.id,
+        entity: thesis.entity_id,
+        label: thesis.statement,
+        hint: `${thesis.entity_id} · ${statusLabel(thesis.status)} · ${thesis.horizon}`,
+      });
+    }
+  }
+  return rows.slice(0, 14);
+}
+
+function renderPalette(index, query) {
+  paletteRows = paletteItems(index, query);
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteRows.length - 1));
+  clear(paletteResults);
+  if (!index) {
+    paletteResults.append(el("p", { class: "palette-empty", text: t("Reading the ledger…", "正在读取账本…") }));
+    return;
+  }
+  if (paletteRows.length === 0) {
+    paletteResults.append(
+      el("p", { class: "palette-empty", text: t("No match at this cut. Search does not invent an entity or a belief.", "此时点没有匹配。搜索不会虚构实体或信念。") }),
+    );
+    return;
+  }
+  let lastKind = null;
+  paletteRows.forEach((row, position) => {
+    if (row.kind !== lastKind) {
+      const title =
+        row.kind === "view" ? t("Sections", "栏目")
+        : row.kind === "panel" ? t("Panels", "面板")
+        : row.kind === "entity" ? t("Entities", "实体")
+        : t("Beliefs", "信念");
+      paletteResults.append(el("p", { class: "palette-group", text: title }));
+      lastKind = row.kind;
+    }
+    const item = el("button", {
+      type: "button",
+      class: "palette-item",
+      role: "option",
+      "aria-selected": position === paletteIndex ? "true" : "false",
+      onclick: () => paletteChoose(row),
+      onmousemove: () => {
+        if (paletteIndex === position) return;
+        paletteIndex = position;
+        for (const [index, node] of [...paletteResults.querySelectorAll(".palette-item")].entries()) {
+          node.setAttribute("aria-selected", index === position ? "true" : "false");
+        }
+      },
+    });
+    item.append(
+      el("span", { class: "palette-label", text: row.label }),
+      el("span", { class: "palette-hint", text: row.hint || "" }),
+    );
+    paletteResults.append(item);
+  });
+  paletteReveal();
+}
+
+function paletteChoose(row) {
+  paletteClose();
+  if (row.kind === "view") {
+    showView(row.id);
+  } else if (row.kind === "panel") {
+    state.panelId = row.id;
+    showView("panels");
+  } else if (row.kind === "entity") {
+    openEntity(row.id);
+  } else if (row.kind === "thesis") {
+    openThesis(row.id);
+  }
+}
+
+function openThesis(thesisId) {
+  state.thesisId = thesisId;
+  state.view = "thesis";
+  syncURL();
+  showView("thesis");
+}
+
+async function openPalette() {
+  if (!palette) return;
+  paletteIndex = 0;
+  paletteInput.value = "";
+  paletteInput.focus();
+  paletteResults.replaceChildren(el("p", { class: "palette-empty", text: t("Reading the ledger…", "正在读取账本…") }));
+  if (!palette.open) palette.showModal();
+  try {
+    const index = await loadSearchIndex();
+    renderPalette(index, paletteInput.value);
+  } catch (error) {
+    paletteResults.replaceChildren(
+      el("p", { class: "palette-empty", text: error.message }),
+    );
+  }
+}
+
+$("#search-open")?.addEventListener("click", () => openPalette());
+$("#palette-close")?.addEventListener("click", () => paletteClose());
+$("#palette-form")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const row = paletteRows[paletteIndex];
+  if (row) paletteChoose(row);
+});
+paletteInput?.addEventListener("input", async () => {
+  const index = state.searchIndex;
+  renderPalette(index, paletteInput.value);
+});
+paletteInput?.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (paletteRows.length === 0) return;
+    paletteIndex =
+      (paletteIndex + (event.key === "ArrowDown" ? 1 : -1) + paletteRows.length) %
+      paletteRows.length;
+    for (const [index, node] of [...paletteResults.querySelectorAll(".palette-item")].entries()) {
+      node.setAttribute("aria-selected", index === paletteIndex ? "true" : "false");
+    }
+    paletteReveal();
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    const row = paletteRows[paletteIndex];
+    if (row) paletteChoose(row);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    paletteClose();
+  }
+});
+palette?.addEventListener("click", (event) => {
+  if (event.target === palette) paletteClose();
+});
+palette?.addEventListener("close", () => {
+  paletteRows = [];
+  paletteIndex = 0;
+});
+
+document.addEventListener("keydown", (event) => {
+  const tag = (event.target?.tagName || "").toLowerCase();
+  const typing = ["input", "textarea", "select"].includes(tag) || event.target?.isContentEditable;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (palette?.open) paletteClose();
+    else openPalette();
+    return;
+  }
+  if (event.key === "/" && !typing && !palette?.open) {
+    event.preventDefault();
+    openPalette();
+  }
+  if (event.key === "Escape" && palette?.open) {
+    event.preventDefault();
+    paletteClose();
+  }
+});
+
 /* ------------------------------------------------------------------ views */
 
-function showView(view) {
+function viewTitle(view) {
+  return {
+    overview: t("The desk", "研究台"),
+    entities: t("Entities", "实体"),
+    entity: t("Entity", "实体"),
+    thesis: t("Belief", "信念"),
+    ledger: t("Ledger", "账本"),
+    panels: t("Panels", "面板"),
+    calibration: t("Calibration", "校准"),
+  }[view] || "Janus";
+}
+
+function navViewFor(view) {
+  if (view === "entity") return "entities";
+  if (view === "thesis") return "ledger";
+  return view;
+}
+
+function syncTitle() {
+  const view = state.view;
+  document.title =
+    view === "entity" && state.entity ? `${state.entity} — Janus`
+    : `${viewTitle(view)} — Janus`;
+}
+
+function showView(view, { fromHash = false } = {}) {
   state.view = view;
+  setStatus(() => "");
+  const activeView = navViewFor(view);
   for (const button of document.querySelectorAll(".tabs button[data-view]")) {
-    const active = button.dataset.view === view;
+    const active = button.dataset.view === activeView;
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   for (const section of document.querySelectorAll(".view")) {
     section.hidden = section.id !== `view-${view}`;
   }
-  syncURL();
-  if (view === "today") loadBrief();
+  syncTitle();
+  if (!fromHash) syncURL();
+  setTabsNote();
+  if (view === "overview") loadOverview();
+  else if (view === "entities") loadEntities();
+  else if (view === "entity") loadEntity();
+  else if (view === "thesis") loadThesis();
   else if (view === "ledger") loadLedger();
   else if (view === "panels") loadPanels();
   else if (view === "calibration") loadCalibration();
@@ -1065,40 +2877,88 @@ for (const button of document.querySelectorAll(".tabs button[data-view]")) {
 
 /* ------------------------------------------------------------------ boot */
 
+function clearCuts() {
+  state.overview = null;
+  state.entityData = null;
+  state.entityKey = null;
+  state.entities = null;
+  state.entitiesKey = null;
+  state.calibration = null;
+  state.ledger = null;
+  state.searchIndex = null;
+  state.searchKey = null;
+}
+
 function applyAsOf() {
   state.asOf = $("#asof").value || null;
-  state.brief = null;
-  state.calibration = null;
+  clearCuts();
   syncURL();
-  if (state.view === "panels" && state.panelId) {
+  setTabsNote();
+  if (state.view === "overview") {
+    loadOverview({ force: true });
+  } else if (state.view === "entity") {
+    loadEntity({ force: true });
+  } else if (state.view === "entities") {
+    loadEntities({ force: true });
+  } else if (state.view === "thesis") {
+    loadThesis({ force: true });
+  } else if (state.view === "panels" && state.panelId) {
     openPanel(state.panelId, { cache: true });
   } else if (state.view === "panels") {
     loadPanels({ force: true });
-  } else if (state.view === "today") {
-    loadBrief({ force: true });
+  } else if (state.view === "ledger") {
+    loadLedger({ force: true });
   } else if (state.view === "calibration") {
     loadCalibration({ force: true });
   }
 }
 
-$("#asof-form").addEventListener("submit", (event) => {
-  event.preventDefault();
+function setAsOfNow() {
+  $("#asof").value = toInputValue(new Date());
   applyAsOf();
-});
+}
+
+function shiftAsOf(days) {
+  const base = parseDate(state.asOf || $("#asof").value) || new Date();
+  base.setDate(base.getDate() + days);
+  $("#asof").value = toInputValue(base);
+  applyAsOf();
+}
 
 $("#asof").addEventListener("change", applyAsOf);
+$("#asof-prev")?.addEventListener("click", () => shiftAsOf(-1));
+$("#asof-next")?.addEventListener("click", () => shiftAsOf(1));
+$("#asof-now")?.addEventListener("click", () => setAsOfNow());
 
+/* preferences: language and theme */
+for (const button of document.querySelectorAll("[data-locale-btn]")) {
+  button.addEventListener("click", () => setLocale(button.dataset.localeBtn));
+  if (button.dataset.localeBtn === locale) button.setAttribute("aria-pressed", "true");
+}
+$("#theme-toggle")?.addEventListener("click", () => {
+  setTheme(theme === "dark" ? "light" : "dark");
+});
+
+/* ledger filters */
+$("#ledger-filter").addEventListener("change", renderLedger);
+$("#ledger-entity").addEventListener("change", (event) => {
+  state.ledgerEntity = event.target.value;
+  renderLedger();
+});
+let ledgerTimer = null;
+$("#ledger-search").addEventListener("input", (event) => {
+  state.ledgerQuery = event.target.value;
+  clearTimeout(ledgerTimer);
+  ledgerTimer = setTimeout(renderLedger, 120);
+});
+
+setChartLocale(locale);
+syncStaticText();
 readURL();
-$("#asof").value = toInputValue(state.asOf);
-renderExamples();
+syncURL();
 renderWatchlist();
 if (!getToken()) {
   // The proxy may still inject a token; do not block the first read.
-  setStatus("Same-origin deployments connect automatically. Local use reads a bearer token.");
+  setStatus(() => t("Same-origin deployments connect automatically. Local use reads a bearer token.", "同源部署会自动连接。本地使用需要读取持有者令牌。"));
 }
-if (state.entity) {
-  showView(state.view);
-} else {
-  renderTodayEmpty();
-  showView(state.view);
-}
+showView(state.view, { fromHash: true });

@@ -665,9 +665,9 @@ because the legacy shared token is not audited.
 
 Panel routes accept `as_of` (a naive instant is refused) and `fixture=1` for
 contract-shaped sample data. A fixture answers at the requested instant. The
-stock route requires `entity_id` and reads the latest feature materialization at
-or before `as_of`; market and sector routes return an explicit
-`not_materialized` payload with a hint until those features exist.
+stock route requires `entity_id`; stock, market and sector each read the latest
+feature materialization at or before `as_of`, and an absent vector is an
+explicit `not_materialized` payload with the command that would create it.
 
 ## Console charts
 
@@ -678,9 +678,10 @@ instant, drops rows dated after it, and returns one of `ok`,
 `not_materialized`, `stale`, `error`; a payload dated before the selector is
 drawn with its own `as_of` in the caption. `pointEvidence(payload, key)` lists
 the sources attached to a point, or says explicitly that none are attached.
-`reliabilityChart(buckets)` draws stated probability against observed
-frequency for settled forecasts. None of them reads a clock, invents an id, or
-inserts unescaped payload text.
+`reliabilityChart(asOf, buckets, labels)` draws stated probability against
+observed frequency for settled forecasts; `labels` lets the console pass the
+page's own wording while the module fills in the instant and values. None of
+them reads a clock, invents an id, or inserts unescaped payload text.
 
 ## Panel renderers
 

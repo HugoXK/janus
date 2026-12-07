@@ -11,11 +11,34 @@
  * A missing or timezone-less `asOf` is refused. This module is self-contained:
  * it does not import the panel renderers in `chart.js` or the console wiring in
  * `app.js`, so it can be reviewed and merged on its own.
+ *
+ * The wording is not: a caller that renders another language passes the same
+ * keys in `labels` (format strings with `{name}` placeholders) and the module
+ * fills in the data, so the diagram follows the page's language without this
+ * module importing a translator.
  */
 
 const CAL_SIZE = 360;
 const CAL_PAD = 44;
 const CAL_PLOT = CAL_SIZE - CAL_PAD * 2;
+
+const DEFAULT_LABELS = Object.freeze({
+  title: "Reliability diagram at {asOf}",
+  description:
+    "Stated probability against observed frequency at {asOf}. " +
+    "The diagonal is perfect calibration.",
+  empty: "No reliability buckets: a reliability diagram needs settled forecasts.",
+  notMaterialized: "Not materialized: no settled forecasts at {asOf}",
+  point: "stated {predicted} · observed {observed} · n={count}",
+  stated: "stated probability",
+  observed: "observed frequency",
+});
+
+function format(template, values = {}) {
+  return String(template).replace(/\{(\w+)\}/g, (match, key) =>
+    Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : match,
+  );
+}
 
 function fail(message) {
   throw new Error(message);
@@ -77,9 +100,11 @@ function errorMessage(error) {
  * `asOf` is the selector the console asked for; it dates the drawing and is
  * carried by the caption. `buckets` is the reliability bucket list. Zero
  * buckets is `empty` (no chart, no instant claim); buckets that exist but hold
- * no settled forecast (all counts zero) is `not_materialized`.
+ * no settled forecast (all counts zero) is `not_materialized`. `labels`
+ * overrides the English wording; a missing key keeps its default.
  */
-export function reliabilityChart(asOf, buckets) {
+export function reliabilityChart(asOf, buckets, labels = {}) {
+  const words = { ...DEFAULT_LABELS, ...(labels || {}) };
   try {
     if (typeof asOf !== "string" || asOf.trim() === "") {
       fail(
@@ -93,7 +118,7 @@ export function reliabilityChart(asOf, buckets) {
     if (buckets.length === 0) {
       return {
         state: "empty",
-        message: "No reliability buckets: a reliability diagram needs settled forecasts.",
+        message: words.empty,
       };
     }
 
@@ -123,7 +148,7 @@ export function reliabilityChart(asOf, buckets) {
       return {
         state: "not_materialized",
         asOf: selector,
-        message: `Not materialized: no settled forecasts at ${selector}`,
+        message: format(words.notMaterialized, { asOf: selector }),
       };
     }
 
@@ -141,9 +166,8 @@ export function reliabilityChart(asOf, buckets) {
     const parts = [
       `<svg class="chart-svg reliability-svg" xmlns="http://www.w3.org/2000/svg" ` +
         `viewBox="0 0 ${CAL_SIZE} ${CAL_SIZE}" role="img" data-as-of="${caption}">`,
-      `<title>Reliability diagram at ${caption}</title>`,
-      `<desc>Stated probability against observed frequency at ${caption}. ` +
-        `The diagonal is perfect calibration.</desc>`,
+      `<title>${escapeXml(format(words.title, { asOf: selector }))}</title>`,
+      `<desc>${escapeXml(format(words.description, { asOf: selector }))}</desc>`,
       `<text class="chart-meta" x="${CAL_PAD}" y="${CAL_PAD - 14}">` +
         `as-of=${caption}</text>`,
       `<rect class="cal-frame" x="${CAL_PAD}" y="${CAL_PAD}" ` +
@@ -188,19 +212,25 @@ export function reliabilityChart(asOf, buckets) {
         `<circle class="cal-point" data-gap="${gap}" ` +
           `cx="${x(bucket.predicted).toFixed(2)}" cy="${y(bucket.observed).toFixed(2)}" ` +
           `r="${radius.toFixed(2)}">` +
-          `<title>stated ${bucket.predicted.toFixed(2)} · observed ${bucket.observed.toFixed(2)} · n=${bucket.count}</title>` +
+          `<title>${escapeXml(
+            format(words.point, {
+              predicted: bucket.predicted.toFixed(2),
+              observed: bucket.observed.toFixed(2),
+              count: bucket.count,
+            }),
+          )}</title>` +
           `</circle>`,
       );
     }
 
     parts.push(
       `<text class="axis-title" x="${CAL_PAD + CAL_PLOT / 2}" y="${CAL_SIZE - 8}" ` +
-        `text-anchor="middle">stated probability</text>`,
+        `text-anchor="middle">${escapeXml(words.stated)}</text>`,
     );
     parts.push(
       `<text class="axis-title" x="14" y="${CAL_PAD + CAL_PLOT / 2}" ` +
         `text-anchor="middle" transform="rotate(-90 14 ${CAL_PAD + CAL_PLOT / 2})">` +
-        `observed frequency</text>`,
+        `${escapeXml(words.observed)}</text>`,
     );
     parts.push("</svg>");
 
