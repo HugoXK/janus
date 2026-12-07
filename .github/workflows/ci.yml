@@ -24,6 +24,21 @@ jobs:
       - run: uv sync --extra dev
       - run: uv run ruff check .
 
+  # #682: the five scripts that gate a merge were read by no static analysis —
+  # `ruff` and `make sast` read Python. A quoting bug in `merge-pr.sh` reached
+  # `main` with a green `tests-ok`. shellcheck is pinned through uv the way
+  # `make sast` pins ruff, so the version does not float with the runner image,
+  # and `-S warning` keeps the baseline at the two classes that matter here.
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+      - name: shellcheck over the merge-gate shell scripts
+        run: uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning scripts/merge-pr.sh scripts/post-review.sh scripts/secret_canary.sh scripts/pre-push scripts/install-hooks.sh
+
   test:
     name: test (${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -223,13 +238,14 @@ jobs:
   tests-ok:
     name: tests-ok
     if: always()
-    needs: [lint, test, coverage, schema, build, dsh, mcp, mcp_v1, identity, types, store_gate, backlog]
+    needs: [lint, shellcheck, test, coverage, schema, build, dsh, mcp, mcp_v1, identity, types, store_gate, backlog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every required job passed
         env:
           LINT: ${{ needs.lint.result }}
+          SHELLCHECK: ${{ needs.shellcheck.result }}
           TEST: ${{ needs.test.result }}
           COVERAGE: ${{ needs.coverage.result }}
           SCHEMA: ${{ needs.schema.result }}
@@ -242,5 +258,5 @@ jobs:
           STORE_GATE: ${{ needs.store_gate.result }}
           BACKLOG: ${{ needs.backlog.result }}
         run: |
-          echo "lint=$LINT test=$TEST coverage=$COVERAGE schema=$SCHEMA build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES store_gate=$STORE_GATE backlog=$BACKLOG"
-          [ "$LINT" = success ] && [ "$TEST" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ] && [ "$STORE_GATE" = success ] && [ "$BACKLOG" = success ]
+          echo "lint=$LINT shellcheck=$SHELLCHECK test=$TEST coverage=$COVERAGE schema=$SCHEMA build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES store_gate=$STORE_GATE backlog=$BACKLOG"
+          [ "$LINT" = success ] && [ "$SHELLCHECK" = success ] && [ "$TEST" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ] && [ "$STORE_GATE" = success ] && [ "$BACKLOG" = success ]
