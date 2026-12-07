@@ -231,7 +231,20 @@ require_gated_head_ancestor() {
     fi
   fi
   if ! git -C "$ROOT" merge-base --is-ancestor "$HEAD" "$merge_sha" 2>/dev/null; then
-    die "merge commit ${merge_sha:0:12} is not an ancestor of gated head ${HEAD:0:12} for #$PR; the merge record was not written"
+    die "gated head ${HEAD:0:12} is not an ancestor of merge commit ${merge_sha:0:12} for #$PR; the merge record was not written"
+  fi
+  # Containment is not identity (#654 F1). `gh pr merge --merge` records the
+  # merged head as the merge commit's *second* parent, so `^2` is the only
+  # thing that says this merge commit merged *this* head: a merge commit whose
+  # first parent is the gated head and whose second parent is somebody else
+  # satisfies `--is-ancestor` and must not get the record.
+  local second_parent
+  if ! second_parent="$(git -C "$ROOT" rev-parse --verify --quiet "${merge_sha}^2")" \
+    || [ -z "$second_parent" ]; then
+    die "merge commit ${merge_sha:0:12} has no second parent, so it is not a merge of gated head ${HEAD:0:12} for #$PR; the merge record was not written"
+  fi
+  if [ "$second_parent" != "$HEAD" ]; then
+    die "merge commit ${merge_sha:0:12} merged ${second_parent:0:12}, not gated head ${HEAD:0:12}, for #$PR; the merge record was not written"
   fi
 }
 

@@ -81,7 +81,9 @@ def write_executable(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _commit_empty(checkout: Path, date: str, message: str) -> str:
+def _commit_empty(
+    checkout: Path, date: str, message: str, parents: tuple[str, ...] = ()
+) -> str:
     """One empty-tree commit with a fixed identity, so its sha never drifts.
 
     ``merge-pr.sh`` refuses the merge record when the merge commit is not a
@@ -110,8 +112,9 @@ def _commit_empty(checkout: Path, date: str, message: str) -> str:
         check=True,
         env=env,
     ).stdout.strip()
+    parent_args = [arg for parent in parents for arg in ("-p", parent)]
     return subprocess.run(
-        ["git", "commit-tree", tree, "-m", message],
+        ["git", "commit-tree", tree, "-m", message, *parent_args],
         cwd=checkout,
         capture_output=True,
         text=True,
@@ -260,8 +263,9 @@ def build(
     conclusion: str = "success",
     check_runs: list[dict[str, Any]] | None = None,
     head: str = HEAD,
-) -> tuple[Path, Path, Path, str]:
-    """Build the throwaway checkout; return (checkout, bin_dir, log, head)."""
+    merge_parents: tuple[str, ...] | None = None,
+) -> tuple[Path, Path, Path, str, str]:
+    """Build the throwaway checkout; return (checkout, bin_dir, log, head, merge)."""
 
     checkout = tmp_path / "checkout"
     (checkout / "scripts").mkdir(parents=True, exist_ok=True)
@@ -288,6 +292,18 @@ def build(
     )
 
     script_head = _head_commit(checkout, head)
+    # Honest fixture (#654 AC5): `gh pr merge --merge` produces a *merge* commit
+    # whose second parent is the merged head, so a single-parent commit that
+    # happens to equal the gated head is a shape the real command cannot
+    # produce. Binding the default to the head itself hid both the containment
+    # bug and the parameter-swap mutant for 37 tests.
+    merge = _commit_empty(
+        checkout,
+        "2026-01-03T00:00:00+0000",
+        "fixture merge of the gated head",
+        parents=merge_parents or (ORPHAN_HEAD, script_head),
+    )
+    assert merge != script_head
     checks = tmp_path / "checks.json"
     runs = (
         check_runs
@@ -300,7 +316,14 @@ def build(
     bin_dir.mkdir(exist_ok=True)
     write_executable(bin_dir / "gh", _fake_gh())
     write_executable(bin_dir / "python3", _fake_python())
-    return checkout, bin_dir, tmp_path / "gh.log", script_head
+    (tmp_path / "merge-sha").write_text(merge, encoding="utf-8")
+    return checkout, bin_dir, tmp_path / "gh.log", script_head, merge
+
+
+def merge_sha(tmp_path: Path) -> str:
+    """The merge commit ``build()`` created, for assertions on the record body."""
+
+    return (tmp_path / "merge-sha").read_text(encoding="utf-8").strip()
 
 
 def run(
@@ -313,9 +336,14 @@ def run(
     labels_fail: bool = False,
     check_runs: list[dict[str, Any]] | None = None,
     extra_env: dict[str, str] | None = None,
+    merge_parents: tuple[str, ...] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
-    checkout, bin_dir, log, script_head = build(
-        tmp_path, conclusion=conclusion, check_runs=check_runs, head=head
+    checkout, bin_dir, log, script_head, merge = build(
+        tmp_path,
+        conclusion=conclusion,
+        check_runs=check_runs,
+        head=head,
+        merge_parents=merge_parents,
     )
     scratch = tmp_path / "tmp"
     scratch.mkdir(exist_ok=True)
@@ -341,7 +369,7 @@ def run(
         "TMPDIR": str(scratch),
         "REAL_PYTHON": sys.executable,
         "STUB_HEAD": head,
-        "GH_MERGE_SHA": script_head,
+        "GH_MERGE_SHA": merge,
         "GH_COMMENTS": str(tmp_path / "comments.json"),
         "GH_COMMENT_FAIL": "",
         "GH_POSTED": str(tmp_path / "posted.jsonl"),
