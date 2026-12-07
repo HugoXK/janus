@@ -20,7 +20,7 @@ schema:
 
 lint:
 	uv run ruff check .
-	uv run mypy core/janus || true
+	uv run mypy core/janus --ignore-missing-imports
 
 sast:
 	uvx ruff==0.17.6 check --select S --no-fix core/janus scripts
