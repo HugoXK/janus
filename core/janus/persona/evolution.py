@@ -22,6 +22,12 @@ Contract
   the canonical JSON. The score is ``1 - brier`` (higher is better, range
   ``[0, 1]``), computed with the same tournament probability function used
   elsewhere, so no new scoring model is introduced here.
+- ``evaluate_promotion(incumbent, candidate, holdout, seed, *, fitness_cut,
+  as_of)`` scores only rows resolved in ``(fitness_cut, as_of]``: a row at the
+  cut is data the candidate could already have been fitted on, so it is not
+  holdout evidence. The decision is ``promote`` only when the candidate's
+  holdout Brier score is strictly better. The function takes no store and
+  writes nothing.
 - No RNG and no wall clock is read: the same fixture, persona and ``as_of``
   produce byte-identical JSON.
 

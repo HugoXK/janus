@@ -72,6 +72,26 @@ def test_relative_strength_63_uses_only_the_trailing_window() -> None:
     assert after["relative_strength_63"] == pytest.approx(1.0)
 
 
+def test_relative_strength_63_starts_at_the_63rd_row_from_the_end() -> None:
+    """#643: the window's first row is the normalisation base, both sides pinned."""
+
+    index = pd.date_range("2025-01-01", periods=200, freq="D")
+    asset = pd.Series(100.0, index=index)
+    benchmark = pd.Series(50.0, index=index)
+    benchmark.iloc[-64] = 200.0
+    benchmark.iloc[-63] = 60.0
+
+    tail = compute_features(
+        pd.DataFrame({"close": asset.iloc[-63:]}), benchmark=benchmark.iloc[-63:]
+    )
+    full = compute_features(pd.DataFrame({"close": asset}), benchmark=benchmark)
+    expected = float(relative_strength(asset.iloc[-63:], benchmark.iloc[-63:]).iloc[-1])
+
+    assert expected == pytest.approx(1.2)
+    assert tail["relative_strength_63"] == pytest.approx(expected)
+    assert full["relative_strength_63"] == pytest.approx(expected)
+
+
 def test_relative_strength_63_falls_back_to_all_rows_below_window() -> None:
     """#622: fewer than 63 rows means the whole available series, no exception."""
 
