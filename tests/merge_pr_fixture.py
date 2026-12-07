@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -180,6 +181,16 @@ def _fake_gh() -> str:
         "        else printf 'OPEN\\n'; fi ;;\n"
         '      *"--json mergeCommit"*)\n'
         '        printf \'%s\\n\' "$GH_MERGE_SHA" ;;\n'
+        '      *"--json mergeable"*)\n'
+        '        if [ -n "${GH_MERGEABLE_FILE:-}" ]; then\n'
+        '          n=$(( $(cat "$GH_MERGEABLE_COUNT" 2>/dev/null || echo 0) + 1 ))\n'
+        '          printf \'%s\' "$n" >"$GH_MERGEABLE_COUNT"\n'
+        '          total=$(wc -l <"$GH_MERGEABLE_FILE")\n'
+        '          if [ "$n" -gt "$total" ]; then n="$total"; fi\n'
+        '          sed -n "${n}p" "$GH_MERGEABLE_FILE"\n'
+        '        else\n'
+        "          printf 'true\\tclean\\n'\n"
+        '        fi ;;\n'
         '      *) echo "$GH_HEAD" ;;\n'
         "    esac ;;\n"
         '  api*check-runs*) cat "$GH_CHECKS" ;;\n'
@@ -191,6 +202,16 @@ def _fake_gh() -> str:
         "    fi\n"
         '    printf \'{"id": 9001}\\n\' ;;\n'
         '  api*"/issues/"*"/comments"*) cat "$GH_COMMENTS" ;;\n'
+        '  api*"/pulls/"*"/reviews"*) cat "$GH_REVIEWS" ;;\n'
+        '  api*"/statuses"*) cat "$GH_STATUSES" ;;\n'
+        '  api*"/commits/"*)\n'
+        '    url=""\n'
+        '    for arg in "$@"; do\n'
+        '      case "$arg" in repos/*/commits/*) url="$arg" ;; esac\n'
+        '    done\n'
+        '    sha="${url##*/}"\n'
+        '    jq -cn --arg sha "$sha" --slurpfile p "$GH_PARENTS" \\\n'
+        '      \'{sha: $sha, parents: (($p[0][$sha] // []) | map({sha: .}))}\' ;;\n'
         '  api*"/contents/"*)\n'
         '    url="$2"\n'
         '    path="${url#*/contents/}"\n'
@@ -290,6 +311,8 @@ def build(
     conclusion: str = "success",
     check_runs: list[dict[str, Any]] | None = None,
     head: str = HEAD,
+    historyless: bool = False,
+    with_remote: bool = False,
 ) -> tuple[Path, Path, Path, str]:
     """Build the throwaway checkout; return (checkout, bin_dir, log, head)."""
 
@@ -324,8 +347,37 @@ def build(
         parents=(merge_base, HEAD),
     )
     (tmp_path / "merge-sha").write_text(merge_commit + "\n", encoding="utf-8")
+    (tmp_path / "parents.json").write_text(
+        json.dumps({merge_commit: [merge_base, HEAD]}), encoding="utf-8"
+    )
 
     script_head = _head_commit(checkout, head)
+
+    if historyless:
+        # #702: tonight's gate tree was seven copied files plus `git init` — no
+        # commits and no remote, so `git cat-file` for the merge commit failed
+        # after the merge had already landed. With a remote, the merge commit is
+        # reachable from `refs/heads/merged` and the script may fetch it.
+        bare = tmp_path / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        subprocess.run(
+            [
+                "git", "-C", str(checkout), "push", "-q", str(bare),
+                f"{merge_commit}:refs/heads/merged",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(bare), "config", "uploadpack.allowAnySHA1InWant", "true"],
+            check=True,
+        )
+        shutil.rmtree(checkout / ".git")
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+        if with_remote:
+            subprocess.run(
+                ["git", "-C", str(checkout), "remote", "add", "origin", str(bare)],
+                check=True,
+            )
     checks = tmp_path / "checks.json"
     runs = (
         check_runs
@@ -371,15 +423,52 @@ def run(
     labels_fail: bool = False,
     check_runs: list[dict[str, Any]] | None = None,
     extra_env: dict[str, str] | None = None,
+    historyless: bool = False,
+    with_remote: bool = False,
+    args: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     checkout, bin_dir, log, script_head = build(
-        tmp_path, conclusion=conclusion, check_runs=check_runs, head=head
+        tmp_path,
+        conclusion=conclusion,
+        check_runs=check_runs,
+        head=head,
+        historyless=historyless,
+        with_remote=with_remote,
     )
     scratch = tmp_path / "tmp"
     scratch.mkdir(exist_ok=True)
     comments_path = tmp_path / "comments.json"
     if not comments_path.exists():
         comments_path.write_text("[]", encoding="utf-8")
+    reviews_path = tmp_path / "reviews.json"
+    if not reviews_path.exists():
+        reviews_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": 7001,
+                        "state": "APPROVED",
+                        "commit_id": HEAD,
+                        "user": {"login": "HugoXK-bot"},
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+    statuses_path = tmp_path / "statuses.json"
+    if not statuses_path.exists():
+        statuses_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": 8001,
+                        "context": "chief-merge-authorization",
+                        "state": "success",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
     labels_path = tmp_path / "labels.json"
     labels_path.write_text(
         json.dumps({"labels": [{"name": name} for name in labels]}),
@@ -401,6 +490,11 @@ def run(
         "STUB_HEAD": head,
         "GH_MERGE_SHA": default_merge_sha(tmp_path),
         "GH_COMMENTS": str(tmp_path / "comments.json"),
+        "GH_REVIEWS": str(reviews_path),
+        "GH_STATUSES": str(statuses_path),
+        "GH_PARENTS": str(tmp_path / "parents.json"),
+        "GH_MERGEABLE_FILE": "",
+        "GH_MERGEABLE_COUNT": str(tmp_path / "mergeable.count"),
         "GH_COMMENT_FAIL": "",
         "GH_POSTED": str(tmp_path / "posted.jsonl"),
         "GH_STATE_FILE": str(tmp_path / "state"),
@@ -415,6 +509,7 @@ def run(
             "bash",
             (checkout / "scripts" / "merge-pr.sh").as_posix(),
             "12",
+            *args,
         ],
         env=env,
         capture_output=True,

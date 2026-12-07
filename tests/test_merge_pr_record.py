@@ -257,3 +257,133 @@ def test_the_accept_path_pins_a_merge_that_is_not_the_gated_head(tmp_path) -> No
     assert f"gated head: {merge_pr_fixture.HEAD}" in body
     assert f"merge commit: {merge}" in body
 
+
+
+# --- #702: the gate tree that cannot bind the merge must refuse first --------
+
+
+def test_a_history_less_tree_without_a_remote_refuses_before_the_merge(
+    tmp_path,
+) -> None:
+    """Tonight's gate tree had no commits and no origin; the merge must not run."""
+
+    result, log = merge_pr_fixture.run(tmp_path, historyless=True)
+
+    assert result.returncode != 0
+    assert "gate tree" in result.stderr
+    assert "cannot resolve gated head" in result.stderr
+    assert merge_pr_fixture.HEAD[:12] in result.stderr
+    assert not any(line.startswith("pr merge") for line in log.splitlines()), log
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+
+def test_a_history_less_tree_with_a_remote_writes_the_record(tmp_path) -> None:
+    """A reachable origin carrying the merge commit is enough to bind it."""
+
+    result, _ = merge_pr_fixture.run(
+        tmp_path, historyless=True, with_remote=True
+    )
+
+    assert result.returncode == 0, result.stderr
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+    body = str(posts[0]["body"])
+    assert body.startswith("## Merge record - owner/repo#12")
+    assert f"gated head: {merge_pr_fixture.HEAD}" in body
+    assert (
+        f"merge commit: {merge_pr_fixture.default_merge_sha(tmp_path)}" in body
+    )
+
+
+def test_a_reconstructed_record_does_not_suppress_the_scripted_one(tmp_path) -> None:
+    """A hand-rebuilt record must not count as the script's own (#702 AC3)."""
+
+    merge_pr_fixture.build(tmp_path)
+    merge = merge_pr_fixture.default_merge_sha(tmp_path)
+    reconstructed = (
+        "## Merge record (reconstructed) - owner/repo#12\n\n"
+        "Rebuilt by hand from the run log after the script refused; the merge "
+        "had already landed.\n\n"
+        f"gated head: {merge_pr_fixture.HEAD}\nmerge commit: {merge}\n\n"
+        f"<!-- merge-record-reconstructed: owner/repo#12@{merge} -->\n"
+    )
+    (tmp_path / "comments.json").write_text(
+        json.dumps([{"body": reconstructed}]), encoding="utf-8"
+    )
+
+    result, _ = merge_pr_fixture.run(tmp_path, extra_env=MERGED_RERUN)
+
+    assert result.returncode == 0, result.stderr
+    assert "already present" not in result.stdout
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+    body = str(posts[0]["body"])
+    assert body.startswith("## Merge record - owner/repo#12")
+    assert f"<!-- merge-record: owner/repo#12@{merge} -->" in body
+
+
+# --- #702 AC7/AC8: the endpoint's consent, and a complete first write --------
+
+
+def test_a_blocked_merge_endpoint_refuses_and_a_clean_retry_merges(tmp_path) -> None:
+    """`check-verdict` rc 0 is not consent; `mergeable_state` is (#702 AC7)."""
+
+    seq = tmp_path / "mergeable.txt"
+    seq.write_text("false\tblocked\ntrue\tclean\n", encoding="utf-8")
+    env = {"GH_MERGEABLE_FILE": str(seq)}
+
+    first, first_log = merge_pr_fixture.run(tmp_path, extra_env=env)
+
+    assert first.returncode != 0
+    assert "mergeable_state=blocked" in first.stderr
+    assert not any(
+        line.startswith("pr merge") for line in first_log.splitlines()
+    ), first_log
+    assert _posted(tmp_path / "posted.jsonl") == []
+
+    second, _ = merge_pr_fixture.run(tmp_path, extra_env=env)
+
+    assert second.returncode == 0, second.stderr
+    assert len(_posted(tmp_path / "posted.jsonl")) == 1
+
+
+def test_the_record_is_complete_in_one_write_including_the_size_exception(
+    tmp_path,
+) -> None:
+    """Verdict id, cma status id, checker rc and the exception land with it (#702)."""
+
+    exception = "Lead exception: 5 files — mkdocs.yml nav line required"
+    result, _ = merge_pr_fixture.run(
+        tmp_path, args=("--size-exception", exception)
+    )
+
+    assert result.returncode == 0, result.stderr
+    posts = _posted(tmp_path / "posted.jsonl")
+    assert len(posts) == 1
+    body = str(posts[0]["body"])
+    assert f"verdict: review 7001 at {merge_pr_fixture.HEAD}" in body
+    assert "chief-merge-authorization: status 8001" in body
+    assert "check-verdict rc: 0" in body
+    assert f"lead size exception: {exception}" in body
+    assert "security row: comment 7426738468 at" in body
+
+
+def test_a_truncated_gated_head_refuses_the_record_with_no_comment(tmp_path) -> None:
+    """`#701`'s 38-hex gated head must never reach a comment (#702 AC9)."""
+
+    bad = "3eba931a58bcde1c23ac38dc01a6f32fc246fc"
+    assert len(bad) == 38
+    checks = merge_pr_fixture.default_check_runs(head=bad)
+
+    result, _ = merge_pr_fixture.run(
+        tmp_path,
+        check_runs=checks,
+        head=bad,
+        extra_env={"GH_HEAD": bad},
+    )
+
+    assert result.returncode != 0
+    assert "gated head" in result.stderr
+    assert bad in result.stderr
+    assert "not 40 lowercase hex" in result.stderr
+    assert _posted(tmp_path / "posted.jsonl") == []

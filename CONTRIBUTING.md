@@ -92,6 +92,18 @@ gate script <path> blob <api-blob> sha256 <64-hex>
 a merge record quotes all five. It also quotes the row line the veto prints,
 `security row: comment <id> at <head>`, and that sha must equal the merged head.
 
+The script writes that record in one POST, before it can print
+`merge record: <repo>#<n> at <sha>`: the gated head, the merge commit, the
+verdict review id and its `commit_id`, the `chief-merge-authorization` status
+id, the checker's exit code and any Lead size exception passed as
+`--size-exception`. A record rebuilt by hand after the fact must not look
+scripted: it starts `## Merge record (reconstructed) - <repo>#<n>`, says who
+rebuilt it and from which run, and carries
+`<!-- merge-record-reconstructed: … -->` instead of the plain
+`<!-- merge-record: <repo>#<n>@<sha> -->` marker. The dedupe in the script
+looks for the plain marker only, so a reconstruction never suppresses the
+real record; it is a repair, never the normal path.
+
 A head that moves after gating aborts with
 `merge-pr: head moved from <first-12> to <second-12>; re-run the gate`, in
 addition to `gh pr merge --match-head-commit <head>`; the two are belt and
