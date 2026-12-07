@@ -42,6 +42,36 @@ def test_yfinance_maps_frame_and_adjusted_close() -> None:
     assert first.published_at.hour == 23
 
 
+def test_yfinance_asks_for_the_day_after_an_inclusive_end(monkeypatch) -> None:
+    import sys
+    import types
+
+    seen: dict[str, str] = {}
+
+    class Ticker:
+        def __init__(self, symbol: str) -> None:
+            self.symbol = symbol
+
+        def history(self, **kwargs) -> pd.DataFrame:
+            seen.update(kwargs)
+            return pd.DataFrame()
+
+    module = types.ModuleType("yfinance")
+    module.Ticker = Ticker
+    monkeypatch.setitem(sys.modules, "yfinance", module)
+
+    source = YFinanceSource()
+    source.fetch(
+        "AAPL",
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 4, 23, 59, 59, tzinfo=timezone.utc),
+    )
+
+    # yfinance's ``end`` is exclusive; every Janus window is inclusive.
+    assert str(seen["start"]) == "2026-01-01"
+    assert seen["end"] == "2026-01-05"
+
+
 def test_empty_frame_returns_nothing() -> None:
     source = YFinanceSource(history_fetcher=lambda ticker, start, end: pd.DataFrame())
     rows = source.fetch(

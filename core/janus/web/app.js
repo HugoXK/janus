@@ -693,10 +693,11 @@ async function loadEntity({ force = false } = {}) {
     const visibleTheses = (brief.theses || []).filter((item) => item.entity_id === state.entity).length;
     const visibleRows = snapshot.count ?? snapshot.observations.length;
     setStatus(
-      t(
-        `${state.entity} · ${visibleRows} observations · ${visibleTheses} theses at ${displayStamp(snapshot.as_of)}`,
-        `${state.entity} · ${visibleRows} 条观察 · ${visibleTheses} 条信念 · 时点 ${displayStamp(snapshot.as_of)}`,
-      ),
+      () =>
+        t(
+          `${state.entity} · ${visibleRows} observations · ${visibleTheses} theses at ${displayStamp(snapshot.as_of)}`,
+          `${state.entity} · ${visibleRows} 条观察 · ${visibleTheses} 条信念 · 时点 ${displayStamp(snapshot.as_of)}`,
+        ),
     );
   } catch (error) {
     if (error.name === "AbortError") return;
@@ -1840,10 +1841,11 @@ async function loadOverview({ force = false } = {}) {
     };
     renderOverview();
     setStatus(
-      t(
-        `${market.payload.regime || "no regime"} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
-        `${market.payload.regime || "无状态"} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
-      ),
+      () =>
+        t(
+          `${market.payload.regime || "no regime"} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
+          `${market.payload.regime || "无状态"} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
+        ),
     );
   } catch (error) {
     if (error.name === "AbortError") return;
@@ -2005,22 +2007,41 @@ function renderOverview() {
       document.createTextNode(
         t(
           ` The ${joined} shown here ${parts.length === 2 ? "are contract fixtures" : "is a contract fixture"}, not stored data. Run `,
-          ` 此处展示的${joined}是契约示例，不是已存储数据。运行 `,
+          ` 此处展示的${joined}是契约示例，不是已存储数据。先运行 `,
         ),
       ),
-      el("code", { text: "janus features materialize" }),
-      document.createTextNode(t(" for ", " 以生成 ")),
+      el("code", { text: "janus ingest" }),
+      document.createTextNode(t(" to write prices, then ", " 写入行情，再运行 ")),
+      el("code", { text: "janus features materialize --from-store --entity-id" }),
+      document.createTextNode(" "),
     );
     commands.forEach((command, index) => {
       if (index > 0) banner.append(document.createTextNode(t(" and ", " 与 ")));
       banner.append(el("code", { text: command }));
     });
-    banner.append(document.createTextNode(t(" to read live panels.", "，然后读取实时面板。")));
+    banner.append(document.createTextNode(t(" to read stored panels.", " 读取已存储的面板。")));
     body.append(banner);
   }
 
   const calibration = data.calibration;
   const volatilityPercentile = market.volatility?.percentile;
+  // A materialised vector carries the realised volatility the store could
+  // compute; only a declared vector may carry a VIX level. Show whichever is
+  // present, and name it, so a real panel never renders an unexplained dash.
+  const hasVix = typeof market.volatility?.vix === "number";
+  const volatilityValue = hasVix
+    ? market.volatility.vix
+    : market.volatility?.realized;
+  const volatilityCaption = hasVix
+    ? volatilityPercentile === undefined
+      ? "VIX"
+      : t(`VIX · ${pct(volatilityPercentile)} percentile`, `VIX · ${pct(volatilityPercentile)} 分位`)
+    : volatilityPercentile === undefined
+      ? t("realized volatility", "已实现波动率")
+      : t(
+          `realized · ${pct(volatilityPercentile)} percentile`,
+          `已实现 · ${pct(volatilityPercentile)} 分位`,
+        );
   const volatilityTone =
     typeof volatilityPercentile === "number" && volatilityPercentile >= 0.8
       ? "alert"
@@ -2053,10 +2074,8 @@ function renderOverview() {
     ),
     deskKpi(
       t("volatility", "波动"),
-      valueText(market.volatility?.vix),
-      volatilityPercentile === undefined
-        ? "VIX"
-        : t(`VIX · ${pct(volatilityPercentile)} percentile`, `VIX · ${pct(volatilityPercentile)} 分位`),
+      valueText(volatilityValue),
+      volatilityCaption,
       volatilityTone,
       openMarket,
     ),

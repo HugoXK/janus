@@ -20,6 +20,7 @@ from ..analysis.dashboards import (
     build_stock_dashboard,
 )
 from ..analysis.feature_store import FeatureStore
+from ..analysis.panel_features import MARKET_PANEL_ENTITY, SECTOR_PANEL_ENTITY
 from ..eval.baselines import ConstantBaseline, RandomBaseline
 from ..eval.beliefbench import BeliefBench, Scenario, ScenarioResult
 from ..eval.bundle import verify_bundle
@@ -139,12 +140,10 @@ def _parse_time(value: datetime | str) -> datetime:
 #: Feature-store entities that carry the dashboard inputs (#52).
 #:
 #: A dashboard resource is a read over one materialized feature vector, not a
-#: live computation: ``janus features materialize`` writes the inputs at an
-#: ``as_of`` and this module only validates them and shapes the contract. The
-#: ids live here so the resource handler and the ``not_materialized`` hint
-#: cannot drift apart.
-MARKET_PANEL_ENTITY = "panel:market"
-SECTOR_PANEL_ENTITY = "panel:sector"
+#: live computation: ``janus features materialize --from-store`` writes the
+#: inputs at an ``as_of`` and this module only validates them and shapes the
+#: contract. The ids are defined beside the builders in
+#: ``analysis.panel_features`` so the write side and the read side cannot drift.
 
 #: The bound that makes ``FeatureStore.snapshot``'s ``as_of <= ?`` clause select
 #: the newest materialization, for a panel read that names no instant (#451).
@@ -234,7 +233,10 @@ def materialize_hint(entity_id: str) -> str:
     # The id is validated at every entry point, but this line is handed to a
     # human to paste, so it is quoted and cannot wrap: belt and braces.
     quoted = shlex.quote(_panel_entity(entity_id, label="entity id"))
-    return f"janus features materialize --entity-id {quoted} --as-of <iso8601> --features <file.json>"
+    return (
+        f"janus features materialize --entity-id {quoted} --as-of <iso8601> "
+        "(--features <file.json> | --from-store)"
+    )
 
 
 def _with_requested_as_of(
@@ -2122,12 +2124,13 @@ class JanusService:
     def market_panel(self, as_of: str | datetime) -> dict[str, Any]:
         """Read the market dashboard from its materialized feature vector.
 
-        The vector is written by ``janus features materialize --entity-id
-        panel:market``; this method validates it and shapes the contract, and a
-        missing vector is an explicit ``not_materialized`` payload naming the
-        command that writes it. A materialized payload echoes the vector's own
-        ``as_of`` (the instant the inputs were computed), so the same read
-        returns the same bytes; a ``not_materialized`` payload has no vector to
+        The vector is written by ``janus features materialize --from-store
+        --entity-id panel:market``; this method validates it and shapes the
+        contract, and a missing vector is an explicit ``not_materialized``
+        payload naming the command that writes it. A materialized payload
+        echoes the vector's own ``as_of`` (the instant the inputs were
+        computed), so the same read returns the same bytes; a
+        ``not_materialized`` payload has no vector to
         echo and carries the request instant instead, which is why the two
         differ in ``as_of`` alone (#437 N1).
         """
@@ -2193,11 +2196,12 @@ class JanusService:
     ) -> dict[str, Any]:
         """Read one sector (or every sector) from the materialized sector vector.
 
-        ``janus features materialize --entity-id panel:sector`` writes the
-        ``benchmark`` and one row per sector; this method validates the rows
-        against the dashboard contract and refuses a blank, duplicated or
-        non-numeric row instead of rendering a zeroed table. A sector that the
-        vector does not carry is ``not_materialized`` and names the sector.
+        ``janus features materialize --from-store --entity-id panel:sector``
+        writes the ``benchmark`` and one row per sector; this method validates
+        the rows against the dashboard contract and refuses a blank,
+        duplicated or non-numeric row instead of rendering a zeroed table. A
+        sector that the vector does not carry is ``not_materialized`` and names
+        the sector.
 
         ``as_of=None`` names no instant at all — the form a resource URI takes
         when the transport cannot carry ``?as_of=`` — and reads the newest

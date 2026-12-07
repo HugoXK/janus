@@ -104,9 +104,9 @@ page that silently answers with now.
 
 The three dashboard resources are **reads over materialized features**, not
 live computations: the vector is written by
-`janus features materialize --entity-id <id> --as-of <iso8601> --features
-<file.json>` and the resource validates it against the dashboard contract in
-`core/janus/analysis/dashboards.py`.
+`janus features materialize --from-store --entity-id <id> --as-of <iso8601>`
+after the prices are ingested, and the resource validates it against the
+dashboard contract in `core/janus/analysis/dashboards.py`.
 
 The two row-list resources are pages, and they say so. A resource URI takes no
 arguments, so the body carries the page envelope — `rows`, `limit`, `returned`,

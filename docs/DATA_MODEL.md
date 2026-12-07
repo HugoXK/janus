@@ -96,7 +96,8 @@ view. `features_hash` identifies the vector; `source_hash` points at the input
 snapshot.
 
 Read, write and trace a vector from the terminal (no feature math is computed
-here; `--features` is a declared JSON object of `name -> value`):
+here; `--features` is a declared JSON object of `name -> value`, while
+`--from-store` computes the vector from observations visible at `--as-of`):
 
 - `janus features materialize --entity-id ID --as-of ISO --features FILE
   [--version v1] [--source-hash H] [--allow-revision] [--json]` stores the
