@@ -61,6 +61,32 @@ GATE_STUB = (
     "    raise SystemExit(main())\n"
 )
 
+# The probe is a stub here for the same reason the gate scripts are: this
+# fixture tests the wrapper, not the probe (#668). It still behaves like the
+# real one where the wrapper can see it, so the doctored-rollup case stays a
+# behavioural refusal rather than a string match.
+PROBE_STUB = (
+    "#!/usr/bin/env python3\n"
+    '"""Probe stub: refuses a rollup that accepts an empty payload."""\n'
+    "import json\n"
+    "import subprocess\n"
+    "import sys\n"
+    "\n"
+    'gate = sys.argv[sys.argv.index("--gate-dir") + 1]\n'
+    "run = subprocess.run(\n"
+    '    [sys.executable, "-s", gate + "/merge_gate_status.py", "a" * 40],\n'
+    '    input=json.dumps({"check_runs": []}),\n'
+    "    capture_output=True,\n"
+    "    text=True,\n"
+    ")\n"
+    "if run.returncode == 0:\n"
+    '    print("capability required-contexts: refused: an empty check-run list exited 0")\n'
+    "    raise SystemExit(1)\n"
+    'print("capability security-row: ok (stub)")\n'
+    'print("capability required-contexts: ok (stub)")\n'
+    "raise SystemExit(0)\n"
+)
+
 CHECKER_STUB = (
     "#!/usr/bin/env python3\n"
     '"""Verdict stub: prints the line the merge path quotes."""\n'
@@ -279,6 +305,7 @@ def build(
         encoding="utf-8",
     )
     (checkout / "scripts" / "check-verdict.py").write_text(CHECKER_STUB, encoding="utf-8")
+    (checkout / "scripts" / "gate_probe.py").write_text(PROBE_STUB, encoding="utf-8")
     (checkout / ".github" / "scripts" / "merge_gate.py").write_text(GATE_STUB, encoding="utf-8")
     (checkout / ".github" / "scripts" / "review_gate.py").write_text(REVIEW_STUB, encoding="utf-8")
     (checkout / ".github" / "scripts" / "seat_token.py").write_text(SEAT_STUB, encoding="utf-8")

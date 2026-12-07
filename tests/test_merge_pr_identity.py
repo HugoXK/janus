@@ -118,7 +118,29 @@ SEAT_STUB = '''"""Seat stub. The real module owns the token rules; here it only 
 SEATS_BY_TIER = {"risk:t3": 2, "risk:t2": 1, "risk:t1": 1}
 '''
 
+PROBE_STUB = '''#!/usr/bin/env python3
+"""Probe stub for the wrapper tests (#668): the rollup must refuse an empty payload."""
+import json
+import subprocess
+import sys
+
+gate = sys.argv[sys.argv.index("--gate-dir") + 1]
+run = subprocess.run(
+    [sys.executable, "-s", gate + "/merge_gate_status.py", "a" * 40],
+    input=json.dumps({"check_runs": []}),
+    capture_output=True,
+    text=True,
+)
+if run.returncode == 0:
+    print("capability required-contexts: refused: an empty check-run list exited 0")
+    raise SystemExit(1)
+print("capability security-row: ok (stub)")
+print("capability required-contexts: ok (stub)")
+raise SystemExit(0)
+'''
+
 STUBS = {
+    "scripts/gate_probe.py": PROBE_STUB,
     "scripts/merge_gate_status.py": STATUS_STUB,
     "scripts/check-verdict.py": CHECKER_STUB,
     ".github/scripts/merge_gate.py": GATE_STUB,
@@ -462,17 +484,91 @@ def test_a_local_copy_that_differs_from_main_is_refused(lane: Lane) -> None:
     assert lane.merges() == []
 
 
-def test_b_gate_without_the_required_row_flag_is_refused(lane: Lane) -> None:
-    path = ".github/scripts/merge_gate.py"
-    legacy = GATE_STUB.replace("--require-security-row", "--veto-only-mode")
-    _write(lane.root / path, legacy)
-    lane.publish(path)
+def _real_gate_dir(tmp_path: Path) -> Path:
+    """The five real gate scripts copied into one directory, as step 1 does."""
 
-    result = lane.run()
+    gate = tmp_path / "gate"
+    gate.mkdir()
+    for source in GATE_SCRIPTS:
+        _write(gate / Path(source).name, (REPO_ROOT / source).read_text())
+    return gate
+
+
+def _load_probe():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gate_probe", REPO_ROOT / "scripts" / "gate_probe.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_b_gate_that_only_names_the_row_flag_is_refused_by_the_probe(
+    tmp_path: Path,
+) -> None:
+    """#668 AC2/AC3/AC6: capability is behaviour, and the fixture is deterministic."""
+
+    gate = _real_gate_dir(tmp_path)
+    probe = REPO_ROOT / "scripts" / "gate_probe.py"
+    command = [sys.executable, str(probe), "--gate-dir", str(gate)]
+
+    first = subprocess.run(command, capture_output=True, text=True)
+    second = subprocess.run(command, capture_output=True, text=True)
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "capability security-row: ok" in first.stdout
+    assert first.stdout == second.stdout
+
+    (gate / "merge_gate.py").write_text(
+        '"""Stub that only names --require-security-row in prose."""\n'
+        'print("ok")\n'
+        "raise SystemExit(0)\n"
+    )
+    refused = subprocess.run(command, capture_output=True, text=True)
+
+    assert refused.returncode != 0
+    assert "ignores --require-security-row" in refused.stdout
+    assert str(gate / "merge_gate.py") in refused.stdout
+
+
+def test_b2_probe_refuses_a_copy_that_hangs(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """#668 AC5: a probe timeout is a refusal, never a skipped capability."""
+
+    probe = _load_probe()
+    monkeypatch.setattr(probe, "TIMEOUT", 1)
+    gate = _real_gate_dir(tmp_path)
+    (gate / "merge_gate.py").write_text("import time\ntime.sleep(30)\n")
+
+    assert probe.main(["--gate-dir", str(gate)]) == 1
+    assert "timed out" in capsys.readouterr().out
+
+
+def test_b3_a_copy_that_accepts_a_stale_row_is_refused(tmp_path: Path) -> None:
+    """#668 AC3: a row bound to an older head is stale, not clearance."""
+
+    gate = _real_gate_dir(tmp_path)
+    (gate / "merge_gate.py").write_text(
+        "def security_row(pr):\n"
+        "    global _api\n"
+        "    rows = _api('/issues/' + pr + '/comments?per_page=100&page=1')\n"
+        "    if rows:\n"
+        "        return True, 'security row: ok'\n"
+        "    head = _api('/pulls/' + pr)['head']['sha']\n"
+        "    return False, 'security row: missing for head ' + head\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "gate_probe.py"), "--gate-dir", str(gate)],
+        capture_output=True,
+        text=True,
+    )
 
     assert result.returncode != 0
-    assert "does not implement --require-security-row" in result.stderr
-    assert lane.merges() == []
+    assert "stale is not clearance" in result.stdout
 
 
 def test_c_rollup_that_drops_required_contexts_is_refused(lane: Lane) -> None:
@@ -487,8 +583,8 @@ def test_c_rollup_that_drops_required_contexts_is_refused(lane: Lane) -> None:
     result = lane.run()
 
     assert result.returncode != 0
-    assert "scripts/merge_gate_status.py does not name required contexts" in result.stderr
-    assert "tests-ok" in result.stderr
+    assert "capability required-contexts: refused" in result.stderr
+    assert "an empty check-run list exited 0" in result.stderr
     assert lane.merges() == []
 
 
