@@ -2462,7 +2462,7 @@ function renderCalibration() {
   }
   body.append(head);
 
-  const curve = reliabilityChart(report.reliability || []);
+  const curve = reliabilityChart(selectedAsOf(), report.reliability || []);
   const curveSection = el("section", { class: "cal-section" });
   curveSection.append(el("h3", { text: t("Reliability diagram", "可靠性图") }));
   if (curve.state === "ok") {

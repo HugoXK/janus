@@ -371,6 +371,7 @@ def test_web_console_and_assets_are_served(base_url) -> None:
     assert b"setChartLocale" in app_js
     # The reliability drawing carries the masthead instant, not the wall clock.
     assert b"reliabilityChart(data.asOf" in app_js
+    assert b"reliabilityChart(selectedAsOf()" in app_js
 
     # The desk is the landing view, and its chart module is wired by name.
     _, _, index_html, _ = _get_text(f"{base_url}/")
