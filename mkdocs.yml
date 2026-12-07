@@ -21,7 +21,6 @@ markdown_extensions:
 
 nav:
   - Start:
-      - "Quickstart": quickstart.md
       - "Architecture": ARCHITECTURE.md
       - "Code tour": CODE-TOUR.md
       - "CLI": CLI.md
