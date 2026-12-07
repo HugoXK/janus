@@ -118,7 +118,7 @@ class Refusal(Exception):
 
 def _run(argv: list[str], *, cwd: Path, stdin: str = "") -> tuple[int, str]:
     try:
-        done = subprocess.run(
+        done = subprocess.run(  # noqa: S603  # fixed argv: python3 + a copy we wrote
             argv,
             cwd=str(cwd),
             env=CHILD_ENV,
