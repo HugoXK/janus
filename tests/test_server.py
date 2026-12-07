@@ -118,6 +118,21 @@ def test_panel_fixtures_match_contracts(base_url) -> None:
     assert stock["features_hash"] == "fixture-stock"
 
 
+def test_panel_fixture_answers_at_the_requested_instant(base_url) -> None:
+    payload = _get(
+        f"{base_url}/api/panels/sector?fixture=1"
+        "&as_of=2026-03-04T05:06:07%2B00:00"
+    )
+    assert payload["as_of"].startswith("2026-03-04T05:06:07")
+    assert payload["features_hash"] == "fixture-sector"
+
+
+def test_panel_fixture_rejects_a_naive_instant(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(f"{base_url}/api/panels/market?fixture=1&as_of=2026-03-04T05:06:07")
+    assert excinfo.value.code == 400
+
+
 def test_stock_panel_uses_materialized_features(base_url) -> None:
     payload = _get(
         f"{base_url}/api/panels/stock?entity_id=ACME"
