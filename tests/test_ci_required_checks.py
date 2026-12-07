@@ -40,6 +40,7 @@ def _run_chain(backlog: str) -> int:
     assert match is not None, "tests-ok has no [ \"$LINT\" = success ] chain"
     env = {
         "LINT": "success",
+        "SHELLCHECK": "success",
         "TEST": "success",
         "COVERAGE": "success",
         "SCHEMA": "success",

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# git feeds four fields per ref; only remote_ref is used, the other three are
+# read to keep the split aligned (#682).
+# shellcheck disable=SC2034
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
     refs/heads/main)
