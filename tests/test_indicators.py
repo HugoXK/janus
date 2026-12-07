@@ -35,6 +35,33 @@ def test_rsi_is_neutral_on_flat_prices() -> None:
     assert values.iloc[-1] == pytest.approx(50.0)
 
 
+def test_rsi_warm_up_rows_are_nan_not_a_fabricated_neutral() -> None:
+    short = pd.Series([100.0, 101.0, 102.0, 103.0, 104.0])
+    assert rsi(short, 14).isna().all()
+
+    rising = pd.Series([100.0 + value for value in range(40)])
+    windowed = rsi(rising, 14)
+    assert windowed.iloc[:13].isna().all()
+    assert windowed.notna().sum() == 27
+
+    narrow = rsi(rising, 5)
+    assert narrow.iloc[:4].isna().all()
+    assert narrow.notna().sum() == 36
+
+
+def test_rsi_valid_rows_keep_wilder_extremes_and_the_neutral_flat_branch() -> None:
+    rising = pd.Series([100.0 + value for value in range(40)])
+    assert rsi(rising, 14).iloc[-1] == pytest.approx(100.0)
+
+    falling = pd.Series([200.0 - value for value in range(40)])
+    assert rsi(falling, 14).iloc[-1] == pytest.approx(0.0)
+
+    flat = pd.Series([100.0] * 40)
+    warm = rsi(flat, 14).iloc[13:]
+    assert warm.notna().all()
+    assert list(warm) == pytest.approx([50.0] * len(warm))
+
+
 def test_macd_columns() -> None:
     close = pd.Series(range(1, 60), dtype=float)
     frame = macd(close)
