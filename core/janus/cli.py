@@ -682,6 +682,115 @@ def brief(
     )
 
 
+@app.command()
+def narrate(
+    input_path: Optional[Path] = typer.Option(
+        None, "--input", help="A deterministic brief JSON file instead of the store"
+    ),
+    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    watchlist: Optional[str] = typer.Option(
+        None, "--watchlist", help="Comma-separated entities for the four-section brief"
+    ),
+    benchmark: Optional[str] = typer.Option(
+        None, "--benchmark", help="Entity whose price history defines the regime"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    provider_url: Optional[str] = typer.Option(
+        None,
+        "--provider-url",
+        help="OpenAI-compatible base URL; default is offline template narration",
+    ),
+    model: Optional[str] = typer.Option(None, "--model", help="Provider model name"),
+    api_key: Optional[str] = typer.Option(
+        None, "--api-key", help="Provider key; prefer JANUS_NARRATE_API_KEY"
+    ),
+    min_coverage: float = typer.Option(
+        0.95, "--min-coverage", help="Fail --strict below this citation coverage"
+    ),
+    strict: bool = typer.Option(
+        False, "--strict", help="Exit 3 when a sentence is refused or coverage is low"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Narrate a deterministic brief; read-only, cited, offline by default.
+
+    The model may rephrase but never computes or writes. Every sentence must
+    cite a fact from the brief; an unsupported sentence or an invented citation
+    is refused and named in the report. With no provider URL the template path
+    runs offline and makes no network call.
+    """
+
+    from .brief.narrate import (
+        NarrateError,
+        narrate as run_narration,
+        render_narration_text,
+    )
+    from .brief.render import BriefRangeError, render_market_brief
+
+    if not math.isfinite(min_coverage) or not (0.0 <= min_coverage <= 1.0):
+        raise typer.BadParameter("--min-coverage must be between 0 and 1")
+
+    if input_path is not None:
+        try:
+            payload = json.loads(input_path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            typer.echo(f"narrate: cannot read --input: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(f"--input is not valid JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise typer.BadParameter("--input must hold a JSON object")
+    else:
+        # A bare date is resolved by `_brief_as_of`; an ISO timestamp goes
+        # through the shared `_stamp_option` parser so a naive value is refused
+        # before the store is opened, same as every other `--as-of` command.
+        stamp = (
+            _brief_as_of(None)
+            if as_of is None
+            else (
+                _stamp_option(as_of, "--as-of")
+                if ("T" in as_of or " " in as_of)
+                else _brief_as_of(as_of)
+            )
+        )
+        entities = _brief_watchlist(watchlist)
+        configured = load_settings().data.get("benchmark")
+        symbol = benchmark or (
+            str(configured) if configured else entities[0] if entities else "SPY"
+        )
+        try:
+            payload = render_market_brief(
+                _open_store(db), stamp, watchlist=entities, benchmark=symbol
+            )
+        except BriefRangeError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+
+    try:
+        result = run_narration(
+            payload,
+            base_url=provider_url,
+            model=model,
+            api_key=api_key,
+        )
+    except NarrateError as exc:
+        typer.echo(f"narrate: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(result)
+    else:
+        typer.echo(render_narration_text(result))
+
+    if strict and (result["refused"] or result["coverage"] < min_coverage):
+        typer.echo(
+            f"narrate FAILED: refused={len(result['refused'])} "
+            f"coverage={result['coverage']:.6f} below {min_coverage:.6f}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+
 @briefs_app.command("run")
 def briefs_run(
     schedule: Optional[Path] = typer.Option(

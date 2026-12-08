@@ -46,6 +46,36 @@ There is deliberately **no render timestamp** in the output. The header prints
 same question differ, which the determinism requirement forbids. `as_of` is the
 only clock the brief has.
 
+## Narration (opt-in, read-only)
+
+`janus narrate --as-of <ISO timestamp> [--watchlist A,B] [--benchmark SPY] [--json]`
+turns the same deterministic payload into prose. The default path is an offline
+template: one sentence per fact, each carrying that fact's stored source, and no
+network call. It is the same brief, not a second answer.
+
+An OpenAI-compatible endpoint can be enabled explicitly:
+
+```bash
+export JANUS_NARRATE_BASE_URL=http://127.0.0.1:8000/v1
+export JANUS_NARRATE_MODEL=local-model
+export JANUS_NARRATE_API_KEY=...        # optional for a local server
+janus narrate --as-of 2026-11-28 --watchlist ACME,BETA --strict
+```
+
+The model is asked to rephrase only, and its reply is validated: every sentence
+must cite a fact id from the payload, and every number in the sentence must
+appear in the cited facts. An invented citation, an uncited number, or an
+unsupported sentence is refused and listed with a reason; `--strict` exits 3
+when anything was refused or coverage is below `--min-coverage` (default 0.95).
+`--input FILE` narrates a saved `janus brief --json` payload without opening the
+store.
+
+The boundary is deliberate: the provider narrates, it never computes, ranks, or
+writes. There is no store handle in the module, no provider SDK in the default
+install, and a prompt-injection string in a stored headline is copied as data
+and still has to satisfy the citation validator. `coverage` is the share of
+facts cited at least once, so compression is visible rather than silent.
+
 ## Citation audit
 
 `janus audit citations --as-of <ISO timestamp> [--watchlist A,B] [--benchmark SPY] [--min-coverage 0.66] [--json]`
