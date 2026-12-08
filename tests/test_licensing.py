@@ -12,6 +12,7 @@ from janus.config import Settings, load_settings
 from janus.data.base import DataSource
 from janus.data.licensing import (
     BUILTIN_POSTURES,
+    SHIPPED_SOURCES,
     LicenseConfigError,
     LicenseDecision,
     LicenseExportDenied,
@@ -211,7 +212,9 @@ def test_config_validation_names_the_offender(monkeypatch, tmp_path) -> None:
 
     checked = CliRunner().invoke(app, ["license", "check"])
     assert checked.exit_code == 0, checked.output
-    assert "ok: 6 source postures valid" in checked.output
+    assert (
+        f"ok: {len(SHIPPED_SOURCES)} source postures valid" in checked.output
+    )
 
     with pytest.raises(LicenseConfigError) as widened:
         load_postures(Settings(data={"sources": {"tiingo": {"export": "allowed"}}}))

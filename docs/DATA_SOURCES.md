@@ -14,6 +14,28 @@ client; the user is responsible for the terms of the source they configure.
 | GDELT | Global news events | Public, no key | Noisy; syndication folded, not counted twice; attribution to the GDELT Project |
 | RSS / IR | Company and publisher feeds | Public | Respect robots.txt and publisher terms |
 
+### China and Hong Kong
+
+The `china` extra (`uv sync --extra china`) installs the three optional
+packages; each adapter imports its package lazily, so the rest of the tree works
+without them.
+
+| Source | Data | Access | Terms / notes |
+| --- | --- | --- | --- |
+| AkShare | A-share and HK daily bars | Optional `akshare`, no key | Aggregated exchange data; keep locally, do not redistribute |
+| Tushare Pro | A-share daily bars | Optional `tushare` + `TUSHARE_TOKEN` | Per-account licence; keep locally, do not redistribute |
+| BaoStock | A-share daily bars | Optional `baostock`, no key | No-token fallback; keep locally, do not redistribute |
+
+Use a `.SH`, `.SZ` or `.HK` suffix (`600519.SH`, `000001.SZ`, `00700.HK`); a
+bare six-digit code resolves by the exchange convention, but a bare ticker with
+no suffix is refused rather than guessed. The daily bar is stamped at the
+exchange close in the exchange zone and converted to UTC, and a vendor row
+outside the requested window is dropped.
+
+All three carry the same licence posture: storage allowed, export and share
+denied. They are reachable from `janus ingest --source akshare|tushare|baostock`
+and from the source registry; MCP exposes no fetch path.
+
 ## Multi-market tickers
 
 `YFinanceSource` reads the currency from `janus.markets`: `0700.HK` is stored as

@@ -141,6 +141,12 @@ janus ingest --source sec_edgar --entities AAPL,MSFT \
 janus ingest --source rss --entities ACME \
   --feed https://example.com/ir/feed.xml \
   --start 2025-01-01 --end 2026-12-07
+
+# China/HK: optional china extra; Tushare also needs TUSHARE_TOKEN.
+janus ingest --source akshare --entities 600519.SH,000001.SZ,00700.HK \
+  --start 2025-01-01 --end 2026-12-07
+janus ingest --source tushare --entities 600519.SH \
+  --start 2025-01-01 --end 2026-12-07
 ```
 
 Bare `YYYY-MM-DD` window bounds mean the whole UTC day: `--start 2025-01-01`

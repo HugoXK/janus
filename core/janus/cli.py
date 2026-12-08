@@ -1119,7 +1119,8 @@ def serve(
 @app.command()
 def ingest(
     source: str = typer.Option(
-        ..., "--source", help="tiingo|yfinance|fred|sec_edgar|gdelt|rss"
+        ..., "--source",
+        help="tiingo|yfinance|akshare|tushare|baostock|fred|sec_edgar|gdelt|rss",
     ),
     entities: str = typer.Option(
         ..., "--entities", help="Comma-separated entity ids the source should fetch"

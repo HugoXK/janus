@@ -240,17 +240,41 @@ BUILTIN_POSTURES: dict[str, LicensePosture] = {
         share=LicenseDecision.DENIED,
         attribution="Yahoo Finance (via yfinance)",
     ),
+    "akshare": LicensePosture(
+        source="akshare",
+        storage=LicenseDecision.ALLOWED,
+        export=LicenseDecision.DENIED,
+        share=LicenseDecision.DENIED,
+        attribution="AkShare (aggregated exchange data)",
+    ),
+    "tushare": LicensePosture(
+        source="tushare",
+        storage=LicenseDecision.ALLOWED,
+        export=LicenseDecision.DENIED,
+        share=LicenseDecision.DENIED,
+        attribution="Tushare Pro",
+    ),
+    "baostock": LicensePosture(
+        source="baostock",
+        storage=LicenseDecision.ALLOWED,
+        export=LicenseDecision.DENIED,
+        share=LicenseDecision.DENIED,
+        attribution="BaoStock",
+    ),
 }
 
 # The adapters the tree ships.  Kept explicit rather than derived from
 # ``BUILTIN_POSTURES`` so that a deleted row is visible to ``janus license
 # check`` as a missing posture instead of silently shrinking the check.
 SHIPPED_SOURCES: tuple[str, ...] = (
+    "akshare",
+    "baostock",
     "fred",
     "gdelt",
     "rss",
     "sec_edgar",
     "tiingo",
+    "tushare",
     "yfinance",
 )
 
