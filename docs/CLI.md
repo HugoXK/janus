@@ -202,6 +202,12 @@ janus share accept envelope.json --request-id share-123 [--key-id local] [--db J
 An envelope issued before the nonce and expiry fields existed is `malformed` and
 must be re-issued; `accept` never adopts one silently.
 
+## Version contract
+
+`janus version --json` emits a stable object with `version` and
+`schema_version`, so packaging and deployment checks do not parse the text
+form. The text form (`janus 0.2.0 (schema 6)`) is unchanged.
+
 ## Related
 
 - `docs/DATA_MODEL.md` — point-in-time columns, the audit bundle format, the

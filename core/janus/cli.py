@@ -348,9 +348,19 @@ def _configure_cli(
 
 
 @app.command()
-def version() -> None:
+def version(
+    as_json: bool = typer.Option(False, "--json", help="Emit a machine-readable object"),
+) -> None:
     """Print the Janus version and domain schema version."""
 
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {"version": __version__, "schema_version": SCHEMA_VERSION},
+                sort_keys=True,
+            )
+        )
+        return
     typer.echo(f"janus {__version__} (schema {SCHEMA_VERSION})")
 
 
