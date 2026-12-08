@@ -34,6 +34,7 @@ summary further down stays as history.
 | JAN-905 | data | P2 | shipped | Calendar samples declare themselves; RSS honours Retry-After |
 | JAN-906 | security | P1 | shipped | The merge gate evaluates the security row on the required check, and a row re-runs it |
 | JAN-907 | interface | P2 | shipped | Every MCP tool declares its temporal contract; a read tool without as_of fails a build |
+| JAN-910 | dx | P2 | shipped | `make lint` runs CI's own mypy invocation instead of swallowing the failure |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
 <!-- backlog:end -->
 
