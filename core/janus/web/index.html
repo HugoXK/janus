@@ -58,7 +58,6 @@
   <button type="button" id="tab-ledger" data-view="ledger" data-en="Ledger" data-zh="账本">Ledger</button>
   <button type="button" id="tab-panels" data-view="panels" data-en="Panels" data-zh="面板">Panels</button>
   <button type="button" id="tab-calibration" data-view="calibration" data-en="Calibration" data-zh="校准">Calibration</button>
-  <button type="button" id="tab-team" data-view="team" data-en="Team" data-zh="团队">Team</button>
   <span class="tabs-note" id="tabs-note">Read-only · local-first</span>
 </nav>
 
@@ -161,17 +160,6 @@
     </header>
     <p class="page-note" data-en="Drawn from settled outcomes only. A dot's size is the number of forecasts in its probability bucket; the diagonal is perfect calibration." data-zh="只使用已结算结果绘制。圆点大小表示该概率分桶中的预测数量；对角线表示完美校准。">Drawn from settled outcomes only. A dot's size is the number of forecasts in its probability bucket; the diagonal is perfect calibration.</p>
     <div id="calibration-body"></div>
-  </section>
-
-  <section class="view" id="view-team" aria-labelledby="tab-team" hidden>
-    <header class="view-head">
-      <div>
-        <p class="kicker" data-en="Approvals and audit" data-zh="审批与审计">Approvals and audit</p>
-        <h1 data-en="Team" data-zh="团队">Team</h1>
-      </div>
-    </header>
-    <p class="page-note" data-en="Team mode gives each caller its own token and its own store. A write waits for an admin who is not the requester. This page decides pending approvals; the audit export is a file you can verify offline." data-zh="团队模式为每位调用者提供独立令牌与独立存储。写入需由非请求者的管理员批准。本页处理待审批项；审计导出是可离线校验的文件。">Team mode gives each caller its own token and its own store. A write waits for an admin who is not the requester. This page decides pending approvals; the audit export is a file you can verify offline.</p>
-    <div id="team-body"></div>
   </section>
 </main>
 

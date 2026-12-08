@@ -1141,20 +1141,15 @@ def _env_flag(source: Mapping[str, str], name: str, *, default: bool) -> bool:
     raise ValueError(f"{name} must be a boolean (one of {sorted(_TRUTHY | _FALSY)}), got {raw!r}")
 
 
-def authorizer_for_token(
+def authorizer_from_env(
     store: Any,
-    caller_token: Optional[str],
-    tokens: TokenRegistry,
     env: Optional[Mapping[str, str]] = None,
     clock: Optional[Callable[[], datetime]] = None,
 ) -> Authorizer:
-    """Build an authorizer for one caller token and an explicit registry.
+    """Build an authorizer from ``JANUS_MCP_*`` environment variables.
 
-    The HTTP surface sees one bearer token per request while the process holds
-    one registry, so it cannot use :func:`authorizer_from_env` (which reads the
-    caller token from the environment once). Every other switch still comes
-    from the same ``JANUS_MCP_*`` source, so a request-scoped authorizer is not
-    a weaker configuration than the process-scoped one.
+    Fail closed: a missing registry means no caller can authenticate, and
+    writes stay disabled unless ``JANUS_MCP_WRITE_APPROVALS`` is truthy.
     """
 
     source = os.environ if env is None else env
@@ -1170,9 +1165,7 @@ def authorizer_for_token(
         "no",
         "off",
     }
-    separate_approver = _env_flag(
-        source, "JANUS_MCP_REQUIRE_SEPARATE_APPROVER", default=True
-    )
+    separate_approver = _env_flag(source, "JANUS_MCP_REQUIRE_SEPARATE_APPROVER", default=True)
     if not separate_approver:
         # A security downgrade that only exists in the operator's memory is not
         # a control (#497): the process log names it once, at build time.
@@ -1186,8 +1179,8 @@ def authorizer_for_token(
         raise ValueError("JANUS_MCP_APPROVAL_TTL_SECONDS must be an integer") from exc
     return Authorizer(
         store,
-        tokens=tokens,
-        caller_token=caller_token,
+        tokens=TokenRegistry.from_env(source),
+        caller_token=source.get("JANUS_MCP_TOKEN"),
         write_approvals_enabled=enabled,
         approval_ttl_seconds=ttl,
         clock=clock,
@@ -1195,25 +1188,4 @@ def authorizer_for_token(
         require_separate_approver=separate_approver,
         rate_limit=load_rate_limit(source),
         audit_max_rows=load_audit_max_rows(source),
-    )
-
-
-def authorizer_from_env(
-    store: Any,
-    env: Optional[Mapping[str, str]] = None,
-    clock: Optional[Callable[[], datetime]] = None,
-) -> Authorizer:
-    """Build an authorizer from ``JANUS_MCP_*`` environment variables.
-
-    Fail closed: a missing registry means no caller can authenticate, and
-    writes stay disabled unless ``JANUS_MCP_WRITE_APPROVALS`` is truthy.
-    """
-
-    source = os.environ if env is None else env
-    return authorizer_for_token(
-        store,
-        source.get("JANUS_MCP_TOKEN"),
-        TokenRegistry.from_env(source),
-        source,
-        clock,
     )

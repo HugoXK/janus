@@ -49,7 +49,7 @@ WHY = {
     "spans": "span bookkeeping reads the ledger whole, not at one instant",
     "audit": "the audit ledger is chained and checked as a whole; a cut would break the chain",
     "share": "the share workflow is present-state and each signed bundle carries its own snapshot",
-    "team": "workspace and audit-export are administrative views; the audit export supports an explicit --as-of cut",
+    "team": "the workspace layout and caller stores are current state, not a time series",
     "gate": "it reports current CI state, which has no store instant",
     "entity": "the entity registry is current state rather than a time series",
     "retention": "it enforces age policy against the store, not against a reader",

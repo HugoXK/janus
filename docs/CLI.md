@@ -229,25 +229,24 @@ must be re-issued; `accept` never adopts one silently.
 `schema_version`, so packaging and deployment checks do not parse the text
 form. The text form (`janus 0.2.0 (schema 6)`) is unchanged.
 
-## Team workspaces and audit exports
+## Team workspaces
 
 `janus team` manages the file half of a shared workspace: one caller directory
-per person, a read-only `verify`, and `audit-export` for a reviewer. It creates
-no account and contacts no service.
+per person and a read-only `verify`. It creates no account and contacts no
+service.
 
 ```bash
 janus team init --home ~/janus-team --name research
 janus team add-caller alice --home ~/janus-team
+janus team list --home ~/janus-team [--json]
 janus team verify --home ~/janus-team [--json]
-janus team audit-export --out audit.json [--as-of 2026-02-02T00:00:00Z]
-janus team audit-export --out audit.json --bundle bundle.json --trusted-key alice.pub
 ```
 
 `init`, `add-caller`, `list` and `verify` are current-state commands with no
-point-in-time cut. `audit-export` accepts `--as-of` and exports only the rows
-recorded at or before that instant; it also accepts `--decision allowed|denied`
-and `--limit`. See [Team collaboration](COLLABORATION.md) for the scopes, the
-approval view and the digest the export carries.
+point-in-time cut. `verify` refuses a caller whose store resolves to the shared
+`<home>/janus.db` or to another caller's file. See
+[Team collaboration](COLLABORATION.md) for the token registry and the per-caller
+store layout.
 
 ## Related
 

@@ -1,4 +1,4 @@
-"""Team tenancy, workspace inspection and reviewer-grade audit export (#735).
+"""Team tenancy and workspace inspection (#735).
 
 Janus stays local-first: the default install is one person and one store. This
 module adds the *file* half of a shared workspace, not an identity provider.
@@ -9,24 +9,18 @@ module adds the *file* half of a shared workspace, not an identity provider.
 * Each caller owns ``<home>/callers/<id>/janus.db`` (the rule in
   :mod:`janus.mcp.tenancy`). Two callers share the workspace directory, never a
   token and never a database file.
-* The audit export is a canonical JSON document with an explicit field set and
-  a digest over the rows. It is what a reviewer reads offline; nothing here
-  contacts a network.
-
 The module is deliberately read-mostly. ``add_caller`` creates the same caller
-directory the MCP wiring would create, ``verify`` only reads, and
-``audit_export`` writes one file the operator names.
+directory the MCP wiring would create and ``verify`` only reads.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Mapping, Optional
 from uuid import uuid4
 
 from .mcp.tenancy import (
@@ -38,12 +32,9 @@ from .mcp.tenancy import (
 )
 
 __all__ = [
-    "AUDIT_FIELDS",
-    "AUDIT_SPEC_VERSION",
     "TEAM_SPEC_VERSION",
     "TeamError",
     "add_caller",
-    "audit_export",
     "init_workspace",
     "list_callers",
     "load_workspace",
@@ -52,22 +43,11 @@ __all__ = [
 ]
 
 TEAM_SPEC_VERSION = "janus-team/1"
-AUDIT_SPEC_VERSION = "janus-audit/1"
 WORKSPACE_NAME = "workspace.json"
-AUDIT_FIELDS: tuple[str, ...] = (
-    "recorded_at",
-    "caller_id",
-    "tool",
-    "argument_hash",
-    "approval_id",
-    "decision",
-    "code",
-    "detail",
-)
 
 
 class TeamError(ValueError):
-    """A workspace or audit document that cannot be honoured."""
+    """A workspace document that cannot be honoured."""
 
     def __init__(self, code: str, detail: str) -> None:
         super().__init__(detail)
@@ -278,53 +258,3 @@ def verify_workspace(home: str | Path) -> dict[str, Any]:
         "callers": callers,
         "problems": problems,
     }
-
-
-def _canonical_rows(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    normalized: list[dict[str, Any]] = []
-    for index, row in enumerate(rows):
-        if not isinstance(row, Mapping):
-            raise TeamError("audit_row_invalid", f"audit row #{index} is not an object")
-        normalized.append({field: row.get(field) for field in AUDIT_FIELDS})
-    normalized.sort(
-        key=lambda row: (
-            str(row["recorded_at"] or ""),
-            str(row["caller_id"] or ""),
-            str(row["tool"] or ""),
-            str(row["approval_id"] or ""),
-            str(row["decision"] or ""),
-        )
-    )
-    return normalized
-
-
-def audit_export(
-    rows: Iterable[Mapping[str, Any]],
-    *,
-    generated_at: Optional[datetime] = None,
-    source: str = "",
-    bundle: Optional[Mapping[str, Any]] = None,
-) -> dict[str, Any]:
-    """Build the reviewer document.
-
-    ``digest`` covers the canonical rows only, so a reviewer can recompute it
-    after reading the same rows from the local audit table. ``generated_at``
-    and ``source`` sit outside the digest: they describe the export, not the
-    evidence.
-    """
-
-    canonical = _canonical_rows(rows)
-    body = json.dumps(
-        canonical, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    payload: dict[str, Any] = {
-        "spec_version": AUDIT_SPEC_VERSION,
-        "generated_at": _iso(generated_at),
-        "source": source,
-        "count": len(canonical),
-        "rows": canonical,
-        "digest": "sha256:" + hashlib.sha256(body).hexdigest(),
-    }
-    if bundle is not None:
-        payload["bundle"] = dict(bundle)
-    return payload

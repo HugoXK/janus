@@ -491,27 +491,3 @@ class TeamAuth:
                 record=record,
             )
         return Principal(token_id=record.token_id, scopes=record.scopes)
-
-    def mcp_registry(self) -> Any:
-        """Expose the same callers to the approval store as an MCP registry.
-
-        The HTTP layer authorizes one bearer token per request, but the MCP
-        approval ledger authenticates through :class:`TokenRegistry`. This
-        builds that view from the digests the team table already stores, so no
-        raw token is retained and a caller id means the same thing on both
-        surfaces. ``admin`` implies ``read`` and ``write`` on both.
-        """
-
-        from .auth import Caller, TokenRegistry
-
-        entries: list[tuple[str, Caller]] = []
-        for digest, record in sorted(
-            self._records.items(), key=lambda item: item[1].token_id
-        ):
-            scopes = frozenset(
-                name
-                for name in SCOPES
-                if record.scopes.allows(name)
-            )
-            entries.append((digest, Caller(record.token_id, scopes)))
-        return TokenRegistry(entries)

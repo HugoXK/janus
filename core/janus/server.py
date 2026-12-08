@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hmac
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -18,13 +17,6 @@ from .api_schema import openapi_document
 from .config import load_settings
 from .contracts import SCHEMA_VERSION
 from .data.health import source_freshness
-from .mcp.auth import (
-    Authorizer,
-    AuthorizationError,
-    TokenRegistry,
-    authorizer_for_token,
-    authorizer_from_env,
-)
 from .mcp.service import JanusService, _strict_time
 from .mcp.team_auth import AuthError, TeamAuth
 from .memory.store import JanusStore, open_store
@@ -326,8 +318,6 @@ class JanusHandler(BaseHTTPRequestHandler):
     service: JanusService
     token: Optional[str] = None
     team_auth: Optional[TeamAuth] = None
-    team_registry: Optional[TokenRegistry] = None
-    approvals_enabled: bool = False
     metrics: _Metrics = _Metrics()
     request_id: str = ""
     principal: Optional[str] = None
@@ -358,50 +348,18 @@ class JanusHandler(BaseHTTPRequestHandler):
             "freshness": freshness,
         }
 
-    #: The approval POST carries one short decision, never a document.
-    APPROVAL_BODY_LIMIT = 4096
-
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
-        parsed = urlparse(self.path)
-        methods = (
-            "GET, POST, OPTIONS"
-            if parsed.path.startswith("/api/approvals")
-            else "GET, OPTIONS"
-        )
         origin = _cors_origin(self.headers.get("Origin"))
         if origin is not None:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", methods)
+            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
             self.send_header(
                 "Access-Control-Allow-Headers", "Content-Type, Authorization"
             )
             self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
-
-    def do_POST(self) -> None:  # noqa: N802
-        parsed = urlparse(self.path)
-        self.request_id = self.headers.get("X-Request-ID") or uuid4().hex
-        self.metrics.record(parsed.path)
-        if not parsed.path.startswith("/api/approvals/"):
-            self._json(404, {"error": "not_found", "path": parsed.path})
-            return
-        if not self._authorize(parsed.path, required="admin"):
-            return
-        approval_id = parsed.path.rsplit("/", 1)[-1]
-        if not approval_id:
-            self._json(
-                400, {"error": "invalid_request", "message": "approval id is required"}
-            )
-            return
-        try:
-            self._decide(approval_id)
-        except Exception:  # noqa: BLE001 - local HTTP boundary
-            self.metrics.record_error()
-            self._json(
-                400, {"error": "request_failed", "request_id": self.request_id}
-            )
 
     def _authorized(self) -> bool:
         if self.token is None:
@@ -410,7 +368,7 @@ class JanusHandler(BaseHTTPRequestHandler):
         expected = f"Bearer {self.token}"
         return hmac.compare_digest(supplied, expected)
 
-    def _authorize(self, route: str, *, required: str = "read") -> bool:
+    def _authorize(self, route: str) -> bool:
         """Check the shared token or, in team mode, the scoped token table.
 
         A refusal answers here: the reason and headers come from the auth layer, so
@@ -423,7 +381,7 @@ class JanusHandler(BaseHTTPRequestHandler):
                 # ``Mapping`` subclass; the auth layer only calls ``.get``.
                 headers = cast(Mapping[str, str], self.headers)
                 principal = self.team_auth.authorize(
-                    headers, required=required, route=route
+                    headers, required="read", route=route
                 )
             except AuthError as exc:
                 if exc.status == 401:
@@ -450,145 +408,6 @@ class JanusHandler(BaseHTTPRequestHandler):
             self._json(401, {"error": "unauthorized"})
             return False
         return True
-
-    def _bearer(self) -> Optional[str]:
-        supplied = self.headers.get("Authorization", "")
-        parts = supplied.split()
-        if len(parts) == 2 and parts[0].lower() == "bearer":
-            return parts[1]
-        return None
-
-    def _approval_authorizer(self) -> Optional[Authorizer]:
-        """Build the approval reader/writer for this request, or ``None``.
-
-        Team mode needs the request's own token: the registry is shared, the
-        token is not, and the approval ledger must name the caller that decided.
-        The no-team case falls back to the ``JANUS_MCP_*`` environment exactly
-        as the CLI does, so a single operator who configured an MCP token gets
-        the same view without a second account.
-        """
-
-        if self.team_registry is not None:
-            token = self._bearer()
-            if token is None:
-                return None
-            return authorizer_for_token(
-                self.service.store,
-                token,
-                self.team_registry,
-                self._approval_env(),
-            )
-        if not self.approvals_enabled:
-            return None
-        try:
-            return authorizer_from_env(self.service.store, self._approval_env())
-        except ValueError:
-            return None
-
-    def _approval_env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        env["JANUS_MCP_WRITE_APPROVALS"] = "1" if self.approvals_enabled else "0"
-        return env
-
-    def _approval_error(self, exc: AuthorizationError) -> None:
-        """Map an MCP refusal to the HTTP status the UI can act on."""
-
-        code = exc.code
-        if code in {"scope_denied"}:
-            status = 403
-        elif code in {"approval_invalid"}:
-            status = 404
-        elif code in {"write_disabled", "token_invalid", "token_expired"}:
-            status = 409
-            if code != "write_disabled":
-                code = "approvals_unconfigured"
-        else:
-            status = 400
-        body: dict[str, Any] = {"error": code, "message": exc.message}
-        if exc.approval_id is not None:
-            body["approval_id"] = exc.approval_id
-        self.metrics.record_error()
-        self._json(status, body)
-
-    def _approvals(self, params: dict[str, str]) -> None:
-        authorizer = self._approval_authorizer()
-        if authorizer is None:
-            self._json(
-                409,
-                {
-                    "error": "approvals_unconfigured",
-                    "message": (
-                        "the approval UI needs JANUS_MCP_WRITE_APPROVALS=1 and an "
-                        "MCP caller token (JANUS_MCP_TOKEN or --team-tokens)"
-                    ),
-                },
-            )
-            return
-        stamp = _strict_as_of(params)
-        try:
-            rows = authorizer.list_approvals(stamp)
-        except AuthorizationError as exc:
-            self._approval_error(exc)
-            return
-        self._json(
-            200,
-            {
-                "approvals": rows,
-                "pending": sum(1 for row in rows if row.get("decision") == "pending"),
-                "as_of": stamp.isoformat() if stamp is not None else None,
-                "view": "current" if stamp is None else "point_in_time",
-            },
-        )
-
-    def _decide(self, approval_id: str) -> None:
-        authorizer = self._approval_authorizer()
-        if authorizer is None:
-            self._json(
-                409,
-                {
-                    "error": "approvals_unconfigured",
-                    "message": (
-                        "the approval UI needs JANUS_MCP_WRITE_APPROVALS=1 and an "
-                        "MCP caller token (JANUS_MCP_TOKEN or --team-tokens)"
-                    ),
-                },
-            )
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            self._json(400, {"error": "invalid_request", "message": "invalid length"})
-            return
-        if length <= 0 or length > self.APPROVAL_BODY_LIMIT:
-            self._json(400, {"error": "invalid_request", "message": "body is required"})
-            return
-        raw = self.rfile.read(length)
-        try:
-            payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self._json(400, {"error": "invalid_request", "message": "body must be JSON"})
-            return
-        if not isinstance(payload, dict):
-            self._json(
-                400, {"error": "invalid_request", "message": "body must be an object"}
-            )
-            return
-        decision = payload.get("decision")
-        if decision not in {"approve", "deny"}:
-            self._json(
-                400,
-                {
-                    "error": "invalid_request",
-                    "message": "decision must be approve or deny",
-                },
-            )
-            return
-        try:
-            approval = authorizer.decide(approval_id, decision)
-        except AuthorizationError as exc:
-            self._approval_error(exc)
-            return
-        self._json(200, {"approval": approval})
 
     @staticmethod
     def _static_name(path: str) -> Optional[str]:
@@ -658,13 +477,7 @@ class JanusHandler(BaseHTTPRequestHandler):
             if parsed.path.startswith("/assets/"):
                 self._json(404, {"error": "not_found", "path": parsed.path})
                 return
-            if not self._authorize(
-                parsed.path,
-                required="admin" if parsed.path.startswith("/api/approvals") else "read",
-            ):
-                return
-            if parsed.path == "/api/approvals":
-                self._approvals(params)
+            if not self._authorize(parsed.path):
                 return
             if parsed.path == "/api/panels":
                 self._json(
@@ -838,15 +651,10 @@ def make_server(
     port: int = 8766,
     token: Optional[str] = None,
     team_auth: Optional[TeamAuth] = None,
-    approvals_enabled: Optional[bool] = None,
 ) -> ThreadingHTTPServer:
     if token is not None and team_auth is not None:
         raise ValueError("pass either token or team_auth, not both")
     service = JanusService(store or open_store(load_settings().database))
-    if approvals_enabled is None:
-        approvals_enabled = os.environ.get(
-            "JANUS_MCP_WRITE_APPROVALS", ""
-        ).strip().lower() in {"1", "true", "yes", "on"}
     handler = type(
         "BoundJanusHandler",
         (JanusHandler,),
@@ -854,8 +662,6 @@ def make_server(
             "service": service,
             "token": token,
             "team_auth": team_auth,
-            "team_registry": team_auth.mcp_registry() if team_auth else None,
-            "approvals_enabled": bool(approvals_enabled),
             "metrics": _Metrics(),
         },
     )

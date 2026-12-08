@@ -1546,12 +1546,6 @@ progress::-moz-progress-bar { background: var(--teal); }
 .filter-button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .filter-count { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--muted); padding-bottom: 6px; }
 .data-table { margin-top: 8px; }
-.approval-table td { vertical-align: baseline; }
-.approval-table td[data-decision="pending"] { color: var(--warn-ink); }
-.approval-table td[data-decision="approved"] { color: var(--teal); }
-.approval-table td[data-decision="denied"] { color: var(--alert); }
-.approval-actions { display: flex; gap: 10px; justify-content: flex-end; align-items: baseline; }
-.approval-actions button[disabled] { color: var(--muted); cursor: progress; border-bottom-color: var(--rule); }
 .entity-table td { vertical-align: baseline; }
 .entity-link { font-family: var(--mono); font-size: 12.5px; letter-spacing: .06em; color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--rule-strong); }
 .entity-link:hover { color: var(--teal); border-bottom-color: var(--teal); }

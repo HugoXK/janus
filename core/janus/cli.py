@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import math
 import os
@@ -218,7 +217,7 @@ model_app = typer.Typer(help="Inspect content-addressed model artifacts.")
 persona_app = typer.Typer(help="Inspect personas and run calibration tournaments.")
 share_app = typer.Typer(help="Approval-first, signed sharing.")
 team_app = typer.Typer(
-    help="Shared workspace, per-caller stores, approval UI and audit export."
+    help="Shared workspace and per-caller stores."
 )
 forecast_app = typer.Typer(help="Create, list, and settle forecasts.")
 hierarchical_app = typer.Typer(help="Partial-pooling hierarchical direction model.")
@@ -1394,110 +1393,6 @@ def team_verify(
             typer.echo(f"problem: {problem}", err=True)
     if not report["ok"]:
         raise typer.Exit(code=1)
-
-
-@team_app.command("audit-export")
-def team_audit_export(
-    out: Path = typer.Option(..., "--out", help="JSON file to write"),
-    bundle: Optional[Path] = typer.Option(
-        None, "--bundle", help="Signed share bundle to name beside the audit"
-    ),
-    trusted_key: Optional[Path] = typer.Option(
-        None, "--trusted-key", help="Pinned raw/base64 Ed25519 public key for --bundle"
-    ),
-    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
-    decision: str = typer.Option(
-        "all", "--decision", help="Allowed, denied, or all (default: all)"
-    ),
-    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum rows"),
-    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
-    as_json: bool = typer.Option(False, "--json", help="Emit the export to stdout"),
-) -> None:
-    """Write a reviewer-readable audit trail with a recomputable digest.
-
-    The rows carry caller, tool, argument hash, approval id and decision. When
-    ``--bundle`` is given its signed identity is recorded beside them, and a
-    pinned ``--trusted-key`` makes the offline signature check part of the
-    command rather than a note in the file.
-    """
-
-    import base64
-
-    from .share.signing import verify_bundle
-    from .team import TeamError, audit_export, write_json
-
-    chosen = decision.strip().lower()
-    if chosen not in {"allowed", "denied", "all"}:
-        raise typer.BadParameter("--decision must be allowed, denied, or all")
-    stamp = _stamp_option(as_of) if as_of else None
-
-    bundle_block: Optional[dict[str, Any]] = None
-    if bundle is not None:
-        try:
-            document = json.loads(bundle.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise typer.BadParameter(f"--bundle: cannot read {bundle}: {exc}") from exc
-        payload = document.get("payload") if isinstance(document, dict) else None
-        if not isinstance(payload, dict):
-            raise typer.BadParameter("--bundle: not a signed share bundle")
-        signer = document.get("signer") if isinstance(document, dict) else None
-        bundle_block = {
-            "request_id": payload.get("id"),
-            "requested_by": payload.get("requested_by"),
-            "as_of": payload.get("as_of"),
-            "payload_hash": payload.get("snapshot_sha256"),
-            "signer_fingerprint": signer.get("fingerprint")
-            if isinstance(signer, dict)
-            else None,
-            "verification": "not_checked",
-        }
-        if trusted_key is not None:
-            try:
-                raw = trusted_key.read_bytes()
-            except OSError as exc:
-                raise typer.BadParameter(
-                    f"--trusted-key: cannot read {trusted_key}: {exc}"
-                ) from exc
-            text = raw.strip()
-            try:
-                decoded = base64.b64decode(text, validate=True)
-            except Exception:  # noqa: BLE001 - fall through to raw bytes
-                decoded = b""
-            key = decoded if len(decoded) == 32 else raw
-            if len(key) != 32:
-                raise typer.BadParameter(
-                    "--trusted-key must be a raw or base64 Ed25519 public key"
-                )
-            fingerprint = hashlib.sha256(key).hexdigest()[:16]
-            verdict = verify_bundle(document, {fingerprint: key})
-            bundle_block["verification"] = verdict.status
-            if not verdict.valid:
-                typer.echo(
-                    f"bundle refused: {verdict.status}: {verdict.reason}", err=True
-                )
-                raise typer.Exit(code=1)
-
-    store, authorizer = _scoped_authorizer(db)
-    try:
-        rows = authorizer.audit(stamp, limit, None if chosen == "all" else chosen)
-    finally:
-        store.close()
-    export = audit_export(
-        rows,
-        source=str(bundle) if bundle is not None else "",
-        bundle=bundle_block,
-    )
-    try:
-        write_json(out, export)
-    except TeamError as exc:
-        typer.echo(f"team audit-export: {exc.detail}", err=True)
-        raise typer.Exit(code=1) from exc
-    if as_json:
-        _emit_json(export)
-        return
-    typer.echo(
-        f"rows={export['count']} digest={export['digest']} out={out}"
-    )
 
 
 def _stamp_option(

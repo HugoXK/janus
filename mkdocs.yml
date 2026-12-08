@@ -67,7 +67,7 @@ nav:
       - "Brand: Janus": BRAND.md
   - MCP:
       - "MCP surface": MCP.md
-      - "Team collaboration: tenancy, approvals, audit export": COLLABORATION.md
+      - "Team collaboration: named callers and per-caller stores": COLLABORATION.md
   - Decisions:
       - "0001 — Name: Janus (雅努斯)": adr/0001-name.md
       - "ADR 0002: DSH shell, Python core, MCP contract": adr/0002-architecture.md
