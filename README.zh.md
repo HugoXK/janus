@@ -16,14 +16,14 @@
   <img alt="DSH" src="https://img.shields.io/badge/DSH-plugin-3B5BFD">
   <img alt="MCP" src="https://img.shields.io/badge/MCP-server-6366f1">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache_2.0-green"></a>
-  <img alt="Status" src="https://img.shields.io/badge/status-v0.1%20scaffold-orange">
+  <img alt="Status" src="https://img.shields.io/badge/status-0.2.0%20research-blue">
 </p>
 
 <p align="center"><a href="README.md">English</a> | 中文</p>
 
 ---
 
-> **状态：** `v0.1.0` 脚手架。point-in-time 存储、技术指标引擎、预测账本、校准原语、人设画像、DSH 插件骨架已经就位。数据适配器和大盘/行业/个股看板已接通 store；完整预测引擎、复盘工作流仍在推进。这是研究工具，不是投资建议，也不执行交易。
+> **状态：** `v0.2.0` 研究版。point-in-time 存储、技术指标引擎、预测账本、校准服务、情景与分位数预测、复盘/反事实闭环、paper portfolio、DSH 插件、Web 控制台、38 个工具的 MCP server 和 6 个免费数据适配器已经就位。下一个里程碑是真实数据验证、中国/港股适配器和首用体验。这是研究工具，不是投资建议，也不执行交易。
 
 Janus 有两张脸。**Memory** 记录你相信过什么、当时知道什么、后来对不对；**Foresight** 把这份记录变成关于未来的、可校准的概率。
 
@@ -54,9 +54,9 @@ Janus 是罗马神话里的门神、过渡之神、开端与终结之神，**Jan
 - 不是“事后诸葛亮”：每个预测都在结果之前落库。
 - 不是投资建议。
 
-## 脚手架今天证明了什么
+## 今天已经交付什么
 
-先不谈收益。脚手架先证明不变量：
+先不谈收益。当前版本先证明不变量：
 
 | 不变量 | 位置 |
 | --- | --- |
@@ -102,14 +102,14 @@ Demo 会展示：20 条可见观察、排除一条未来数据、计算 RSI、�
 
 | 模块 | 现在 | 下一步 |
 | --- | --- | --- |
-| **Memory** | bitemporal 存储、published/observed 模式、快照、实体图、provenance | 去重、保留策略、快照导出 |
-| **Foresight** | 预测账本、baseline logistic 模型、校准服务、settlement | 分位数、情景、model registry |
-| **Analysis** | RSI/MACD/ATR/Bollinger/OBV、宽度、regime、行业 RRG、feature store、dashboard contracts | DSH 面板与完整 UI |
-| **Review** | 复盘与归因 baseline | 反事实重放 |
-| **Taste** | 10 题 profile、大师先验、人设条件证据排序 | 人设进化 |
-| **Interface** | CLI、MCP server、DSH 插件 panel/command descriptors | DSH UI、审批、cron |
-| **Evaluation** | BeliefBench schema/runner、指标、baselines | 更多 benchmark 与在线任务 |
-| **Data** | Tiingo、yfinance、SEC EDGAR、FRED / ALFRED、GDELT、RSS、scheduler、data quality、cache、blob store | 期权/情绪、中国市场适配 |
+| **Memory** | bitemporal 存储、published/observed 模式、快照、实体图、provenance、审计链、保留策略、加密 blob | 近重复检测、分布式/多写存储 |
+| **Foresight** | 预测账本、baseline logistic 与 GBDT 分位数模型、情景树、conformal 区间、校准服务、在线 drift、settlement、model registry | 真实市场验证、更丰富的模型库 |
+| **Analysis** | RSI/MACD/ATR/Bollinger/OBV、宽度、regime、行业 RRG、基本面、因子、事件、流动性/容量、期权、情绪、transcript、feature store、dashboard contracts | HMM/变点 regime、更深的基本面模型 |
+| **Review** | 复盘、归因、反事实重放、人设 tournament | 叙事化复盘、人设进化 |
+| **Taste** | 10 题 profile、大师先验、人设条件证据排序 | AgentDescent 风格的人设进化 |
+| **Interface** | CLI 命令面（见 `janus --help`）、MCP server（38 个工具）、DSH 插件 panel/command/cron、无构建 Web 控制台、审批、签名分享 | 托管/多用户界面、移动端打磨 |
+| **Evaluation** | BeliefBench runner、FinanceBench/FinBen/StockBench/InvestorBench 适配器、leakage fuzz、指标、baselines、leaderboard | 真实数据 walk-forward 报告、公开 leaderboard |
+| **Data** | Tiingo、yfinance、SEC EDGAR、FRED / ALFRED、GDELT、RSS、scheduler、data quality、cache、blob store | 中国/港股适配器、期权/情绪/transcript 采集、盘中 |
 
 ## 它是怎么工作的
 
@@ -315,7 +315,7 @@ examples/        离线 demo 入口
 
 ## 路线图
 
-完整的 50 个 issue 计划见 [docs/BACKLOG.md](docs/BACKLOG.md)。v0.1.0 发布计划见 [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md)。
+历史的 50 个 issue 计划见 [docs/BACKLOG.md](docs/BACKLOG.md)。v0.2.0 发布说明见 [CHANGELOG.md](CHANGELOG.md)；v0.1.0 计划保留在 [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md)。
 
 - [x] 仓库脚手架
 - [x] 领域契约与 JSON Schema
@@ -348,23 +348,26 @@ examples/        离线 demo 入口
 - [x] 人设条件证据权重
 - [x] 人设 profile 与大师先验
 - [x] 离线 demo 与测试
-- [ ] 大盘 / 行业 / 个股 DSH UI
-- [ ] 完整预测引擎与情景树
+- [x] 大盘 / 行业 / 个股 DSH UI
+- [x] 预测引擎与情景树
 - [x] 判断跟踪与复盘 baseline
-- [ ] 反事实重放
+- [x] 反事实重放
 - [x] MCP server v1
 - [x] DSH 插件 panel/command descriptors
-- [ ] DSH UI 与 cron
+- [x] DSH UI 与 cron
 - [x] BeliefBench：lookahead-free 评测
 - [x] 评测指标与 baselines
-- [ ] V1.1：期权 / 情绪特征、AgentDescent 人设进化
-- [ ] V1.2：多市场、组合构建、协作
+- [x] V1.1：期权 / 情绪特征
+- [ ] V1.1：AgentDescent 人设进化
+- [ ] V1.2：多市场与中国/港股适配器
+- [x] V1.2：paper portfolio 组合构建
+- [ ] V1.2：协作与托管多租户
 
 ## 评测
 
 Janus 不声称 alpha。它声称预测可以被检查。
 
-**BeliefBench**（计划）是一个 lookahead-free 的评测框架：
+**BeliefBench** 是一个 lookahead-free 的评测框架：
 
 - 历史 as-of 场景 + 解决时间；
 - 证据 grounding：每个 claim 必须能落到来源 span；
@@ -372,7 +375,7 @@ Janus 不声称 alpha。它声称预测可以被检查。
 - 校准：Brier、log loss、可靠性、ECE；
 - 稳健性：按 regime、horizon、persona 切分。
 
-Baseline 会包括 random、always-up、RSI-only、buy-and-hold。没有 walk-forward、交易成本和明确样本，就不发布任何收益数字。
+Baseline 包括 random、always-up、always-down；RSI-only 与 buy-and-hold 计划中。没有 walk-forward、交易成本和明确样本，就不发布任何收益数字。
 
 ## 安全与隐私
 
@@ -412,7 +415,7 @@ Baseline 会包括 random、always-up、RSI-only、buy-and-hold。没有 walk-fo
 point-in-time 正确性和校准。LLM 不是最难的部分。
 
 **能上生产吗？**
-不能。它是 `v0.1.0` 脚手架，用来探索，不用来管钱。
+它是 `v0.2.0` 研究版：不变量和门禁有测试覆盖，但还没有发布真实市场成绩。用来探索、保留可审计的研究记录，不要用来管钱。
 
 ## 贡献
 

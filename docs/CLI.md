@@ -12,7 +12,11 @@ janus --install-completion    # bash, zsh or fish
 janus --show-completion
 ```
 
-## The six command groups
+## Core loop command groups
+
+The release exposes a broad command surface; the six below are the core
+research loop. Run `janus --help` for the full surface and
+`janus <group> --help` for each group's options.
 
 | Group | What it reads or writes | Docs |
 | --- | --- | --- |
@@ -29,8 +33,8 @@ sub-step of `eval`.
 
 ## Data commands
 
-Two commands sit outside the six groups because they are the write path into
-the read models:
+Two data commands sit outside the core loop groups because they are the write
+path into the read models:
 
 | Command | What it writes | Docs |
 | --- | --- | --- |
@@ -52,7 +56,7 @@ existing instant is a `conflict` (exit `1`) until `--allow-revision` is given.
 
 ## `--as-of`, and what "now" means
 
-In these six groups, every command that selects a point-in-time view takes
+In these groups, every command that selects a point-in-time view takes
 `--as-of`. A command that answers at no cut at all is an exception. Listed here,
 with each command's reason in the manifest:
 

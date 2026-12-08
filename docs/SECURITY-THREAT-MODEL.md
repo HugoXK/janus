@@ -22,11 +22,10 @@ not a cross-party identity system, and its rows below say so.
 ## Surface: MCP tools and resources
 
 `core/janus/mcp/server.py` wraps `core/janus/mcp/service.py` in a `FastMCP`
-server launched over stdio. Nineteen tools are registered (including two admin
-approval tools), seventeen of them touching the store; six resources are
-read-only. Since JAN-143 (#151) every registration declares a scope in
-`core/janus/mcp/auth.py` and enforcement lives in the service layer, so calling
-the service directly is denied as well.
+server launched over stdio. 38 tools are registered (including two admin
+approval tools); six resources are read-only. Since JAN-143 (#151) every
+registration declares a scope in `core/janus/mcp/auth.py` and enforcement lives
+in the service layer, so calling the service directly is denied as well.
 
 | Threat | Impact | Mitigation | Status | Residual risk |
 | --- | --- | --- | --- | --- |

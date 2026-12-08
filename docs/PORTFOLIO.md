@@ -215,7 +215,8 @@ Four limitations, stated because they change what the number means:
    this is not mean-variance, risk parity or a cvxpy solve.
 4. **The sector view is a sum, not a model.** `--sectors` adds weights within a
    sector; there is no sector covariance, no sector limit and no roll-up of the
-   risk contributions. There is no MCP tool for the budget yet.
+   risk contributions. The same deterministic report is exposed through the
+   `janus_portfolio_budget` MCP tool, so the CLI and MCP share one contract.
 
 ## Three limits of the model
 

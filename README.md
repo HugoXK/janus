@@ -17,19 +17,20 @@
   <img alt="DSH" src="https://img.shields.io/badge/DSH-plugin-3B5BFD">
   <img alt="MCP" src="https://img.shields.io/badge/MCP-server-6366f1">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache_2.0-green"></a>
-  <img alt="Status" src="https://img.shields.io/badge/status-v0.1%20scaffold-orange">
+  <img alt="Status" src="https://img.shields.io/badge/status-0.2.0%20research-blue">
 </p>
 
 <p align="center">English | <a href="README.zh.md">中文</a></p>
 
 ---
 
-> **Status:** `v0.1.0` scaffold. The point-in-time store, indicator engine,
-> prediction ledger, calibration primitives, persona profile, DSH plugin
-> skeleton, six free-source adapters, and the CLI ingest → feature → console
-> path are in place. The full forecast engine and the review workflow are next.
-> This is research tooling: not investment advice, and it does not execute
-> trades.
+> **Status:** `v0.2.0` research release. The point-in-time store, indicator
+> engine, prediction ledger, calibration service, scenario and quantile
+> forecasts, review/counterfactual loop, paper portfolio, DSH plugin, web
+> console, 38-tool MCP server, and six free-source adapters are in place. The
+> next milestone is real-data validation, China/HK adapters, and first-run
+> ergonomics. This is research tooling: not investment advice, and it does not
+> execute trades.
 
 Janus is a market agent with two faces. **Memory** records what you believed,
 what you knew, and how it turned out. **Foresight** turns that record into
@@ -44,7 +45,7 @@ local-first, point-in-time, and built to be audited.
 - [Why Janus](#why-janus)
 - [What it is](#what-it-is)
 - [What it is not](#what-it-is-not)
-- [What the scaffold proves today](#what-the-scaffold-proves-today)
+- [What is shipped today](#what-is-shipped-today)
 - [Feature status](#feature-status)
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
@@ -109,9 +110,9 @@ and [docs/BRAND.md](docs/BRAND.md) for the copy and visual system.
 - Not a hindsight machine: every forecast is written before its outcome.
 - Not investment advice.
 
-## What the scaffold proves today
+## What is shipped today
 
-No performance claims yet. The scaffold proves the invariants:
+No performance claims yet. The release proves the invariants:
 
 | Invariant | Where |
 | --- | --- |
@@ -191,14 +192,14 @@ matches a taste profile. The numbers are a smoke test, not a benchmark.
 
 | Area | Now | Next |
 | --- | --- | --- |
-| **Memory** | Bitemporal store, published/observed modes, snapshots, entity graph, provenance | Dedup, retention, snapshot export |
-| **Foresight** | Prediction ledger, baseline logistic model, calibration service, settlement | Quantiles, scenarios, model registry |
-| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, regime, sector RRG, liquidity/capacity, feature store, dashboard contracts | DSH panels and the full UI |
-| **Review** | Debrief and attribution baseline | Counterfactual replay |
-| **Taste** | 10-question profile, master priors, persona-conditioned evidence ranking | Persona evolution |
-| **Interface** | CLI, MCP server, DSH plugin panel/command descriptors | DSH UI wiring, approvals, cron |
-| **Evaluation** | BeliefBench schema/runner, metrics, baselines | More benchmarks and live tasks |
-| **Data** | Tiingo, yfinance, SEC EDGAR, FRED / ALFRED, GDELT, RSS, scheduler, data quality, cache, blob store | Options/sentiment, China adapters |
+| **Memory** | Bitemporal store, published/observed modes, snapshots, entity graph, provenance, audit chain, retention, encrypted blobs | Near-duplicate detection, distributed/multi-writer store |
+| **Foresight** | Prediction ledger, baseline logistic and GBDT quantile models, scenario trees, conformal intervals, calibration service, online drift, settlement, model registry | Real-market validation, richer model zoo |
+| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, regime, sector RRG, fundamentals, factors, events, liquidity/capacity, options, sentiment, transcripts, feature store, dashboard contracts | HMM/change-point regime, deeper fundamental models |
+| **Review** | Debrief, attribution, counterfactual replay, persona tournaments | Narrative debriefs, persona evolution |
+| **Taste** | 10-question profile, master priors, persona-conditioned evidence ranking | AgentDescent-style persona evolution |
+| **Interface** | CLI command surface (see `janus --help`), MCP server (38 tools), DSH plugin panels/commands/cron, no-build web console, approvals, signed sharing | Hosted/multi-user surface, mobile polish |
+| **Evaluation** | BeliefBench runner, FinanceBench/FinBen/StockBench/InvestorBench adapters, leakage fuzz, metrics, baselines, leaderboard | Real-data walk-forward report, public leaderboard |
+| **Data** | Tiingo, yfinance, SEC EDGAR, FRED / ALFRED, GDELT, RSS, scheduler, data quality, cache, blob store | China/HK adapters, options/sentiment/transcript collectors, intraday |
 
 ## How it works
 
@@ -438,9 +439,9 @@ janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
 `consensus` reads take `--mode published|observed` (`published` is the default).
 See [docs/CONSENSUS.md](docs/CONSENSUS.md).
 
-The six command groups (`thesis`, `forecast`, `review`, `persona`, `features`,
+The six core loop groups (`thesis`, `forecast`, `review`, `persona`, `features`,
 `beliefbench`), their `--json` shapes and their exit codes are in
-[docs/CLI.md](docs/CLI.md).
+[docs/CLI.md](docs/CLI.md). Run `janus --help` for the full 58-group surface.
 
 ## Data sources
 
@@ -483,7 +484,7 @@ examples/        offline demo entry point
 
 ## Roadmap
 
-The full 50-issue plan lives in [docs/BACKLOG.md](docs/BACKLOG.md). The v0.1.0 release plan is in [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md).
+The historical 50-issue plan lives in [docs/BACKLOG.md](docs/BACKLOG.md). The v0.2.0 release notes are in [CHANGELOG.md](CHANGELOG.md); the v0.1.0 plan remains in [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md).
 
 - [x] Repository scaffold
 - [x] Domain contracts and JSON Schema
@@ -516,23 +517,26 @@ The full 50-issue plan lives in [docs/BACKLOG.md](docs/BACKLOG.md). The v0.1.0 r
 - [x] Persona-conditioned evidence weighting
 - [x] Persona profile and master priors
 - [x] Offline demo and tests
-- [ ] DSH UI wiring for market / sector / stock dashboards
-- [ ] Full forecast engine and scenario trees
+- [x] DSH UI wiring for market / sector / stock dashboards
+- [x] Forecast engine and scenario trees
 - [x] Thesis tracker and debrief baseline
-- [ ] Counterfactual replay
+- [x] Counterfactual replay
 - [x] MCP server v1
 - [x] DSH plugin panel and command descriptors
-- [ ] DSH UI wiring and cron
+- [x] DSH UI wiring and cron
 - [x] BeliefBench: lookahead-free evaluation
 - [x] Evaluation metrics and baselines
-- [ ] V1.1: options / sentiment features, AgentDescent persona evolution
-- [ ] V1.2: multi-market, portfolio construction, collaboration
+- [x] V1.1: options / sentiment features
+- [ ] V1.1: AgentDescent persona evolution
+- [ ] V1.2: multi-market and China/HK adapters
+- [x] V1.2: paper portfolio construction
+- [ ] V1.2: collaboration and hosted tenancy
 
 ## Evaluation
 
 Janus does not claim alpha. It claims that its forecasts can be checked.
 
-**BeliefBench** (planned) is a lookahead-free harness:
+**BeliefBench** is a lookahead-free harness:
 
 - historical as-of scenarios with a resolution date;
 - evidence grounding: every claim must cite a source span;
@@ -540,9 +544,9 @@ Janus does not claim alpha. It claims that its forecasts can be checked.
 - calibration: Brier, log loss, reliability, ECE;
 - robustness: regime splits, horizon splits, persona splits.
 
-Baselines will include random, always-up, RSI-only, and buy-and-hold. No
-performance number will be published without a walk-forward run, transaction
-costs, and a stated sample.
+Baselines include random, always-up, and always-down; RSI-only and buy-and-hold
+are planned. No performance number is published without a walk-forward run,
+transaction costs, and a stated sample.
 
 ## Security and privacy
 
@@ -591,7 +595,9 @@ changes the next forecast.
 Point-in-time correctness and calibration. The LLM is not the hard part.
 
 **Is it production-ready?**
-No. It is a `v0.1.0` scaffold. Use it to explore, not to manage money.
+It is a `v0.2.0` research release: the invariants and gates are tested, but no
+real-market performance has been published. Use it to explore and to keep an
+auditable research record, not to manage money.
 
 ## Releases
 
