@@ -251,8 +251,19 @@ def test_t2_and_t1_need_one_seat() -> None:
         )
 
 
-def test_an_untiered_pr_needs_no_seat() -> None:
-    assert evaluate(_pr(), [_review()], [], [], HEAD) == []
+def test_an_untiered_pr_still_needs_a_claimed_seat() -> None:
+    """#709: no tier means no minimum count, not no verification.
+
+    The count block used to be the only caller of ``seat_token.verify()``, so a
+    PR without a ``risk:`` label skipped it and this PASS with no claim merged.
+    """
+
+    reasons = evaluate(_pr(), [_review()], [], [], HEAD)
+    assert any("no seat-published digest" in reason or "no claim" in reason for reason in reasons)
+
+
+def test_an_untiered_pr_with_a_bound_claim_is_mergeable() -> None:
+    assert evaluate(_pr(), [_review()], [_claim(), _publication()], [], HEAD) == []
 
 
 def test_the_newest_review_is_chosen_by_submitted_at() -> None:
@@ -564,7 +575,9 @@ def _run_with_fence(
 
     monkeypatch.setattr(_checker, "_api", fake_api)
     monkeypatch.setattr(merge_gate, "_reviews", lambda *a, **k: [_review()])
-    monkeypatch.setattr(review_gate, "_issue_comments", lambda *a, **k: [_claim()])
+    monkeypatch.setattr(
+        review_gate, "_issue_comments", lambda *a, **k: [_claim(), _publication()]
+    )
     monkeypatch.setattr(_checker, "security_row_failures", lambda *a, **k: [])
     monkeypatch.setattr(
         _checker,
