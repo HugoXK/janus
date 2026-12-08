@@ -104,6 +104,26 @@ def _link_problems(pages: list[Path], docs_root: Path) -> list[str]:
     return broken
 
 
+ROOT_DOCUMENTS = (
+    "README.md",
+    "README.zh.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "AGENTS.md",
+)
+
+
+def test_root_document_relative_links_resolve() -> None:
+    """The six root Markdown files use the same resolver as the docs pages."""
+
+    pages = [REPO_ROOT / name for name in ROOT_DOCUMENTS]
+    missing = [page.name for page in pages if not page.is_file()]
+    assert not missing, f"root documents missing: {missing}"
+    broken = _link_problems(pages, REPO_ROOT)
+    assert not broken, "broken root-document links:\n" + "\n".join(broken)
+
+
 def test_relative_links_resolve() -> None:
     """Every internal link and `#anchor` points at something that exists."""
 
