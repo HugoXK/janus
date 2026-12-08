@@ -6640,6 +6640,146 @@ def portfolio_budget(
         raise typer.Exit(code=3)
 
 
+def _portfolio_returns(items: list[str]) -> dict[str, float]:
+    """Parse repeated ``--return SYM=R`` options; R may be negative or zero."""
+
+    parsed: dict[str, float] = {}
+    for item in items:
+        symbol, _, value = item.partition("=")
+        symbol = symbol.strip()
+        if not symbol or not value.strip():
+            raise typer.BadParameter(f"--return: expected SYM=R, got {item!r}")
+        try:
+            expected = float(value)
+        except ValueError as exc:
+            raise typer.BadParameter(f"--return: {item!r} has a non-numeric value") from exc
+        if not math.isfinite(expected):
+            raise typer.BadParameter(f"--return: {symbol}={value} must be finite")
+        if symbol in parsed:
+            raise typer.BadParameter(f"--return: {symbol} given twice")
+        parsed[symbol] = expected
+    return parsed
+
+
+@portfolio_app.command("optimize")
+def portfolio_optimize(
+    prices_path: Path = typer.Option(
+        ..., "--prices", help="Long panel CSV (date,symbol,close)"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp (required, no default)"
+    ),
+    expected: list[str] = typer.Option(
+        None,
+        "--return",
+        help="SYM=R annualized expected return, repeatable for every symbol",
+    ),
+    objective: str = typer.Option(
+        "mean-variance", "--objective", help="mean-variance or risk-parity"
+    ),
+    risk_aversion: float = typer.Option(
+        1.0, "--risk-aversion", help="Mean-variance risk penalty (lambda)"
+    ),
+    max_weight: float = typer.Option(0.10, "--max-weight", help="Per-name cap"),
+    gross: float = typer.Option(0.95, "--gross", help="Maximum invested share"),
+    sectors: Optional[Path] = typer.Option(
+        None, "--sectors", help="CSV of symbol,sector; enables sector caps"
+    ),
+    sector_cap: list[str] = typer.Option(
+        None,
+        "--sector-cap",
+        help="SECTOR=W gross cap, repeatable; requires --sectors",
+    ),
+    current: Optional[Path] = typer.Option(
+        None, "--current", help="JSON object of current weights for turnover"
+    ),
+    max_turnover: Optional[float] = typer.Option(
+        None, "--max-turnover", help="One-way turnover cap in [0, 1]"
+    ),
+    cost_bps: float = typer.Option(
+        0.0, "--cost-bps", help="Cost in basis points of traded notional"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Allocate a constrained research book; a plan, never an execution.
+
+    ``--return SYM=R`` is the caller's annualized view and must cover every
+    priced symbol. Position, sector, gross and turnover caps are enforced by
+    projection; an impossible cap is a typed refusal, not a silently clipped
+    weight. ``--current`` plus ``--max-turnover`` limits the move to the current
+    book, and ``--cost-bps`` prices the traded notional. Nothing here places an
+    order.
+    """
+
+    from .analysis.factors import FactorInputError, load_panel_csv
+    from .portfolio.optimizer import (
+        InsufficientOptimizerHistory,
+        OptimizerError,
+        covariance_from_prices,
+        optimize,
+    )
+
+    stamp = _as_of_option(as_of)
+    typed = list(expected or [])
+    if not typed:
+        raise typer.BadParameter("--return is required, e.g. --return ACME=0.08")
+    forecasts = _portfolio_returns(typed)
+    sector_of = _sector_map(sectors) if sectors is not None else None
+    if sector_cap and sector_of is None:
+        raise typer.BadParameter("--sector-cap requires --sectors")
+    caps: dict[str, float] = {}
+    for raw_cap in sector_cap or []:
+        if "=" not in raw_cap:
+            raise typer.BadParameter(f"--sector-cap must be SECTOR=W, got {raw_cap!r}")
+        name, raw = raw_cap.split("=", 1)
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise typer.BadParameter(f"--sector-cap {raw_cap!r} is not a number") from exc
+        caps[name.strip()] = value
+    current_map = _portfolio_json_map(current, "--current") if current is not None else None
+    try:
+        panel, _volumes = load_panel_csv(prices_path, require_volume=False)
+        covariance, _mean = covariance_from_prices(panel, as_of=stamp)
+        report = optimize(
+            covariance,
+            forecasts,
+            as_of=stamp,
+            objective=objective,
+            risk_aversion=risk_aversion,
+            max_weight=max_weight,
+            gross=gross,
+            sector_of=sector_of,
+            sector_max=caps,
+            current_weights=current_map,
+            max_turnover=max_turnover,
+            cost_bps=cost_bps,
+        )
+    except FactorInputError as exc:
+        raise typer.BadParameter(f"--prices: {exc}") from exc
+    except (InsufficientOptimizerHistory, OptimizerError) as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(report.to_dict())
+        return
+    for item in report.weights:
+        typer.echo(
+            f"{item.symbol} {item.weight:.12f} {item.expected_return:.12f} "
+            f"{item.risk_contribution:.12f}"
+        )
+    for sector, weight in report.sector_weights:
+        typer.echo(f"sector {sector} {weight:.12f}")
+    typer.echo(
+        f"expected_return={report.expected_return:.12f} "
+        f"volatility={report.volatility:.12f} cash={report.cash_weight:.12f} "
+        f"turnover={report.turnover:.12f} cost={report.cost:.12f} "
+        f"objective={report.objective} status={report.status}"
+    )
+    typer.echo(f"optimizer_hash {report.optimizer_hash}")
+
+
 @portfolio_app.command("rebalance")
 def portfolio_rebalance(
     account: str = typer.Argument(..., help="Account id"),

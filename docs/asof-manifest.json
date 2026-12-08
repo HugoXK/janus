@@ -308,6 +308,9 @@
   "portfolio mark": {
     "as_of": "--as-of"
   },
+  "portfolio optimize": {
+    "as_of": "--as-of"
+  },
   "portfolio rebalance": {
     "as_of": "--as-of"
   },

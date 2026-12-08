@@ -211,8 +211,10 @@ Four limitations, stated because they change what the number means:
    same trailing window for every name; no regime weighting, no robust
    estimator, and `λ` is a caller's knob rather than a fitted one — the
    Ledoit-Wolf optimum is not implemented.
-3. **No optimiser.** Weights come from Kelly plus caps, then one common scale;
-   this is not mean-variance, risk parity or a cvxpy solve.
+3. **The Kelly budget is not mean-variance.** Weights come from Kelly plus caps,
+   then one common scale; that path is unchanged. `janus portfolio optimize`
+   (`core/janus/portfolio/optimizer.py`) is the separate constrained allocator,
+   not a silent change to this report.
 4. **The sector view is a sum, not a model.** `--sectors` adds weights within a
    sector; there is no sector covariance, no sector limit and no roll-up of the
    risk contributions. The same deterministic report is exposed through the
@@ -229,11 +231,11 @@ Four limitations, stated because they change what the number means:
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.
 
-Not in scope: mean-variance or risk-parity optimisation, robust (non-shrinkage)
-covariance estimation, sector limits and sector risk decomposition, portfolio
-attribution, and NAV time-series export. The covariance used by
-`## Risk budget` is the sample estimator shrunk toward a constant-correlation
-target, and the doc says so above.
+Not in scope: robust (non-shrinkage) covariance estimation, sector risk
+decomposition, portfolio attribution, and NAV time-series export.
+`janus portfolio optimize` adds gross sector caps only, not a sector risk model.
+The covariance used by `## Risk budget` is the sample estimator shrunk toward a
+constant-correlation target, and the doc says so above.
 
 ### Reading the report as data
 
