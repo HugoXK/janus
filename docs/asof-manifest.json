@@ -425,6 +425,21 @@
   "spans list": {
     "time_free": "List exact source spans for one observation \u2014 span bookkeeping reads the ledger whole, not at one instant"
   },
+  "team add-caller": {
+    "time_free": "Create ``<home>/callers/<id>/janus.db``; never share another caller's store \u2014 workspace and audit-export are administrative views; the audit export supports an explicit --as-of cut"
+  },
+  "team audit-export": {
+    "as_of": "--as-of"
+  },
+  "team init": {
+    "time_free": "Create the workspace marker without creating an account or a service \u2014 workspace and audit-export are administrative views; the audit export supports an explicit --as-of cut"
+  },
+  "team list": {
+    "time_free": "List callers and the store each one owns \u2014 workspace and audit-export are administrative views; the audit export supports an explicit --as-of cut"
+  },
+  "team verify": {
+    "time_free": "Check that every caller resolves to its own store, not the shared one \u2014 workspace and audit-export are administrative views; the audit export supports an explicit --as-of cut"
+  },
   "thesis list": {
     "as_of": "--as-of"
   },

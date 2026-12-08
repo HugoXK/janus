@@ -389,6 +389,9 @@ def test_web_console_and_assets_are_served(base_url) -> None:
     assert b"reliabilityChart(selectedAsOf()" in app_js
     # The calibration report is cut at the same instant the diagram names.
     assert b"/api/calibrate?as_of=" in app_js
+    # The Team tab reads pending approvals and decides them through the API.
+    assert b"/api/approvals" in app_js
+    assert b"decideApproval" in app_js
 
     # The desk is the landing view, and its chart module is wired by name.
     _, _, index_html, _ = _get_text(f"{base_url}/")
@@ -397,6 +400,8 @@ def test_web_console_and_assets_are_served(base_url) -> None:
     assert b'id="view-entities"' in index_html
     assert b'id="view-entity"' in index_html
     assert b'id="view-thesis"' in index_html
+    assert b'id="view-team"' in index_html
+    assert b'data-view="team"' in index_html
     assert b'id="palette"' in index_html
     assert b'id="ledger-search"' in index_html
 

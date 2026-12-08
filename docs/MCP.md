@@ -583,15 +583,16 @@ relative names only) rather than becoming an error: "there is nothing here" is
 a valid answer to "is this intact?".
 
 **Not included.** OAuth/OIDC, multi-tenant identity, transport encryption,
-remote listeners, an approval notification UI, and a general policy engine. The
-transport remains local stdio/trusted, so a process that can set the server's
-environment can choose its own token; this is documented as residual risk in
-`docs/SECURITY-THREAT-MODEL.md`.
+remote listeners, push notifications for approvals, and a general policy engine.
+The transport remains local stdio/trusted, so a process that can set the
+server's environment can choose its own token; this is documented as residual
+risk in `docs/SECURITY-THREAT-MODEL.md`.
 
 ## HTTP panel API
 
 `janus serve` exposes the same service over a local JSON API used by the DSH
-plugin. It is read-only:
+plugin. It is read-only apart from the approval decision route; see
+[Team collaboration](COLLABORATION.md) for the workspace and audit workflow.
 
 | Route | Payload |
 | --- | --- |
@@ -608,6 +609,8 @@ plugin. It is read-only:
 | `GET /api/panels/market` | MarketDashboard or `not_materialized` |
 | `GET /api/panels/sector` | SectorDashboard or `not_materialized` |
 | `GET /api/panels/stock` | StockDashboard or `not_materialized` |
+| `GET /api/approvals` | Pending and decided MCP approvals (`admin`) |
+| `POST /api/approvals/{id}` | Decide one approval with `{"decision":"approve"}` or `{"decision":"deny"}` (`admin`) |
 
 When `JANUS_API_TOKEN` is set for `janus serve`, every `/api/*` route requires
 `Authorization: Bearer <token>`; `/health` remains open for readiness checks.
@@ -658,10 +661,11 @@ narrowed to loopback origins: only an `Origin` whose host is `127.0.0.1`,
 `*` is never sent. `Access-Control-Allow-Headers` therefore only advertises
 `Authorization` to a loopback origin.
 
-The panel exposes only `GET` routes today, so `read` is the only scope any route
-demands: a `write` or `admin` token can read, and `write` alone is refused
-everywhere until a writing route exists. `--audit-log` requires `--team-tokens`,
-because the legacy shared token is not audited.
+The panel's read routes require `read`; the two approval routes require `admin`.
+A read-only caller cannot decide an approval, and a write-only caller is refused
+on both. In the single-user path the shared token already authorizes everything,
+so the scope distinction matters only under `--team-tokens`. `--audit-log`
+requires `--team-tokens`, because the legacy shared token is not audited.
 
 Panel routes accept `as_of` (a naive instant is refused) and `fixture=1` for
 contract-shaped sample data. A fixture answers at the requested instant. The

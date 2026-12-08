@@ -337,7 +337,9 @@ uv run janus serve --port 8801
 generates a random token, prints it once on the startup line, and every `/api/*`
 request without `Authorization: Bearer <token>` answers `401`. To choose the
 token yourself, export `JANUS_API_TOKEN`; for scoped reviewer/team seats use
-`--team-tokens <file>`. `/health`, `/metrics`, `/openapi.json` and the static
+`--team-tokens <file>` and see [docs/COLLABORATION.md](docs/COLLABORATION.md)
+for the workspace, the approval view and the audit export. `/health`,
+`/metrics`, `/openapi.json` and the static
 console stay reachable without the token, and the `/metrics` per-path counter is
 capped (extra paths fold into one overflow bucket) so it cannot be grown without
 bound. Binding stays loopback-only: none of this makes the server safe to expose.
@@ -388,7 +390,9 @@ presents the fixture as stored data. The drawing code is pure
 clock, no random id, escaped payload text, and byte-identical output for the
 same payload and instant.
 
-It calls only the documented `/api/*` routes and is read-only. With the token
+It calls only the documented `/api/*` routes. It is read-only except the Team
+tab, whose single write is an approval decision; that route still checks the
+`admin` scope on the server. With the token
 generated at startup, a same-origin deployment can inject the bearer token at
 its proxy and the browser never sees it; a local instance instead asks for the
 token once and keeps it in the tab, with an opt-in "remember on this device". The page sends a strict `default-src 'self'` policy, needs no network

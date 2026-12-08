@@ -134,6 +134,9 @@ const state = {
   panelAbort: null,
   panelFixture: false,
   panelView: null,
+  team: null,
+  teamError: null,
+  teamBusy: null,
   searchIndex: null,
   searchKey: null,
 };
@@ -222,6 +225,7 @@ function renderCurrent() {
     renderPanelIndex();
     renderPanel(state.panelView.id, state.panelView.payload, state.panelView.asOf);
   } else if (state.view === "calibration" && state.calibration) renderCalibration();
+  else if (state.view === "team" && state.team) renderTeam();
   else showView(state.view, { fromHash: true });
   setTabsNote();
 }
@@ -426,6 +430,7 @@ $("#token-form").addEventListener("submit", (event) => {
   else if (state.view === "thesis") loadThesis({ force: true });
   else if (state.view === "ledger") loadLedger({ force: true });
   else if (state.view === "panels") loadPanels({ force: true });
+  else if (state.view === "team") loadTeam({ force: true });
   else loadCalibration({ force: true });
 });
 
@@ -535,13 +540,15 @@ function routeHash() {
     route.panelId = segments[1] ? decodeURIComponent(segments[1]) : null;
   } else if (segments[0] === "calibration") {
     route.view = "calibration";
+  } else if (segments[0] === "team") {
+    route.view = "team";
   } else if (segments[0] === "desk" || segments[0] === "overview") {
     route.view = "overview";
   } else {
     // Legacy query links (`?view=today&entity=ACME`) keep working.
     const legacy = params.get("view") || "";
     if (legacy === "today") route.view = "entity";
-    else if (["overview", "ledger", "panels", "calibration"].includes(legacy)) {
+    else if (["overview", "ledger", "panels", "calibration", "team"].includes(legacy)) {
       route.view = legacy;
     }
     if (params.get("entity")) route.entity = params.get("entity").toUpperCase();
@@ -565,6 +572,7 @@ function syncURL() {
   else if (state.view === "panels") {
     hash = state.panelId ? `#/panels/${encodeURIComponent(state.panelId)}` : "#/panels";
   } else if (state.view === "calibration") hash = "#/calibration";
+  else if (state.view === "team") hash = "#/team";
   history.replaceState(null, "", `${location.pathname}${hash}${asOf}`);
 }
 
@@ -2838,6 +2846,201 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+/* ------------------------------------------------------------------ team */
+
+async function loadTeam({ force = false } = {}) {
+  if (state.team && !force) {
+    renderTeam();
+    return;
+  }
+  const body = $("#team-body");
+  if (body) clear(body).append(skeleton(t("Reading approvals…", "读取审批中…")));
+  try {
+    const payload = await api("/api/approvals");
+    state.team = payload;
+    state.teamError = null;
+  } catch (error) {
+    state.team = null;
+    state.teamError = error;
+  }
+  state.teamBusy = null;
+  if (state.view === "team") renderTeam();
+}
+
+function approvalDecisionLabel(decision) {
+  return {
+    pending: t("pending", "待批"),
+    approved: t("approved", "已批准"),
+    denied: t("denied", "已拒绝"),
+  }[decision] || decision || "—";
+}
+
+function renderTeam() {
+  const body = $("#team-body");
+  if (!body) return;
+  clear(body);
+  const refresh = el("button", {
+    type: "button",
+    class: "quiet",
+    text: t("Refresh", "刷新"),
+    onclick: () => loadTeam({ force: true }),
+  });
+  body.append(
+    pageHeading({
+      kicker: t("Shared workspace", "共享工作区"),
+      title: t("Approvals", "审批"),
+      sub: t(
+        "A write is a request first. An admin who is not the requester decides it; the local single-user path keeps its own store.",
+        "写入先成为请求。由非请求者的管理员决定；本地单用户路径保留自己的存储。",
+      ),
+      actions: refresh,
+    }),
+  );
+  if (state.teamError) {
+    const error = state.teamError;
+    const message =
+      error.payload && typeof error.payload === "object" && error.payload.message
+        ? error.payload.message
+        : error.message;
+    body.append(
+      emptyCard(
+        t("The approval view is not available", "审批视图不可用"),
+        `${message} ${t(
+          "Start the API with JANUS_MCP_WRITE_APPROVALS=1 and an admin caller token, or use 'janus mcp approvals' from the CLI.",
+          "请以 JANUS_MCP_WRITE_APPROVALS=1 和管理员调用者令牌启动 API，或使用命令行 'janus mcp approvals'。",
+        )}`,
+        el("button", {
+          type: "button",
+          class: "quiet",
+          text: t("Retry", "重试"),
+          onclick: () => loadTeam({ force: true }),
+        }),
+      ),
+    );
+    return;
+  }
+  if (!state.team) {
+    body.append(skeleton(t("Reading approvals…", "读取审批中…")));
+    return;
+  }
+  const rows = state.team.approvals || [];
+  const metrics = el("div", { class: "metric-row" });
+  metrics.append(
+    metric(t("Pending", "待批"), String(state.team.pending ?? 0), null, "amber"),
+    metric(t("Rows", "记录"), String(rows.length)),
+    metric(
+      t("View", "视图"),
+      state.team.view === "point_in_time" ? t("as of", "时点") : t("current", "当前"),
+      state.team.as_of ? displayStamp(state.team.as_of) : null,
+    ),
+  );
+  body.append(metrics);
+  if (rows.length === 0) {
+    body.append(
+      emptyCard(
+        t("No approvals yet", "暂无审批"),
+        t(
+          "A write tool creates a pending row on its first call. It runs only after a different admin approves it.",
+          "写入工具首次调用会创建待批记录。只有其他管理员批准后才会执行。",
+        ),
+      ),
+    );
+    return;
+  }
+  const table = el("table", { class: "data-table approval-table" });
+  const head = el("thead", {});
+  const headRow = el("tr", {});
+  for (const label of [
+    t("Caller", "调用者"),
+    t("Tool", "工具"),
+    t("Arguments", "参数"),
+    t("Decision", "决定"),
+    t("Expires", "到期"),
+    t("Action", "操作"),
+  ]) {
+    headRow.append(el("th", { text: label }));
+  }
+  head.append(headRow);
+  const tbody = el("tbody", {});
+  for (const row of rows) {
+    const pending = row.decision === "pending";
+    const busy = state.teamBusy === row.id;
+    const actions = el("td", { class: "row-actions approval-actions" });
+    if (pending) {
+      actions.append(
+        el("button", {
+          type: "button",
+          class: "quiet",
+          text: busy ? "…" : t("Approve", "批准"),
+          disabled: busy ? true : null,
+          "aria-label": t(`Approve ${row.id}`, `批准 ${row.id}`),
+          onclick: () => decideApproval(row.id, "approve"),
+        }),
+        el("button", {
+          type: "button",
+          class: "quiet",
+          text: busy ? "…" : t("Deny", "拒绝"),
+          disabled: busy ? true : null,
+          "aria-label": t(`Deny ${row.id}`, `拒绝 ${row.id}`),
+          onclick: () => decideApproval(row.id, "deny"),
+        }),
+      );
+    } else {
+      actions.append(
+        el("span", {
+          class: "muted",
+          text: row.decided_by ? t(`by ${row.decided_by}`, `由 ${row.decided_by}`) : "—",
+        }),
+      );
+    }
+    tbody.append(
+      el(
+        "tr",
+        {},
+        el("td", { class: "row-entity", text: row.caller_id || "—" }),
+        el("td", { text: row.tool || "—" }),
+        el("td", {
+          class: "muted",
+          title: row.argument_hash || "",
+          text: row.argument_hash ? row.argument_hash.slice(0, 12) : "—",
+        }),
+        el("td", {
+          text: approvalDecisionLabel(row.decision),
+          dataset: { decision: row.decision || "" },
+        }),
+        el("td", { class: "muted", text: displayStamp(row.expires_at) }),
+        actions,
+      ),
+    );
+  }
+  table.append(head, tbody);
+  body.append(el("div", { class: "table-scroll" }, table));
+}
+
+async function decideApproval(id, decision) {
+  state.teamBusy = id;
+  renderTeam();
+  try {
+    await api(`/api/approvals/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body: { decision },
+    });
+    setStatus(() =>
+      decision === "approve"
+        ? t(`Approval ${id.slice(0, 8)} approved.`, `已批准 ${id.slice(0, 8)}。`)
+        : t(`Approval ${id.slice(0, 8)} denied.`, `已拒绝 ${id.slice(0, 8)}。`),
+    );
+    await loadTeam({ force: true });
+  } catch (error) {
+    state.teamBusy = null;
+    setStatus(error.message, {
+      error: true,
+      retry: () => decideApproval(id, decision),
+    });
+    renderTeam();
+  }
+}
+
 /* ------------------------------------------------------------------ views */
 
 function viewTitle(view) {
@@ -2849,6 +3052,7 @@ function viewTitle(view) {
     ledger: t("Ledger", "账本"),
     panels: t("Panels", "面板"),
     calibration: t("Calibration", "校准"),
+    team: t("Team", "团队"),
   }[view] || "Janus";
 }
 
@@ -2887,6 +3091,7 @@ function showView(view, { fromHash = false } = {}) {
   else if (view === "ledger") loadLedger();
   else if (view === "panels") loadPanels();
   else if (view === "calibration") loadCalibration();
+  else if (view === "team") loadTeam();
   $("#main").focus({ preventScroll: true });
 }
 
@@ -2904,6 +3109,7 @@ function clearCuts() {
   state.entitiesKey = null;
   state.calibration = null;
   state.ledger = null;
+  state.team = null;
   state.searchIndex = null;
   state.searchKey = null;
 }
@@ -2929,6 +3135,8 @@ function applyAsOf() {
     loadLedger({ force: true });
   } else if (state.view === "calibration") {
     loadCalibration({ force: true });
+  } else if (state.view === "team") {
+    loadTeam({ force: true });
   }
 }
 

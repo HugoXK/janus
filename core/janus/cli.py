@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -216,6 +217,9 @@ schema_app = typer.Typer(help="Export and verify the domain contract schema.")
 model_app = typer.Typer(help="Inspect content-addressed model artifacts.")
 persona_app = typer.Typer(help="Inspect personas and run calibration tournaments.")
 share_app = typer.Typer(help="Approval-first, signed sharing.")
+team_app = typer.Typer(
+    help="Shared workspace, per-caller stores, approval UI and audit export."
+)
 forecast_app = typer.Typer(help="Create, list, and settle forecasts.")
 hierarchical_app = typer.Typer(help="Partial-pooling hierarchical direction model.")
 forecast_app.add_typer(hierarchical_app, name="hierarchical")
@@ -287,6 +291,7 @@ sentiment_app = typer.Typer(
     help="Score local sentiment rows with source credibility and exponential decay."
 )
 app.add_typer(share_app, name="share")
+app.add_typer(team_app, name="team")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
 app.add_typer(universe_app, name="universe")
@@ -1283,6 +1288,216 @@ def mcp_audit_stats(
             f"above max: remaining={stats['rows']} > max={stats['max_rows']} "
             "(only allowed rows are pruned)"
         )
+
+
+@team_app.command("init")
+def team_init(
+    home: Optional[Path] = typer.Option(
+        None, "--home", help="Workspace directory (default: settings home)"
+    ),
+    name: str = typer.Option("", "--name", help="Workspace label"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Create the workspace marker without creating an account or a service."""
+
+    from .team import TeamError, init_workspace
+
+    target = home or load_settings().home
+    try:
+        workspace = init_workspace(target, name=name)
+    except TeamError as exc:
+        typer.echo(f"team init: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(workspace)
+        return
+    typer.echo(
+        f"workspace {workspace['workspace_id']} name={workspace['name']} home={target}"
+    )
+
+
+@team_app.command("add-caller")
+def team_add_caller(
+    caller_id: str = typer.Argument(..., help="Lowercase caller id, e.g. alice"),
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Create ``<home>/callers/<id>/janus.db``; never share another caller's store."""
+
+    from .team import TeamError, add_caller
+
+    target = home or load_settings().home
+    try:
+        row = add_caller(target, caller_id)
+    except TeamError as exc:
+        typer.echo(f"team add-caller: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(row)
+        return
+    typer.echo(
+        f"{row['caller_id']} store={row['store']} exists={'yes' if row['exists'] else 'no'}"
+    )
+
+
+@team_app.command("list")
+def team_list(
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List callers and the store each one owns."""
+
+    from .team import TeamError, list_callers
+
+    target = home or load_settings().home
+    try:
+        rows = list_callers(target)
+    except TeamError as exc:
+        typer.echo(f"team list: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json({"callers": rows})
+        return
+    if not rows:
+        typer.echo("no callers; run 'janus team add-caller <id>'")
+        return
+    for row in rows:
+        typer.echo(
+            f"{row['caller_id']}  store={row['store']}  "
+            f"exists={'yes' if row['exists'] else 'no'}"
+        )
+
+
+@team_app.command("verify")
+def team_verify(
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Check that every caller resolves to its own store, not the shared one."""
+
+    from .team import TeamError, verify_workspace
+
+    target = home or load_settings().home
+    try:
+        report = verify_workspace(target)
+    except TeamError as exc:
+        typer.echo(f"team verify: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(
+            f"workspace {report['workspace']['workspace_id']} "
+            f"callers={len(report['callers'])} ok={'yes' if report['ok'] else 'no'}"
+        )
+        for problem in report["problems"]:
+            typer.echo(f"problem: {problem}", err=True)
+    if not report["ok"]:
+        raise typer.Exit(code=1)
+
+
+@team_app.command("audit-export")
+def team_audit_export(
+    out: Path = typer.Option(..., "--out", help="JSON file to write"),
+    bundle: Optional[Path] = typer.Option(
+        None, "--bundle", help="Signed share bundle to name beside the audit"
+    ),
+    trusted_key: Optional[Path] = typer.Option(
+        None, "--trusted-key", help="Pinned raw/base64 Ed25519 public key for --bundle"
+    ),
+    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    decision: str = typer.Option(
+        "all", "--decision", help="Allowed, denied, or all (default: all)"
+    ),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum rows"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit the export to stdout"),
+) -> None:
+    """Write a reviewer-readable audit trail with a recomputable digest.
+
+    The rows carry caller, tool, argument hash, approval id and decision. When
+    ``--bundle`` is given its signed identity is recorded beside them, and a
+    pinned ``--trusted-key`` makes the offline signature check part of the
+    command rather than a note in the file.
+    """
+
+    import base64
+
+    from .share.signing import verify_bundle
+    from .team import TeamError, audit_export, write_json
+
+    chosen = decision.strip().lower()
+    if chosen not in {"allowed", "denied", "all"}:
+        raise typer.BadParameter("--decision must be allowed, denied, or all")
+    stamp = _stamp_option(as_of) if as_of else None
+
+    bundle_block: Optional[dict[str, Any]] = None
+    if bundle is not None:
+        try:
+            document = json.loads(bundle.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise typer.BadParameter(f"--bundle: cannot read {bundle}: {exc}") from exc
+        payload = document.get("payload") if isinstance(document, dict) else None
+        if not isinstance(payload, dict):
+            raise typer.BadParameter("--bundle: not a signed share bundle")
+        signer = document.get("signer") if isinstance(document, dict) else None
+        bundle_block = {
+            "request_id": payload.get("id"),
+            "requested_by": payload.get("requested_by"),
+            "as_of": payload.get("as_of"),
+            "payload_hash": payload.get("snapshot_sha256"),
+            "signer_fingerprint": signer.get("fingerprint")
+            if isinstance(signer, dict)
+            else None,
+            "verification": "not_checked",
+        }
+        if trusted_key is not None:
+            try:
+                raw = trusted_key.read_bytes()
+            except OSError as exc:
+                raise typer.BadParameter(
+                    f"--trusted-key: cannot read {trusted_key}: {exc}"
+                ) from exc
+            text = raw.strip()
+            try:
+                decoded = base64.b64decode(text, validate=True)
+            except Exception:  # noqa: BLE001 - fall through to raw bytes
+                decoded = b""
+            key = decoded if len(decoded) == 32 else raw
+            if len(key) != 32:
+                raise typer.BadParameter(
+                    "--trusted-key must be a raw or base64 Ed25519 public key"
+                )
+            fingerprint = hashlib.sha256(key).hexdigest()[:16]
+            verdict = verify_bundle(document, {fingerprint: key})
+            bundle_block["verification"] = verdict.status
+            if not verdict.valid:
+                typer.echo(
+                    f"bundle refused: {verdict.status}: {verdict.reason}", err=True
+                )
+                raise typer.Exit(code=1)
+
+    store, authorizer = _scoped_authorizer(db)
+    try:
+        rows = authorizer.audit(stamp, limit, None if chosen == "all" else chosen)
+    finally:
+        store.close()
+    export = audit_export(
+        rows,
+        source=str(bundle) if bundle is not None else "",
+        bundle=bundle_block,
+    )
+    try:
+        write_json(out, export)
+    except TeamError as exc:
+        typer.echo(f"team audit-export: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(export)
+        return
+    typer.echo(
+        f"rows={export['count']} digest={export['digest']} out={out}"
+    )
 
 
 def _stamp_option(
