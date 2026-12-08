@@ -8,6 +8,14 @@ Release v0.2.0
 
 ### Added
 
+- CI: `nightly.yml` runs the `benchmark` selection (`uv run pytest -m
+  benchmark -q`) in its own job under a 30-minute timeout (#680). The marker is
+  excluded from `addopts`, so before this the performance budgets in
+  `docs/PERFORMANCE.md` were never enforced by a workflow; an empty selection
+  exits 5 and fails the job, because the step has no `|| true` and no
+  `continue-on-error`. Per-PR cost is unchanged: `ci.yml` still selects no
+  benchmark test.
+
 - Data pipeline: `janus ingest` runs a shipped adapter through the existing
   scheduler (retries, dead letters, licence gate) and writes observations, so
   the six adapters are reachable from the CLI instead of tests only.
