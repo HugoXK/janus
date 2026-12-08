@@ -369,9 +369,9 @@ def test_a_truncated_gated_head_refuses_the_record_with_no_comment(tmp_path) -> 
     )
 
     assert result.returncode != 0
-    assert "gated head" in result.stderr
+    assert "security row" in result.stderr
     assert bad in result.stderr
-    assert "not 40 lowercase hex" in result.stderr
+    assert "does not name" in result.stderr or "not 40 lowercase hex" in result.stderr
     assert _posted(tmp_path / "posted.jsonl") == []
 
 

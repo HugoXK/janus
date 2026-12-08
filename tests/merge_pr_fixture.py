@@ -317,6 +317,8 @@ def build(
     head: str = HEAD,
     historyless: bool = False,
     with_remote: bool = False,
+    advisory_allowlist: str | None = None,
+    allowlist_missing: bool = False,
 ) -> tuple[Path, Path, Path, str]:
     """Build the throwaway checkout; return (checkout, bin_dir, log, head)."""
 
@@ -336,6 +338,18 @@ def build(
     (checkout / ".github" / "scripts" / "merge_gate.py").write_text(GATE_STUB, encoding="utf-8")
     (checkout / ".github" / "scripts" / "review_gate.py").write_text(REVIEW_STUB, encoding="utf-8")
     (checkout / ".github" / "scripts" / "seat_token.py").write_text(SEAT_STUB, encoding="utf-8")
+    allowlist = checkout / "scripts" / "merge-pr-advisory-checks.txt"
+    if allowlist_missing:
+        pass
+    elif advisory_allowlist is not None:
+        allowlist.write_text(advisory_allowlist, encoding="utf-8")
+    else:
+        allowlist.write_text(
+            (ROOT / "scripts" / "merge-pr-advisory-checks.txt").read_text(
+                encoding="utf-8"
+            ),
+            encoding="utf-8",
+        )
     subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
     assert (
         _commit_empty(checkout, "2026-01-01T00:00:00+0000", "fixture base") == HEAD
@@ -424,10 +438,15 @@ def run(
     historyless: bool = False,
     with_remote: bool = False,
     args: tuple[str, ...] = (),
+    statuses: list[dict[str, Any]] | None = None,
+    advisory_allowlist: str | None = None,
+    allowlist_missing: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     checkout, bin_dir, log, script_head = build(
         tmp_path, conclusion=conclusion, check_runs=check_runs, head=head,
         historyless=historyless, with_remote=with_remote,
+        advisory_allowlist=advisory_allowlist,
+        allowlist_missing=allowlist_missing,
     )
     scratch = tmp_path / "tmp"
     scratch.mkdir(exist_ok=True)
@@ -441,7 +460,9 @@ def run(
             encoding="utf-8",
         )
     statuses_path = tmp_path / "statuses.json"
-    if not statuses_path.exists():
+    if statuses is not None:
+        statuses_path.write_text(json.dumps(statuses), encoding="utf-8")
+    elif not statuses_path.exists():
         statuses_path.write_text(
             json.dumps([{"id": 8001, "context": "chief-merge-authorization"}]),
             encoding="utf-8",
