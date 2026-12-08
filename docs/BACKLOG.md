@@ -19,8 +19,9 @@ when it drifts and `make backlog-render` rewrites it, so do not edit it by
 hand. Rows are ordered by numeric id (`JAN-9` before `JAN-10`), and two files
 claiming the same id are refused rather than silently collapsed.
 
-The three rows below are the sample fragments that ship with the tool, not
-backlog commitments; converting the historical JAN-001..JAN-061 entries into
+The table below lists plan entries only. The sample fragments that ship with
+the tool are rendered in their own labelled section after it, so they cannot be
+read as commitments; converting the historical JAN-001..JAN-061 entries into
 fragments is a separate change. Until that migration lands the hand-edited
 summary further down stays as history.
 
