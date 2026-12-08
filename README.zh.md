@@ -185,6 +185,8 @@ make demo
 make test
 ```
 
+`make install` 也会安装拒绝直接推送到 `main` 的 pre-push 钩子；不在 git 检出目录中时，它会打印一行说明并继续。
+
 `pip` 备用：
 
 ```bash
