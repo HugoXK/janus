@@ -653,7 +653,7 @@ def test_an_ignored_claim_names_its_author_and_comment_id() -> None:
         [_claim_row(login=REVIEW_ACCOUNT, comment_id=7440971419)],
         _pass(),
         HEAD,
-        verdict_at="2026-12-04T01:00:00Z",
+        verdict_at=_AT,
     )
 
     assert seat is None
@@ -685,7 +685,7 @@ def test_a_session_with_a_live_record_binds() -> None:
         [_claim_row(session="sess-7"), _published()],
         _pass(),
         HEAD,
-        verdict_at="2026-12-04T01:00:00Z",
+        verdict_at=_AT,
         live_sessions=["sess-7"],
     )
 
@@ -698,7 +698,7 @@ def test_a_session_with_no_live_record_is_refused() -> None:
         [_claim_row(session="dead-session")],
         _pass(),
         HEAD,
-        verdict_at="2026-12-04T01:00:00Z",
+        verdict_at=_AT,
         live_sessions=["sess-7"],
     )
 
@@ -714,7 +714,7 @@ def test_a_session_is_recorded_when_no_live_list_is_supplied() -> None:
         [_claim_row(session="sess-7"), _published()],
         _pass(),
         HEAD,
-        verdict_at="2026-12-04T01:00:00Z",
+        verdict_at=_AT,
     )
 
     assert seat == "Janus Reviewer 1"
@@ -748,3 +748,64 @@ def test_a_dismissed_older_pass_does_not_block_a_new_one(monkeypatch) -> None:
     ok, detail = _evaluate(monkeypatch, reviews=[older, newer], comments=[_claim()])
 
     assert ok is True, detail
+
+
+# --- #749: a claim edited after it was posted is not the claim that was posted ---
+
+
+_AT = "2026-12-04T01:00:00Z"
+
+
+def _edited(row: dict, *, updated: str) -> dict:
+    row["updated_at"] = updated
+    return row
+
+
+def test_an_edited_claim_is_refused_naming_both_timestamps() -> None:
+    row = _edited(_claim(), updated="2026-12-04T00:10:00Z")
+
+    seat, detail = seat_token.verify(
+        [row, _published()], _pass(), HEAD, verdict_at=_AT
+    )
+
+    assert seat is None
+    assert "was edited after it was posted" in detail
+    assert "created 2026-12-04T00:00:00Z" in detail
+    assert "last edited 2026-12-04T00:10:00Z" in detail
+
+
+def test_an_untouched_claim_still_binds() -> None:
+    row = _claim()
+    row["updated_at"] = row["created_at"]
+
+    seat, detail = seat_token.verify(
+        [row, _published()], _pass(), HEAD, verdict_at=_AT
+    )
+
+    assert seat == "Janus Reviewer 1", detail
+
+
+def test_an_edited_publication_behind_the_digest_is_refused() -> None:
+    publication = _edited(_published(), updated="2026-12-04T00:40:00Z")
+
+    seat, detail = seat_token.verify(
+        [_claim(), publication], _pass(), HEAD, verdict_at=_AT
+    )
+
+    assert seat is None
+    assert "publication comment" in detail and "was edited after it was posted" in detail
+
+
+def test_an_unrelated_edit_does_not_block_a_clean_chain() -> None:
+    elsewhere = _edited(_published(head=OLD), updated="2026-12-04T00:40:00Z")
+    seat, detail = seat_token.verify(
+        [_claim(), _published(), elsewhere], _pass(), HEAD, verdict_at=_AT
+    )
+    assert seat == "Janus Reviewer 1", detail
+
+
+def test_the_claim_parser_keeps_the_last_edit_time() -> None:
+    claim, _ = seat_token.parse_claim(
+        _claim()["body"], author=DISPATCHER, updated_at="2026-12-04T00:05:00Z"
+    )
+    assert claim is not None and claim.updated_at == "2026-12-04T00:05:00Z"

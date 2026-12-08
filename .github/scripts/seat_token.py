@@ -25,6 +25,9 @@ disjoint. `verify()` reads the same publications, so a verdict is refused when
 the digest its claim carries was never published by the review account for
 that head — a hand-typed #652-style claim no longer binds.
 
+A claim or publication whose ``updated_at`` moved past its ``created_at`` is
+refused by name: an account with write access can edit another's comment (#749).
+
 Verdict body, exactly one bare line::
 
     Seat-token: <32 hex>
@@ -156,6 +159,7 @@ class Claim(NamedTuple):
     # records it in the binding line; a session that resolves to nothing is
     # refused rather than bound silently.
     session: Optional[str] = None
+    updated_at: Optional[str] = None  # last edit; an edited claim is refused (#749)
 
 
 #: How many distinct claimed seats each risk tier asks for (#556). The table
@@ -248,7 +252,11 @@ def is_legacy_claim(body: str) -> bool:
 
 
 def parse_claim(
-    body: str, *, author: Optional[str] = None, created_at: Optional[str] = None
+    body: str,
+    *,
+    author: Optional[str] = None,
+    created_at: Optional[str] = None,
+    updated_at: Optional[str] = None,
 ) -> tuple[Optional[Claim], Optional[str]]:
     """Parse one claim comment; ``(None, None)`` when it is not a claim at all.
 
@@ -263,6 +271,9 @@ def parse_claim(
     ``created_at`` is the comment's creation time as the API reports it. It is
     carried on the claim so that :func:`verify` can refuse a claim posted after
     the verdict it authorizes (#545); the tie rule lives there.
+
+    ``updated_at`` is the comment's last-edit time (#749); a claim edited after
+    it was posted is refused by name with both timestamps.
 
     A dispatcher comment that is claim-shaped but carries no hash line is a
     pre-protocol claim and is ignored (see :func:`is_legacy_claim`). A
@@ -331,6 +342,15 @@ def parse_claim(
             f"seat: {seat!r} is not a registered reviewer seat; the roster is "
             f"{', '.join(REVIEWER_SEATS)} — a claim must name one of them"
         )
+    edited = _claim_edit_failure(
+        created_at,
+        updated_at,
+        author=author,
+        seat=seat,
+        head=claim_match.group("head").lower(),
+    )
+    if edited is not None:
+        return None, edited
     return (
         Claim(
             seat=seat,
@@ -338,9 +358,65 @@ def parse_claim(
             token_sha256=hash_lines[0].group("value").lower(),
             created_at=(created_at or "").strip() or None,
             session=session_lines[0].group("value") if session_lines else None,
+            updated_at=(updated_at or "").strip() or None,
         ),
         None,
     )
+
+
+def _claim_edit_failure(
+    created_at: Optional[str],
+    updated_at: Optional[str],
+    *,
+    author: Optional[str],
+    seat: str,
+    head: str,
+) -> Optional[str]:
+    """The named reason a claim is not the comment that was posted, or ``None``."""
+
+    if not created_at or not updated_at:
+        return None
+    posted, edited = instant(created_at), instant(updated_at)
+    if posted is None or edited is None or edited <= posted:
+        return None
+    return (
+        f"seat: the claim for {seat} at {head[:7]}{f' from {author}' if author else ''} was edited after it was "
+        f"posted — created {created_at}, last edited {updated_at}; an edited "
+        "claim cannot bind a verdict. Post a fresh claim comment"
+    )
+
+
+def _was_edited(created_at: Optional[str], updated_at: Optional[str]) -> bool:
+    """Whether the API reports an edit later than the comment's creation."""
+
+    posted, edited = instant(created_at), instant(updated_at)
+    return posted is not None and edited is not None and edited > posted
+
+
+def _edited_publication_failure(
+    rows: "Sequence[tuple[Optional[str], str, Optional[str], Optional[int], Optional[str]]]",
+    head: str,
+    digest: str,
+) -> Optional[str]:
+    """The named reason the publication behind *digest* was edited, or ``None``."""
+
+    for author, body, created_at, comment_id, updated_at in rows:
+        if not author or author.strip().casefold() not in SEAT_PUBLISHING_LOGINS:
+            continue
+        if not _was_edited(created_at, updated_at):
+            continue
+        if not any(
+            link[2] == digest and _names_head(head, link[1]) for link in _published_links(body)
+        ):
+            continue
+        shown = "?" if comment_id is None else str(comment_id)
+        return (
+            f"seat: publication comment {shown} by {author} carries the digest "
+            f"the claim at {head[:7]} was minted from, but was edited after it "
+            f"was posted — created {created_at}, last edited {updated_at}; ask "
+            "the seat to publish the digest in a fresh comment"
+        )
+    return None
 
 
 def instant(value: Optional[str]) -> Optional[datetime]:
@@ -418,25 +494,25 @@ def parse_reviewer(body: str) -> tuple[Optional[str], Optional[str]]:
 
 def _as_comments(
     entries: "Sequence[object]",
-) -> "list[tuple[Optional[str], str, Optional[str], Optional[int]]]":
-    """Normalize comment entries into ``(login, body, created_at, id)`` rows.
+) -> "list[tuple[Optional[str], str, Optional[str], Optional[int], Optional[str]]]":
+    """Normalize comment entries into ``(login, body, created_at, id, updated_at)``.
 
     ``review_gate`` and ``check-verdict`` pass the issue-comment API rows
     straight through, so a stranger's comment keeps its author and every claim
-    keeps the time it was posted and the id a refusal can name (#559 item 4). A
-    ``(login, body)`` pair, a ``(login, body, created_at)`` triple and a bare
-    body are still accepted: the operator CLI reads bodies it selected itself,
-    and a caller that has no timestamp must not be silently given one. A bare
-    body has no author: ``None`` is the trusted operator path, and a comment
-    nobody is attributed to must not inherit it. An API row whose login is
-    missing or empty stays ``""`` rather than becoming ``None``; ``""`` is not a
-    dispatcher login, so it is not a claim.
+    keeps the time it was posted, the time it was last edited and the id a
+    refusal can name (#559 item 4, #749). Shorter tuples and bare bodies are
+    still accepted: the operator CLI reads bodies it selected itself. A bare body has no author: ``None`` is the trusted operator path,
+    and a comment nobody is attributed to must not inherit it. An API row whose
+    login is missing or empty stays ``""`` rather than becoming ``None``; ``""``
+    is not a dispatcher login, so it is not a claim.
     """
 
-    comments: list[tuple[Optional[str], str, Optional[str], Optional[int]]] = []
+    comments: list[
+        tuple[Optional[str], str, Optional[str], Optional[int], Optional[str]]
+    ] = []
     for entry in entries:
         if isinstance(entry, str):
-            comments.append((None, entry, None, None))
+            comments.append((None, entry, None, None, None))
         elif isinstance(entry, dict):
             user = entry.get("user") if isinstance(entry.get("user"), dict) else {}
             login = entry.get("login")
@@ -453,10 +529,11 @@ def _as_comments(
                     str(entry.get("body") or ""),
                     _text(entry.get("created_at")),
                     comment_id,
+                    _text(entry.get("updated_at")),
                 )
             )
         else:
-            # A (login, body[, created_at[, id]]) row.
+            # A (login, body[, created_at[, id[, updated_at]]]) row.
             parts = [part for part in entry] if isinstance(entry, (tuple, list)) else []
             login = parts[0] if parts else None
             body = parts[1] if len(parts) > 1 else ""
@@ -471,6 +548,7 @@ def _as_comments(
                     str(body or ""),
                     _text(parts[2]) if len(parts) > 2 else None,
                     comment_id,
+                    _text(parts[4]) if len(parts) > 4 else None,
                 )
             )
     return comments
@@ -561,9 +639,12 @@ def mint(
     wanted = next((n for n in REVIEWER_SEATS if n.casefold() == wanted.casefold()), wanted)
     head, digest = head.strip().lower(), digest.strip().lower()
     rows = _as_comments(comments)
+    edited = _edited_publication_failure(rows, head, digest)
+    if edited is not None:
+        return None, edited
     published = [
         link
-        for author, body, _at, _id in rows
+        for author, body, _at, _id, _upd in rows
         if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
         for link in _published_links(body)
     ]
@@ -592,7 +673,7 @@ def mint(
         return None, f"seat: no seat-published digest for {wanted} at {head}; published at {heads} — one head only"
     dispatcher = [
         author
-        for author, body, _at, _id in rows
+        for author, body, _at, _id, _upd in rows
         if author and author.strip().casefold() in DISPATCHER_LOGINS
         and _published_links(body)
     ]
@@ -679,7 +760,7 @@ def _publication_failure(
     seats = {claim.seat for claim, _ in at_head}
     publications = [
         link
-        for author, body, _at, _id in _as_comments(claim_comments)
+        for author, body, _at, _id, _upd in _as_comments(claim_comments)
         if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
         for link in _published_links(body)
     ]
@@ -761,8 +842,15 @@ def verify(
     claims: list[tuple[Claim, Optional[str]]] = []
     legacy = 0
     ignored: list[str] = []
-    for author, body, created_at, comment_id in _as_comments(claim_comments):
-        claim, claim_error = parse_claim(body, author=author, created_at=created_at)
+    for author, body, created_at, comment_id, updated_at in _as_comments(
+        claim_comments
+    ):
+        claim, claim_error = parse_claim(
+            body,
+            author=author,
+            created_at=created_at,
+            updated_at=updated_at,
+        )
         if claim_error is not None:
             return None, claim_error
         if claim is not None:
@@ -867,6 +955,11 @@ def verify(
             f"seat: seat {seat} has {len(hashes)} Seat-token-sha256 values at "
             f"{head}; a second token for the same seat and head is refused"
         )
+    edited_publication = _edited_publication_failure(
+        _as_comments(claim_comments), head, digest
+    )
+    if edited_publication is not None:
+        return None, edited_publication
     publication = _publication_failure(at_head, claim_comments, head, digest)
     if publication is not None:
         return None, publication
