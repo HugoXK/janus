@@ -1,9 +1,10 @@
 """A tag may not publish until `tests-ok` is green on the tag's commit (#689).
 
-`ci.yml` already starts on a tag push, but `release.yml` never read that run:
-`gate` checked the tag against the version files and handed off to
-`release`, so a red — or still queued — suite could reach PyPI, GHCR and the
-GitHub release page.
+`ci.yml` runs on `main`, so the commit a tag points at usually already has a
+`tests-ok` check run — but `release.yml` never read it: `gate` checked the tag
+against the version files and handed off to `release`, so a red — or still
+queued — suite could reach PyPI, GHCR and the GitHub release page. A commit
+that never ran `ci.yml` on `main` is `missing`, not silently green.
 
 The gate reads the check runs once, through the implementation
 `merge_gate.py` already uses, and distinguishes the three ways `tests-ok`
@@ -146,6 +147,24 @@ def test_a_red_tests_ok_run_is_a_distinct_refusal(monkeypatch) -> None:
 
     assert state == "failure"
     assert "tests-ok" in detail and "failure" in detail
+
+
+def test_a_queued_rerun_outranks_an_older_green_run(monkeypatch) -> None:
+    """A re-run with no stamps yet must not be masked by the previous success."""
+
+    payload = _runs(
+        {
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-01-01T00:00:00Z",
+            "completed_at": "2026-01-01T00:20:00Z",
+        },
+        {"status": "queued", "conclusion": None, "started_at": None, "completed_at": None},
+    )
+    state, detail = _state(monkeypatch, payload)
+
+    assert state == "pending"
+    assert "queued" in detail
 
 
 def test_a_green_tests_ok_run_is_accepted(monkeypatch) -> None:

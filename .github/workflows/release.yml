@@ -48,12 +48,13 @@ jobs:
             exit 1
           fi
           echo "mismatched tag refused as expected"
-      # `ci.yml` starts on the same tag push, but nothing used to read its
-      # result: a red — or still queued — suite could reach PyPI, GHCR and the
-      # GitHub release page. One API call reads the tag commit's check runs;
-      # a missing run, an unfinished one and a red one each refuse with their
-      # own message, before `release` starts. The suite is not run a second
-      # time here: the existing run is the gate.
+      # A tag push does not start `ci.yml` (`ci.yml` runs on `main`, pull
+      # requests and dispatch), so this reads the check run already attached to
+      # the tag's commit by that commit's `main` run: a tag on a commit whose
+      # suite finished green passes, one pushed while that run is still queued
+      # is refused as `pending`, and a commit that never ran CI on `main` is
+      # `missing` until it is tested there. A red run is refused as `failure`.
+      # One API call, no second suite run: the existing check run is the gate.
       - name: tests-ok must already be green on this commit
         env:
           GH_REPO: ${{ github.repository }}

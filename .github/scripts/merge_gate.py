@@ -623,10 +623,17 @@ def tests_ok_state(head: str) -> tuple[str, str]:
             f"tests-ok: missing on {head} — no check run named {TESTS_OK} exists; "
             "a release needs one green run on the tag commit"
         )
-    latest = max(
-        runs,
-        key=lambda run: str(run.get("completed_at") or run.get("started_at") or ""),
-    )
+    # A re-run appends a newer check run to the same commit and the newest
+    # attempt decides. Rank by the start stamp (completion as a fallback), and
+    # put a run with no stamp at all last in ascending order but *first* under
+    # ``max``: a queued re-run has neither stamp, and it must outrank the older
+    # green run rather than be ignored. An empty list never reaches this line —
+    # it returned `missing` above, which is why this ``max`` needs no default.
+    def _order(run: dict[str, Any]) -> tuple[bool, str]:
+        stamp = run.get("started_at") or run.get("completed_at")
+        return stamp is None, str(stamp or "")
+
+    latest = max(runs, key=_order)
     status = latest.get("status")
     conclusion = latest.get("conclusion")
     if status != "completed":

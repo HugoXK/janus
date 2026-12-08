@@ -127,9 +127,13 @@ order is the failure containment:
    (`merge_gate.py --tests-ok "$GITHUB_SHA"`, the same read the merge gate uses)
    and refuses a run that is missing, not yet completed, or completed with a
    conclusion other than `success`: a tag must not publish while its suite is
-   red or queued. `ci.yml` starts on the same tag push, so a release dispatched
-   in that window is refused with the state it saw and is re-dispatched after
-   the suite finishes; the suite is not run a second time here.
+   red or queued. A tag push does **not** start `ci.yml` (`.github/workflows/
+   ci.yml` runs on `main`, pull requests and dispatch), so the check run is the
+   one the commit's `main` run left behind: a tag on a commit tested green on
+   `main` finds it, a tag pushed while that `main` run is still queued is
+   refused as `pending` and the release is re-dispatched after the run
+   finishes, and a tag on a commit that never ran on `main` is `missing` until
+   the commit is tested there. The suite is not run a second time here.
 2. **`release`** — build the artifacts and the SBOM, install them in clean
    containers (`python:3.12-slim` for the wheel, `node:22-slim` for the plugin
    tarball), stage the wheel and sdist into `dist/python/`, and only then write
@@ -207,8 +211,9 @@ repository-level secret any workflow can read.
 1. The version agrees in `pyproject.toml`, `core/janus/__init__.py`,
    `dsh-plugin/package.json` and `dsh-plugin/package-lock.json` — the `gate` job
    refuses a tag that disagrees with any of them — and `tests-ok` on the tag
-   commit is green: the gate refuses a missing, unfinished or red run, so
-   dispatch after the tag's CI run has completed.
+   commit is green: the gate reads the check run left by that commit's `main`
+   CI and refuses a missing, unfinished or red run, so tag a commit whose `main`
+   CI has finished green.
 2. `JANUS_RELEASE_KEY` exists in the `release` environment (the `sign` job exits
    `2` without it, before anything is uploaded).
 3. Push the annotated tag `v<version>` (or dispatch the workflow with
