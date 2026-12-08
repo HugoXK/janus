@@ -24,6 +24,20 @@ DEGRADED_SCORE = 50.0
 
 INSUFFICIENT_STATUS = "insufficient data"
 
+#: Freshness target in hours per shipped source. A source that appends a daily
+#: bar can be a day behind without being broken; a news feed cannot. These are
+#: data SLOs, separate from the 0..100 health score: the score says how well the
+#: source has been behaving, the SLO says whether the last good row is current.
+FRESHNESS_SLO_HOURS: dict[str, float] = {
+    "gdelt": 24.0,
+    "rss": 24.0,
+    "tiingo": 72.0,
+    "yfinance": 72.0,
+    "fred": 72.0,
+    "sec_edgar": 72.0,
+}
+DEFAULT_FRESHNESS_SLO_HOURS = 72.0
+
 
 class SourceHealthError(ValueError):
     """Invalid input the caller must fix (CLI exit 2)."""
@@ -296,6 +310,75 @@ def health_score(
         availability=availability,
         empty_feed=empty_feed,
     )
+
+
+def freshness_target_hours(source: str) -> float:
+    """The documented freshness target for a source, in hours."""
+
+    return FRESHNESS_SLO_HOURS.get(source, DEFAULT_FRESHNESS_SLO_HOURS)
+
+
+def freshness_slo(
+    health: SourceHealth, *, target_hours: Optional[float] = None
+) -> dict[str, Any]:
+    """One source's freshness SLO state.
+
+    ``met`` and ``missed`` are decided only from a last-success age. A source
+    with no completed successful run is ``insufficient``: a missing run is not a
+    stale feed and must not be reported as either green or red. ``missed`` is a
+    data state, not an ingestion failure; the score and this block are separate
+    so an operator can tell "the job is broken" from "the feed is late".
+    """
+
+    target = freshness_target_hours(health.source) if target_hours is None else target_hours
+    if not math.isfinite(target) or target <= 0:
+        raise SourceHealthError("invalid input — target_hours must be positive and finite")
+    age = health.last_success_age_hours
+    if age is None:
+        state = "insufficient"
+    elif age <= target:
+        state = "met"
+    else:
+        state = "missed"
+    return {
+        "source": health.source,
+        "state": state,
+        "target_hours": target,
+        "last_success_age_hours": age,
+    }
+
+
+def source_freshness(
+    store: JanusStore, *, as_of: datetime
+) -> dict[str, Any]:
+    """Read every known source and report its freshness SLO at ``as_of``.
+
+    The store is read, never written. ``sources`` is sorted so the payload and
+    its digest are stable; an aggregate state is ``degraded`` when any source
+    missed, ``unknown`` when none has enough history, and ``ok`` otherwise.
+    """
+
+    loaded = load_runs(store, as_of=as_of)
+    rows = []
+    for source in loaded.sources:
+        health = (
+            insufficient_health(source)
+            if source in loaded.invalid and not loaded.runs.get(source)
+            else health_score(loaded.runs.get(source, []), as_of=as_of, source=source)
+        )
+        rows.append(freshness_slo(health))
+    states = {row["state"] for row in rows}
+    if not rows or states == {"insufficient"}:
+        status = "unknown"
+    elif "missed" in states:
+        status = "degraded"
+    else:
+        status = "ok"
+    return {
+        "as_of": as_of.astimezone(timezone.utc).isoformat(),
+        "status": status,
+        "sources": rows,
+    }
 
 
 def next_poll_interval(score: float, consecutive_failures: int) -> int:

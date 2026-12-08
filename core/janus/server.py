@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,7 @@ from . import __version__
 from .api_schema import openapi_document
 from .config import load_settings
 from .contracts import SCHEMA_VERSION
+from .data.health import source_freshness
 from .mcp.service import JanusService, _strict_time
 from .mcp.team_auth import AuthError, TeamAuth
 from .memory.store import JanusStore, open_store
@@ -256,6 +258,7 @@ def _fixture(panel: str, requested_as_of: Optional[str] = None) -> dict[str, Any
 METRICS_PATH_CAP = 64
 METRICS_PATH_MAX_LEN = 200
 METRICS_OVERFLOW_KEY = "<other>"
+METRICS_LATENCY_SAMPLES = 2000
 
 # A failing request answers with one of these, never `str(exc)`: local file and
 # SQLite errors carry filesystem paths into a response (#319 item 2).
@@ -269,6 +272,7 @@ class _Metrics:
         self.requests = 0
         self.errors = 0
         self.by_path: dict[str, int] = {}
+        self.durations: list[float] = []
 
     def record(self, path: str) -> None:
         with self._lock:
@@ -278,9 +282,22 @@ class _Metrics:
                 key = METRICS_OVERFLOW_KEY
             self.by_path[key] = self.by_path.get(key, 0) + 1
 
+    def record_duration(self, milliseconds: float) -> None:
+        with self._lock:
+            self.durations.append(float(milliseconds))
+            if len(self.durations) > METRICS_LATENCY_SAMPLES:
+                del self.durations[: len(self.durations) - METRICS_LATENCY_SAMPLES]
+
     def record_error(self) -> None:
         with self._lock:
             self.errors += 1
+
+    def _quantile(self, fraction: float) -> float | None:
+        if not self.durations:
+            return None
+        ordered = sorted(self.durations)
+        index = max(0, min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1)))))
+        return round(ordered[index], 3)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -289,6 +306,11 @@ class _Metrics:
                 "errors": self.errors,
                 "by_path": dict(sorted(self.by_path.items())),
                 "uptime_seconds": round(time.monotonic() - self._started, 3),
+                "latency_ms": {
+                    "p50": self._quantile(0.50),
+                    "p95": self._quantile(0.95),
+                    "samples": len(self.durations),
+                },
             }
 
 
@@ -299,6 +321,32 @@ class JanusHandler(BaseHTTPRequestHandler):
     metrics: _Metrics = _Metrics()
     request_id: str = ""
     principal: Optional[str] = None
+
+    def _health(self) -> dict[str, Any]:
+        """Liveness plus the data freshness SLO the scheduler can be judged on.
+
+        The freshness read is deliberately fail-soft: a database that cannot be
+        opened is reported as ``unknown`` and never turns liveness into a 500 or
+        a fabricated green. No source name or path is invented when the store is
+        unreadable.
+        """
+
+        now = datetime.now(timezone.utc)
+        try:
+            freshness = source_freshness(self.service.store, as_of=now)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            freshness = {
+                "as_of": now.isoformat(),
+                "status": "unknown",
+                "sources": [],
+                "error": "freshness_unavailable",
+            }
+        return {
+            "status": "ok",
+            "version": __version__,
+            "schema_version": SCHEMA_VERSION,
+            "freshness": freshness,
+        }
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
@@ -401,6 +449,13 @@ class JanusHandler(BaseHTTPRequestHandler):
         self._static(name, head=True)
 
     def do_GET(self) -> None:  # noqa: N802
+        started = time.perf_counter()
+        try:
+            self._handle_get()
+        finally:
+            self.metrics.record_duration((time.perf_counter() - started) * 1000.0)
+
+    def _handle_get(self) -> None:
         parsed = urlparse(self.path)
         params = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
         self.request_id = self.headers.get("X-Request-ID") or uuid4().hex
@@ -413,14 +468,7 @@ class JanusHandler(BaseHTTPRequestHandler):
                 self._json(200, self.metrics.snapshot())
                 return
             if parsed.path == "/health":
-                self._json(
-                    200,
-                    {
-                        "status": "ok",
-                        "version": __version__,
-                        "schema_version": SCHEMA_VERSION,
-                    },
-                )
+                self._json(200, self._health())
                 return
             name = self._static_name(parsed.path)
             if name is not None:

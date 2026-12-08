@@ -11,10 +11,13 @@ from janus.cli import app
 from janus.data.health import (
     CEILING_SECONDS,
     FLOOR_SECONDS,
+    SourceHealth,
     SourceHealthError,
     SourceRun,
+    freshness_slo,
     health_score,
     next_poll_interval,
+    source_freshness,
 )
 from janus.data.rss import RSSSource
 from janus.memory.models import Observation, ObservationKind
@@ -443,3 +446,111 @@ def test_empty_feed_flag_is_rendered_in_text_and_json(tmp_path: Path) -> None:
     }
     assert payload["emptyfeed"]["empty_feed"] is True
     assert payload["good"]["empty_feed"] is False
+
+
+def test_freshness_slo_never_turns_a_missing_run_into_green_or_red() -> None:
+    missing = SourceHealth(
+        source="rss",
+        status="insufficient data",
+        score=None,
+        last_success_age_hours=None,
+        failure_count=0,
+        error_rate=None,
+        recency=None,
+        reliability=None,
+        availability=None,
+    )
+    assert freshness_slo(missing)["state"] == "insufficient"
+
+    fresh = SourceHealth(
+        source="rss",
+        status="healthy",
+        score=99.0,
+        last_success_age_hours=12.0,
+        failure_count=0,
+        error_rate=0.0,
+        recency=0.8,
+        reliability=1.0,
+        availability=1.0,
+    )
+    assert freshness_slo(fresh) == {
+        "source": "rss",
+        "state": "met",
+        "target_hours": 24.0,
+        "last_success_age_hours": 12.0,
+    }
+
+    late = SourceHealth(
+        source="tiingo",
+        status="degraded",
+        score=60.0,
+        last_success_age_hours=30.0,
+        failure_count=0,
+        error_rate=0.0,
+        recency=0.5,
+        reliability=1.0,
+        availability=1.0,
+    )
+    # A 30-hour-old daily bar is late for news but inside the 72-hour target.
+    assert freshness_slo(late)["state"] == "met"
+    assert freshness_slo(late, target_hours=6.0)["state"] == "missed"
+
+
+def test_freshness_slo_refuses_a_nonsense_target() -> None:
+    health = SourceHealth(
+        source="rss",
+        status="insufficient data",
+        score=None,
+        last_success_age_hours=None,
+        failure_count=0,
+        error_rate=None,
+        recency=None,
+        reliability=None,
+        availability=None,
+    )
+    with pytest.raises(SourceHealthError, match="target_hours"):
+        freshness_slo(health, target_hours=0.0)
+
+
+def test_source_freshness_reports_each_source_and_a_degraded_aggregate(
+    tmp_path: Path,
+) -> None:
+    store = JanusStore(tmp_path / "janus.db")
+    # Both succeeded 30 hours ago. RSS targets 24h (missed); Tiingo targets 72h
+    # (met). The aggregate follows the worst source instead of averaging it away.
+    for source in ("rss", "tiingo"):
+        _run_row(
+            store,
+            f"run-{source}",
+            source,
+            "2026-02-08T17:00:00+00:00",
+            "2026-02-08T18:00:00+00:00",
+            "completed",
+            fetched=4,
+            failed=0,
+        )
+        _observation(store, source, datetime(2026, 2, 8, 18, tzinfo=timezone.utc))
+
+    payload = source_freshness(store, as_of=CLOCK)
+
+    assert payload["status"] == "degraded"
+    assert payload["as_of"] == "2026-02-10T00:00:00+00:00"
+    states = {row["source"]: row["state"] for row in payload["sources"]}
+    assert states == {"rss": "missed", "tiingo": "met"}
+
+
+def test_source_freshness_is_unknown_without_a_completed_run(tmp_path: Path) -> None:
+    store = JanusStore(tmp_path / "janus.db")
+    _observation(store, "rss", datetime(2026, 2, 9, tzinfo=timezone.utc))
+
+    payload = source_freshness(store, as_of=CLOCK)
+
+    assert payload["status"] == "unknown"
+    assert payload["sources"] == [
+        {
+            "source": "rss",
+            "state": "insufficient",
+            "target_hours": 24.0,
+            "last_success_age_hours": None,
+        }
+    ]
