@@ -5,7 +5,7 @@ independent (`core/janus/mcp/service.py`); the FastMCP wrapper is in
 `core/janus/mcp/server.py`.
 
 ```bash
-uv sync --extra dev --extra mcp
+uv sync --locked --extra dev --extra mcp
 uv run python -m janus.mcp.server
 ```
 
