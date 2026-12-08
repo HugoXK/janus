@@ -9,8 +9,9 @@ A counter key carries whatever correlation the caller is inside — ``run_id``,
 provenance question is answerable from the metric key alone, exactly as it is
 from a span record. Three names are fixed; any other name is still accepted, so a
 caller can add a counter without changing this module. ``snapshot()`` is the
-counter read path; ``percentile()`` and ``slo()`` are the two derived reads
-(``#157``), and there is no CLI for any of them.
+counter read path and ``janus metrics`` prints it; ``percentile()`` and
+``slo()`` are the two derived reads (``#157``) and stay in-process because they
+need arguments a snapshot cannot infer.
 
 Two key spaces are bounded, and each bound has its own overflow policy:
 

@@ -80,7 +80,15 @@ names the instant.
 `\`, `,`, `=`, `{` and `}` backslash-escaped and a newline or carriage return
 rendered as the two characters `\n` / `\r`, so one key is always one line — and
 `reset()` clears them. Labels are masked by the logging redactor before they are
-stored. There is no `janus metrics` CLI yet. Nothing is pushed anywhere.
+stored.
+
+`janus metrics` is the shell read path for that same snapshot: one
+`name{label=value,...}` key per line followed by its value, or `--json` for a
+sorted object with the same keys. Reading never resets the counters, and an
+empty snapshot is exit `0` with no lines (`{}` under `--json`). The latency
+quantile and SLO helpers remain in-process for now: `metrics.percentile()` and
+`metrics.slo()` take arguments the CLI cannot infer from a snapshot, so a
+`--percentile`/`--slo` surface is a separate card. Nothing is pushed anywhere.
 
 The full loader surface, including `JANUS_LOG_LEVEL` and
 `JANUS_TIMEZONE`, is in the

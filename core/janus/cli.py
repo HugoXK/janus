@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
 
-from . import __version__
+from . import __version__, metrics as metrics_module
 from .config import load_settings
 from .contracts import SCHEMA_VERSION, check_schema, write_schema
 from .data.blob import LocalBlobStore
@@ -426,6 +426,26 @@ def quickstart(
     typer.echo(f"  janus serve --db {path}")
     if serve_api:
         serve(host=host, port=port, db=db, team_tokens=None, audit_log=None)
+
+
+@app.command()
+def metrics(
+    as_json: bool = typer.Option(False, "--json", help="Emit the snapshot as JSON"),
+) -> None:
+    """Print this process's counters; nothing is exported.
+
+    The snapshot is the same mapping ``metrics.snapshot()`` returns: one
+    ``name{label=value,...}`` key per line in the text form, and a sorted JSON
+    object with ``--json``. Reading does not reset anything, and an empty
+    snapshot is success, not an error.
+    """
+
+    snapshot = metrics_module.snapshot()
+    if as_json:
+        typer.echo(json.dumps(snapshot, sort_keys=True))
+        return
+    for key, value in snapshot.items():
+        typer.echo(f"{key} {value}")
 
 
 @app.command()

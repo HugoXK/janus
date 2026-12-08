@@ -272,6 +272,9 @@
   "mcp deny": {
     "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
   },
+  "metrics": {
+    "time_free": "Print this process's counters; nothing is exported \u2014 it prints this process's counters and reads no store"
+  },
   "migrate": {
     "time_free": "Apply pending schema migrations \u2014 it migrates the database files themselves"
   },
