@@ -8,7 +8,7 @@ client; the user is responsible for the terms of the source they configure.
 | Source | Data | Access | Terms / notes |
 | --- | --- | --- | --- |
 | Tiingo | EOD prices, news | API key | Free tier is rate-limited; do not redistribute |
-| yfinance | Yahoo Finance prices | Unofficial, no key | Delayed/unofficial; fallback only; respect Yahoo's terms |
+| yfinance | Yahoo Finance prices | Unofficial, no key | Delayed/unofficial; fallback only; respect Yahoo's terms. `--interval` adds minute bars, stamped at the bar close in UTC |
 | SEC EDGAR | Filings, XBRL facts | Public, no key | Set a descriptive `User-Agent`; 10 req/s; public domain |
 | FRED / ALFRED | Macro series, vintages | API key | Attribution: Federal Reserve Bank of St. Louis |
 | GDELT | Global news events | Public, no key | Noisy; syndication folded, not counted twice; attribution to the GDELT Project |

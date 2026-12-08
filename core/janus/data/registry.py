@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Optional, Sequence
 
 from ..config import PROVIDER_ENV, Settings
-from .base import DataSource
+from .base import DataSource, DataUnavailable
 from .cache import HttpCache
 from .fred import FREDSource
 from .gdelt import GDELTSource
@@ -75,6 +75,7 @@ def build_source(
     *,
     feeds: Optional[Sequence[str]] = None,
     vintage: Optional[str] = None,
+    interval: Optional[str] = None,
 ) -> DataSource:
     """Construct the adapter named ``name`` or refuse with a typed error.
 
@@ -89,11 +90,18 @@ def build_source(
             f"unknown source {name!r}; choose from {', '.join(SOURCE_NAMES)}"
         )
 
+    if interval not in (None, "1d") and key != "yfinance":
+        raise SourceUnavailable(
+            f"source {key!r} does not support --interval; only yfinance does"
+        )
     cache = _cache(settings)
     if key == "tiingo":
         return TiingoSource(api_key=_required_provider(settings, key), cache=cache)
     if key == "yfinance":
-        return YFinanceSource()
+        try:
+            return YFinanceSource(interval=interval or "1d")
+        except DataUnavailable as exc:
+            raise SourceUnavailable(str(exc)) from exc
     if key == "fred":
         return FREDSource(
             api_key=_required_provider(settings, key),

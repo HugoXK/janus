@@ -1132,6 +1132,11 @@ def ingest(
     vintage: Optional[str] = typer.Option(
         None, "--vintage", help="ALFRED vintage date for FRED"
     ),
+    interval: str = typer.Option(
+        "1d",
+        "--interval",
+        help="yfinance bar interval: 1d or 1m/2m/5m/15m/30m/60m/90m/1h",
+    ),
     retries: int = typer.Option(3, "--retries", help="Per-entity fetch retries"),
     concurrency: int = typer.Option(
         1, "--concurrency", help="Maximum fetches in flight"
@@ -1180,7 +1185,9 @@ def ingest(
 
     settings = load_settings(config_path=config)
     try:
-        adapter = build_source(source, settings, feeds=feed, vintage=vintage)
+        adapter = build_source(
+            source, settings, feeds=feed, vintage=vintage, interval=interval
+        )
     except SourceUnavailable as exc:
         raise typer.BadParameter(str(exc)) from exc
     except OSError as exc:

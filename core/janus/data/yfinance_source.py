@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Optional
+from zoneinfo import ZoneInfo
 
 from ..memory.entities import check_entity_id
 from ..memory.models import Observation, ObservationKind
@@ -12,7 +13,35 @@ from .base import DataSource, DataUnavailable
 if TYPE_CHECKING:
     from ..markets import Market
 
-HistoryFetcher = Callable[[str, datetime, datetime], Any]
+#: Fetchers accept the symbol, window and (optionally) an interval keyword;
+#: daily and intraday adapters therefore share one injectable callable type.
+HistoryFetcher = Callable[..., Any]
+
+#: Intervals the adapter accepts. Intraday values are the vendor's minute forms;
+#: ``1d`` keeps the daily bar every existing caller expects.
+DAILY_INTERVAL = "1d"
+INTRADAY_INTERVALS: tuple[str, ...] = (
+    "1m",
+    "2m",
+    "5m",
+    "15m",
+    "30m",
+    "60m",
+    "90m",
+    "1h",
+)
+VALID_INTERVALS = (DAILY_INTERVAL, *INTRADAY_INTERVALS)
+#: Minutes one intraday bar covers, used to stamp the bar at its close.
+_INTERVAL_MINUTES = {
+    "1m": 1,
+    "2m": 2,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "60m": 60,
+    "90m": 90,
+    "1h": 60,
+}
 
 
 def _market_for_suffix(suffix: str) -> "Market":
@@ -61,12 +90,37 @@ class YFinanceSource(DataSource):
     ``yfinance`` is an optional dependency (``janus-market[data]``). Tests and
     callers can inject a ``history_fetcher`` so the adapter stays usable without
     the package.
+
+    ``interval`` selects a daily or intraday series. An intraday bar is stamped
+    at its **close** in UTC, not at the time the file was read: the vendor index
+    is the bar's start, and a bar's information only exists once it has closed.
+    A naive vendor index is interpreted in the exchange zone
+    (``America/New_York``) before conversion, so a host in another zone cannot
+    shift the bar.
     """
 
     name = "yfinance"
 
-    def __init__(self, history_fetcher: Optional[HistoryFetcher] = None) -> None:
+    def __init__(
+        self,
+        history_fetcher: Optional[HistoryFetcher] = None,
+        *,
+        interval: str = DAILY_INTERVAL,
+        market_zone: str = "America/New_York",
+    ) -> None:
+        normalised = interval.strip()
+        if normalised not in VALID_INTERVALS:
+            raise DataUnavailable(
+                f"unsupported interval {interval!r}; choose from "
+                f"{', '.join(VALID_INTERVALS)}"
+            )
         self._history_fetcher = history_fetcher
+        self.interval = normalised
+        self.market_zone = market_zone
+
+    @property
+    def intraday(self) -> bool:
+        return self.interval != DAILY_INTERVAL
 
     def fetch(self, entity_id: str, start: datetime, end: datetime) -> list[Observation]:
         entity_id = check_entity_id(entity_id)
@@ -77,9 +131,16 @@ class YFinanceSource(DataSource):
 
         observations: list[Observation] = []
         for index, row in frame.iterrows():
-            trading_date = self._date_from_index(index)
+            published_at = self._published_at(index)
+            if published_at < start.astimezone(timezone.utc):
+                continue
+            if published_at > end.astimezone(timezone.utc):
+                continue
+            stamp = published_at.strftime("%Y-%m-%dT%H:%M:%SZ")
             value = {
-                "date": trading_date.isoformat(),
+                "date": published_at.date().isoformat(),
+                "timestamp": stamp,
+                "interval": self.interval,
                 "open": self._number(row.get("Open")),
                 "high": self._number(row.get("High")),
                 "low": self._number(row.get("Low")),
@@ -90,15 +151,14 @@ class YFinanceSource(DataSource):
             raw_hash = hashlib.sha256(
                 json.dumps(value, sort_keys=True).encode("utf-8")
             ).hexdigest()
+            suffix = stamp if self.intraday else published_at.date().isoformat()
             observations.append(
                 Observation(
-                    id=f"yfinance:price:{entity_id}:{trading_date.isoformat()}",
+                    id=f"yfinance:price:{entity_id}:{suffix}",
                     entity_id=entity_id,
                     kind=ObservationKind.price,
                     source=self.name,
-                    published_at=datetime.combine(
-                        trading_date, dt_time(23, 59, 59), tzinfo=timezone.utc
-                    ),
+                    published_at=published_at,
                     observed_at=datetime.now(timezone.utc),
                     value=value,
                     unit=market.currency,
@@ -127,16 +187,36 @@ class YFinanceSource(DataSource):
         return ticker.history(
             start=start.date(),
             end=(end.date() + timedelta(days=1)).isoformat(),
+            interval=self.interval,
             auto_adjust=False,
+            prepost=False,
         )
 
-    @staticmethod
-    def _date_from_index(index: Any) -> date:
-        if hasattr(index, "date"):
-            value = index.date()
-            if isinstance(value, date):
-                return value
-        return date.fromisoformat(str(index)[:10])
+    def _published_at(self, index: Any) -> datetime:
+        value = index
+        if hasattr(value, "to_pydatetime"):
+            value = value.to_pydatetime()
+        if isinstance(value, datetime):
+            stamp = value
+        elif isinstance(value, date):
+            stamp = datetime.combine(value, dt_time.min)
+        else:
+            text = str(value)
+            try:
+                stamp = datetime.fromisoformat(text)
+            except ValueError:
+                stamp = datetime.combine(
+                    date.fromisoformat(text[:10]), dt_time.min
+                )
+        if not self.intraday:
+            # The daily business date is the fact; every daily adapter stamps it
+            # at the end of the UTC day so a later fetch in another zone cannot
+            # move it to the previous day.
+            return datetime.combine(stamp.date(), dt_time(23, 59, 59), tzinfo=timezone.utc)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=ZoneInfo(self.market_zone))
+        stamp = stamp.astimezone(timezone.utc)
+        return stamp + timedelta(minutes=_INTERVAL_MINUTES[self.interval])
 
     @staticmethod
     def _number(value: Any) -> Optional[float]:

@@ -143,6 +143,25 @@ janus ingest --source rss --entities ACME \
   --start 2025-01-01 --end 2026-12-07
 ```
 
+`--interval` adds intraday yfinance bars:
+
+```bash
+janus ingest --source yfinance --entities AAPL \
+  --start 2026-02-02 --end 2026-02-02 --interval 5m
+```
+
+It accepts `1d` (the default) and `1m/2m/5m/15m/30m/60m/90m/1h`; any other
+source rejects a non-daily interval with exit `2` rather than silently ignoring
+it. An intraday bar is stamped at its **close** in UTC — 09:30 New York is
+14:30 UTC, so a 5-minute bar is `14:35:00Z` — and a vendor index without an
+offset is interpreted in `America/New_York` first. A bar whose close is outside
+`--start/--end` is dropped, so a vendor's wider response cannot smuggle future
+minutes into a point-in-time read. The observation id is
+`yfinance:price:<entity>:<timestamp>` for intraday and
+`yfinance:price:<entity>:<date>` for daily, and `value.interval` names the bar
+size. Minute history is short-lived at the vendor and much larger on disk;
+retention applies by `observed_at` like every other row.
+
 Bare `YYYY-MM-DD` window bounds mean the whole UTC day: `--start 2025-01-01`
 begins at midnight and `--end 2026-12-07` runs through that day's last instant.
 A timestamp that carries a time but no offset is refused. A missing provider key
