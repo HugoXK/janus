@@ -131,6 +131,9 @@
   "eval beliefbench": {
     "time_free": "Run the baseline arms over a scenario pack and report its coverage \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
+  "eval beliefbench-build": {
+    "time_free": "Build a real-data, walk-forward pack from an operator price panel \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "eval financebench": {
     "time_free": "Score an operator-supplied FinanceBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
