@@ -26,8 +26,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Reading the check runs the tag's CI run produces needs `checks: read`;
+    # nothing here needs a write scope (#689).
     permissions:
       contents: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -45,6 +48,14 @@ jobs:
             exit 1
           fi
           echo "mismatched tag refused as expected"
+      # ci.yml also starts on a tag push. Publishing used to begin as soon as
+      # the version files matched, whether or not that suite had finished; read
+      # its `tests-ok` check run and stop on a missing, queued or failed run
+      # (#689). This is the same check the merge gate reads, not a second suite.
+      - name: tests-ok must be green on this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_gate.py --repo "$GITHUB_REPOSITORY" --head "$GITHUB_SHA"
 
   release:
     name: build and release
