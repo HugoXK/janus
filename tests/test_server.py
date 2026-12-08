@@ -64,6 +64,17 @@ def test_health(base_url) -> None:
     payload = _get(f"{base_url}/health")
     assert payload["status"] == "ok"
     assert payload["schema_version"] >= 1
+    # The fixture has a stored RSS row but no completed ingestion run, so the
+    # only honest freshness state is "insufficient", never a green score.
+    assert payload["freshness"]["status"] == "unknown"
+    assert payload["freshness"]["sources"] == [
+        {
+            "source": "rss",
+            "state": "insufficient",
+            "target_hours": 24.0,
+            "last_success_age_hours": None,
+        }
+    ]
 
 
 def test_as_of_query(base_url) -> None:
@@ -314,6 +325,7 @@ def test_serve_auth_mode_is_named(monkeypatch) -> None:
 
 
 def test_metrics_and_request_id(base_url) -> None:
+    _get(f"{base_url}/health")
     request = urllib.request.Request(f"{base_url}/metrics")
     request.add_header("X-Request-ID", "req-123")
     with urllib.request.urlopen(request, timeout=5) as response:
@@ -322,6 +334,9 @@ def test_metrics_and_request_id(base_url) -> None:
     assert payload["requests"] >= 1
     assert payload["by_path"]["/metrics"] >= 1
     assert payload["uptime_seconds"] >= 0
+    assert payload["latency_ms"]["samples"] >= 1
+    assert payload["latency_ms"]["p50"] is not None
+    assert payload["latency_ms"]["p95"] >= payload["latency_ms"]["p50"]
 
 
 def _get_text(url: str, token: str | None = None) -> tuple[int, str, bytes, dict]:
