@@ -2,6 +2,11 @@
 
 install:
 	uv sync --extra dev
+	@if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+		./scripts/install-hooks.sh; \
+	else \
+		echo "install: not a git checkout; skipped the pre-push hook"; \
+	fi
 
 install-hooks:
 	./scripts/install-hooks.sh

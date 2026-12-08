@@ -286,6 +286,9 @@ make demo
 make test
 ```
 
+`make install` also installs the pre-push hook that refuses a direct push to
+`main`; outside a git checkout it prints one line and continues.
+
 To see the loop end to end — brief, forecast and settlement, calibration — run
 the three case studies in [docs/EXAMPLES.md](docs/EXAMPLES.md).
 
