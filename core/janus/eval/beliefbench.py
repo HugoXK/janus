@@ -867,6 +867,7 @@ def load_pack(
     enforce_coverage: bool = True,
     allow_holdout: bool = False,
     enforce_contamination: bool = True,
+    allow_external: bool = False,
 ) -> BeliefBench:
     """Load a scenario pack, refusing one that breaks the coverage rule.
 
@@ -879,6 +880,12 @@ def load_pack(
     printing the hits and failing where it promised to. A holdout pack is exempt
     from the coverage rule only; the duplicate-key rule and the per-scenario
     checks apply to both splits.
+
+    ``allow_external`` is the operator-supplied path: a real-data pack built
+    from licensed data is not committed and cannot claim ``in-repo`` provenance,
+    so a registry verifier may admit a named non-empty ``provenance.authored``
+    value. The default stays refuse-by-default, and no pack content is fetched
+    or redistributed by this flag.
     """
 
     target = Path(path)
@@ -922,10 +929,12 @@ def load_pack(
     if not isinstance(provenance, dict) or not provenance.get("authored"):
         raise BeliefBenchPackError(f"pack {pack_id} has no provenance.authored field")
     if provenance["authored"] != "in-repo":
-        raise BeliefBenchPackError(
-            f"pack {pack_id} provenance is {provenance['authored']!r}; "
-            "only in-repo authored scenarios are admitted"
-        )
+        if not allow_external:
+            raise BeliefBenchPackError(
+                f"pack {pack_id} provenance is {provenance['authored']!r}; "
+                "only in-repo authored scenarios are admitted unless "
+                "allow_external is set for an operator-supplied real-data pack"
+            )
 
     items = payload.get("scenarios")
     if not isinstance(items, list) or not items:

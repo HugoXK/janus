@@ -45,6 +45,7 @@ nav:
       - "Event impact templates": EVENT_TEMPLATES.md
       - "Analysis": ANALYSIS.md
       - "BeliefBench": BELIEFBENCH.md
+      - "Scenario packs and leaderboards": PACKS.md
       - "Evaluation: external QA benchmarks": EVAL.md
   - Brief and portfolio:
       - "The daily brief": BRIEF.md

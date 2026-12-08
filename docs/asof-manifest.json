@@ -146,6 +146,12 @@
   "eval leakage": {
     "as_of": "--as-of"
   },
+  "eval packs leaderboard": {
+    "time_free": "Write one leaderboard section per pack, grouped by kind and never mixed \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval packs verify": {
+    "time_free": "Load every registered pack and verify its identity, split and manifest \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "eval stockbench": {
     "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
