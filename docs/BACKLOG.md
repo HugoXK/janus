@@ -36,6 +36,7 @@ summary further down stays as history.
 | JAN-907 | interface | P2 | shipped | Every MCP tool declares its temporal contract; a read tool without as_of fails a build |
 | JAN-909 | ci | P2 | shipped | The 500-example fuzz run happens on a schedule, not on memory |
 | JAN-910 | dx | P2 | shipped | `make lint` runs CI's own mypy invocation instead of swallowing the failure |
+| JAN-912 | interface | P2 | shipped | Every console `t()` pair is checked for two non-empty readings |
 | JAN-915 | ci | P2 | shipped | The nightly job runs the benchmark selection and fails when it collects nothing |
 | JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |

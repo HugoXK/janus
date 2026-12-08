@@ -520,19 +520,18 @@ export function rotationChart(sectors) {
       );
     }
 
+    // Both readings are literal per call site, so the console gate can prove the
+    // pair instead of trusting a conditional expression (#675 B1).
     const labels = [
-      ["improving", ROT_PAD + 10, ROT_PAD + 18, "start"],
-      ["leading", ROT_PAD + ROT_PLOT - 10, ROT_PAD + 18, "end"],
-      ["lagging", ROT_PAD + 10, ROT_PAD + ROT_PLOT - 10, "start"],
-      ["weakening", ROT_PAD + ROT_PLOT - 10, ROT_PAD + ROT_PLOT - 10, "end"],
+      [ct("improving", "改善"), ROT_PAD + 10, ROT_PAD + 18, "start"],
+      [ct("leading", "领先"), ROT_PAD + ROT_PLOT - 10, ROT_PAD + 18, "end"],
+      [ct("lagging", "落后"), ROT_PAD + 10, ROT_PAD + ROT_PLOT - 10, "start"],
+      [ct("weakening", "走弱"), ROT_PAD + ROT_PLOT - 10, ROT_PAD + ROT_PLOT - 10, "end"],
     ];
-    for (const [name, lx, ly, anchor] of labels) {
+    for (const [text, lx, ly, anchor] of labels) {
       parts.push(
         `<text class="rot-label" x="${lx}" y="${ly}" text-anchor="${anchor}">${escapeXml(
-          ct(
-            name,
-            name === "leading" ? "领先" : name === "improving" ? "改善" : name === "weakening" ? "走弱" : "落后",
-          ),
+          text,
         )}</text>`,
       );
     }
