@@ -327,6 +327,83 @@ cheap, and already wired into the dashboard contract; the HMM is research
 context until calibration and out-of-sample evidence justify promotion.
 Promoting it would relabel dashboards, which is a separate, explicit change.
 
+### Model card and version pinning
+
+`janus regime card [--json]` prints the static card from
+`core/janus/analysis/regime_model.py`. It records the feature list, the
+252-row default window and 60-row minimum, the two state names and their
+volatility ordering, the known failure modes, the exchangeability assumption,
+and the promotion criteria. Every `RegimeProbabilityReport` already pins
+`model_version` and a SHA-256 `digest` over its seed, window and posterior, so
+a consumer can reject an unknown version instead of silently reading a
+different model.
+
+### Out-of-sample evaluation
+
+`janus regime evaluate` compares the HMM label with the rule-based label as a
+*calibration slice*. It is deliberately not a forecast model:
+
+```bash
+# Prices are date,close[,breadth]; forecasts default to the settled ledger.
+janus regime evaluate \
+  --prices prices.csv \
+  --forecasts settled.csv \
+  --as-of 2026-02-01T00:00:00Z \
+  --bootstrap 1000 --min-bin 5 --json
+# A store-backed run:
+janus regime evaluate --prices prices.csv --db janus.db
+```
+
+The forecasts CSV is `prediction_id,as_of,probability,outcome,realized_at
+[,horizon]`. The protocol is:
+
+- Both label sets are point-in-time. The HMM is refit at each distinct
+  prediction `as_of` (or at evenly spaced folds under `--max-folds`) on rows
+  at or before that instant; the rule label comes from the same trailing
+  features. A prediction before the first usable fold is `insufficient`, not
+  forward-fitted.
+- For each forecast, the base rate for its label is estimated only from
+  outcomes whose `realized_at` is at or before that forecast's `as_of`, with
+  Laplace smoothing. A label needs `--min-bin` earlier outcomes before it is
+  scored.
+- The paired difference (rule Brier minus HMM Brier) is bootstrapped over
+  predictions. The verdict is `hmm_better` only when the 95% interval is
+  entirely above zero, `rule_better` when it is entirely below, and
+  `inconclusive` otherwise.
+- A negative or inconclusive result is printed and exits zero. Only
+  `--require-improvement` turns the verdict into a gate. Nothing is promoted:
+  the result is evidence for a separate dashboard-contract change.
+
+`by_regime` also reports the forecast Brier and the calibration gap
+(`|mean probability - observed rate|`) per label, so a reader can see which
+cohort carried the difference. The report carries the model card and its own
+digest, so the same prices, forecasts and seed reproduce it exactly.
+
+### Regime-sliced drift provenance
+
+`build_drift_report` and `build_dashboard_drift` accept `regime_source` and
+`regime_version`, and both the JSON and the dashboard block always name them.
+The defaults are `caller-supplied` / `unversioned`; an HMM-labelled report
+passes `gaussian-hmm` / `regime-hmm-v1`. `janus regime drift --prices ... --db
+...` builds that report directly from settled forecasts, so a drift alert can
+be traced to the model that defined the cohorts.
+
+The limit is exchangeability: a forecast cohort is treated as comparable
+within a label until the market changes. A drift alert can therefore mean the
+label stopped meaning the same thing, not only that reliability moved. The
+report says so in its `limitations` and names the source and version that
+would have to be re-evaluated before changing the slice.
+
+### Evaluation limits
+
+The score tests the *label* as a slicing variable, not the HMM's posterior
+calibration. A regime label can group forecasts well and still produce an
+overconfident posterior, or vice versa. The base rate is a deliberately simple
+recalibration; a production promotion would compare it with the existing
+isotonic and decay-weighted calibrators, on a larger and more varied sample,
+with a pre-registered decision rule. Until then the rule-based label remains
+the default and the HMM stays an opt-in research field.
+
 ## Sector rotation
 
 `rrg_coordinates` is a **simplified** Relative Rotation Graph: RS ratio and RS

@@ -7847,3 +7847,272 @@ def retrieve_cite(
         f"{citation.source} {citation.published_at.isoformat()}"
     )
     typer.echo(citation.excerpt)
+
+
+regime_app = typer.Typer(
+    help="Regime probabilities, model cards, calibration evaluation and drift."
+)
+app.add_typer(regime_app, name="regime")
+
+
+@regime_app.command("card")
+def regime_card(
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the static model card: features, window, version and failure modes."""
+
+    from .analysis.regime_model import model_card
+
+    card = model_card()
+    if as_json:
+        _emit_json(card)
+        return
+    window = card["training_window"]
+    typer.echo(
+        f"{card['model']} {card['model_version']} "
+        f"features={','.join(card['features'])} "
+        f"window={window['default_rows']} min={window['minimum_rows']}"
+    )
+    typer.echo(f"status: {card['evaluation']['status']}")
+    for mode in card["known_failure_modes"]:
+        typer.echo(f"failure: {mode}")
+
+
+@regime_app.command("evaluate")
+def regime_evaluate(
+    prices: Path = typer.Option(
+        ..., "--prices", help="CSV with date,close[,breadth]"
+    ),
+    forecasts: Optional[Path] = typer.Option(
+        None, "--forecasts", help="CSV of settled forecasts (default: the store)"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Evaluate only information available at this instant"
+    ),
+    window: Optional[int] = typer.Option(
+        None, "--window", help="Trailing rows per HMM fit (default: model default)"
+    ),
+    seed: int = typer.Option(7, "--seed", help="Deterministic HMM and bootstrap seed"),
+    n_states: int = typer.Option(2, "--states", help="HMM states"),
+    max_folds: int = typer.Option(
+        120, "--max-folds", help="Maximum walk-forward refits"
+    ),
+    min_bin: int = typer.Option(
+        5, "--min-bin", help="Earlier outcomes needed before a label is scored"
+    ),
+    bootstrap: int = typer.Option(
+        1000, "--bootstrap", help="Bootstrap resamples for the paired interval"
+    ),
+    require_improvement: bool = typer.Option(
+        False,
+        "--require-improvement",
+        help="Exit 1 unless the HMM slice wins with an interval above zero",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compare HMM and rule-based regime slices out of sample.
+
+    The score is temporal: a label's base rate is estimated only from outcomes
+    realised before the forecast's own ``as_of``. A negative result is printed
+    and exits zero; only ``--require-improvement`` turns it into a gate.
+    """
+
+    from .analysis.regime_eval import (
+        RegimeEvaluationError,
+        evaluate_regime_slices,
+        read_forecast_csv,
+        read_price_csv,
+        store_forecasts,
+    )
+    from .analysis.regime_model import (
+        DEFAULT_WINDOW,
+        InsufficientRegimeHistory,
+        NonFiniteRegimeFeature,
+        RegimeModelError,
+    )
+
+    if bootstrap < 0:
+        raise typer.BadParameter("--bootstrap must be non-negative")
+    if min_bin < 1:
+        raise typer.BadParameter("--min-bin must be at least 1")
+    if max_folds < 1:
+        raise typer.BadParameter("--max-folds must be at least 1")
+    if n_states < 2:
+        raise typer.BadParameter("--states must be at least 2")
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    try:
+        frame = read_price_csv(prices)
+        if forecasts is not None:
+            samples = read_forecast_csv(forecasts)
+        else:
+            store = _open_store(db)
+            try:
+                samples = store_forecasts(store, as_of=stamp)
+            finally:
+                store.close()
+        report = evaluate_regime_slices(
+            samples,
+            frame,
+            as_of=stamp,
+            window=(
+                DEFAULT_WINDOW if window is None else int(window)
+            ),
+            seed=seed,
+            n_states=n_states,
+            max_folds=max_folds,
+            min_bin=min_bin,
+            bootstrap=bootstrap,
+        )
+    except (
+        OSError,
+        RegimeEvaluationError,
+        RegimeModelError,
+        InsufficientRegimeHistory,
+        NonFiniteRegimeFeature,
+    ) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    if as_json:
+        _emit_json(report)
+    else:
+        score = report["score"]
+        low = score["ci_low"]
+        high = score["ci_high"]
+        interval = (
+            "unavailable"
+            if low is None or high is None
+            else f"[{low:+.4f}, {high:+.4f}]"
+        )
+        typer.echo(
+            f"samples={report['samples']} scored={score['scored_pairs']} "
+            f"folds={report['folds']}"
+        )
+        typer.echo(
+            f"hmm_brier={score['hmm_brier']} rule_brier={score['rule_brier']} "
+            f"delta={score['delta']} ci95={interval}"
+        )
+        typer.echo(f"verdict={score['verdict']} (default remains rule-based)")
+        if score["verdict"] != "hmm_better":
+            typer.echo(
+                "negative or inconclusive result: the rule-based label remains "
+                "the dashboard default",
+                err=True,
+            )
+    if require_improvement and report["score"]["verdict"] != "hmm_better":
+        raise typer.Exit(code=1)
+
+
+@regime_app.command("drift")
+def regime_drift(
+    prices: Path = typer.Option(
+        ..., "--prices", help="CSV with date,close[,breadth]"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Cut settled outcomes at this instant"
+    ),
+    window: Optional[int] = typer.Option(
+        None, "--window", help="Trailing rows per HMM fit (default: model default)"
+    ),
+    seed: int = typer.Option(7, "--seed", help="Deterministic HMM seed"),
+    n_states: int = typer.Option(2, "--states", help="HMM states"),
+    window_days: int = typer.Option(
+        30, "--window-days", help="Recent cohort window in days"
+    ),
+    baseline_days: int = typer.Option(
+        90, "--baseline-days", help="Preceding baseline window in days"
+    ),
+    min_samples: int = typer.Option(
+        20, "--min-samples", help="Settled forecasts needed per window"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Build a regime-sliced drift report labelled by the HMM.
+
+    The report names ``regime_source`` and ``regime_version`` so a reader can
+    tell an HMM slice from a caller-supplied rule slice.
+    """
+
+    from .analysis.regime_eval import (
+        RegimeEvaluationError,
+        assign_regime_labels,
+        read_price_csv,
+        store_forecasts,
+    )
+    from .analysis.regime_model import (
+        DEFAULT_WINDOW,
+        MODEL_FAMILY,
+        MODEL_VERSION,
+        RegimeModelError,
+    )
+    from .forecast.drift import DriftError, SettledPoint, build_drift_report
+
+    if min_samples < 1:
+        raise typer.BadParameter("--min-samples must be at least 1")
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    store = _open_store(db)
+    try:
+        samples = store_forecasts(store, as_of=stamp)
+    finally:
+        store.close()
+    if len(samples) < min_samples:
+        raise typer.BadParameter(
+            f"only {len(samples)} settled binary forecasts; "
+            f"--min-samples is {min_samples}"
+        )
+    if stamp is None:
+        stamp = max(sample.realized_at for sample in samples)
+    try:
+        frame = read_price_csv(prices)
+        labels = assign_regime_labels(
+            frame,
+            [sample.as_of for sample in samples],
+            window=DEFAULT_WINDOW if window is None else int(window),
+            seed=seed,
+            n_states=n_states,
+        )
+    except (OSError, RegimeEvaluationError, RegimeModelError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    by_stamp = {label.as_of: label for label in labels}
+    points = [
+        SettledPoint(
+            prediction_id=sample.prediction_id,
+            outcome_id=sample.prediction_id,
+            probability=sample.probability,
+            outcome=float(sample.outcome),
+            realized_at=sample.realized_at,
+            source="ledger",
+            horizon=sample.horizon,
+            regime=by_stamp[sample.as_of].hmm,
+        )
+        for sample in samples
+        if sample.as_of in by_stamp
+    ]
+    try:
+        report = build_drift_report(
+            points,
+            as_of=stamp,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            regime_source=MODEL_FAMILY,
+            regime_version=MODEL_VERSION,
+        )
+    except (DriftError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    payload = report.to_dict()
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"status={payload['status']} regime_source={payload['regime_source']} "
+        f"regime_version={payload['regime_version']} slices={len(payload['slices'])}"
+    )
+    for item in payload["slices"]:
+        if item["kind"] != "regime":
+            continue
+        typer.echo(
+            f"regime {item['label']}: status={item['status']} "
+            f"recent={item['n_recent']} baseline={item['n_baseline']}"
+        )
