@@ -1,5 +1,10 @@
 .PHONY: install install-hooks test coverage schema lint sast fuzz format demo merge-pr release release-image clean backlog-check backlog-render
 
+# The coverage floor lives here, not in a second literal in ci.yml: the
+# `coverage` job runs this target, so a local reading and the gate cannot
+# disagree about what "covered enough" means (#674).
+COVERAGE_MIN ?= 50
+
 install:
 	uv sync --extra dev
 
@@ -13,7 +18,7 @@ test:
 	uv run pytest
 
 coverage:
-	uv run pytest --cov=janus --cov-report=term-missing
+	uv run pytest --cov=janus --cov-report=term-missing --cov-fail-under=$(COVERAGE_MIN)
 
 schema:
 	uv run janus schema check
