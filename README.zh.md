@@ -173,6 +173,7 @@ as-of 查询只看 `published_at` 和有效期。未来的数据可以已经在�
 
 ```bash
 uv sync --extra dev
+uv run janus quickstart
 uv run janus demo
 uv run pytest
 ```

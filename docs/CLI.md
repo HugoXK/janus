@@ -128,6 +128,19 @@ The key sets of the two list commands live in `tests/golden/`
 `tests/test_cli_commands.py`; adding or renaming a key is an API change and has
 to update the golden file in the same pull request.
 
+## First run
+
+`janus quickstart` initialises the store, prints the version, schema and
+database path, and shows the shortest path to the console. It is idempotent: it
+never overwrites an existing store, so it is safe to run again.
+
+```bash
+janus quickstart
+janus quickstart --serve          # the same setup, then the local API
+```
+
+The same command is the first step in [docs/quickstart.md](quickstart.md).
+
 ## A full loop
 
 The store is a file, so every command can share one with `--db` (or `JANUS_DB`).

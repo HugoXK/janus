@@ -1,0 +1,4 @@
+# Hong Kong. Symbol mapping lands with the HK adapter tracked in #729.
+0700.HK
+9988.HK
+1299.HK

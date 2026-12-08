@@ -1,0 +1,4 @@
+# US large caps. `janus ingest --source yfinance --entities AAPL,MSFT,NVDA`.
+AAPL
+MSFT
+NVDA

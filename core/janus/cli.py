@@ -361,6 +361,59 @@ def demo() -> None:
     run_demo()
 
 
+def _quickstart_counts(store: JanusStore) -> dict[str, int]:
+    """Row counts for the three surfaces a first-time reader looks for."""
+
+    queries = {
+        "observations": "SELECT COUNT(*) FROM observation",
+        "theses": "SELECT COUNT(*) FROM thesis",
+        "forecasts": "SELECT COUNT(*) FROM prediction",
+    }
+    counts: dict[str, int] = {}
+    for name, sql in queries.items():
+        row = store.connection.execute(sql).fetchone()
+        counts[name] = int(row[0]) if row is not None else 0
+    return counts
+
+
+@app.command()
+def quickstart(
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    serve_api: bool = typer.Option(
+        False, "--serve", help="Start the local API after setup"
+    ),
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
+    port: int = typer.Option(8766, "--port", help="Bind port"),
+) -> None:
+    """Initialise a local store and print the shortest path to the console."""
+
+    settings = load_settings()
+    store = _open_store(db)
+    try:
+        counts = _quickstart_counts(store)
+    finally:
+        store.close()
+
+    path = db or settings.database
+    typer.echo("Janus quickstart")
+    typer.echo(f"version:      {__version__} (schema {SCHEMA_VERSION})")
+    typer.echo(f"database:     {path}")
+    typer.echo(f"observations: {counts['observations']}")
+    typer.echo(f"theses:       {counts['theses']}")
+    typer.echo(f"forecasts:    {counts['forecasts']}")
+    typer.echo("")
+    if counts["observations"] == 0:
+        typer.echo("The store is empty. Ingest a source to write the first rows.")
+    typer.echo("Next:")
+    typer.echo(
+        "  janus ingest --source yfinance --entities AAPL "
+        "--start 2024-01-01 --end 2024-12-31"
+    )
+    typer.echo(f"  janus serve --db {path}")
+    if serve_api:
+        serve(host=host, port=port, db=db, team_tokens=None, audit_log=None)
+
+
 @app.command()
 def asof(
     entity: str = typer.Argument(..., help="Entity id, e.g. ACME"),
