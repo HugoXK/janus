@@ -56,7 +56,7 @@ it as a failed build.
 
 ```sh
 uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
-    --sig dist/MANIFEST.sig --expect-tag v0.1.0
+    --sig dist/MANIFEST.sig --expect-tag v0.2.0
 ```
 
 `--sig` checks the signature against the manifest bytes and reports

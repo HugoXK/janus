@@ -27,6 +27,7 @@ nav:
       - "CLI": CLI.md
       - "Examples: three case studies that show the loop": EXAMPLES.md
       - "Technical report: point-in-time memory, calibration and persona weighting": TECHNICAL-REPORT.md
+      - "Productization roadmap (0.3.0)": PRODUCTIZATION.md
   - Memory and data:
       - "Data model": DATA_MODEL.md
       - "Ingestion": INGESTION.md

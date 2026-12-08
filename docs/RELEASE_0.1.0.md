@@ -1,7 +1,8 @@
 # v0.1.0 release plan
 
-**Status:** v0.1.0 is released. v0.1.1 is in progress: process hardening is
-merged; the data spine (GDELT/RSS, scheduler, data quality) is in review.
+**Status:** v0.1.0 is released. The current release line is v0.2.0; see the
+[CHANGELOG](https://github.com/HugoXK/janus/blob/main/CHANGELOG.md) for what
+shipped after this plan.
 
 ## Goal
 
