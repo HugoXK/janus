@@ -434,6 +434,7 @@ def asof(
     limit: Optional[int] = typer.Option(None, help="Maximum rows"),
     offset: int = typer.Option(0, help="Rows to skip"),
     db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit the cut as one JSON document"),
 ) -> None:
     """Query observations published at or before a point in time.
 
@@ -464,6 +465,21 @@ def asof(
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    if as_json:
+        row_keys = ("id", "entity_id", "kind", "source", "published_at", "observed_at", "value")
+        document = {
+            "as_of": stamp.isoformat(),
+            "mode": mode,
+            "snapshot": snapshot,
+            "limit": limit,
+            "offset": offset,
+            "rows": [
+                {key: row.model_dump(mode="json")[key] for key in row_keys}
+                for row in rows
+            ],
+        }
+        typer.echo(json.dumps(document, sort_keys=True))
+        return
     typer.echo(
         f"{len(rows)} observation(s) for {entity} as of {stamp.isoformat()} "
         f"(mode={mode}, snapshot={snapshot or '-'})"
