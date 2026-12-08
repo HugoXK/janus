@@ -50,6 +50,10 @@ same instant over the same rows is idempotent; a different vector at an
 existing instant is a `conflict` (exit `1`) until `--allow-revision` is given.
 `--features FILE` remains the path for a vector computed elsewhere.
 
+`janus asof ENTITY WHEN` prints the observations visible at `WHEN`; `--json`
+emits `{as_of, mode, snapshot, limit, offset, rows}` with each row's `id`,
+`entity_id`, `kind`, `source`, `published_at`, `observed_at` and `value`.
+
 ## `--as-of`, and what "now" means
 
 In these six groups, every command that selects a point-in-time view takes
