@@ -304,6 +304,20 @@ janus demo
 
 The demo is fully offline. It uses no API key and no network.
 
+## Environment variables
+
+The loader reads these variables; a CLI flag wins over the environment, which
+wins over `config.toml`, and the default applies only when none is set.
+
+| Variable | Setting | Default | Accepted shape |
+| --- | --- | --- | --- |
+| `JANUS_HOME` | data directory (`home`) | `~/.janus` | filesystem path; `~` is expanded |
+| `JANUS_DB` | SQLite store (`db_path`) | `<home>/janus.db` | filesystem path; `~` is expanded |
+| `JANUS_CONFIG` | config file | `<home>/config.toml` | filesystem path; `~` is expanded |
+| `JANUS_TIMEZONE` | rendered timestamp zone (`timezone`) | `UTC` | IANA name such as `Asia/Shanghai`; an unknown name is refused |
+| `JANUS_LOG_LEVEL` | log threshold (`log_level`) | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; upper-cased |
+| `JANUS_DSN` | Postgres DSN (`dsn`) | unset | refused by name: this tree stores SQLite only |
+
 ## The web console
 
 `core/janus/web/` ships a no-build console: plain HTML, CSS and JavaScript, no

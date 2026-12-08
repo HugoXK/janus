@@ -196,6 +196,19 @@ janus demo
 
 Demo 完全离线，不需要 API key，也不需要网络。
 
+## 环境变量
+
+加载器读取以下变量；命令行参数优先于环境变量，环境变量优先于 `config.toml`，都未设置时使用默认值。
+
+| 变量 | 设置项 | 默认值 | 可接受形式 |
+| --- | --- | --- | --- |
+| `JANUS_HOME` | 数据目录（`home`） | `~/.janus` | 文件系统路径；会展开 `~` |
+| `JANUS_DB` | SQLite 存储（`db_path`） | `<home>/janus.db` | 文件系统路径；会展开 `~` |
+| `JANUS_CONFIG` | 配置文件 | `<home>/config.toml` | 文件系统路径；会展开 `~` |
+| `JANUS_TIMEZONE` | 时间戳渲染时区（`timezone`） | `UTC` | IANA 名称，如 `Asia/Shanghai`；未知名称会被拒绝 |
+| `JANUS_LOG_LEVEL` | 日志阈值（`log_level`） | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR` 或 `CRITICAL`；会转为大写 |
+| `JANUS_DSN` | Postgres DSN（`dsn`） | 未设置 | 按名称拒绝：本仓库只存 SQLite |
+
 ## 网页控制台
 
 `core/janus/web/` 是无需构建的控制台：原生 HTML、CSS 和 JavaScript，

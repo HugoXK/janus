@@ -82,6 +82,10 @@ rendered as the two characters `\n` / `\r`, so one key is always one line — an
 `reset()` clears them. Labels are masked by the logging redactor before they are
 stored. There is no `janus metrics` CLI yet. Nothing is pushed anywhere.
 
+The full loader surface, including `JANUS_LOG_LEVEL` and
+`JANUS_TIMEZONE`, is in the
+[environment variables table](https://github.com/HugoXK/janus/blob/main/README.md#environment-variables).
+
 A label that is a `datetime` must be timezone-aware: a naive value names no
 fixed instant, so `metrics.increment()` and `logging.correlation_stamp()` raise
 `ValueError` rather than printing a second spelling of an instant nobody can
