@@ -282,3 +282,74 @@ def test_the_reference_doc_does_not_deny_the_allocator() -> None:
 
     assert "No optimiser." not in doc
     assert "portfolio optimize" in doc
+
+
+def _current_file(tmp_path: Path, weights: dict[str, float]) -> Path:
+    path = tmp_path / "current.json"
+    path.write_text(json.dumps(weights), encoding="utf-8")
+    return path
+
+
+def test_cli_refuses_a_turnover_cap_the_box_makes_impossible(tmp_path: Path) -> None:
+    prices = tmp_path / "prices.csv"
+    _write_prices(prices)
+    current = _current_file(tmp_path, {"AAA": 0.5})
+
+    result = runner.invoke(
+        app,
+        [
+            "portfolio",
+            "optimize",
+            "--prices",
+            str(prices),
+            "--as-of",
+            AS_OF.isoformat(),
+            "--return",
+            "AAA=0.10",
+            "--return",
+            "BBB=0.08",
+            "--return",
+            "CCC=0.06",
+            "--max-weight",
+            "0.1",
+            "--gross",
+            "0.95",
+            "--current",
+            str(current),
+            "--max-turnover",
+            "0.05",
+        ],
+    )
+
+    assert result.exit_code == 3, result.output
+    assert "turnover cap 0.05 cannot be met" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_refuses_a_current_name_the_panel_does_not_price(tmp_path: Path) -> None:
+    prices = tmp_path / "prices.csv"
+    _write_prices(prices)
+    current = _current_file(tmp_path, {"AAA": 0.1, "ZZZ": 0.6})
+
+    result = runner.invoke(
+        app,
+        [
+            "portfolio",
+            "optimize",
+            "--prices",
+            str(prices),
+            "--as-of",
+            AS_OF.isoformat(),
+            "--return",
+            "AAA=0.10",
+            "--return",
+            "BBB=0.08",
+            "--return",
+            "CCC=0.06",
+            "--current",
+            str(current),
+        ],
+    )
+
+    assert result.exit_code == 3, result.output
+    assert "current_weights names outside the covariance panel: ZZZ" in result.output
