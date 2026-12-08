@@ -225,3 +225,60 @@ def test_cli_rejects_a_naive_as_of_at_the_usage_boundary(tmp_path: Path) -> None
 
     assert result.exit_code == 2
     assert "timezone" in result.output.lower()
+
+
+def test_a_turnover_cap_that_the_projection_cannot_keep_is_a_typed_refusal() -> None:
+    """A held name above the box needs turnover the caller forbade.
+
+    Interpolating toward ``--current`` and then re-projecting can push the
+    realised move back over the cap; that case must be a refusal, never a
+    report that keeps ``status=ok`` while ``turnover`` exceeds ``--max-turnover``.
+    """
+
+    with pytest.raises(InfeasibleConstraints, match="turnover"):
+        optimize(
+            _covariance(),
+            {"AAA": 0.10, "BBB": 0.08, "CCC": 0.06},
+            as_of=AS_OF,
+            max_weight=0.10,
+            gross=0.95,
+            current_weights={"AAA": 0.5, "BBB": 0.0, "CCC": 0.0},
+            max_turnover=0.05,
+        )
+
+
+def test_a_feasible_turnover_cap_is_kept_on_the_reported_weights() -> None:
+    report = optimize(
+        _covariance(),
+        {"AAA": 0.10, "BBB": 0.08, "CCC": 0.06},
+        as_of=AS_OF,
+        max_weight=0.10,
+        gross=0.95,
+        current_weights={"AAA": 0.5, "BBB": 0.0, "CCC": 0.0},
+        max_turnover=0.30,
+    )
+
+    assert report.status == "ok"
+    assert report.turnover <= 0.30 + 1e-12
+
+
+def test_a_current_weight_outside_the_panel_is_refused_by_name() -> None:
+    """A held name with no price cannot be traded or priced; dropping it
+    understates turnover, cost and cash, so it is refused instead."""
+
+    with pytest.raises(OptimizerError, match="ZZZ"):
+        optimize(
+            _covariance(),
+            {"AAA": 0.10, "BBB": 0.08, "CCC": 0.06},
+            as_of=AS_OF,
+            current_weights={"AAA": 0.1, "ZZZ": 0.6},
+        )
+
+
+def test_the_reference_doc_does_not_deny_the_allocator() -> None:
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "PORTFOLIO.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "No optimiser." not in doc
+    assert "portfolio optimize" in doc

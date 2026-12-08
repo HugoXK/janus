@@ -201,6 +201,66 @@ def _project(
     raise InfeasibleConstraints("constraints did not converge to a feasible projection")
 
 
+def _turnover(weights: np.ndarray, current: np.ndarray) -> tuple[float, float]:
+    """Traded notional and the one-way turnover ``0.5 * Σ|w - w₀|``."""
+
+    traded = float(np.abs(weights - current).sum())
+    return traded, 0.5 * traded
+
+
+def _fit_turnover_cap(
+    weights: np.ndarray,
+    current: np.ndarray,
+    *,
+    cap: float,
+    max_weight: float,
+    gross: float,
+    sector_of: Mapping[str, str],
+    symbols: tuple[str, ...],
+    sector_max: Mapping[str, float],
+) -> np.ndarray:
+    """Shrink the move toward the current book until the cap holds.
+
+    Interpolating and then re-projecting is not enough: the box clip can push a
+    held name back under ``max_weight``, which *adds* distance from the current
+    book, so the realised turnover can end up above the cap the caller set. The
+    largest feasible step towards the optimised weights is found by bisection on
+    the weights that projection actually returns, and a book that already needs
+    more turnover than the cap allows (a held name above the box, a gross book
+    over the cap) is refused by name instead of reported as ``status=ok``.
+    """
+
+    def candidate(alpha: float) -> tuple[np.ndarray, float]:
+        projected = _project(
+            current + alpha * (weights - current),
+            max_weight=max_weight,
+            gross=gross,
+            sector_of=sector_of,
+            symbols=symbols,
+            sector_max=sector_max,
+        )
+        return projected, _turnover(projected, current)[1]
+
+    best_weights, best_turnover = candidate(0.0)
+    if best_turnover > cap + TOLERANCE:
+        raise InfeasibleConstraints(
+            f"turnover cap {cap} cannot be met: the current book already needs "
+            f"turnover {best_turnover} once the position, gross and sector caps "
+            "are applied"
+        )
+    if _turnover(weights, current)[1] <= cap + TOLERANCE:
+        return weights
+    low, high = 0.0, 1.0
+    for _ in range(80):
+        middle = 0.5 * (low + high)
+        projected, realised = candidate(middle)
+        if realised <= cap + TOLERANCE:
+            low, best_weights, best_turnover = middle, projected, realised
+        else:
+            high = middle
+    return best_weights
+
+
 def _mean_variance(
     mu: np.ndarray, covariance: np.ndarray, risk_aversion: float
 ) -> np.ndarray:
@@ -266,7 +326,12 @@ def optimize(
     in ``covariance``. ``gross`` is the maximum invested share; the remainder is
     cash. ``sector_max`` is a cap on each named sector's gross weight.
     ``max_turnover`` limits the one-way turnover ``0.5 * Σ|w - w₀|``, and
-    ``cost_bps`` prices the traded notional ``Σ|w - w₀|``.
+    ``cost_bps`` prices the traded notional ``Σ|w - w₀|``. A cap no book can
+    satisfy while keeping the position, gross and sector caps is an
+    ``InfeasibleConstraints`` refusal, never a report whose ``turnover`` exceeds
+    the cap. ``current_weights`` must name only symbols in ``covariance``: a
+    held name with no price cannot be valued or traded here, so it is refused
+    rather than dropped, which would understate turnover, cost and cash.
     """
 
     if objective not in ("mean-variance", "risk-parity"):
@@ -313,6 +378,20 @@ def optimize(
         raise OptimizerError("sector_max must be non-negative")
     current = np.zeros(len(symbols))
     if current_weights is not None:
+        known = set(symbols)
+        outside = sorted(
+            str(symbol)
+            for symbol, value in current_weights.items()
+            if str(symbol) not in known
+            and _finite(value, f"current_weights[{symbol}]") != 0.0
+        )
+        if outside:
+            # A held name with no price in the panel cannot be valued, traded or
+            # capped here; skipping it would understate turnover, cost and cash.
+            raise OptimizerError(
+                "current_weights names outside the covariance panel: "
+                + ", ".join(outside)
+            )
         for index, symbol in enumerate(symbols):
             value = float(current_weights.get(symbol, 0.0))
             if value < 0.0 or not math.isfinite(value):
@@ -332,23 +411,19 @@ def optimize(
         sector_max=caps,
     )
 
-    turnover = 0.5 * float(np.abs(weights - current).sum())
-    if max_turnover is not None and turnover > max_turnover + 1e-12:
-        if max_turnover == 0.0:
-            weights = current.copy()
-        else:
-            alpha = max_turnover / turnover
-            weights = current + alpha * (weights - current)
-        weights = _project(
+    traded, turnover = _turnover(weights, current)
+    if max_turnover is not None and turnover > max_turnover + TOLERANCE:
+        weights = _fit_turnover_cap(
             weights,
+            current,
+            cap=max_turnover,
             max_weight=max_weight,
             gross=gross,
             sector_of=sectors,
             symbols=symbols,
             sector_max=caps,
         )
-    traded = float(np.abs(weights - current).sum())
-    turnover = 0.5 * traded
+    traded, turnover = _turnover(weights, current)
     cost = traded * cost_bps / 10_000.0
 
     rounded = np.asarray([_canonical(value) for value in weights])
