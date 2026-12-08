@@ -441,3 +441,37 @@ def test_write_keeps_both_generated_sections_in_the_marked_segment(
     assert "Sample fragments" in segment
     assert "JAN-901" in segment
     assert check(fragments, target) == 0
+
+
+EXPECTED_SAMPLE_HEADING = "### Sample fragments (fixtures, not commitments)"
+
+
+def test_the_sample_block_uses_the_specified_heading_and_order(
+    tmp_path: Path,
+) -> None:
+    """#677 AC1: plan table, one blank line, the fixed heading, one blank
+    line, then the sample table -- and nothing between the heading and its
+    table."""
+
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    _fragment(fragments, "JAN-901.md", _sample_row("JAN-901"))
+
+    expected = f"{_table(_row('JAN-001'))}\n{EXPECTED_SAMPLE_HEADING}\n\n{_table(_sample_row('JAN-901'))}"
+    assert render(fragments) == expected
+
+
+def test_the_plan_section_holds_no_example_row(tmp_path: Path) -> None:
+    """#677 AC3, as ruled by the Dev Lead: the plan section (everything before
+    the sample heading) carries no ``example`` status row. The sample rows keep
+    their literal ``example`` cell, so the file-wide count stays 3 on this
+    tree."""
+
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    _fragment(fragments, "JAN-901.md", _sample_row("JAN-901"))
+    _fragment(fragments, "JAN-902.md", _sample_row("JAN-902"))
+
+    plan, _, samples = render(fragments).partition(EXPECTED_SAMPLE_HEADING)
+    assert "| example |" not in plan
+    assert samples.count("| example |") == 2

@@ -39,11 +39,7 @@ summary further down stays as history.
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
 | JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
 
-### Sample fragments — not backlog commitments
-
-These rows are the sample fragments that ship with the tool, not backlog
-commitments. They stay in the repository so the fragment format has a
-working example.
+### Sample fragments (fixtures, not commitments)
 
 | Id | Area | Priority | Status | Title |
 | --- | --- | --- | --- | --- |

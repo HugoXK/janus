@@ -31,12 +31,7 @@ DEFAULT_FRAGMENTS = Path("docs/backlog")
 DEFAULT_TARGET = Path("docs/BACKLOG.md")
 COLUMNS = ("Id", "Area", "Priority", "Status", "Title")
 SAMPLE_STATUS = "example"
-SAMPLE_HEADING = "### Sample fragments — not backlog commitments"
-SAMPLE_NOTE = (
-    "These rows are the sample fragments that ship with the tool, not backlog",
-    "commitments. They stay in the repository so the fragment format has a",
-    "working example.",
-)
+SAMPLE_HEADING = "### Sample fragments (fixtures, not commitments)"
 
 
 def render(fragments_dir: Path | str) -> str:
@@ -93,7 +88,7 @@ def render(fragments_dir: Path | str) -> str:
         # The samples are fixtures for the fragment format, not plan entries.
         # A separate, labelled block keeps them machine-checkable without
         # letting a reader mistake them for commitments (#677).
-        lines.extend(["", SAMPLE_HEADING, "", *SAMPLE_NOTE, ""])
+        lines.extend(["", SAMPLE_HEADING, ""])
         lines.extend(table(samples))
     return "\n".join(lines) + "\n"
 
