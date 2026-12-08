@@ -221,3 +221,10 @@ compression, and import path are unchanged; this uses them as-is.
 2. No restated data: use as-filed facts.
 3. No cherry-picking: report the full scenario set and the baseline.
 4. Keep the scenario file and the report in the same commit for reproducibility.
+
+## Publishing a pack
+
+A pack becomes comparable through a registry entry, not by editing this page.
+`docs/PACKS.md` defines the registry format, the `janus eval packs verify`
+publication gate, and the multi-pack leaderboard that keeps synthetic, real-data
+and holdout results separate.

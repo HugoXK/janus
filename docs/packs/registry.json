@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "packs": [
+    {
+      "id": "beliefbench-core-v1",
+      "version": "1.0.0",
+      "kind": "synthetic",
+      "pack": "../../core/janus/eval/packs/beliefbench_core.json",
+      "manifest": null,
+      "licence": "in-repo authored; no third-party benchmark text or licensed data"
+    },
+    {
+      "id": "beliefbench-holdout-v1",
+      "version": "1.0.0",
+      "kind": "holdout",
+      "pack": "../../core/janus/eval/packs/beliefbench_holdout.json",
+      "manifest": null,
+      "licence": "private holdout; results may not be used for tuning"
+    }
+  ]
+}

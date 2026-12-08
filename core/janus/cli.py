@@ -257,6 +257,9 @@ consensus_app = typer.Typer(help="Import and query consensus estimates and guida
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
+packs_app = typer.Typer(
+    help="Verify versioned scenario packs and build a multi-pack leaderboard."
+)
 exec_app = typer.Typer(
     help="Simulate fills, costs and capacity for a batch of orders over recorded liquidity."
 )
@@ -300,6 +303,7 @@ app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
 app.add_typer(eval_app, name="eval")
+eval_app.add_typer(packs_app, name="packs")
 app.add_typer(risk_app, name="risk")
 portfolio_app = typer.Typer(
     help="Paper portfolio: sizing, an append-only ledger, rebalancing and limits."
@@ -4412,6 +4416,98 @@ def eval_leaderboard(
         f"leaderboard {out} pack={bench.pack_id} scenarios={len(bench)} "
         f"pack_sha256={recorded['pack_sha256']}"
     )
+
+
+@packs_app.command("verify")
+def eval_packs_verify(
+    registry: Path = typer.Option(..., "--registry", help="Pack registry JSON"),
+    require_manifest: bool = typer.Option(
+        False,
+        "--require-manifest",
+        help="Also fail when a listed pack has no run manifest",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Load every registered pack and verify its identity, split and manifest.
+
+    A pack that cannot be loaded is reported by registry identity instead of
+    aborting the whole registry. Exit 1 when an entry is refused; with
+    ``--require-manifest``, exit 3 when a pack is listed but has no manifest.
+    """
+
+    from .eval.registry import RegistryError, load_registry, public_result, verify_registry
+
+    try:
+        entries = load_registry(registry)
+    except RegistryError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    results = verify_registry(entries)
+
+    if as_json:
+        _emit_json([public_result(item) for item in results])
+    else:
+        for item in results:
+            line = (
+                f"{item['kind']} {item['id']} {item['version']} "
+                f"status={item['status']}"
+            )
+            if "scenarios" in item:
+                line += f" scenarios={item['scenarios']}"
+            if item.get("reason"):
+                line += f" reason={item['reason']}"
+            typer.echo(line)
+
+    refused = [item for item in results if item["status"] == "refused"]
+    missing = [item for item in results if item["status"] == "manifest_missing"]
+    if refused:
+        typer.echo(
+            "registry FAILED: " + ", ".join(item["id"] for item in refused),
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if require_manifest and missing:
+        typer.echo(
+            "registry FAILED: no manifest for "
+            + ", ".join(item["id"] for item in missing),
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+
+@packs_app.command("leaderboard")
+def eval_packs_leaderboard(
+    registry: Path = typer.Option(..., "--registry", help="Pack registry JSON"),
+    out: Path = typer.Option(
+        ..., "--out", "-o", help="Markdown file to write the artefact to"
+    ),
+) -> None:
+    """Write one leaderboard section per pack, grouped by kind and never mixed."""
+
+    from .eval.registry import (
+        RegistryError,
+        load_registry,
+        verify_registry,
+        write_registry_leaderboard,
+    )
+
+    try:
+        entries = load_registry(registry)
+        results = verify_registry(entries)
+        write_registry_leaderboard(out, results)
+    except RegistryError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    counts = {kind: 0 for kind in ("synthetic", "real", "holdout")}
+    for item in results:
+        counts[item["kind"]] = counts.get(item["kind"], 0) + 1
+    excluded = [item["id"] for item in results if item["status"] != "ok"]
+    typer.echo(
+        f"leaderboard {out} packs={len(results)} "
+        + " ".join(f"{kind}={count}" for kind, count in counts.items())
+    )
+    if excluded:
+        typer.echo("excluded: " + ", ".join(excluded))
 
 
 # `janus beliefbench` is the same command as `janus eval beliefbench`: the CLI
