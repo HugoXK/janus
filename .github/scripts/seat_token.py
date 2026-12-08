@@ -674,7 +674,11 @@ def _publication_failure(
     a login, and the gate always goes through the attributed path.
     """
 
-    if any(author is None for _claim, author in at_head):
+    # The exemption is for a wholly operator-supplied run: bare file bodies
+    # carry no author. One unattributed claim must not switch the check off for
+    # the attributed seats beside it — that would let a hand-typed claim vouch
+    # for a digest nobody published (#703).
+    if all(author is None for _claim, author in at_head):
         return None
     seats = {claim.seat for claim, _ in at_head}
     publications = [

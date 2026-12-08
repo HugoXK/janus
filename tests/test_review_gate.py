@@ -548,6 +548,32 @@ SEAT_A = bytes([1] * 16).hex()
 SEAT_B = bytes([2] * 16).hex()
 
 
+def _claim_named(seat: str, digest: str) -> "seat_token.Claim":
+    return seat_token.Claim(seat=seat, head=HEAD, token_sha256=digest)
+
+
+def test_one_unattributed_claim_does_not_exempt_the_attributed_ones() -> None:
+    """#703: the bare-body exemption is all-or-nothing, not any.
+
+    A mixed list carries one operator-supplied claim and one real one. The old
+    `any(...)` returned None as soon as it met the first, so the real claim's
+    digest was never checked against a review-account publication.
+    """
+
+    real = _claim_named("Janus Reviewer 1", "1" * 64)
+    bare = _claim_named("Janus Reviewer 2", "2" * 64)
+    reason = seat_token._publication_failure(
+        [(real, "HugoXK"), (bare, None)], [], HEAD, "1" * 64
+    )
+    assert reason is not None
+    assert "no digest for the claim" in reason
+
+
+def test_a_wholly_unattributed_run_keeps_the_operator_exemption() -> None:
+    bare = _claim_named("Janus Reviewer 1", "1" * 64)
+    assert seat_token._publication_failure([(bare, None)], [], HEAD, "1" * 64) is None
+
+
 def test_a_t3_head_with_one_seat_is_refused(monkeypatch) -> None:
     """#556: T3 is the only tier whose count was enforced solely by merge-pr.sh."""
 
