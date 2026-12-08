@@ -29,7 +29,37 @@ Janus 有两张脸。**Memory** 记录你相信过什么、当时知道什么、
 
 大多数市场工具要么把你淹没在数据里，要么直接卖你一个预测。Janus 保留证据、记住推理，并在你错的时候告诉你。它本地优先、point-in-time、可审计。
 
+## 目录
+
+- [为什么叫 Janus](#为什么叫-janus)
+- [它是什么](#它是什么)
+- [它不是什么](#它不是什么)
+- [脚手架今天证明了什么](#脚手架今天证明了什么)
+- [功能状态](#功能状态)
+- [它是怎么工作的](#它是怎么工作的)
+- [架构](#架构)
+- [快速开始](#快速开始)
+- [网页控制台](#网页控制台)
+- [Demo 输出](#demo-输出)
+- [Command-line quickstart](#command-line-quickstart)
+- [数据源](#数据源)
+- [仓库结构](#仓库结构)
+- [路线图](#路线图)
+- [评测](#评测)
+- [安全与隐私](#安全与隐私)
+- [FAQ](#faq)
+- [发布](#发布)
+- [贡献](#贡献)
+- [License](#license)
+- [构建于](#构建于)
+
 ## 为什么叫 Janus
+
+```
+Observe → Analyze → Predict → Decide (paper) → Review → Calibrate → Improve
+   ↑                                                                    │
+   └──────────────────── memory / provenance ──────────────────────────┘
+```
 
 Janus 是罗马神话里的门神、过渡之神、开端与终结之神，**January（一月）** 就以他命名。市场充满门槛：每一次决策，都站在“已知”和“未知”之间。
 
@@ -293,6 +323,21 @@ This demo is research tooling, not investment advice.
 
 数字来自玩具样本，只演示机制，不代表能力。
 
+## Command-line quickstart
+
+```bash
+janus brief AAPL --json
+janus snapshot AAPL --as-of 2026-01-02T00:00:00+00:00 --out snap.json
+janus consensus import snapshot.json
+janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
+```
+
+`consensus` 读取支持 `--mode published|observed`（默认 `published`）。
+详见 [docs/CONSENSUS.md](docs/CONSENSUS.md)。
+
+六组命令（`thesis`、`forecast`、`review`、`persona`、`features`、`beliefbench`）的
+`--json` 形状与退出码见 [docs/CLI.md](docs/CLI.md)。
+
 ## 数据源
 
 默认免费，付费源只是增强。遵守每个数据源的服务条款，不要转售数据。
@@ -432,6 +477,22 @@ point-in-time 正确性和校准。LLM 不是最难的部分。
 
 **能上生产吗？**
 它是 `v0.2.0` 研究版：不变量和门禁有测试覆盖，但还没有发布真实市场成绩。用来探索、保留可审计的研究记录，不要用来管钱。
+
+## 发布
+
+版本字符串会在 `pyproject.toml`、`core/janus/__init__.py`、
+`dsh-plugin/package.json` 和 `package-lock.json` 之间交叉检查。
+
+```bash
+python3 scripts/release.py --root .          # check
+python3 scripts/release.py --bump 0.2.0      # dry-run
+python3 scripts/release.py --bump 0.2.0 --write --message "..."  # apply
+make release                                  # check + wheel/sdist + DSH tarball
+make release-image                            # local Docker image
+```
+
+tag workflow 会重新构建 Python 分发包、DSH 插件 tarball 和容器镜像，然后
+把产物上传到 GitHub release。
 
 ## 贡献
 

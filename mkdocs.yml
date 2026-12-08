@@ -64,6 +64,7 @@ nav:
       - "Data licensing and entitlement policy": LICENSING.md
       - "Review contract: a verdict belongs to a seat": REVIEW.md
       - "Review checklist": REVIEW-CHECKLIST.md
+      - "README parity allowlist": readme-parity-allowlist.md
       - "Janus backlog — 50 issues": BACKLOG.md
       - "Brand: Janus": BRAND.md
   - Reference:
