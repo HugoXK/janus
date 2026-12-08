@@ -114,7 +114,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
         with:
           node-version: 22
-      - run: npm install
+      # #681: the non-`ci` install form may rewrite `package-lock.json` in the
+      # runner, so a PR that edits `package.json` without regenerating the lock
+      # passed CI while `release.yml` (which runs `npm ci`) failed later — or
+      # never, when the runner re-resolved the lock and the committed copy kept
+      # drifting. `ci` verifies the committed lock instead of re-resolving it.
+      - run: npm ci
       - run: npm run check
       - run: npm test
       - run: npm run build
