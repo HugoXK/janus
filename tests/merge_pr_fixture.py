@@ -499,9 +499,11 @@ def run(
         "GH_MERGE_EXIT": "",
         "GH_MERGE_DELETE_FAIL": "",
         "PY_FAIL_MATCH": fail_match,
-        **(extra_env or {}),
     }
+    # The host environment must not turn the dry run on behind a test's back, but
+    # a test has to be able to: the pop runs before the overrides (#761).
     env.pop("MERGE_PR_DRY_RUN", None)
+    env.update(extra_env or {})
     result = subprocess.run(
         [
             "bash",

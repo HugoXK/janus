@@ -416,11 +416,28 @@ require_gated_head_ancestor() {
 
 # #702 AC7: `check-verdict` rc=0 is not consent from the merge endpoint — on
 # #701 stale failure rows held `mergeable_state` at `blocked`. Read it first.
+#
+# #761: `gh pr view --json` has no `mergeableState` field. That spelling is the
+# REST pull payload key; the GraphQL-backed field is `mergeStateStatus`, and the
+# old read was rejected by `gh` outright, leaving `stdout` empty — which is why
+# every merge died on the `*)` arm with the empty-read tell `mergeable=unknown`.
+# The enum is upper case (`CLEAN|UNSTABLE|BLOCKED|DIRTY|UNKNOWN|…`) while the
+# arms below speak lower case, so the value is downcased inside the same `-q`
+# expression that the read logs.
 require_mergeable() {
-  local mergeable state
-  if ! IFS=$'\t' read -r mergeable state <<<"$(gh pr view "$PR" -R "$REPO" \
-    --json mergeable,mergeableState -q '[.mergeable, .mergeableState] | @tsv')"; then
-    die "cannot read the merge endpoint's verdict for #$PR at $HEAD; refusing to merge and no record was written"
+  local mergeable state row
+  if ! row="$(gh pr view "$PR" -R "$REPO" \
+    --json mergeable,mergeStateStatus \
+    -q '[.mergeable, (.mergeStateStatus // "unknown" | ascii_downcase)] | @tsv' \
+    2>"$TMP/mergeable.err")"; then
+    die "cannot read the merge endpoint's verdict for #$PR at $HEAD ($(tr '\n' ' ' <"$TMP/mergeable.err" | sed 's/  */ /g;s/^ //;s/ $//')); refusing to merge and no record was written"
+  fi
+  IFS=$'\t' read -r mergeable state <<<"$row"
+  # An empty here-string still feeds `read` one line and it returns 0 with two
+  # empty fields, so a failed read is refused by name: an empty field is not the
+  # endpoint's `unknown`, and the two must not be confused again (#761).
+  if [ -z "$mergeable" ] || [ -z "$state" ]; then
+    die "cannot read the merge endpoint's verdict for #$PR at $HEAD (the response carried no mergeable/mergeStateStatus); refusing to merge and no record was written"
   fi
   case "$state" in
     clean) ;;

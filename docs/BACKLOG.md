@@ -39,6 +39,7 @@ summary further down stays as history.
 | JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
 | JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
+| JAN-924 | ci | P2 | shipped | The merge script reads the field `gh` has, so a merge is no longer refused on an empty read |
 
 ### Sample fragments (fixtures, not commitments)
 
