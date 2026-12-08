@@ -27,9 +27,6 @@ summary further down stays as history.
 <!-- backlog:begin -->
 | Id | Area | Priority | Status | Title |
 | --- | --- | --- | --- | --- |
-| JAN-901 | dx | P2 | example | One backlog entry lives in one fragment file |
-| JAN-902 | docs | P2 | example | A fragment body is free Markdown |
-| JAN-903 | core | P1 | example | Ids sort numerically, JAN-9 before JAN-10 |
 | JAN-904 | interface | P2 | shipped | Panel resources take as_of; a % label is refused by name |
 | JAN-905 | data | P2 | shipped | Calendar samples declare themselves; RSS honours Retry-After |
 | JAN-906 | security | P1 | shipped | The merge gate evaluates the security row on the required check, and a row re-runs it |
@@ -41,6 +38,18 @@ summary further down stays as history.
 | JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
 | JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
+
+### Sample fragments — not backlog commitments
+
+These rows are the sample fragments that ship with the tool, not backlog
+commitments. They stay in the repository so the fragment format has a
+working example.
+
+| Id | Area | Priority | Status | Title |
+| --- | --- | --- | --- | --- |
+| JAN-901 | dx | P2 | example | One backlog entry lives in one fragment file |
+| JAN-902 | docs | P2 | example | A fragment body is free Markdown |
+| JAN-903 | core | P1 | example | Ids sort numerically, JAN-9 before JAN-10 |
 <!-- backlog:end -->
 
 ## How to read this

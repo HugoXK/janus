@@ -386,3 +386,58 @@ def test_cli_check_refuses_a_directory_named_like_a_fragment(
 
     assert main(["--check", "--fragments", str(fragments), "--target", str(target)]) == 2
     assert "JAN-950.md" in capsys.readouterr().err
+
+
+def _sample_row(fragment_id: str) -> str:
+    return (
+        f"| {fragment_id} | dx | P2 | example | Sample entry for {fragment_id} |"
+    )
+
+
+def test_example_fragments_move_out_of_the_plan_table(tmp_path: Path) -> None:
+    """#677: a sample is a fixture, not a plan row."""
+
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-901.md", _sample_row("JAN-901"))
+    _fragment(fragments, "JAN-902.md", _sample_row("JAN-902"))
+
+    rendered = render(fragments)
+    plan, _, samples = rendered.partition("### Sample fragments")
+    assert _table() in plan
+    assert "| JAN-901 |" not in plan
+    assert "| JAN-902 |" not in plan
+    assert samples
+    assert _sample_row("JAN-901") in rendered
+    assert _sample_row("JAN-902") in rendered
+    assert rendered.count("| example |") == 2
+
+
+def test_a_mixed_directory_splits_plan_rows_from_samples(tmp_path: Path) -> None:
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    _fragment(fragments, "JAN-901.md", _sample_row("JAN-901"))
+    _fragment(fragments, "JAN-002.md", _row("JAN-002"))
+
+    rendered = render(fragments)
+    plan, _, samples = rendered.partition("### Sample fragments")
+    assert plan == _table(_row("JAN-001"), _row("JAN-002")) + "\n"
+    assert samples
+    assert "| JAN-901 |" in samples
+    assert "| JAN-001 |" not in samples
+    assert "| JAN-002 |" not in samples
+
+
+def test_write_keeps_both_generated_sections_in_the_marked_segment(
+    tmp_path: Path,
+) -> None:
+    fragments = tmp_path / "backlog"
+    _fragment(fragments, "JAN-001.md", _row("JAN-001"))
+    _fragment(fragments, "JAN-901.md", _sample_row("JAN-901"))
+    target = _target(tmp_path / "BACKLOG.md", _table())
+
+    assert write(fragments, target) is True
+    text = target.read_text(encoding="utf-8")
+    segment = text.split(BEGIN_MARKER)[1].split(END_MARKER)[0]
+    assert "Sample fragments" in segment
+    assert "JAN-901" in segment
+    assert check(fragments, target) == 0
