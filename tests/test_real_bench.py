@@ -180,3 +180,97 @@ def test_cli_refuses_a_pack_that_misses_coverage(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "needs at least" in result.output
+
+
+def _falling_tail_panel(symbols: int = 2, sessions: int = 120, crash_at: int = 100) -> pd.DataFrame:
+    """A rising panel that falls after ``crash_at``.
+
+    A scenario minted before the cut must be byte-identical whether the later
+    rows exist or not; a regime read from the whole series would notice them.
+    """
+
+    index = pd.date_range("2024-01-01", periods=sessions, freq="B", tz="UTC")
+    steps = np.arange(sessions, dtype=float)
+    level = 100.0 + 0.12 * np.minimum(steps, crash_at - 1.0)
+    fall = np.where(steps >= crash_at, (steps - crash_at + 1.0) * 1.8, 0.0)
+    base = level - fall
+    return pd.DataFrame(
+        {f"SYM{number}": base + number * 10.0 for number in range(symbols)},
+        index=index,
+    )
+
+
+def test_a_past_scenario_is_identical_when_later_rows_are_added() -> None:
+    cut = 100
+    panel = _falling_tail_panel(sessions=120)
+    full = build_walk_forward_pack(
+        panel, pack_id="cut-v1", horizons=("1W", "1M"), fold_every=10
+    )
+    shorter = build_walk_forward_pack(
+        panel.iloc[:cut], pack_id="cut-v1", horizons=("1W", "1M"), fold_every=10
+    )
+
+    full_by_id = {scenario["id"]: scenario for scenario in full.payload["scenarios"]}
+    overlap = 0
+    for scenario in shorter.payload["scenarios"]:
+        assert datetime.fromisoformat(scenario["resolved_at"]).date() < panel.index[cut].date()
+        assert scenario["id"] in full_by_id
+        assert scenario == full_by_id[scenario["id"]]
+        overlap += 1
+    assert overlap > 0
+
+
+def test_a_truncated_panel_cannot_resolve_a_question_after_its_last_row() -> None:
+    cut = 100
+    panel = _falling_tail_panel(sessions=120)
+
+    shorter = build_walk_forward_pack(
+        panel.iloc[:cut], pack_id="cut-v2", horizons=("1W",), fold_every=10
+    )
+
+    last = panel.index[cut - 1].to_pydatetime()
+    for scenario in shorter.payload["scenarios"]:
+        assert datetime.fromisoformat(scenario["resolved_at"]) <= last
+
+
+def test_row_order_does_not_change_the_pack() -> None:
+    panel = _falling_tail_panel(sessions=120)
+    shuffled = panel.sample(frac=1.0, random_state=7)
+
+    first = build_walk_forward_pack(
+        panel, pack_id="order-v1", horizons=("1W",), fold_every=10
+    )
+    second = build_walk_forward_pack(
+        shuffled, pack_id="order-v1", horizons=("1W",), fold_every=10
+    )
+
+    assert json.dumps(first.to_dict(), sort_keys=True) == json.dumps(
+        second.to_dict(), sort_keys=True
+    )
+
+
+def test_cli_refuses_a_duplicated_row_before_writing_a_pack(tmp_path: Path) -> None:
+    prices = tmp_path / "prices.csv"
+    _write_csv(prices, _panel(symbols=1, sessions=90))
+    frame = pd.read_csv(prices)
+    pd.concat([frame, frame.iloc[[0]]], ignore_index=True).to_csv(prices, index=False)
+    out = tmp_path / "pack.json"
+
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "beliefbench-build",
+            "--prices",
+            str(prices),
+            "--out",
+            str(out),
+            "--pack-id",
+            "dup-v1",
+            "--allow-small",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "duplicate (date, symbol) row" in result.output
+    assert not out.exists()
