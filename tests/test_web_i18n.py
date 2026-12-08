@@ -21,24 +21,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = REPO_ROOT / "core" / "janus" / "web"
 QUOTES = "\"'`"
 
-# One pass over the source: comments and string literals are consumed first, so
-# a ``t()`` that only appears inside one is never read as a call. A call is the
+# One pass over the source: comments and literal bodies are blanked first, so a
+# ``t()`` that only appears inside one is never read as a call. A call is the
 # translator name (`t` app-wide, `ct` in the chart modules) at a word boundary,
 # with the member form (`x.t(`) and longer identifiers (`format(`) excluded.
 LITERAL = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`")
-TOKEN = re.compile(
-    r"//[^\n]*|/\*.*?\*/|" + LITERAL.pattern + r"|(?<![A-Za-z0-9_$.])(?P<call>t|ct)\s*\(",
-    re.DOTALL,
-)
+TOKEN = re.compile(r"(?<![A-Za-z0-9_$.])(?P<call>t|ct)\s*\(")
 
 # Line-scoped, never file-scoped: a violation one line below an exempt line is
-# still reported, so an exemption cannot grow into a blanket skip.
-EXEMPT = {
-    "core/janus/web/i18n.js:34": (
-        "definition of translator(): returns the (en, zh) closure, so the helper "
-        "defines the pair instead of calling it"
-    )
-}
+# still reported, so an exemption cannot grow into a blanket skip. An entry must
+# name a live call site: a dead exemption hides nothing and is not kept (#675 W1).
+EXEMPT: dict[str, str] = {}
 
 
 class Broken(NamedTuple):
@@ -91,16 +84,102 @@ def _literal(argument: str) -> str | None:
     return body if body.strip() else None
 
 
+def _quoted_end(text: str, index: int) -> int:
+    """Index just past the quoted run starting at ``index`` (a quote character)."""
+
+    quote, index = text[index], index + 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        index += 1
+        if char == quote:
+            return index
+    return len(text)
+
+
+def _mask(text: str) -> str:
+    """Blank comments and literal bodies, keeping every offset in place.
+
+    A template literal is not one literal span: its ``${...}`` interpolations
+    hold code, and a ``t()``/``ct()`` there is a real call site (#675 B1 — the
+    console carries 18 of them). So the interpolation is scanned as code while
+    the literal chunks around it, and any literal nested inside it, are blanked.
+    Newlines survive the blanking so line numbers computed on the masked text
+    are the source's own.
+    """
+
+    out = list(text)
+
+    def blank(start: int, end: int) -> None:
+        for index in range(start, min(end, len(text))):
+            if text[index] != "\n":
+                out[index] = " "
+
+    def code(index: int, until: int, nested: bool) -> int:
+        depth = 0
+        while index < until:
+            char = text[index]
+            if char == "/" and text.startswith("//", index):
+                end = text.find("\n", index)
+                end = until if end == -1 or end > until else end
+                blank(index, end)
+                index = end
+            elif char == "/" and text.startswith("/*", index):
+                end = text.find("*/", index + 2)
+                end = until if end == -1 or end + 2 > until else end + 2
+                blank(index, end)
+                index = end
+            elif char in "\"'":
+                end = _quoted_end(text, index)
+                blank(index, end)
+                index = end
+            elif char == "`":
+                index = template(index + 1, until)
+            elif nested and char == "{":
+                depth += 1
+                index += 1
+            elif nested and char == "}":
+                if depth == 0:
+                    return index
+                depth -= 1
+                index += 1
+            else:
+                index += 1
+        return until
+
+    def template(index: int, until: int) -> int:
+        while index < until:
+            char = text[index]
+            if char == "\\":
+                blank(index, index + 2)
+                index += 2
+            elif char == "`":
+                return index + 1
+            elif char == "$" and text.startswith("${", index):
+                blank(index, index + 2)
+                index = code(index + 2, until, nested=True) + 1
+            else:
+                blank(index, index + 1)
+                index += 1
+        return until
+
+    code(0, len(text), nested=False)
+    return "".join(out)
+
+
 def calls(text: str) -> list[tuple[int, str, list[str]]]:
     """Every ``(line, name, arguments)`` translator call in ``text``."""
 
+    masked = _mask(text)
     return [
         (
             text.count("\n", 0, match.start()) + 1,
             match.group("call"),
             _arguments(text, match.end() - 1),
         )
-        for match in TOKEN.finditer(text)
+        for match in TOKEN.finditer(masked)
         if match.group("call")
     ]
 
@@ -170,14 +249,54 @@ def test_comments_and_strings_are_not_call_sites(tmp_path: Path) -> None:
     assert violations(path) == []
 
 
-def test_exemption_is_the_helper_definition_only(tmp_path: Path) -> None:
-    i18n_js = (WEB_ROOT / "i18n.js").read_text(encoding="utf-8")
-    path = tmp_path / "i18n.js"
-    path.write_text(i18n_js + '\nexport const label = t("only english");\n', encoding="utf-8")
-    lines = (REPO_ROOT / "core/janus/web/i18n.js").read_text(encoding="utf-8").splitlines()
+def test_calls_inside_template_interpolations_are_call_sites(tmp_path: Path) -> None:
+    """``${...}`` is code, not literal text (#675 B1)."""
+
+    source = "\n".join(
+        [
+            'const done = t("Done", "完成");',
+            'const probe = `${ct("only english")}`;',
+        ]
+    )
+    path = tmp_path / "sample.js"
+    path.write_text(source, encoding="utf-8")
 
     report = violations(path)
 
-    assert "function translator(" in lines[33]
-    assert len(EXEMPT) == 1
+    assert len(report) == 1, [item.message for item in report]
+    assert "only english" in report[0].message
+    assert report[0].key.endswith(":2")
+
+
+def test_literal_text_inside_a_template_is_not_a_call_site(tmp_path: Path) -> None:
+    source = "\n".join(
+        [
+            'const shown = `t("only english")`;',
+            'const nested = `${`ct("also literal")`}`;',
+            'const real = `${ct("at", "时点")}`;',
+        ]
+    )
+    path = tmp_path / "sample.js"
+    path.write_text(source, encoding="utf-8")
+
+    assert [item.message for item in violations(path)] == []
+
+
+def test_exemptions_name_live_call_sites_and_stay_line_scoped(
+    tmp_path: Path,
+) -> None:
+    i18n_js = (WEB_ROOT / "i18n.js").read_text(encoding="utf-8")
+    for key in EXEMPT:
+        name, _, line = key.rpartition(":")
+        module = (REPO_ROOT / name).read_text(encoding="utf-8")
+        called = {f"{name}:{number}" for number, _, _ in calls(module)}
+        assert key in called, f"dead exemption: {key}"
+
+    path = tmp_path / "i18n.js"
+    probe = 'export const label = t("only english");'
+    source = i18n_js + "\n" + probe + "\n"
+    path.write_text(source, encoding="utf-8")
+    report = violations(path)
+
     assert len(report) == 1 and report[0].message.endswith("1 argument(s), expected 2")
+    assert report[0].key == f"{path.as_posix()}:{len(source.splitlines())}"
