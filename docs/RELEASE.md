@@ -122,7 +122,18 @@ order is the failure containment:
    pass, and the same command with the deliberately wrong tag
    `0.0.0-not-a-release` must fail. Nothing is pushed before this job is green,
    so a mismatched tag cannot produce a partial release. The refusing run is a
-   dry-run proof kept in the workflow log, not a second release path.
+   dry-run proof kept in the workflow log, not a second release path. The job
+   also reads the tag commit's `tests-ok` check run once
+   (`merge_gate.py --tests-ok "$GITHUB_SHA"`, the same read the merge gate uses)
+   and refuses a run that is missing, not yet completed, or completed with a
+   conclusion other than `success`: a tag must not publish while its suite is
+   red or queued. A tag push does **not** start `ci.yml` (`.github/workflows/
+   ci.yml` runs on `main`, pull requests and dispatch), so the check run is the
+   one the commit's `main` run left behind: a tag on a commit tested green on
+   `main` finds it, a tag pushed while that `main` run is still queued is
+   refused as `pending` and the release is re-dispatched after the run
+   finishes, and a tag on a commit that never ran on `main` is `missing` until
+   the commit is tested there. The suite is not run a second time here.
 2. **`release`** — build the artifacts and the SBOM, install them in clean
    containers (`python:3.12-slim` for the wheel, `node:22-slim` for the plugin
    tarball), stage the wheel and sdist into `dist/python/`, and only then write
@@ -199,7 +210,10 @@ repository-level secret any workflow can read.
 
 1. The version agrees in `pyproject.toml`, `core/janus/__init__.py`,
    `dsh-plugin/package.json` and `dsh-plugin/package-lock.json` — the `gate` job
-   refuses a tag that disagrees with any of them.
+   refuses a tag that disagrees with any of them — and `tests-ok` on the tag
+   commit is green: the gate reads the check run left by that commit's `main`
+   CI and refuses a missing, unfinished or red run, so tag a commit whose `main`
+   CI has finished green.
 2. `JANUS_RELEASE_KEY` exists in the `release` environment (the `sign` job exits
    `2` without it, before anything is uploaded).
 3. Push the annotated tag `v<version>` (or dispatch the workflow with
@@ -221,6 +235,7 @@ repository-level secret any workflow can read.
 | --- | --- | --- |
 | tag matches every version file | `gate` job | any of the four files disagrees |
 | the wrong tag is refused | `gate` job (dry run) | `release.py` accepts `0.0.0-not-a-release` |
+| `tests-ok` is green on the tag commit | `gate` job | the run is missing, not completed, or its conclusion is not `success` |
 | manifest and signature verify | `sign` job | one byte changed, or no key |
 | wheel installs and prints its version | `release` job, clean `python:3.12-slim` | import or console-script breakage |
 | plugin tarball installs | `release` job, clean `node:22-slim` | missing files in the npm tarball |

@@ -38,6 +38,7 @@ summary further down stays as history.
 | JAN-915 | ci | P2 | shipped | The nightly job runs the benchmark selection and fails when it collects nothing |
 | JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
+| JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
 <!-- backlog:end -->
 
 ## How to read this
