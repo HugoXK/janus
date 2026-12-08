@@ -275,6 +275,7 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync --extra dev
+uv run janus quickstart
 uv run janus demo
 uv run pytest
 ```
