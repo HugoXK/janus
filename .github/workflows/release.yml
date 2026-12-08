@@ -28,6 +28,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # Reading the tag commit's check runs needs the Checks scope; the
+      # repository default would leave it at none. Nothing in this job writes.
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -45,6 +48,17 @@ jobs:
             exit 1
           fi
           echo "mismatched tag refused as expected"
+      # `ci.yml` starts on the same tag push, but nothing used to read its
+      # result: a red — or still queued — suite could reach PyPI, GHCR and the
+      # GitHub release page. One API call reads the tag commit's check runs;
+      # a missing run, an unfinished one and a red one each refuse with their
+      # own message, before `release` starts. The suite is not run a second
+      # time here: the existing run is the gate.
+      - name: tests-ok must already be green on this commit
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/merge_gate.py --tests-ok "$GITHUB_SHA"
 
   release:
     name: build and release
