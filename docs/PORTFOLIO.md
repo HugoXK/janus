@@ -106,6 +106,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio show ACCOUNT --as-of T [--json]` | replay the book |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
 | `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE] [--json]` | spend one drawdown budget across the book |
+| `janus portfolio optimize --prices FILE --as-of T --return SYM=R ... [--objective mean-variance\|risk-parity --risk-aversion L --max-weight M --gross G --sectors FILE --sector-cap S=W --current FILE --max-turnover T --cost-bps B] [--json]` | allocate under explicit constraints |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--json]` | plan trades to target weights |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
@@ -211,12 +212,41 @@ Four limitations, stated because they change what the number means:
    same trailing window for every name; no regime weighting, no robust
    estimator, and `λ` is a caller's knob rather than a fitted one — the
    Ledoit-Wolf optimum is not implemented.
-3. **No optimiser.** Weights come from Kelly plus caps, then one common scale;
-   this is not mean-variance, risk parity or a cvxpy solve.
+3. **No mean-variance in the Kelly budget.** The budget path still comes from
+   Kelly plus caps, then one common scale. `janus portfolio optimize` is the
+   separate constrained allocator (`## Constrained allocation`), not a silent
+   change to this report.
 4. **The sector view is a sum, not a model.** `--sectors` adds weights within a
    sector; there is no sector covariance, no sector limit and no roll-up of the
-   risk contributions. The same deterministic report is exposed through the
+   risk contributions. `portfolio optimize` adds a sector cap, not a sector
+   risk model. The budget report itself is exposed through the
    `janus_portfolio_budget` MCP tool, so the CLI and MCP share one contract.
+
+## Constrained allocation
+
+`janus portfolio optimize` is the explicit mean-variance / risk-parity path. It
+takes the caller's annualized expected return for every priced symbol
+(`--return SYM=R`), a trailing covariance from the same non-negative price
+panel, and enforces:
+
+- a per-name box and a gross cap (the remainder is cash);
+- optional sector caps from `--sectors` and `--sector-cap SECTOR=W`;
+- an optional one-way turnover cap (`0.5 * Σ|w - w₀|`) against `--current`;
+- a cost in basis points of traded notional.
+
+Weights are projected onto the constraints; an impossible cap (a zero sector cap
+with a positive allocation, a string of caps that cannot converge) is a typed
+refusal, never a silently clipped weight. The objective is
+`μ·w - λ/2 wᵀΣw` for mean-variance and equal risk contribution for
+`--objective risk-parity`. Both are pure NumPy, single-threaded and
+deterministic; the same panel, returns, cut and caps produce the same weights
+and the same `optimizer_hash`. The hash covers the published payload with the
+hash key removed, so a reader can recompute it with the same canonical-JSON rule
+as `budget_hash`.
+
+The output is a plan. There is no broker, no order routing, no tax-lot replay
+and no execution path; a tax-lot model is a ledger concern and is not claimed
+here. The simple Kelly budget remains the default for a paper book.
 
 ## Three limits of the model
 
