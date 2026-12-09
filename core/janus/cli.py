@@ -4715,6 +4715,11 @@ def eval_leaderboard(
     out: Path = typer.Option(
         ..., "--out", "-o", help="Markdown file to write the artefact to"
     ),
+    sign_key: Optional[Path] = typer.Option(
+        None,
+        "--sign-key",
+        help="Ed25519 private key (PEM) to sign the artefact; writes <out>.sig.json",
+    ),
 ) -> None:
     """Write a static, deterministic leaderboard for one scenario pack.
 
@@ -4722,15 +4727,23 @@ def eval_leaderboard(
     it reproducible is the defect this family of cards exists to prevent. The
     artefact carries the pack sha256, the scenario count, the subset rule, the
     four structural caveats and an explicit not-advice line.
+
+    With ``--sign-key`` the exact Markdown bytes are signed and a detached
+    ``<out>.sig.json`` is written; the Markdown itself is unchanged.
     """
 
     from .eval.beliefbench import BeliefBenchPackError, load_pack
     from .eval.leaderboard import LeaderboardError, load_manifest, write_leaderboard
+    from .eval.leaderboard_sign import (
+        LeaderboardSignatureError,
+        sign_leaderboard,
+        write_signature,
+    )
 
     try:
         bench = load_pack(pack)
         recorded = load_manifest(manifest)
-        write_leaderboard(
+        written = write_leaderboard(
             out,
             bench,
             recorded,
@@ -4741,9 +4754,62 @@ def eval_leaderboard(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
 
+    signature_path = None
+    if sign_key is not None:
+        from .share.keys import Identity
+
+        try:
+            identity = Identity.load_or_create(sign_key)
+            envelope = sign_leaderboard(written.read_bytes(), identity)
+            signature_path = write_signature(f"{written}.sig.json", envelope)
+        except (LeaderboardSignatureError, OSError, ValueError) as exc:
+            typer.echo(f"leaderboard signature: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
     typer.echo(
         f"leaderboard {out} pack={bench.pack_id} scenarios={len(bench)} "
         f"pack_sha256={recorded['pack_sha256']}"
+    )
+    if signature_path is not None:
+        typer.echo(f"signature {signature_path}")
+
+
+@eval_app.command("verify-leaderboard")
+def eval_verify_leaderboard(
+    leaderboard: Path = typer.Option(
+        ..., "--leaderboard", help="Signed Markdown artefact"
+    ),
+    signature: Path = typer.Option(
+        ..., "--signature", help="Detached <out>.sig.json"
+    ),
+    public_key: str = typer.Option(
+        ...,
+        "--public-key",
+        help="Publisher's raw 32-byte Ed25519 public key, base64",
+    ),
+) -> None:
+    """Verify a detached leaderboard signature offline.
+
+    The public key is supplied by the reader, never read from the signature
+    file: a signature that carries its own key only proves internal consistency.
+    Exits 0 on success and 1 on any mismatch.
+    """
+
+    from .eval.leaderboard_sign import (
+        LeaderboardSignatureError,
+        load_signature,
+        verify_leaderboard,
+    )
+
+    try:
+        envelope = load_signature(signature)
+        verify_leaderboard(leaderboard.read_bytes(), envelope, public_key)
+    except (LeaderboardSignatureError, OSError) as exc:
+        typer.echo(f"leaderboard signature: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"verified {leaderboard} key_id={envelope['key_id']} "
+        f"sha256={envelope['markdown_sha256']}"
     )
 
 
