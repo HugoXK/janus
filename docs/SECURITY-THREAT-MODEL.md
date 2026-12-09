@@ -42,9 +42,11 @@ in the service layer, so calling the service directly is denied as well.
 **Open risks — MCP tools**
 
 - MCP authentication and authorization now exist for the local stdio transport
-  (per-caller tokens, scopes, approvals, audit). They are not a hosted identity
-  system: there is no OAuth/OIDC on the stdio transport, no transport
-  encryption, and no multi-tenant isolation. The HTTP panel's `--team-tokens`
+  (per-caller tokens, scopes, approvals, audit), and per-caller stores are the
+  default tool boundary (#421). They are not a hosted identity system: there is
+  no OAuth/OIDC on the stdio transport, no transport encryption, and no
+  OS-level multi-tenant isolation — a process running as the same OS user can
+  open another caller's store file directly. The HTTP panel's `--team-tokens`
   file does accept an RS256 OIDC block with a local JWKS
   (`docs/MCP.md`). A caller holding both `write` and `admin` can self-approve
   only with `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` (default requires a second

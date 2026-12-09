@@ -110,15 +110,21 @@ def test_collision(tmp_path: Path) -> None:
     assert json.loads((first.parent / "caller.json").read_text()) == {"caller_id": "Foo"}
 
 
-@pytest.mark.parametrize("value", ["1", "true", "yes", "on", "TRUE"])
+@pytest.mark.parametrize("value", ["1", "true", "yes", "on", "TRUE", "per-caller", "PER-CALLER"])
 def test_isolation_switch_on(value: str) -> None:
     assert isolation_enabled({ENV_ISOLATION: value}) is True
 
 
-@pytest.mark.parametrize("value", [None, "", "shared", "0", "false", "no", "off"])
-def test_isolation_switch_off(value: str | None) -> None:
-    env = {} if value is None else {ENV_ISOLATION: value}
-    assert isolation_enabled(env) is False
+def test_isolation_switch_defaults_on() -> None:
+    """An unset switch means per-caller; the opt-in default protected nobody (#421)."""
+
+    assert isolation_enabled({}) is True
+    assert isolation_enabled({ENV_ISOLATION: ""}) is True
+
+
+@pytest.mark.parametrize("value", ["shared", "0", "false", "no", "off", "SHARED"])
+def test_isolation_switch_off(value: str) -> None:
+    assert isolation_enabled({ENV_ISOLATION: value}) is False
 
 
 def test_isolation_switch_refuses_a_typo() -> None:
@@ -199,7 +205,8 @@ def test_shared_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     from janus.mcp.server import build_server
 
     monkeypatch.setenv("JANUS_HOME", str(tmp_path))
-    monkeypatch.delenv(ENV_ISOLATION, raising=False)
+    # #421 flipped the default to per-caller; `shared` is now explicit.
+    monkeypatch.setenv(ENV_ISOLATION, "shared")
     monkeypatch.setenv("JANUS_MCP_TOKENS", json.dumps(TOKENS))
 
     for token in ("alice-token-0001", "bob-token-0002"):
@@ -269,3 +276,195 @@ def test_start_audit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert "alice-token-0001" not in serialized
     assert str(store_path) not in serialized
     assert str(home) not in serialized
+
+
+# -- #421: the default flip and legacy adoption ------------------------------
+
+
+def _file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _legacy_store(path: Path, *, statement: str = "ACME holds its trend.") -> Path:
+    """A populated pre-isolation store with a non-genesis audit chain."""
+
+    from datetime import datetime, timezone
+
+    from janus.memory.audit import AuditChain
+    from janus.memory.models import Thesis
+    from janus.memory.store import open_store
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = open_store(path)
+    try:
+        store.insert_thesis(
+            Thesis(
+                id="th-legacy",
+                entity_id="ACME",
+                horizon="1M",
+                statement=statement,
+                as_of=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            )
+        )
+        AuditChain(store).append("share", "share-legacy", {"n": 1})
+    finally:
+        store.close()
+    return path
+
+
+def _counts(path: Path) -> dict[str, int]:
+    import sqlite3
+
+    connection = sqlite3.connect(str(path))
+    try:
+        names = [
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+        ]
+        return {
+            name: int(connection.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0])
+            for name in names
+        }
+    finally:
+        connection.close()
+
+
+def test_adopt_copies_and_proves_the_copy(tmp_path: Path) -> None:
+    from janus.mcp.tenancy import adopt_caller_store
+    from janus.memory.audit import AuditChain
+    from janus.memory.store import open_store
+
+    source = _legacy_store(tmp_path / "legacy" / "janus.db")
+    before = _file_digest(source)
+    source_counts = _counts(source)
+    source_store = open_store(source)
+    try:
+        source_head = AuditChain(source_store).head()
+    finally:
+        source_store.close()
+
+    plan = adopt_caller_store(tmp_path, "alice", source)
+
+    target = tmp_path / "callers" / "alice" / "janus.db"
+    assert plan.adopted is True
+    assert plan.source == str(source)
+    assert plan.target == str(target)
+    assert target.exists()
+    # Copied, never moved: the legacy store and its bytes are untouched.
+    assert _file_digest(source) == before
+    target_counts = _counts(target)
+    # Every content table matches row for row. ``mcp_audit`` is the one
+    # exception by design: the adoption itself appends exactly one row there.
+    assert target_counts.pop("mcp_audit") == source_counts["mcp_audit"] + 1
+    assert target_counts == {
+        name: count for name, count in source_counts.items() if name != "mcp_audit"
+    }
+
+    target_store = open_store(target)
+    try:
+        assert AuditChain(target_store).head() == source_head
+        adopted = [
+            row for row in AuditLedger(target_store).query() if row["tool"] == "tenant.adopt"
+        ]
+        assert len(adopted) == 1, adopted
+        assert adopted[0]["decision"] == "adopted"
+        assert adopted[0]["caller_id"] == "alice"
+        assert adopted[0]["detail"] == f"sha256:{store_digest(target)}"
+    finally:
+        target_store.close()
+
+
+def test_adopt_refuses_to_overwrite(tmp_path: Path) -> None:
+    from janus.mcp.tenancy import adopt_caller_store
+    from janus.memory.store import open_store
+
+    source = _legacy_store(tmp_path / "legacy" / "janus.db")
+    existing = caller_store_path(tmp_path, "alice")
+    store = open_store(existing)
+    store.close()
+    before = _file_digest(existing)
+
+    with pytest.raises(TenancyError) as caught:
+        adopt_caller_store(tmp_path, "alice", source)
+
+    assert caught.value.code == "tenant_target_exists"
+    assert _file_digest(existing) == before
+    # A clean dry run plans but writes no namespace, no store, no temp file.
+    plan = adopt_caller_store(tmp_path, "bob", source, dry_run=True)
+    assert plan.dry_run is True and plan.adopted is False
+    assert not (tmp_path / "callers" / "bob").exists()
+    assert not list(tmp_path.glob(".tenant-adopt-*"))
+
+
+def test_adopt_refuses_a_corrupt_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from janus.mcp import tenancy
+
+    source = _legacy_store(tmp_path / "legacy" / "janus.db")
+    real_copy = tenancy._copy_store
+
+    def truncated(origin, destination) -> None:
+        real_copy(origin, destination)
+        # Drop a populated table after the row-count snapshot: exactly the
+        # corruption the proof exists to catch.
+        connection = sqlite3.connect(str(destination))
+        connection.execute("DROP TABLE thesis")
+        connection.commit()
+        connection.close()
+
+    monkeypatch.setattr(tenancy, "_copy_store", truncated)
+
+    with pytest.raises(TenancyError) as caught:
+        tenancy.adopt_caller_store(tmp_path, "alice", source)
+
+    assert caught.value.code == "tenant_copy_mismatch"
+    assert "thesis" in caught.value.detail
+    assert not (tmp_path / "callers" / "alice" / "janus.db").exists()
+    assert not list(tmp_path.glob(".tenant-adopt-*"))
+
+
+def test_default_is_per_caller_and_shared_is_explicit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from janus.mcp.server import build_server
+    from janus.mcp.tenancy import tenant_status
+
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    monkeypatch.setenv("JANUS_MCP_TOKENS", json.dumps(TOKENS))
+    monkeypatch.setenv("JANUS_MCP_TOKEN", "alice-token-0001")
+
+    # Default: the process opens alice's own store, and tenant status says so.
+    monkeypatch.delenv(ENV_ISOLATION, raising=False)
+    build_server()
+    isolated = tenant_status(tmp_path, "alice", active_caller="alice")
+    assert isolated["exists"] is True
+    assert isolated["active"] is True
+    assert not (tmp_path / "janus.db").exists()
+
+    # `shared` is the explicit escape hatch: one store, no caller namespace.
+    monkeypatch.setenv(ENV_ISOLATION, "shared")
+    build_server()
+    assert (tmp_path / "janus.db").exists()
+    shared = tenant_status(tmp_path, "bob")
+    assert shared["exists"] is False
+    assert not (tmp_path / "callers" / "bob").exists()
+
+
+def test_adopt_refuses_a_source_that_is_not_a_janus_store(tmp_path: Path) -> None:
+    from janus.mcp.tenancy import adopt_caller_store
+
+    plain = tmp_path / "notes.sqlite"
+    plain.write_bytes(b"this is not a database")
+
+    with pytest.raises(TenancyError) as caught:
+        adopt_caller_store(tmp_path, "alice", plain)
+
+    assert caught.value.code == "tenant_source_invalid"
+    assert not (tmp_path / "callers").exists()
+    assert not list(tmp_path.glob(".tenant-adopt-*"))

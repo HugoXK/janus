@@ -42,7 +42,7 @@ WHY = {
     "schema": "it validates static metadata, which has no rows to cut",
     "config": "it reads and writes configuration, not store rows",
     "blob": "content-addressed storage is addressed by hash, not by instant",
-    "mcp": "the MCP approval queue is present-state work, not a time-sliced view",
+    "mcp": "the MCP approval queue and caller namespaces are present-state work, not a time-sliced view",
     "security": "it shows every security-master row rather than one point-in-time view",
     "universe": "membership is current state rather than a historical view",
     "actions": "the action queue is acted on at its present state",
