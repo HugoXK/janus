@@ -41,6 +41,7 @@ summary further down stays as history.
 | JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
 | JAN-924 | ci | P2 | shipped | The merge wrapper reads mergeStateStatus, the field gh actually exposes |
 | JAN-925 | data | P2 | shipped | Market sessions resolve to UTC open and close through the registry |
+| JAN-926 | security | P2 | shipped | seat publication check cannot be disabled by one unattributed claim |
 
 ### Sample fragments (fixtures, not commitments)
 
