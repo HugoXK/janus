@@ -65,6 +65,8 @@ nav:
       - "Review checklist": REVIEW-CHECKLIST.md
       - "Janus backlog — 50 issues": BACKLOG.md
       - "Brand: Janus": BRAND.md
+  - Reference:
+      - "Markets": reference/markets.md
   - MCP:
       - "MCP surface": MCP.md
   - Decisions:
