@@ -94,6 +94,7 @@ nav:
       - "JAN-921": backlog/JAN-921.md
       - "JAN-922": backlog/JAN-922.md
       - "JAN-924": backlog/JAN-924.md
+      - "JAN-927": backlog/JAN-927.md
   - Competitive:
       - "2026-12-01 — Market-agent memo: point-in-time memory is the capability, not the analysis": competitive/2026-12-01-market-agent-memory.md
       - "2026-12-07 — Research-console UI: what to borrow, what to refuse": competitive/2026-12-07-research-console-ui.md

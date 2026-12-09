@@ -163,7 +163,16 @@ from .forecast.registry import (
     ModelArtifact,
     ModelRegistry,
 )
-from .memory.maintenance import backup, integrity_check, stats, vacuum
+from .memory.maintenance import (
+    BackupError,
+    RestoreError,
+    backup,
+    integrity_check,
+    restore,
+    stats,
+    vacuum,
+    verify_backup,
+)
 from .memory.audit import AuditChain, AuditError
 from .memory.encryption import EncryptionError
 from .memory.entities import EntityGraph
@@ -2670,10 +2679,58 @@ def db_backup(
 
     try:
         target = backup(_open_store(db), out, force=force)
-    except FileExistsError as exc:
+    except (BackupError, FileExistsError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"wrote {target}")
+
+
+@db_app.command("verify")
+def db_verify(
+    backup_file: Path = typer.Argument(..., help="Backup file to verify"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Verify a backup read-only: integrity, foreign keys and schema version."""
+
+    report = verify_backup(backup_file)
+    if as_json:
+        typer.echo(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"ok={report.ok} path={report.path} bytes={report.bytes} "
+            f"schema={report.schema_version} "
+            f"code_schema={report.code_schema_version} "
+            f"future_schema={str(report.future_schema).lower()} "
+            f"integrity={', '.join(report.integrity)} "
+            f"foreign_key_errors={len(report.foreign_key_errors)}"
+        )
+    if not report.ok:
+        raise typer.Exit(code=1)
+
+
+@db_app.command("restore")
+def db_restore(
+    backup_file: Path = typer.Argument(..., help="Verified backup to restore"),
+    to: Path = typer.Option(..., "--to", help="Destination database path"),
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite an existing non-empty destination"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Restore a verified backup; close any store using the destination first."""
+
+    try:
+        payload = restore(backup_file, to, force=force)
+    except RestoreError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"restored {payload['backup']} -> {payload['restored']} "
+            f"bytes={payload['bytes']} schema={payload['schema_version']}"
+        )
 
 
 @db_app.command("vacuum")

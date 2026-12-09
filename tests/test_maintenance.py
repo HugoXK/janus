@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -11,11 +12,15 @@ from janus.cli import app
 from janus.memory import maintenance
 from janus.memory.maintenance import (
     CONTROL_PLANE_TABLES,
+    BackupError,
+    RestoreError,
     _table_names,
     backup,
     integrity_check,
+    restore,
     stats,
     vacuum,
+    verify_backup,
 )
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
@@ -300,3 +305,244 @@ def test_forced_backup_replaces_atomically(tmp_path) -> None:
     assert integrity_check(restored).ok is True
     assert stats(restored)["total_rows"] == 2
     assert not target.with_name(target.name + ".tmp").exists()
+
+
+# --- #811: a backup is only a backup once it verifies and restores ---------
+
+
+def test_verify_backup_reports_schema_and_integrity(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+
+    report = verify_backup(target)
+
+    assert report.ok is True
+    assert report.integrity == ("ok",)
+    assert report.foreign_key_errors == ()
+    assert report.schema_version == store.schema_version
+    assert report.code_schema_version >= report.schema_version
+    assert report.future_schema is False
+    assert report.bytes > 0
+    assert report.path == str(target)
+
+
+def test_verify_backup_is_read_only_and_deterministic(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    before = target.read_bytes()
+
+    first = verify_backup(target).to_dict()
+    second = verify_backup(target).to_dict()
+
+    assert first == second
+    assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+    assert target.read_bytes() == before
+
+
+def test_verify_backup_names_a_missing_file(tmp_path) -> None:
+    report = verify_backup(tmp_path / "absent.db")
+
+    assert report.ok is False
+    assert report.integrity and "no such backup file" in report.integrity[0]
+    assert report.bytes == 0
+
+
+def test_verify_backup_names_a_truncated_file(tmp_path) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path).close()
+    data = path.read_bytes()
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(data[: len(data) // 2])
+
+    report = verify_backup(broken)
+
+    assert report.ok is False
+    assert report.integrity
+    assert report.schema_version == 0
+    assert report.bytes == broken.stat().st_size
+
+
+def test_restore_writes_a_verified_copy(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    restored_path = tmp_path / "restored.db"
+
+    payload = restore(target, restored_path)
+
+    assert payload["ok"] is True
+    assert payload["schema_version"] == store.schema_version
+    assert payload["bytes"] == restored_path.stat().st_size
+    restored = JanusStore(restored_path)
+    assert stats(restored)["total_rows"] == 2
+    assert restored.get_observation("news") is not None
+    assert not restored_path.with_name(restored_path.name + ".restore.tmp").exists()
+
+
+def test_restore_refuses_a_corrupt_backup_and_leaves_the_target_untouched(
+    tmp_path,
+) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    data = target.read_bytes()
+    target.write_bytes(data[: len(data) // 2])
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"keep me")
+    before = destination.read_bytes()
+
+    with pytest.raises(RestoreError, match="failed verification"):
+        restore(target, destination, force=True)
+
+    assert destination.read_bytes() == before
+    assert not destination.with_name(destination.name + ".restore.tmp").exists()
+
+
+def test_restore_refuses_an_existing_target_without_force(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"keep me")
+
+    with pytest.raises(RestoreError, match="already exists"):
+        restore(target, destination)
+
+    assert destination.read_bytes() == b"keep me"
+
+
+def test_restore_refuses_the_backup_as_its_own_target(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+
+    with pytest.raises(RestoreError, match="same file"):
+        restore(target, target, force=True)
+
+
+def test_restore_refuses_a_directory_target(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    directory = tmp_path / "store-dir"
+    directory.mkdir()
+
+    with pytest.raises(RestoreError, match="is a directory"):
+        restore(target, directory, force=True)
+
+
+def test_db_cli_verify_and_restore(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path).close()
+    monkeypatch.setenv("JANUS_DB", str(path))
+    target = tmp_path / "backup.db"
+    saved = runner.invoke(app, ["db", "backup", str(target)])
+    assert saved.exit_code == 0, saved.output
+
+    verified = runner.invoke(app, ["db", "verify", str(target), "--json"])
+    assert verified.exit_code == 0, verified.output
+    payload = json.loads(verified.output)
+    assert payload["ok"] is True
+    assert payload["future_schema"] is False
+
+    destination = tmp_path / "restored.db"
+    restored = runner.invoke(
+        app, ["db", "restore", str(target), "--to", str(destination), "--json"]
+    )
+    assert restored.exit_code == 0, restored.output
+    assert json.loads(restored.output)["ok"] is True
+    assert JanusStore(destination).get_observation("news") is not None
+
+
+def test_db_cli_verify_exits_one_on_a_corrupt_backup(tmp_path) -> None:
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"not a database at all")
+
+    checked = runner.invoke(app, ["db", "verify", str(broken), "--json"])
+
+    assert checked.exit_code == 1
+    assert json.loads(checked.output)["ok"] is False
+
+
+def test_db_cli_restore_refuses_a_corrupt_backup(tmp_path) -> None:
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"not a database at all")
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"keep me")
+
+    restored = runner.invoke(
+        app,
+        ["db", "restore", str(broken), "--to", str(destination), "--force"],
+    )
+
+    assert restored.exit_code == 1
+    assert destination.read_bytes() == b"keep me"
+
+
+def test_restore_refuses_a_backup_from_a_newer_schema(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    raw = sqlite3.connect(target)
+    raw.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+        (store.schema_version + 1, "future", "2026-01-01T00:00:00Z"),
+    )
+    raw.commit()
+    raw.close()
+
+    report = verify_backup(target)
+    assert report.ok is True
+    assert report.future_schema is True
+
+    with pytest.raises(RestoreError, match="newer than this build"):
+        restore(target, tmp_path / "live.db")
+
+
+def test_forced_backup_removes_stale_wal_sidecars(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    target.write_bytes(b"old database")
+    target.with_name(target.name + "-wal").write_bytes(b"stale wal")
+    target.with_name(target.name + "-shm").write_bytes(b"stale shm")
+
+    backup(store, target, force=True)
+
+    assert not target.with_name(target.name + "-wal").exists()
+    assert not target.with_name(target.name + "-shm").exists()
+    restored = JanusStore(target)
+    assert stats(restored)["total_rows"] == 2
+
+
+def test_restore_removes_stale_wal_sidecars(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"old database")
+    destination.with_name(destination.name + "-wal").write_bytes(b"stale wal")
+    destination.with_name(destination.name + "-shm").write_bytes(b"stale shm")
+
+    restore(target, destination, force=True)
+
+    assert not destination.with_name(destination.name + "-wal").exists()
+    assert not destination.with_name(destination.name + "-shm").exists()
+    restored = JanusStore(destination)
+    assert restored.get_observation("news") is not None
+
+
+def test_backup_refuses_the_live_store_as_its_own_target(tmp_path) -> None:
+    path = tmp_path / "janus.db"
+    store = _seed(path)
+
+    with pytest.raises(BackupError, match="live store"):
+        backup(store, path)
+
+    assert store.get_observation("news") is not None
+
+
+def test_db_cli_backup_refuses_the_live_store_as_its_own_target(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path).close()
+    monkeypatch.setenv("JANUS_DB", str(path))
+
+    saved = runner.invoke(app, ["db", "backup", str(path)])
+
+    assert saved.exit_code == 1
+    assert "live store" in saved.output
+    assert JanusStore(path).get_observation("news") is not None

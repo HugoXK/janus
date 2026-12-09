@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Union
 
+from .migrations import LATEST_VERSION, current_version
 from .store import JanusStore
 
 StoreOrPath = Union[JanusStore, str, Path]
@@ -19,6 +20,31 @@ class IntegrityReport:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class BackupReport:
+    """What a backup file is, checked read-only and without migrating it."""
+
+    path: str
+    bytes: int
+    schema_version: int
+    code_schema_version: int
+    future_schema: bool
+    integrity: tuple[str, ...]
+    foreign_key_errors: tuple[dict[str, Any], ...]
+    ok: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class BackupError(RuntimeError):
+    """A backup target would destroy the store it is copying from."""
+
+
+class RestoreError(RuntimeError):
+    """A backup cannot be verified, or the destination cannot be replaced."""
 
 
 def _store_path(target: StoreOrPath) -> str:
@@ -85,6 +111,19 @@ def _run_pragmas(connection: Any) -> IntegrityReport:
     )
 
 
+def _remove_sidecars(path: Path) -> None:
+    """Delete ``-wal``/``-shm`` siblings before a main file is replaced.
+
+    A WAL is replayed by page number, not by database identity: leaving an old
+    sidecar next to a new main file would apply the old frames to the restored
+    pages. The caller has already decided to discard the destination, so its
+    uncommitted tail goes with it.
+    """
+
+    for suffix in ("-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
 def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
     """Write a consistent SQLite backup, refusing to overwrite by default.
 
@@ -95,6 +134,8 @@ def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
     """
 
     path = Path(target)
+    if store.path != ":memory:" and path.resolve() == Path(store.path).resolve():
+        raise BackupError(f"backup target is the live store: {path}")
     if path.exists() and path.stat().st_size > 0 and not force:
         raise FileExistsError(
             f"backup target already exists: {path} (pass force=True to overwrite)"
@@ -113,8 +154,131 @@ def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
         temporary.unlink(missing_ok=True)
         raise
     destination.close()
+    _remove_sidecars(path)
     os.replace(temporary, path)
     return path
+
+
+def _schema_version(path: Path) -> int:
+    """The highest applied migration in a file, without running any of them."""
+
+    try:
+        connection = _read_only_connection(str(path))
+    except sqlite3.Error:
+        return 0
+    try:
+        return current_version(connection)
+    except sqlite3.DatabaseError:
+        return 0
+    finally:
+        connection.close()
+
+
+def verify_backup(target: StoreOrPath) -> BackupReport:
+    """Report whether *target* is a complete, openable Janus database.
+
+    The check is read-only and never applies a migration: a backup from an
+    older schema is still a valid backup (opening it later migrates), while a
+    damaged page is exactly what this command exists to find. ``future_schema``
+    marks a backup newer than this build can migrate, which is a refusal to
+    restore rather than a corruption.
+    """
+
+    path = Path(_store_path(target))
+    if not path.is_file():
+        return BackupReport(
+            path=str(path),
+            bytes=0,
+            schema_version=0,
+            code_schema_version=LATEST_VERSION,
+            future_schema=False,
+            integrity=(f"no such backup file: {path}",),
+            foreign_key_errors=(),
+            ok=False,
+        )
+    report = integrity_check(path)
+    schema_version = _schema_version(path)
+    return BackupReport(
+        path=str(path),
+        bytes=path.stat().st_size,
+        schema_version=schema_version,
+        code_schema_version=LATEST_VERSION,
+        future_schema=schema_version > LATEST_VERSION,
+        integrity=report.integrity,
+        foreign_key_errors=report.foreign_key_errors,
+        ok=report.ok,
+    )
+
+
+def restore(
+    target: StoreOrPath, destination: StoreOrPath, *, force: bool = False
+) -> dict[str, Any]:
+    """Replace *destination* with a verified copy of *target*.
+
+    The backup is verified before the destination is touched, the copy is built
+    in a sibling ``.restore.tmp`` and only renamed onto the destination after it
+    verifies again, so a corrupt source or an interrupted copy leaves an existing
+    destination byte-identical. The caller owns the live-store hazard: a store
+    another process has open must be closed before its file is replaced.
+    """
+
+    source = Path(_store_path(target))
+    dest = Path(_store_path(destination))
+    if source.resolve() == dest.resolve():
+        raise RestoreError(f"backup and restore target are the same file: {source}")
+    if dest.exists() and dest.is_dir():
+        raise RestoreError(f"restore target is a directory: {dest}")
+
+    report = verify_backup(source)
+    if not report.ok:
+        why = "; ".join(report.integrity) or "integrity check failed"
+        raise RestoreError(f"backup failed verification: {source} — {why}")
+    if report.future_schema:
+        raise RestoreError(
+            f"backup schema {report.schema_version} is newer than this build's "
+            f"{report.code_schema_version}: {source}; upgrade the code before "
+            "restoring it"
+        )
+
+    if dest.exists() and dest.stat().st_size > 0 and not force:
+        raise RestoreError(
+            f"restore target already exists: {dest} (pass force=True to overwrite)"
+        )
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(dest.name + ".restore.tmp")
+    if temporary.exists():
+        temporary.unlink()
+    try:
+        source_connection = _read_only_connection(str(source))
+        try:
+            copy_connection = sqlite3.connect(str(temporary))
+            try:
+                source_connection.backup(copy_connection)
+                copy_connection.commit()
+            finally:
+                copy_connection.close()
+        finally:
+            source_connection.close()
+
+        check = integrity_check(temporary)
+        if not check.ok:
+            why = "; ".join(check.integrity) or "integrity check failed"
+            raise RestoreError(f"restored copy failed verification: {temporary} — {why}")
+        _remove_sidecars(dest)
+        os.replace(temporary, dest)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+    return {
+        "backup": str(source),
+        "restored": str(dest),
+        "bytes": dest.stat().st_size,
+        "schema_version": report.schema_version,
+        "integrity": list(report.integrity),
+        "ok": True,
+    }
 
 
 def vacuum(store: JanusStore) -> None:

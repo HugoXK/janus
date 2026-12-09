@@ -104,11 +104,17 @@
   "db check": {
     "time_free": "Run SQLite integrity and foreign-key checks on a possibly corrupt file \u2014 it maintains the database files themselves"
   },
+  "db restore": {
+    "time_free": "Restore a verified backup; close any store using the destination first \u2014 it maintains the database files themselves"
+  },
   "db stats": {
     "time_free": "Show row counts, file size, and schema version \u2014 it maintains the database files themselves"
   },
   "db vacuum": {
     "time_free": "Reclaim unused SQLite space \u2014 it maintains the database files themselves"
+  },
+  "db verify": {
+    "time_free": "Verify a backup read-only: integrity, foreign keys and schema version \u2014 it maintains the database files themselves"
   },
   "dead-letter drill": {
     "time_free": "Exercise seed -> scrub -> restore on a scratch store, never a real one \u2014 the dead-letter queue is present-state work, not a time-sliced view"
