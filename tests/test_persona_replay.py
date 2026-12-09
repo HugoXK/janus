@@ -251,6 +251,57 @@ def test_a_missing_db_path_is_refused_and_creates_nothing(tmp_path: Path) -> Non
     assert not (tmp_path / "absent.db-wal").exists()
 
 
+def test_a_zero_byte_db_path_is_refused_and_stays_empty(tmp_path: Path) -> None:
+    """An empty file is not a store: it must not be migrated into one."""
+
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+    result = _invoke(empty)
+    assert result.exit_code == 1
+    text = result.output + _stderr(result)
+    assert "error [store_unavailable]:" in text
+    assert "Traceback" not in text
+    assert empty.read_bytes() == b""
+    assert not (tmp_path / "empty.db-wal").exists()
+
+
+def test_a_foreign_sqlite_database_is_refused_and_untouched(tmp_path: Path) -> None:
+    """A SQLite file without the Janus schema must not gain forty Janus tables."""
+
+    import sqlite3
+
+    foreign = tmp_path / "notes.db"
+    connection = sqlite3.connect(str(foreign))
+    try:
+        connection.execute("CREATE TABLE notes (body TEXT NOT NULL)")
+        connection.execute("INSERT INTO notes (body) VALUES ('keep me')")
+        connection.commit()
+    finally:
+        connection.close()
+    before = foreign.read_bytes()
+    result = _invoke(foreign)
+    assert result.exit_code == 1
+    text = result.output + _stderr(result)
+    assert "error [store_unavailable]:" in text
+    assert "not a Janus store" in text
+    assert "Traceback" not in text
+    assert foreign.read_bytes() == before
+    assert foreign.stat().st_size == len(before)
+    assert not (tmp_path / "notes.db-wal").exists()
+    connection = sqlite3.connect(str(foreign))
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert connection.execute("SELECT body FROM notes").fetchone() == ("keep me",)
+    finally:
+        connection.close()
+    assert tables == {"notes"}
+
+
 def test_a_run_leaves_an_existing_store_byte_identical(tmp_path: Path) -> None:
     path = _seed(tmp_path)
     before = path.read_bytes()

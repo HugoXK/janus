@@ -96,7 +96,9 @@ same rows. A timezone-free stamp is a usage error, never "assume UTC".
 `janus persona replay` prints one held-out row for a single stored persona and
 writes nothing. It reads a store that already exists: a `--db` path (or the
 configured default) with no store behind it is refused as `store_unavailable`
-with exit 1, never created.
+with exit 1, never created. A path that exists but does not hold a Janus store —
+a zero-byte file, or an unrelated SQLite database — is refused the same way,
+without being migrated and without a single byte written.
 
 ```
 janus persona replay --scenarios tests/fixtures/persona/evolution.json --persona p1 --as-of 2026-01-15T00:00:00+00:00

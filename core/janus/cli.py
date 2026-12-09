@@ -663,14 +663,50 @@ def _open_store(db: Optional[str]) -> JanusStore:
         raise typer.Exit(code=1) from exc
 
 
+def _refuse_store(detail: str) -> None:
+    typer.echo(f"error [store_unavailable]: cannot open store: {detail}", err=True)
+    raise typer.Exit(code=1)
+
+
+def _has_janus_schema(path: Path) -> bool:
+    """True when ``path`` already holds a migrated Janus store.
+
+    The probe opens the file ``mode=ro`` *and* ``immutable=1``. A plain
+    read-only open of a WAL database creates ``-shm``/``-wal`` next to it,
+    which is a write the caller promised not to make; ``immutable=1`` skips
+    locking and the side files entirely. The main file is never written by the
+    probe either way.
+    """
+
+    import sqlite3
+
+    uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
+    connection = sqlite3.connect(uri, uri=True)
+    try:
+        found = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if found is None:
+            return False
+        row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+    finally:
+        connection.close()
+    return row is not None and int(row[0] or 0) >= 1
+
+
 def _open_existing_store(db: Optional[str]) -> JanusStore:
     """Open a store that must already exist, so a read creates nothing.
 
     ``_open_store`` creates and migrates a SQLite file, which is a write. A
     command that promises not to write cannot use it on a path that has no
     store behind it: a missing ``--db`` path (or configured default) is a named
-    ``store_unavailable`` instead of a new empty database.
+    ``store_unavailable`` instead of a new empty database. The same refusal
+    covers a path that exists but does not hold a Janus store — a zero-byte
+    file or an unrelated SQLite database — because ``init_schema`` would write
+    forty Janus tables into it.
     """
+
+    import sqlite3
 
     target = db or load_settings().database
     if target.startswith("sqlite://"):
@@ -679,12 +715,19 @@ def _open_existing_store(db: Optional[str]) -> JanusStore:
         # Some other DSN: leave the backend seam to name the unsupported engine,
         # as it did before this guard existed.
         return _open_store(db)
-    if target != ":memory:" and not Path(target).exists():
-        typer.echo(
-            f"error [store_unavailable]: cannot open store: no store at {target}",
-            err=True,
-        )
-        raise typer.Exit(code=1)
+    if target == ":memory:":
+        return _open_store(db)
+    path = Path(target)
+    try:
+        if not path.exists():
+            _refuse_store(f"no store at {target}")
+        if path.stat().st_size == 0:
+            _refuse_store(f"no store at {target}")
+        if not _has_janus_schema(path):
+            _refuse_store(f"not a Janus store at {target}")
+    except (sqlite3.Error, OSError) as exc:
+        detail = str(exc).strip() or exc.__class__.__name__
+        _refuse_store(detail)
     return _open_store(db)
 
 
