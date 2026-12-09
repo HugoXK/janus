@@ -39,6 +39,7 @@ summary further down stays as history.
 | JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
 | JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
+| JAN-923 | ci | P2 | shipped | One `setup-uv` pin across every workflow, enforced by a text test |
 | JAN-924 | ci | P2 | shipped | The merge wrapper reads mergeStateStatus, the field gh actually exposes |
 | JAN-925 | data | P2 | shipped | Market sessions resolve to UTC open and close through the registry |
 
