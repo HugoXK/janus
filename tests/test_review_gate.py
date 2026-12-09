@@ -567,6 +567,9 @@ def test_one_unattributed_claim_does_not_exempt_the_attributed_ones() -> None:
     )
     assert reason is not None
     assert "no digest for the claim" in reason
+    # AC2 names two things: the head, and that the digest has no publication.
+    assert HEAD in reason
+    assert "was ever published" in reason
 
 
 def test_a_wholly_unattributed_run_keeps_the_operator_exemption() -> None:
