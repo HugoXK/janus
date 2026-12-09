@@ -290,6 +290,9 @@
   "options implied": {
     "as_of": "--as-of"
   },
+  "persona evolve": {
+    "as_of": "--as-of"
+  },
   "persona list": {
     "time_free": "List stored personas and their weights \u2014 personas carry no as-of column, so no view exists to select"
   },

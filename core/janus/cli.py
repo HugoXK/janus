@@ -3743,6 +3743,125 @@ def persona_tournament(
         )
 
 
+@persona_app.command("evolve")
+def persona_evolve(
+    scenarios: Path = typer.Argument(..., help="Tournament scenario JSON"),
+    incumbent: str = typer.Option(..., "--incumbent", help="Stored persona id"),
+    candidate: Optional[Path] = typer.Option(
+        None, "--candidate", help="Candidate persona JSON with a fixed created_at"
+    ),
+    fitness_cut: str = typer.Option(
+        ..., "--fitness-cut", help="End of the fitting window (exclusive)"
+    ),
+    as_of: str = typer.Option(..., "--as-of", help="End of the holdout window"),
+    seed: int = typer.Option(7, "--seed", help="Echoed in the artifact; nothing samples"),
+    proposer: str = typer.Option(
+        "fixture", "--proposer", help="fixture (--candidate) or agentdescent"
+    ),
+    apply: bool = typer.Option(
+        False, "--apply", help="Write the promoted version to the store"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Score a candidate on a held-out window and version a strict winner.
+
+    The fitting window ends at ``--fitness-cut``; the gate scores only rows
+    resolved in ``(--fitness-cut, --as-of]``. Without ``--apply`` this is a
+    dry run: the report is printed and nothing is written. A
+    ``no_promotion`` verdict writes nothing even with ``--apply``.
+    """
+
+    from .memory.models import Persona
+    from .persona.evolution import (
+        EvolutionError,
+        evolve,
+        promote,
+        require_agentdescent,
+    )
+    from .persona.tournament import PersonaTournament
+
+    cut = _stamp_option(fitness_cut, "--fitness-cut")
+    end = _as_of_option(as_of)
+    if proposer not in {"fixture", "agentdescent"}:
+        raise typer.BadParameter("--proposer must be fixture or agentdescent")
+
+    store = _open_store(db)
+    incumbent_persona = store.get_persona(incumbent)
+    if incumbent_persona is None:
+        typer.echo(
+            f"error [window_invalid]: unknown persona {incumbent!r}", err=True
+        )
+        raise typer.Exit(code=2)
+
+    if proposer == "agentdescent":
+        try:
+            require_agentdescent()
+        except EvolutionError as exc:
+            typer.echo(f"error [{exc.code}]: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(
+            "error [proposer_unavailable]: AgentDescent is installed, but the "
+            "numeric proposal bridge is a follow-up; pass --candidate",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    if candidate is None:
+        raise typer.BadParameter(
+            "--candidate is required with --proposer fixture"
+        )
+    try:
+        candidate_persona = Persona.model_validate_json(
+            candidate.read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(f"--candidate: {exc}") from exc
+
+    try:
+        loaded = PersonaTournament.load(scenarios)
+        report = evolve(
+            incumbent_persona,
+            candidate_persona,
+            loaded.scenarios,
+            seed,
+            fitness_cut=cut,
+            as_of=end,
+        )
+        written = (
+            promote(store, incumbent_persona, candidate_persona, report)
+            if apply and report.decision == "promote"
+            else None
+        )
+    except EvolutionError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=1 if exc.code == "promotion_conflict" else 2) from exc
+    except (KeyError, ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    payload = report.to_dict()
+    if as_json:
+        # The artifact stays byte-identical across runs; the one non-deterministic
+        # fact (whether this run created the row) is text-mode only.
+        typer.echo(report.to_json())
+        return
+    typer.echo(
+        f"decision={payload['decision']} winner={payload['winner']} "
+        f"incumbent={payload['incumbent_id']} candidate={payload['candidate_id']} "
+        f"delta={payload['heldout_delta']:.6f} seed={payload['seed']} "
+        f"train_n={payload['train_n']} holdout_n={payload['holdout_n']} "
+        f"ignored_n={payload['ignored_n']} "
+        f"persona_digest={payload['persona_digest']} "
+        f"versioned_id={payload['versioned_id']} "
+        f"artifact_digest={payload['artifact_digest']}"
+    )
+    if written is not None:
+        state = "created" if written["created"] else "already present"
+        typer.echo(
+            f"store: {written['id']} {written['version']} ({state})"
+        )
+
+
 @transcript_app.command("import")
 def transcript_import(
     source: Path = typer.Argument(..., help="Transcript JSON file"),

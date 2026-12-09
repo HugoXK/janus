@@ -8,6 +8,14 @@ Release v0.2.0
 
 ### Added
 
+- Persona evolution: `janus persona evolve` runs the offline held-out gate over
+  a scenario fixture and writes one versioned persona only on a strict
+  improvement. The report carries both cuts, the train/holdout/ignored counts,
+  both scores, the candidate and versioned digests, and a canonical artifact
+  digest that is byte-identical across runs; a tie or loss writes nothing and
+  leaves the incumbent untouched. The `[evolution]` extra is the optional
+  AgentDescent seam, and asking for it when absent is a typed
+  `dependency_missing` failure with the install hint (#45).
 - CI: `nightly.yml` runs the `benchmark` selection (`uv run pytest -m
   benchmark -q`) in its own job under a 30-minute timeout (#680). The marker is
   excluded from `addopts`, so before this the performance budgets in

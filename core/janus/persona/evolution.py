@@ -36,14 +36,19 @@ Operational cost: one probability evaluation per row in the window, in memory.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from ..forecast.calibration import brier_score, log_loss
 from ..memory.models import Persona
 from .lineage import persona_digest
 from .tournament import TournamentScenario, persona_probability
+
+if TYPE_CHECKING:
+    from ..memory.store import JanusStore
 
 
 class EvolutionError(ValueError):
@@ -240,3 +245,256 @@ def evaluate_promotion(
         fitness_cut=fitness_cut.isoformat(),
         as_of=as_of.isoformat(),
     )
+
+
+EVOLUTION_EXTRA = "evolution"
+AGENTDESCENT_MINIMUM = "0.11"
+
+
+def require_agentdescent() -> Any:
+    """Import the optional AgentDescent package or refuse with a stable code.
+
+    ``import janus`` never imports it, so a plain install keeps working. Only a
+    caller that explicitly asks the AgentDescent proposer pays the import and
+    receives the typed failure when the extra is absent.
+    """
+
+    try:
+        import agentdescent
+    except ImportError as exc:
+        raise EvolutionError(
+            "dependency_missing",
+            "AgentDescent is not installed; install "
+            f"agentdescent>={AGENTDESCENT_MINIMUM} (or the janus-market"
+            f"[{EVOLUTION_EXTRA}] extra with uv sync --extra {EVOLUTION_EXTRA}) "
+            f"to use --proposer agentdescent, or pass --candidate",
+        ) from exc
+    return agentdescent
+
+
+def _require_instant(value: Any, name: str) -> datetime:
+    _require_aware(value, name)
+    return value
+
+
+def _canonical(payload: Mapping[str, Any]) -> str:
+    try:
+        return json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+    except ValueError as exc:  # NaN/Infinity cannot be a reportable artifact
+        raise EvolutionError("report_invalid", str(exc)) from exc
+
+
+@dataclass(frozen=True)
+class EvolutionReport:
+    """One reproducible evolution run, with the gate and the versioned artifact.
+
+    ``persona_digest`` is the candidate's canonical identity (the thing the
+    gate scored); ``versioned_digest`` is the new store version this run would
+    write, including its parent and evolution rules. ``artifact_digest`` is the
+    sha256 of every other field, so two runs over the same fixture agree byte
+    for byte and a changed field changes the digest.
+    """
+
+    winner: str
+    decision: str
+    incumbent_id: str
+    candidate_id: str
+    heldout_delta: float
+    seed: int
+    persona_digest: str
+    fitness_cut: str
+    as_of: str
+    train_n: int
+    holdout_n: int
+    ignored_n: int
+    incumbent_score: float
+    candidate_score: float
+    versioned_id: str
+    versioned_version: str
+    versioned_digest: str
+    artifact_digest: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def to_json(self) -> str:
+        return _canonical(self.to_dict())
+
+
+def _versioned_persona(
+    incumbent: Persona,
+    candidate: Persona,
+    *,
+    digest: str,
+    heldout_delta: float,
+    fitness_cut: datetime,
+    as_of: datetime,
+    seed: int,
+    candidate_score: float,
+) -> Persona:
+    """The new persona version a promotion writes.
+
+    The id and version are derived from the candidate digest, so the same run
+    always addresses the same row and a second run is idempotent instead of a
+    duplicate or a primary-key error. ``created_at`` is the run's ``as_of``,
+    never the wall clock, so the stored digest is reproducible.
+    """
+
+    prefix = digest[:12]
+    rules = dict(candidate.rules)
+    rules["parent_id"] = incumbent.id
+    # The lineage table's `fitness` is restricted to its own metrics, so the
+    # held-out score lives in the evolution record instead of inventing one.
+    rules["evolution"] = {
+        "heldout_delta": float(heldout_delta),
+        "candidate_score": float(candidate_score),
+        "fitness_cut": fitness_cut.isoformat(),
+        "as_of": as_of.isoformat(),
+        "seed": seed,
+    }
+    return Persona(
+        id=f"{incumbent.id}@{prefix}",
+        name=candidate.name,
+        profile=dict(candidate.profile),
+        weights=dict(candidate.weights),
+        rules=rules,
+        version=f"{incumbent.version}+{prefix}",
+        created_at=as_of,
+    )
+
+
+def evolve(
+    incumbent: Persona,
+    candidate: Persona,
+    scenarios: Sequence[TournamentScenario],
+    seed: int,
+    *,
+    fitness_cut: datetime,
+    as_of: datetime,
+) -> EvolutionReport:
+    """Run the held-out gate and return the reproducible evolution artifact.
+
+    ``fitness_cut`` ends the fitting window and ``as_of`` ends the evaluation
+    window, so the holdout is ``(fitness_cut, as_of]`` -- the same right-open
+    interval :func:`evaluate_promotion` scores. A row resolved after ``as_of``
+    is counted in ``ignored_n`` and never scored. No store is touched and no
+    clock is read.
+    """
+
+    _require_instant(fitness_cut, "fitness_cut")
+    _require_instant(as_of, "as_of")
+    train = [scenario for scenario in scenarios if scenario.resolved_at <= fitness_cut]
+    if not train:
+        raise EvolutionError(
+            "train_empty",
+            f"no scenario resolves at or before fitness_cut {fitness_cut.isoformat()}",
+        )
+    ignored = [scenario for scenario in scenarios if scenario.resolved_at > as_of]
+    promotion = evaluate_promotion(
+        incumbent,
+        candidate,
+        scenarios,
+        seed,
+        fitness_cut=fitness_cut,
+        as_of=as_of,
+    )
+    window = [
+        scenario
+        for scenario in scenarios
+        if fitness_cut < scenario.resolved_at <= as_of
+    ]
+    incumbent_score = fitness(window, incumbent, as_of)["score"]
+    candidate_score = fitness(window, candidate, as_of)["score"]
+    versioned = _versioned_persona(
+        incumbent,
+        candidate,
+        digest=promotion.persona_digest,
+        heldout_delta=promotion.heldout_delta,
+        fitness_cut=fitness_cut,
+        as_of=as_of,
+        seed=seed,
+        candidate_score=candidate_score,
+    )
+    payload: dict[str, Any] = {
+        "winner": promotion.winner,
+        "decision": promotion.decision,
+        "incumbent_id": promotion.incumbent_id,
+        "candidate_id": promotion.candidate_id,
+        "heldout_delta": promotion.heldout_delta,
+        "seed": promotion.seed,
+        "persona_digest": promotion.persona_digest,
+        "fitness_cut": promotion.fitness_cut,
+        "as_of": promotion.as_of,
+        "train_n": len(train),
+        "holdout_n": len(window),
+        "ignored_n": len(ignored),
+        "incumbent_score": float(incumbent_score),
+        "candidate_score": float(candidate_score),
+        "versioned_id": versioned.id,
+        "versioned_version": versioned.version,
+        "versioned_digest": persona_digest(versioned),
+    }
+    payload["artifact_digest"] = hashlib.sha256(
+        _canonical(payload).encode("utf-8")
+    ).hexdigest()
+    return EvolutionReport(**payload)
+
+
+def promote(
+    store: "JanusStore",
+    incumbent: Persona,
+    candidate: Persona,
+    report: EvolutionReport,
+) -> dict[str, Any]:
+    """Write the promoted version, idempotently.
+
+    A ``no_promotion`` report writes nothing and is refused here so a caller
+    cannot mistake "the incumbent stays" for "a version was written". When the
+    run promoted, the row is derived from the report; an existing row with the
+    same id but a different digest is a named conflict rather than an overwrite.
+    """
+
+    if report.decision != "promote":
+        raise EvolutionError(
+            "not_promoted",
+            f"no version written: {report.incumbent_id} stays after a "
+            f"{report.decision} decision",
+        )
+    versioned = _versioned_persona(
+        incumbent,
+        candidate,
+        digest=report.persona_digest,
+        heldout_delta=report.heldout_delta,
+        fitness_cut=_require_instant(
+            datetime.fromisoformat(report.fitness_cut), "fitness_cut"
+        ),
+        as_of=_require_instant(datetime.fromisoformat(report.as_of), "as_of"),
+        seed=report.seed,
+        candidate_score=report.candidate_score,
+    )
+    digest = persona_digest(versioned)
+    if digest != report.versioned_digest:
+        raise EvolutionError(
+            "report_invalid",
+            f"report names {report.versioned_digest} but the candidate yields "
+            f"{digest}",
+        )
+    existing = store.get_persona(versioned.id)
+    if existing is None:
+        store.insert_persona(versioned)
+        created = True
+    elif persona_digest(existing) == digest:
+        created = False
+    else:
+        raise EvolutionError(
+            "promotion_conflict",
+            f"persona {versioned.id} already exists with a different digest",
+        )
+    return {
+        "id": versioned.id,
+        "version": versioned.version,
+        "digest": digest,
+        "created": created,
+    }

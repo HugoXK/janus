@@ -50,6 +50,12 @@ docs = [
 otel = [
   "opentelemetry-api>=1.24",
 ]
+# #45: the optional AgentDescent proposer. The pure held-out gate in
+# `janus.persona.evolution` works without it; only `--proposer agentdescent`
+# imports the package and fails with a typed install hint when it is absent.
+evolution = [
+  "agentdescent>=0.11",
+]
 
 [project.scripts]
 janus = "janus.cli:app"
@@ -88,3 +94,8 @@ markers = [
 python_version = "3.11"
 mypy_path = "core"
 warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# #45: the optional AgentDescent proposer ships no py.typed marker.
+module = "agentdescent"
+ignore_missing_imports = true
