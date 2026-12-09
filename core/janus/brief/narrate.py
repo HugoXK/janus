@@ -11,9 +11,18 @@ Two modes share one contract:
   fact's text with its stored source, so a no-provider install still gets a
   readable brief.
 - **Provider** is opt-in through an OpenAI-compatible endpoint. The model may
-  rephrase, but the validator accepts only sentences whose citations are known
-  fact ids; an invented citation, an unsupported sentence, or a number that does
-  not appear in its cited facts is refused rather than softened.
+  rephrase, but a sentence is accepted only when every citation is a known fact
+  id, every number in it appears in the cited facts, it shares real content with
+  those facts, and it does not assert the opposite direction of a value they
+  state. An invented citation, an uncited number, a vacuous sentence or a
+  reversed one is refused with a reason rather than softened.
+
+The support check is a deterministic heuristic -- content-token overlap plus a
+small polarity lexicon -- not entailment: it catches the empty-sentence class
+and the reversal class, and it cannot catch every misstatement, so an accepted
+sentence can still misstate the fact it cites. ``coverage`` therefore measures
+traceability (which facts an accepted sentence restates), never truth, and that
+residual risk is part of the documented boundary.
 
 Provider output is treated as untrusted input. The endpoint is read from the
 environment or an explicit flag, never from the brief payload, and there is no
@@ -22,6 +31,7 @@ write path behind this module.
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -34,11 +44,56 @@ from ..logging import redact
 
 INSUFFICIENT_PREFIX = "insufficient data — "
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+WORD = re.compile(r"[a-z][a-z'’.-]*")
 PROVIDER_ENV = "JANUS_NARRATE_BASE_URL"
 MODEL_ENV = "JANUS_NARRATE_MODEL"
 KEY_ENV = "JANUS_NARRATE_API_KEY"
 DEFAULT_MODEL = "gpt-4o-mini"
 MAX_SENTENCES = 200
+
+#: Words that carry no claim of their own. Kept small on purpose: the support
+#: check must not excuse a sentence that only repeats grammar.
+STOPWORDS = frozenset(
+    {
+        "a", "about", "after", "all", "also", "an", "and", "any", "are", "as",
+        "at", "be", "been", "before", "being", "both", "but", "by", "can",
+        "did", "do", "does", "during", "each", "for", "from", "had", "has",
+        "have", "how", "if", "in", "into", "is", "it", "its", "may", "more",
+        "most", "no", "of", "on", "once", "only", "or", "other", "our", "out",
+        "over", "per", "same", "should", "so", "some", "such", "than", "that",
+        "the", "their", "them", "then", "there", "these", "they", "this",
+        "those", "through", "to", "under", "until", "up", "was", "we", "were",
+        "what", "when", "where", "which", "while", "who", "with", "would",
+    }
+)
+
+#: Opposite directions a brief fact can state. A sentence that asserts one side
+#: while the facts it cites assert only the other is a reversal, not a
+#: paraphrase: "risk-on" against a cited "risk-off", "collapsing" against a
+#: cited "expand". Only the pairs the brief's own vocabulary uses are listed; a
+#: pair that is not here is simply not caught, which is the documented gap.
+POLARITY_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"risk-on"}), frozenset({"risk-off"})),
+    (
+        frozenset({"expand", "expanding", "expanded", "expansion", "accelerate", "accelerating"}),
+        frozenset(
+            {
+                "contract", "contracting", "contracted", "contraction", "shrink",
+                "shrinking", "shrank", "collapse", "collapsing", "collapsed",
+                "decelerate", "decelerating", "deteriorate", "deteriorating",
+            }
+        ),
+    ),
+    (
+        frozenset({"higher", "high", "rise", "rising", "rose", "increase",
+                   "increasing", "increased", "gain", "gains", "above", "strong",
+                   "stronger"}),
+        frozenset({"lower", "low", "fell", "fall", "falling", "decrease",
+                   "decreasing", "decreased", "loss", "losses", "below", "weak",
+                   "weaker"}),
+    ),
+    (frozenset({"positive"}), frozenset({"negative"})),
+)
 
 
 class NarrateError(ValueError):
@@ -57,7 +112,9 @@ def facts_from_brief(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     A fact keeps the section, its text, the stored source ids and the cut. The
     identifier is stable (section plus position) so a provider can be asked to
-    cite it and the validator can check the answer without guessing.
+    cite it and the validator can check the answer without guessing. A repeated
+    section name would make two facts answer to the same id, so it is refused
+    rather than silently collapsed.
     """
 
     sections = payload.get("sections")
@@ -67,6 +124,7 @@ def facts_from_brief(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(as_of, str) or not as_of:
         raise NarrateError("brief payload has no as_of")
     facts: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
     for section in sections:
         if not isinstance(section, Mapping):
             raise NarrateError("brief section is not an object")
@@ -74,6 +132,9 @@ def facts_from_brief(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         lines = section.get("lines")
         if not isinstance(name, str) or not name:
             raise NarrateError("brief section has no name")
+        if name in seen_names:
+            raise NarrateError(f"brief payload repeats section name {name!r}")
+        seen_names.add(name)
         if not isinstance(lines, list):
             raise NarrateError(f"brief section {name!r} has no lines")
         for index, line in enumerate(lines):
@@ -139,6 +200,41 @@ def _numbers(text: str) -> set[str]:
     return set(NUMBER.findall(text))
 
 
+def _words(text: str) -> list[str]:
+    return [word.strip(".'’-") for word in WORD.findall(text.lower())]
+
+
+def _content_words(text: str) -> frozenset[str]:
+    """The words of ``text`` that carry a claim, minus grammar and punctuation."""
+
+    return frozenset(
+        word
+        for word in _words(text)
+        if word and word not in STOPWORDS and any(char.isalpha() for char in word)
+    )
+
+
+def _reversal(
+    sentence_words: frozenset[str], cited_words: frozenset[str]
+) -> Optional[tuple[str, str]]:
+    """The first opposing pair, when the sentence flips a direction the facts state.
+
+    A side counts only when it is one-sided on each side of the comparison: a
+    fact that states both directions (``spreads widening, liquidity narrowing``)
+    is not contradicted by a sentence that repeats both, and vice versa. That
+    keeps the check from refusing the template path, which copies facts verbatim.
+    """
+
+    for one, other in POLARITY_PAIRS:
+        sentence_one, sentence_other = sentence_words & one, sentence_words & other
+        cited_one, cited_other = cited_words & one, cited_words & other
+        if sentence_one and not sentence_other and cited_other and not cited_one:
+            return sorted(sentence_one)[0], sorted(cited_other)[0]
+        if sentence_other and not sentence_one and cited_one and not cited_other:
+            return sorted(sentence_other)[0], sorted(cited_one)[0]
+    return None
+
+
 def validate_narration(
     payload: Mapping[str, Any], reply: Any
 ) -> dict[str, Any]:
@@ -188,6 +284,25 @@ def validate_narration(
                 }
             )
             continue
+        sentence_words = _content_words(text)
+        cited_words = _content_words(cited_text)
+        if not sentence_words & cited_words:
+            # A known citation is not a supported claim: "The company reported
+            # results." cites every fact id and says nothing they do not.
+            refused.append(
+                {"index": str(index), "reason": "sentence does not restate its cited fact"}
+            )
+            continue
+        reversal = _reversal(sentence_words, cited_words)
+        if reversal is not None:
+            refused.append(
+                {
+                    "index": str(index),
+                    "reason": "sentence contradicts its cited fact: "
+                    + f"{reversal[0]} vs {reversal[1]}",
+                }
+            )
+            continue
         accepted.append(
             {
                 "text": redact(text.strip()),
@@ -206,9 +321,11 @@ def validate_narration(
         "provider": "provider",
         "sentences": accepted,
         "refused": refused,
-        # The share of facts the accepted sentences cite at least once. A
-        # provider may compress; it may not silently drop a section without the
-        # caller seeing the coverage number.
+        # The share of facts restated by at least one accepted sentence. A
+        # sentence is accepted only after the support check above, so citing a
+        # fact without saying anything about it cannot inflate this number. It
+        # measures traceability, not truth. A provider may compress; it may not
+        # silently drop a section without the caller seeing the number.
         "coverage": round(len(covered) / len(facts), 6),
     }
 
@@ -270,6 +387,18 @@ def provider_narration(
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.URLError as exc:
         raise NarrateError(f"narration provider unreachable: {exc.reason}") from exc
+    except TimeoutError as exc:
+        # A provider that accepts the connection and then stalls. A local model
+        # server loading a checkpoint is the ordinary case, not an edge one.
+        raise NarrateError(f"narration provider timed out after {timeout:g}s") from exc
+    except http.client.HTTPException as exc:
+        # RemoteDisconnected, IncompleteRead, BadStatusLine: the server closed
+        # or truncated the response instead of answering.
+        raise NarrateError(
+            f"narration provider dropped the connection: {type(exc).__name__}"
+        ) from exc
+    except OSError as exc:
+        raise NarrateError(f"narration provider connection failed: {exc}") from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise NarrateError("narration provider returned invalid JSON") from exc
     try:

@@ -701,9 +701,6 @@ def narrate(
         help="OpenAI-compatible base URL; default is offline template narration",
     ),
     model: Optional[str] = typer.Option(None, "--model", help="Provider model name"),
-    api_key: Optional[str] = typer.Option(
-        None, "--api-key", help="Provider key; prefer JANUS_NARRATE_API_KEY"
-    ),
     min_coverage: float = typer.Option(
         0.95, "--min-coverage", help="Fail --strict below this citation coverage"
     ),
@@ -714,10 +711,14 @@ def narrate(
 ) -> None:
     """Narrate a deterministic brief; read-only, cited, offline by default.
 
-    The model may rephrase but never computes or writes. Every sentence must
-    cite a fact from the brief; an unsupported sentence or an invented citation
-    is refused and named in the report. With no provider URL the template path
-    runs offline and makes no network call.
+    The model may rephrase but never computes or writes. A sentence is refused
+    and named in the report when it cites an unknown fact, adds a number its
+    cited facts do not state, says nothing about them, or reverses the direction
+    they state; the support check is a deterministic heuristic, not entailment,
+    so an accepted sentence can still misstate the fact it cites. The provider
+    key is read from ``JANUS_NARRATE_API_KEY`` only, never from the command
+    line. With no provider URL the template path runs offline and makes no
+    network call.
     """
 
     from .brief.narrate import (
@@ -771,7 +772,6 @@ def narrate(
             payload,
             base_url=provider_url,
             model=model,
-            api_key=api_key,
         )
     except NarrateError as exc:
         typer.echo(f"narrate: {exc}", err=True)
