@@ -57,7 +57,7 @@ release:
 	python3 scripts/release.py --root .
 	uv build
 	cd dsh-plugin && npm pack --pack-destination ../dist
-	python3 scripts/generate_sbom.py --python-lock uv.lock --output dist/SBOM.json
+	python3 scripts/generate_sbom.py --output dist/SBOM.json
 	uv run janus release manifest --dist dist --out dist/MANIFEST.json
 
 release-image:

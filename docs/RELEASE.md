@@ -15,26 +15,24 @@ manifest diff means the artifacts really changed.
 
 `uv.lock` is committed, so every job installs the same resolved set with
 `uv sync --locked --extra ...`; a stale lock is a failed build rather than a
-silent resolution. The build is pinned to the lockfile and to
-`SOURCE_DATE_EPOCH`, which the build backend writes into the archive instead of
-the wall clock:
+silent resolution. The build is pinned to `SOURCE_DATE_EPOCH`, which the build
+backend writes into the archive instead of the wall clock:
 
 ```sh
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) uv build
 ```
 
-The CI `build` job runs that command twice into separate directories and refuses
-a release when the two sets of SHA-256 digests differ. It is a same-environment
-check, not a proof across runners: the lockfile, the Python version and the build
-backend are the documented inputs, and a change to any of them is a new build
-identity even when the source is unchanged. Wheel/sdist are pure Python; the
-`dsh-plugin` tarball is built from its own committed npm lockfile.
+The CI `build` job builds twice into separate directories and refuses a release
+when the digests differ. It is same-environment, not proof across runners: the
+lockfile, the Python version and the build backend are inputs, and a change to
+any of them is a new build identity. Wheel/sdist are pure Python; the
+`dsh-plugin` tarball uses its own committed npm lockfile.
 
 ## Build the manifest
 
 ```sh
 uv build
-python3 scripts/generate_sbom.py --python-lock uv.lock --output dist/SBOM.json
+python3 scripts/generate_sbom.py --output dist/SBOM.json
 uv run janus release manifest --dist dist --out dist/MANIFEST.json
 ```
 
@@ -75,57 +73,39 @@ it as a failed build.
 
 The HMAC envelope proves that the verifier and the signer share a secret. A
 public release should also prove **who** signed it, so the repository ships an
-RSASSA-PKCS1-v1_5 / SHA-256 envelope over the same manifest bytes. The private
-key stays with the release job; the public key is published, and an installer
-never needs a signing secret.
+RSASSA-PKCS1-v1_5 / SHA-256 envelope over the same manifest bytes: the private key
+stays with the release job, the public key is published, and an installer never
+needs a signing secret.
 
-Generate a key once (3072-bit or larger), keep the private half in a KMS or a
-file with mode `0600` that is never committed, and publish the public half with
-the release:
-
-```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 \
-  -out release-private.pem          # never commit; chmod 600
-openssl rsa -pubout -in release-private.pem -out release-public.pem
-```
-
-Sign and verify:
+Generate a 3072-bit key once with `openssl genpkey -algorithm RSA`, keep the
+private half in a KMS or a mode-`0600` file that is never committed, and publish
+the SPKI public half with the release. Sign and verify:
 
 ```sh
-uv run janus release sign-asym \
-  --manifest dist/MANIFEST.json \
-  --key release-private.pem \
-  --out dist/MANIFEST.sig.rsa
+uv run janus release sign-asym --manifest dist/MANIFEST.json \
+  --key release-private.pem --out dist/MANIFEST.sig.rsa
 
-uv run janus release verify \
-  --dist dist \
-  --manifest dist/MANIFEST.json \
-  --sig-asym dist/MANIFEST.sig.rsa \
-  --public-key release-public.pem \
+uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
+  --sig-asym dist/MANIFEST.sig.rsa --public-key release-public.pem \
   --expect-tag v0.2.0
 ```
 
-The envelope is `{algorithm: "rsa-sha256", key_id, signature}`. `signature` is
-base64 over the RSA signature of the manifest **file bytes**; `key_id` defaults
-to the SHA-256 fingerprint of the SubjectPublicKeyInfo, so a verifier can name
-the key without a key directory. The signer accepts PKCS#8 or PKCS#1 PEM/DER;
-the verifier accepts an SPKI or PKCS#1 public key. A non-RSA key, a truncated
-DER value, an unknown algorithm, or a signature whose length does not match the
-modulus is bad input (exit `2`). A well-formed signature that does not match the
-manifest is a verdict (`asymmetric signature invalid: …`, exit `1`) and keeps
-`ok` false even when every artifact byte still matches.
+The envelope is `{algorithm: "rsa-sha256", key_id, signature}`: `signature` is
+base64 over the RSA signature of the manifest **file bytes**, and `key_id`
+defaults to the SHA-256 fingerprint of the SubjectPublicKeyInfo, so a verifier
+can name the key without a key directory. The signer accepts PKCS#8 or PKCS#1
+PEM/DER and the verifier an SPKI or PKCS#1 public key. A non-RSA key, truncated
+DER, an unknown algorithm, or a signature whose length does not match the modulus
+is bad input (exit `2`); a well-formed signature that does not match the manifest
+is a verdict (`asymmetric signature invalid: …`, exit `1`) and keeps `ok` false
+even when every artifact byte still matches. Both signatures can be checked in one
+run with `--sig` and `--sig-asym`; `--sig-asym` requires `--public-key`, since a
+signature checked against the manifest itself would prove nothing.
 
-Both signatures can be checked in one run: pass `--sig` and `--sig-asym`
-together. `--sig-asym` requires `--public-key`; an asymmetric signature checked
-against the manifest itself would prove nothing.
-
-**Custody and rotation.** The private key must not be exported into a build
-image or a CI log. Store it in the platform secret store or a KMS, expose it to
-the signing step only, and give each release key a `key_id`. To rotate, publish
-the new public key next to the old one, keep verifying old tags with their old
-key, and remove the old public key only when those releases are retired. A
-compromised key is revoked by removing its public key and re-signing the affected
-tags with a new key; a signature is never edited in place.
+**Custody and rotation.** Keep the private key out of build images and CI logs. To
+rotate, publish the new public key next to the old one and keep verifying old tags
+with their old key; a compromised key is revoked by removing its public key and
+re-signing the affected tags, never by editing a signature.
 
 ## Verify before installing
 

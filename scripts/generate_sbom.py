@@ -7,12 +7,13 @@ schema is vendored or validated over the network.
 Two inventories are recorded, at different fidelity, because the repository
 pins them differently:
 
-* **Python — resolved when a lockfile is present.** With ``uv.lock`` the
-  component comes from the lockfile: the resolved version, the property
-  ``janus:version_source = "lockfile"``, and a versioned
-  ``pkg:pypi/<name>@<version>`` purl. Without a lockfile (a caller that omits
-  ``--python-lock``) the generator falls back to the declared constraint from
-  ``[project] dependencies`` and marks it ``declared-constraint``.
+* **Python — declared constraints.** There is no ``uv.lock``, so there is no
+  resolved version to report. Each component comes from ``[project]
+  dependencies`` or ``[project.optional-dependencies]``, carries the
+  constraint itself in ``component.version`` (for example ``>=2.2``), the
+  property ``janus:version_source = "declared-constraint"``, and a
+  version-less ``pkg:pypi/<name>`` purl. A constraint such as ``>=2.2`` is not
+  a purl version, so omitting it there is the decision, not an oversight.
 * **npm — resolved versions.** Each component comes from
   ``dsh-plugin/package-lock.json``, carries the resolved version, the property
   ``janus:version_source = "lockfile"``, and a versioned
@@ -120,50 +121,6 @@ def _load_lock(path: Path) -> dict[str, Any]:
     return data
 
 
-def _python_lock_components(path: Path) -> list[dict[str, Any]]:
-    """Resolved Python components from ``uv.lock`` (#734).
-
-    A lock entry can appear more than once with a different version and a
-    marker; each resolved pair is its own component. The root package (source
-    ``editable``) is described by ``metadata.component`` and is skipped here.
-    """
-
-    if not path.is_file():
-        raise SbomError(f"python lockfile not found: {path}")
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise SbomError(f"cannot read {path}: {exc}") from exc
-    except tomllib.TOMLDecodeError as exc:
-        raise SbomError(f"invalid TOML in {path}: {exc}") from exc
-    packages = data.get("package")
-    if not isinstance(packages, list):
-        raise SbomError(f"no 'package' array in {path}")
-    components: list[dict[str, Any]] = []
-    for entry in packages:
-        if not isinstance(entry, dict):
-            raise SbomError(f"invalid package entry in {path}")
-        source = entry.get("source")
-        if isinstance(source, dict) and "editable" in source:
-            continue
-        name = entry.get("name")
-        version = entry.get("version")
-        if not isinstance(name, str) or not isinstance(version, str):
-            continue
-        components.append(
-            {
-                "type": "library",
-                "name": normalise_name(name),
-                "version": version,
-                "purl": f"pkg:pypi/{normalise_name(name)}@{version}",
-                "properties": [
-                    {"name": PROPERTY_VERSION_SOURCE, "value": SOURCE_LOCKFILE}
-                ],
-            }
-        )
-    return components
-
-
 def _python_components(project: dict[str, Any], path: Path) -> list[dict[str, Any]]:
     groups: list[tuple[str, list[Any]]] = []
 
@@ -241,11 +198,7 @@ def _canonical(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-def build_document(
-    pyproject_path: Path,
-    lock_path: Path,
-    python_lock_path: Path | None = None,
-) -> dict[str, Any]:
+def build_document(pyproject_path: Path, lock_path: Path) -> dict[str, Any]:
     pyproject = _load_pyproject(pyproject_path)
     lock = _load_lock(lock_path)
 
@@ -259,12 +212,9 @@ def build_document(
     if not isinstance(version, str) or not version:
         raise SbomError(f"missing [project].version in {pyproject_path}")
 
-    python = (
-        _python_lock_components(python_lock_path)
-        if python_lock_path is not None
-        else _python_components(project, pyproject_path)
+    components = _python_components(project, pyproject_path) + _npm_components(
+        lock, lock_path
     )
-    components = python + _npm_components(lock, lock_path)
     components.sort(key=lambda item: (str(item["name"]), str(item["purl"])))
 
     body: dict[str, Any] = {
@@ -320,22 +270,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_LOCK,
         help=f"npm lockfile to read (default: {DEFAULT_LOCK})",
     )
-    parser.add_argument(
-        "--python-lock",
-        type=Path,
-        default=None,
-        help=(
-            "uv.lock to read resolved Python versions from; "
-            "omitted means declared constraints"
-        ),
-    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        document = build_document(args.pyproject, args.lock, args.python_lock)
+        document = build_document(args.pyproject, args.lock)
         text = render(document)
         if args.output is None:
             sys.stdout.write(text)
