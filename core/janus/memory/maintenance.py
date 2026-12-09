@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Union
@@ -182,7 +181,7 @@ def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
         raise FileExistsError(
             f"backup target already exists: {path} (pass force=True to overwrite)"
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(path.name + ".tmp")
     if temporary.exists():
         temporary.unlink()
@@ -197,6 +196,9 @@ def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
         raise
     destination.close()
     _replace_main_file(temporary, path)
+    # The dump holds the whole store. sqlite3 creates its file with 0o666, so
+    # under a 0o002 umask the finished backup would otherwise be world-readable.
+    os.chmod(path, 0o600)
     return path
 
 
@@ -286,7 +288,7 @@ def restore(
             f"restore target already exists: {dest} (pass force=True to overwrite)"
         )
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = dest.with_name(dest.name + ".restore.tmp")
     if temporary.exists():
         temporary.unlink()
@@ -306,9 +308,10 @@ def restore(
         if not check.ok:
             why = "; ".join(check.integrity) or "integrity check failed"
             raise RestoreError(f"restored copy failed verification: {temporary} — {why}")
-        # The backup path treats this file as private; a restore must not relax
-        # the mode, and os.replace carries the temporary file's mode onto dest.
-        os.chmod(temporary, stat.S_IMODE(source.stat().st_mode))
+        # Floor the mode rather than copying the backup's bits: a backup written
+        # under a loose umask, or copied around by hand, must not make the live
+        # store group- or world-readable.
+        os.chmod(temporary, 0o600)
         _replace_main_file(temporary, dest)
     except BaseException:
         temporary.unlink(missing_ok=True)

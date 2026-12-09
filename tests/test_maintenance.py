@@ -559,16 +559,43 @@ def test_a_failed_replace_keeps_the_destination_and_its_wal(
 
 
 def test_restore_keeps_the_backup_file_mode(tmp_path) -> None:
-    """The backup path chmods a dump to 0o600; restore must not undo that."""
+    """A private backup must not make the restored store readable by others."""
 
     store = _seed(tmp_path / "janus.db")
     target = backup(store, tmp_path / "backup.db")
-    os.chmod(target, 0o600)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
     destination = tmp_path / "live.db"
     restore(target, destination, force=True)
 
     assert stat.S_IMODE(destination.stat().st_mode) == 0o600
+    assert JanusStore(destination).get_observation("news") is not None
+
+
+def test_restore_floors_a_loose_backup_mode(tmp_path) -> None:
+    """A 0o644 backup (an old dump, a loose umask, a copied file) restores 0o600."""
+
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    os.chmod(target, 0o644)
+
+    destination = tmp_path / "live.db"
+    restore(target, destination, force=True)
+
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
+    assert JanusStore(destination).get_observation("news") is not None
+
+
+def test_backup_and_restore_create_private_directories(tmp_path) -> None:
+    """A directory this code creates for a dump or a restore is not world-walkable."""
+
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "dumps" / "backup.db")
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+
+    destination = tmp_path / "live" / "janus.db"
+    restore(target, destination, force=True)
+    assert stat.S_IMODE(destination.parent.stat().st_mode) == 0o700
     assert JanusStore(destination).get_observation("news") is not None
 
 
