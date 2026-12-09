@@ -6779,6 +6779,122 @@ def portfolio_optimize(
     )
     typer.echo(f"optimizer_hash {report.optimizer_hash}")
 
+@portfolio_app.command("risk")
+def portfolio_risk(
+    prices_path: Path = typer.Option(
+        ..., "--prices", help="Long panel CSV (date,symbol,close)"
+    ),
+    weights_path: Path = typer.Option(
+        ..., "--weights", help="JSON object mapping symbol to target weight"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp (required, no default)"
+    ),
+    equity: float = typer.Option(
+        1_000_000.0, "--equity", help="Book equity used for currency P&L"
+    ),
+    confidence: float = typer.Option(
+        0.95, "--confidence", help="VaR/CVaR confidence level in (0, 1)"
+    ),
+    horizon: int = typer.Option(
+        20, "--horizon", help="Holding horizon in sessions"
+    ),
+    window: int = typer.Option(
+        252, "--window", help="Return observations used for the estimate"
+    ),
+    min_observations: int = typer.Option(
+        60, "--min-observations", help="Minimum aligned returns required"
+    ),
+    factors: Optional[Path] = typer.Option(
+        None, "--factors", help="Wide factor-return CSV (date,factor1,...)"
+    ),
+    stress: Optional[Path] = typer.Option(
+        None, "--stress", help="Stress-scenario JSON file"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output"),
+) -> None:
+    """VaR/CVaR, component risk, factor betas and stress tests for a book.
+
+    A research output: weights are inputs, not recommendations, and nothing is
+    executed. The printed ``risk_hash`` covers every field except itself.
+    """
+
+    from .analysis.factors import FactorInputError, load_panel_csv
+    from .portfolio.risk import (
+        InsufficientRiskHistory,
+        RiskInputError,
+        load_factor_returns,
+        load_stress_file,
+        risk_payload,
+        risk_report,
+    )
+    from .portfolio.risk_budget import BudgetInputError
+
+    stamp = _as_of_option(as_of)
+    try:
+        raw_weights = json.loads(weights_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise typer.BadParameter(f"--weights: cannot read {weights_path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"--weights: {weights_path} is not valid JSON: {exc}") from exc
+    if not isinstance(raw_weights, dict) or not raw_weights:
+        raise typer.BadParameter("--weights: expected a non-empty JSON object")
+
+    try:
+        # A risk report needs closes, not volume.
+        panel, _ = load_panel_csv(prices_path, require_volume=False)
+    except FactorInputError as exc:
+        raise typer.BadParameter(f"--prices: {exc}") from exc
+
+    try:
+        factor_returns = load_factor_returns(factors) if factors is not None else None
+        scenarios = load_stress_file(stress) if stress is not None else None
+        report = risk_report(
+            raw_weights,
+            panel,
+            as_of=stamp,
+            equity=equity,
+            confidence=confidence,
+            horizon_days=horizon,
+            window=window,
+            min_observations=min_observations,
+            factor_returns=factor_returns,
+            stress=scenarios,
+        )
+    except InsufficientRiskHistory as exc:
+        typer.echo(f"portfolio risk: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except (RiskInputError, BudgetInputError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    payload = risk_payload(report)
+    if as_json:
+        _emit_json(payload)
+        return
+
+    for name in report.names:
+        typer.echo(
+            f"{name.symbol} weight={name.weight:.6f} vol={name.volatility:.6f} "
+            f"component_var={name.component_var:.6f} share={name.share:.6f}"
+        )
+    for exposure in report.factor_exposures:
+        typer.echo(f"factor {exposure.factor} beta={exposure.beta:.6f}")
+    if report.factor_r2 is not None:
+        typer.echo(f"factor r2={report.factor_r2:.6f}")
+    for scenario in report.stress:
+        typer.echo(
+            f"stress {scenario.name} return={scenario.return_pct:.6f} "
+            f"pnl={scenario.pnl:.2f} {scenario.description}".rstrip()
+        )
+    typer.echo(
+        f"sigma_p={report.sigma_p:.6f} annualized_vol={report.annualized_volatility:.6f} "
+        f"var={report.parametric_var:.6f} cvar={report.parametric_cvar:.6f} "
+        f"historical_var={report.historical_var:.6f} "
+        f"historical_cvar={report.historical_cvar:.6f} "
+        f"cash={report.cash_weight:.6f} status={report.status}"
+    )
+    typer.echo(f"risk_hash {payload['risk_hash']}")
+
 
 @portfolio_app.command("rebalance")
 def portfolio_rebalance(
