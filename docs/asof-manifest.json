@@ -320,6 +320,9 @@
   "portfolio rebalance": {
     "as_of": "--as-of"
   },
+  "portfolio risk": {
+    "as_of": "--as-of"
+  },
   "portfolio show": {
     "as_of": "--as-of"
   },
