@@ -82,11 +82,43 @@ def market_for(entity_id: str) -> tuple[str, str, str, int]:
     )
 
 
+def _suffix_of(entity_id: str) -> str:
+    symbol = entity_id.strip().upper()
+    return symbol.rsplit(".", 1)[-1] if "." in symbol else ""
+
+
+def _bare_code(entity_id: str) -> str:
+    return entity_id.strip().upper().split(".", 1)[0]
+
+
+#: BaoStock prefixes the code with the exchange instead of suffixing it.
+BAOSTOCK_PREFIXES = {"SH": "sh.", "SS": "sh.", "SZ": "sz."}
+
+
+def _baostock_code(entity_id: str) -> str:
+    """``600519.SH`` -> ``sh.600519``; BaoStock has no Hong Kong series."""
+
+    suffix = _suffix_of(entity_id)
+    prefix = BAOSTOCK_PREFIXES.get(suffix)
+    if prefix is None:
+        raise DataUnavailable(
+            f"baostock does not serve Hong Kong or unknown ids: {entity_id!r}; "
+            "use akshare or tushare for .HK, or pass a .SH/.SZ id"
+        )
+    return prefix + _bare_code(entity_id)
+
+
 def _pick(row: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
     for key in keys:
         if key in row and row[key] not in (None, ""):
             return row[key]
     return None
+
+
+def _scaled(value: Optional[float], factor: float) -> Optional[float]:
+    """Apply a vendor-unit factor, keeping an absent value absent."""
+
+    return None if value is None else value * factor
 
 
 def _number(value: Any) -> Optional[float]:
@@ -134,6 +166,7 @@ class _ChinaPriceSource(DataSource):
         if start > end:
             raise DataUnavailable("fetch start is after end")
         rows = self._fetch_rows(entity_id, start, end)
+        volume_factor, amount_factor = self._unit_factors(entity_id)
         if hasattr(rows, "to_dict") or not isinstance(rows, list):
             rows = self._frame_rows(rows)
         observations: list[Observation] = []
@@ -157,8 +190,10 @@ class _ChinaPriceSource(DataSource):
                 "low": _number(_pick(row, LOW_KEYS)),
                 "close": close,
                 "adj_close": _number(_pick(row, ADJ_KEYS)),
-                "volume": _number(_pick(row, VOLUME_KEYS)),
-                "amount": _number(_pick(row, AMOUNT_KEYS)),
+                "volume": _scaled(_number(_pick(row, VOLUME_KEYS)), volume_factor),
+                "amount": _scaled(_number(_pick(row, AMOUNT_KEYS)), amount_factor),
+                "volume_unit": "shares",
+                "amount_unit": currency,
                 "mic": mic,
                 "currency": currency,
             }
@@ -188,6 +223,19 @@ class _ChinaPriceSource(DataSource):
             return self._rows_fetcher(entity_id, start, end)
         raise NotImplementedError
 
+    def _unit_factors(self, entity_id: str) -> tuple[float, float]:
+        """Multipliers from the vendor's volume/amount units to shares and CNY.
+
+        The same column name means different things per vendor: AkShare
+        ``成交量`` is 手 (100 shares) and ``成交额`` 元; Tushare ``vol`` is 手
+        and ``amount`` 千元; BaoStock reports 股 and 元. The Hong Kong endpoints
+        report shares in the market's own currency, so they need no factor.
+        A row therefore carries canonical ``volume`` (shares) and ``amount``
+        (the market currency) plus ``volume_unit``/``amount_unit``.
+        """
+
+        return (1.0, 1.0)
+
     @staticmethod
     def _frame_rows(frame: Any) -> list[Mapping[str, Any]]:
         """Turn a pandas-like frame into row mappings without importing pandas."""
@@ -208,6 +256,11 @@ class AkShareSource(_ChinaPriceSource):
 
     name = "akshare"
 
+    def _unit_factors(self, entity_id: str) -> tuple[float, float]:
+        if _suffix_of(entity_id) == "HK":
+            return (1.0, 1.0)
+        return (100.0, 1.0)  # 成交量 手 -> shares; 成交额 already 元
+
     def _fetch_rows(
         self, entity_id: str, start: datetime, end: datetime
     ) -> Iterable[Any]:
@@ -219,15 +272,25 @@ class AkShareSource(_ChinaPriceSource):
             raise DataUnavailable(
                 "akshare is not installed; install janus-market[china] or akshare"
             ) from exc
-        # AkShare's A-share history endpoint takes the bare six-digit code.
-        symbol = entity_id.split(".", 1)[0]
-        frame = ak.stock_zh_a_hist(
-            symbol=symbol,
-            period="daily",
-            start_date=start.date().strftime("%Y%m%d"),
-            end_date=end.date().strftime("%Y%m%d"),
-            adjust="",
-        )
+        # Both AkShare history endpoints take the bare code; the HK series is a
+        # different endpoint, not the A-share one with a different symbol.
+        symbol = _bare_code(entity_id)
+        if _suffix_of(entity_id) == "HK":
+            frame = ak.stock_hk_hist(
+                symbol=symbol,
+                period="daily",
+                start_date=start.date().strftime("%Y%m%d"),
+                end_date=end.date().strftime("%Y%m%d"),
+                adjust="",
+            )
+        else:
+            frame = ak.stock_zh_a_hist(
+                symbol=symbol,
+                period="daily",
+                start_date=start.date().strftime("%Y%m%d"),
+                end_date=end.date().strftime("%Y%m%d"),
+                adjust="",
+            )
         return self._frame_rows(frame)
 
 
@@ -251,6 +314,11 @@ class TushareSource(_ChinaPriceSource):
             "status": "configured" if self.token else "unconfigured",
         }
 
+    def _unit_factors(self, entity_id: str) -> tuple[float, float]:
+        if _suffix_of(entity_id) == "HK":
+            return (1.0, 1.0)
+        return (100.0, 1000.0)  # vol 手 -> shares; amount 千元 -> 元
+
     def _fetch_rows(
         self, entity_id: str, start: datetime, end: datetime
     ) -> Iterable[Any]:
@@ -265,11 +333,19 @@ class TushareSource(_ChinaPriceSource):
                 "tushare is not installed; install janus-market[china] or tushare"
             ) from exc
         pro = ts.pro_api(self.token)
-        frame = pro.daily(
-            ts_code=entity_id.upper(),
-            start_date=start.date().strftime("%Y%m%d"),
-            end_date=end.date().strftime("%Y%m%d"),
-        )
+        # ``pro.daily`` is the A-share series; Hong Kong has its own endpoint.
+        if _suffix_of(entity_id) == "HK":
+            frame = pro.hk_daily(
+                ts_code=entity_id.upper(),
+                start_date=start.date().strftime("%Y%m%d"),
+                end_date=end.date().strftime("%Y%m%d"),
+            )
+        else:
+            frame = pro.daily(
+                ts_code=entity_id.upper(),
+                start_date=start.date().strftime("%Y%m%d"),
+                end_date=end.date().strftime("%Y%m%d"),
+            )
         return self._frame_rows(frame)
 
 
@@ -278,9 +354,15 @@ class BaoStockSource(_ChinaPriceSource):
 
     name = "baostock"
 
+    def _unit_factors(self, entity_id: str) -> tuple[float, float]:
+        return (1.0, 1.0)  # volume already 股, amount already 元
+
     def _fetch_rows(
         self, entity_id: str, start: datetime, end: datetime
     ) -> Iterable[Any]:
+        # BaoStock is A-share only; refuse .HK before logging in, so a Hong Kong
+        # id fails as a typed unavailable instead of an empty frame.
+        code = _baostock_code(entity_id)
         if self._rows_fetcher is not None:
             return self._rows_fetcher(entity_id, start, end)
         try:
@@ -296,7 +378,7 @@ class BaoStockSource(_ChinaPriceSource):
             )
         try:
             result = bs.query_history_k_data_plus(
-                entity_id.upper(),
+                code,
                 "date,open,high,low,close,volume,amount",
                 start_date=start.date().isoformat(),
                 end_date=end.date().isoformat(),

@@ -23,7 +23,7 @@ without them.
 | Source | Data | Access | Terms / notes |
 | --- | --- | --- | --- |
 | AkShare | A-share and HK daily bars | Optional `akshare`, no key | Aggregated exchange data; keep locally, do not redistribute |
-| Tushare Pro | A-share daily bars | Optional `tushare` + `TUSHARE_TOKEN` | Per-account licence; keep locally, do not redistribute |
+| Tushare Pro | A-share and HK daily bars | Optional `tushare` + `TUSHARE_TOKEN` | Per-account licence; HK series needs the account's HK permission; keep locally, do not redistribute |
 | BaoStock | A-share daily bars | Optional `baostock`, no key | No-token fallback; keep locally, do not redistribute |
 
 Use a `.SH`, `.SZ` or `.HK` suffix (`600519.SH`, `000001.SZ`, `00700.HK`); a
@@ -31,6 +31,22 @@ bare six-digit code resolves by the exchange convention, but a bare ticker with
 no suffix is refused rather than guessed. The daily bar is stamped at the
 exchange close in the exchange zone and converted to UTC, and a vendor row
 outside the requested window is dropped.
+
+Each adapter calls the endpoint for its market: AkShare `stock_zh_a_hist` for
+A-shares and `stock_hk_hist` for `.HK`, Tushare `pro.daily` and `hk_daily`, and
+BaoStock `query_history_k_data_plus` with BaoStock's own exchange-prefixed code
+(`sh.600519`, `sz.000001`). BaoStock has no Hong Kong series, so an `.HK` id is
+refused with a typed error instead of an empty frame; use AkShare or Tushare for
+Hong Kong.
+
+**Volume and amount units:** `volume` is normalised to **shares** and `amount`
+to the row's market currency (`CNY` for A-shares, `HKD` for `.HK`), and every
+row states `volume_unit: "shares"` and `amount_unit: <currency>`. The vendors
+disagree and the conversion lives in the adapter: AkShare reports 成交量 in 手
+(100 shares, ×100) and 成交额 in 元; Tushare reports `vol` in 手 (×100) and
+`amount` in 千元 (×1000); BaoStock already reports 股 and 元. The same trading
+day therefore carries the same `volume` whichever of the three fetched it, which
+matters because MCP surfaces `volume` from stored observations.
 
 **Adjustment posture:** all three request unadjusted bars (AkShare `adjust=""`,
 Tushare `pro.daily`, BaoStock `adjustflag="3"`). `adj_close` is therefore `null`

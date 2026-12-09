@@ -63,6 +63,11 @@ def test_akshare_normalizes_to_point_in_time_observations() -> None:
     assert item.value["close"] == 10.5
     assert item.value["mic"] == "XSHG"
     assert item.unit == "CNY"
+    # 成交量 1000 手 -> 100_000 shares; 成交额 already 元.
+    assert item.value["volume"] == 100_000
+    assert item.value["amount"] == 10_500
+    assert item.value["volume_unit"] == "shares"
+    assert item.value["amount_unit"] == "CNY"
     # 15:00 Asia/Shanghai on 2026-02-02 is 07:00 UTC.
     assert item.published_at == datetime(2026, 2, 2, 7, 0, tzinfo=timezone.utc)
 
@@ -201,3 +206,130 @@ def test_build_source_requires_the_tushare_token() -> None:
     settings = Settings(home=Path("/tmp/janus-china-test"))
     with pytest.raises(Exception, match="TUSHARE_TOKEN"):
         build_source("tushare", settings)
+
+
+def _ts_rows(entity_id, start, end):
+    return _Frame(
+        [
+            {
+                "trade_date": "2026-02-02",
+                "open": 10.0,
+                "high": 11.0,
+                "low": 9.5,
+                "close": 10.5,
+                "vol": 1000.0,
+                "amount": 10500.0,
+            }
+        ]
+    )
+
+
+def test_a_hong_kong_id_calls_the_hong_kong_endpoint(monkeypatch) -> None:
+    """The HK series is a different vendor endpoint, not the A-share call."""
+
+    calls: dict[str, object] = {}
+
+    class _FakeAkshare:
+        @staticmethod
+        def stock_zh_a_hist(**kwargs):
+            calls["a_share"] = kwargs
+            raise AssertionError("an .HK id must not touch the A-share endpoint")
+
+        @staticmethod
+        def stock_hk_hist(**kwargs):
+            calls["hk"] = kwargs
+            return []
+
+    class _FakePro:
+        @staticmethod
+        def daily(**kwargs):
+            raise AssertionError("an .HK id must not touch pro.daily")
+
+        @staticmethod
+        def hk_daily(**kwargs):
+            calls["tushare_hk"] = kwargs
+            return []
+
+    class _FakeTushare:
+        @staticmethod
+        def pro_api(token):
+            return _FakePro()
+
+    monkeypatch.setitem(sys.modules, "akshare", _FakeAkshare)
+    monkeypatch.setitem(sys.modules, "tushare", _FakeTushare)
+
+    AkShareSource().fetch("00700.HK", START, END)
+    TushareSource(token="t").fetch("00700.HK", START, END)
+
+    assert calls["hk"]["symbol"] == "00700"
+    assert calls["hk"]["adjust"] == ""
+    assert calls["tushare_hk"]["ts_code"] == "00700.HK"
+    assert "adj" not in calls["tushare_hk"]
+
+
+def test_baostock_uses_exchange_prefixed_codes_and_refuses_hk(monkeypatch) -> None:
+    seen: list[tuple] = []
+    logins: list[int] = []
+
+    class _Empty:
+        error_code = "0"
+        fields = ["date"]
+
+        @staticmethod
+        def next() -> bool:
+            return False
+
+        @staticmethod
+        def get_row_data() -> list:
+            return []
+
+    class _FakeBaoStock:
+        @staticmethod
+        def login() -> _Empty:
+            logins.append(1)
+            return _Empty()
+
+        @staticmethod
+        def query_history_k_data_plus(*args, **kwargs) -> _Empty:
+            seen.append((args, kwargs))
+            return _Empty()
+
+        @staticmethod
+        def logout() -> None:
+            return None
+
+    monkeypatch.setitem(sys.modules, "baostock", _FakeBaoStock)
+
+    BaoStockSource().fetch("600519.SH", START, END)
+    BaoStockSource().fetch("000001.SZ", START, END)
+
+    assert [call[0][0] for call in seen] == ["sh.600519", "sz.000001"]
+    with pytest.raises(DataUnavailable, match="Hong Kong"):
+        BaoStockSource().fetch("00700.HK", START, END)
+    assert len(logins) == 2  # the refusal happens before any vendor login
+
+
+def test_tushare_units_are_normalised_to_shares_and_cny() -> None:
+    item = TushareSource(rows_fetcher=_ts_rows).fetch("600519.SH", START, END)[0]
+
+    # vol 1000 手 -> shares; amount 10500 千元 -> 元.
+    assert item.value["volume"] == 100_000
+    assert item.value["amount"] == 10_500_000
+    assert item.value["volume_unit"] == "shares"
+    assert item.value["amount_unit"] == "CNY"
+
+
+def test_baostock_units_are_already_canonical() -> None:
+    item = BaoStockSource(rows_fetcher=_ts_rows).fetch("600519.SH", START, END)[0]
+
+    assert item.value["volume"] == 1000
+    assert item.value["amount"] == 10_500
+    assert item.value["volume_unit"] == "shares"
+    assert item.value["amount_unit"] == "CNY"
+
+
+def test_hong_kong_rows_carry_the_market_currency_not_cny() -> None:
+    item = AkShareSource(rows_fetcher=_ak_rows).fetch("00700.HK", START, END)[0]
+
+    assert item.value["amount_unit"] == "HKD"
+    assert item.value["volume"] == 1000  # HK endpoint reports shares
