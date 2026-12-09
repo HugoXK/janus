@@ -245,6 +245,12 @@
   "license check": {
     "time_free": "Fail when a shipped adapter has no posture or an override is invalid \u2014 it reports package metadata rather than store rows"
   },
+  "license entitlement": {
+    "as_of": "--as-of"
+  },
+  "license entitlements": {
+    "as_of": "--as-of"
+  },
   "license list": {
     "time_free": "List every source posture in stable source order \u2014 it reports package metadata rather than store rows"
   },
