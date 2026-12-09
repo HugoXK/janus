@@ -7372,10 +7372,10 @@ def retrieve_build(
 
     try:
         index = RetrievalIndex.from_jsonl(input_path, chunk_chars=chunk_chars)
-    except DocumentError as exc:
+        digest = index.save(out)
+    except (DocumentError, OSError, ValueError) as exc:
         typer.echo(f"retrieval build refused: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    digest = index.save(out)
     payload = {
         "status": "built",
         "documents": len(index.documents),

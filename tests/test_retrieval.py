@@ -250,3 +250,100 @@ def test_index_version_is_stamped(tmp_path: Path) -> None:
     target = tmp_path / "index.json"
     RetrievalIndex(_docs()).save(target)
     assert json.loads(target.read_text())["version"] == INDEX_VERSION
+
+
+def test_an_unsorted_corpus_round_trips_and_keeps_one_digest(
+    tmp_path: Path,
+) -> None:
+    """#780 B1: save order must not depend on the order documents were added."""
+
+    forward = RetrievalIndex(_docs())
+    reversed_corpus = RetrievalIndex(list(reversed(_docs())))
+    first = tmp_path / "forward.json"
+    second = tmp_path / "reversed.json"
+    first_digest = forward.save(first)
+    second_digest = reversed_corpus.save(second)
+    assert first_digest == second_digest
+    loaded = RetrievalIndex.load(second)
+    assert loaded.digest() == second_digest
+    assert [chunk.chunk_id for chunk in loaded.chunks] == [
+        chunk.chunk_id for chunk in forward.chunks
+    ]
+
+
+def test_a_later_publication_cannot_change_an_earlier_ranking() -> None:
+    """#780 B2: BM25 statistics come from the set visible at the cut."""
+
+    early = [
+        Document(
+            doc_id="a-beta-doc",
+            entity_id="X",
+            source="s",
+            published_at=T0,
+            text="beta",
+        ),
+        Document(
+            doc_id="z-alpha-doc",
+            entity_id="X",
+            source="s",
+            published_at=T0,
+            text="alpha",
+        ),
+    ]
+    late = [
+        Document(
+            doc_id=f"late-{index:02d}",
+            entity_id="X",
+            source="s",
+            published_at=T0 + timedelta(days=200),
+            text="beta beta beta",
+        )
+        for index in range(10)
+    ]
+    cut = T0 + timedelta(days=60)
+    alone = RetrievalIndex(early).search("alpha beta", as_of=cut)
+    grown = RetrievalIndex(early + late).search("alpha beta", as_of=cut)
+    assert [(hit.document.doc_id, hit.score) for hit in alone] == [
+        (hit.document.doc_id, hit.score) for hit in grown
+    ]
+
+
+@pytest.mark.parametrize("field", ["doc_id", "entity_id", "source", "text"])
+def test_a_null_required_field_is_refused_by_name(field: str) -> None:
+    """#780 F1: from_dict must not stringify a null into 'None'."""
+
+    raw = _docs()[0].to_dict()
+    raw[field] = None
+    with pytest.raises(DocumentError, match=field):
+        Document.from_dict(raw)
+
+
+def test_build_refuses_nan_metadata_and_writes_no_index(tmp_path: Path) -> None:
+    """#780 F2: a non-finite metadata value must not leave a half-built file."""
+
+    source = tmp_path / "docs.jsonl"
+    row = _docs()[0].to_dict()
+    row["metadata"] = {"score": float("nan")}
+    source.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    target = tmp_path / "index.json"
+    result = runner.invoke(
+        app, ["retrieve", "build", "--input", str(source), "--out", str(target)]
+    )
+    assert result.exit_code == 1
+    message = result.output + result.stderr  # type: ignore[attr-defined]
+    assert "retrieval build refused" in message
+    assert not target.exists()
+
+
+def test_save_refuses_an_index_over_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#780 F3: save refuses at the same cap load enforces."""
+
+    import janus.retrieval.index as index_module
+
+    monkeypatch.setattr(index_module, "MAX_INDEX_BYTES", 10)
+    target = tmp_path / "index.json"
+    with pytest.raises(DocumentError, match="over the 10-byte cap"):
+        RetrievalIndex(_docs()).save(target)
+    assert not target.exists()

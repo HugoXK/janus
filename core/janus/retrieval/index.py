@@ -152,18 +152,18 @@ class Document:
         if not isinstance(metadata, Mapping):
             raise DocumentError("metadata must be a mapping")
         return cls(
-            doc_id=str(raw["doc_id"]),
-            entity_id=str(raw["entity_id"]),
-            source=str(raw["source"]),
+            doc_id=raw["doc_id"],
+            entity_id=raw["entity_id"],
+            source=raw["source"],
             published_at=_aware(raw["published_at"], name="published_at"),
             observed_at=(
                 _aware(raw["observed_at"], name="observed_at")
                 if raw.get("observed_at") is not None
                 else None
             ),
-            text=str(raw["text"]),
-            title=str(raw.get("title", "")),
-            url=str(raw.get("url", "")),
+            text=raw["text"],
+            title="" if raw.get("title") is None else raw["title"],
+            url="" if raw.get("url") is None else raw["url"],
             metadata=dict(metadata),
         )
 
@@ -459,16 +459,26 @@ class RetrievalIndex:
             candidates |= self._postings.get(term, set())
         if not candidates:
             return []
-        count = len(self._chunks)
-        average = (
-            sum(self._lengths.values()) / count if count else 0.0
-        ) or 1.0
+        # BM25 statistics come from the set visible at the cut, not from the
+        # whole index: a document published after it must not move an earlier
+        # ranking, and its score must not leak into the answer (#780/B2).
+        visible = {
+            chunk.chunk_id
+            for chunk in self._chunks
+            if self._documents[chunk.doc_id].available_at <= cut
+        }
+        count = len(visible)
+        if not count:
+            return []
+        average = sum(self._lengths[chunk_id] for chunk_id in visible) / count or 1.0
+        frequencies = {
+            term: sum(1 for chunk_id in visible if term in self._tf[chunk_id])
+            for term in unique
+        }
         scores: dict[str, float] = {}
-        for chunk_id in candidates:
+        for chunk_id in candidates & visible:
             chunk = self._by_id[chunk_id]
             document = self._documents[chunk.doc_id]
-            if document.available_at > cut:
-                continue
             if entity_id is not None and document.entity_id != entity_id:
                 continue
             if source is not None and document.source != source:
@@ -480,7 +490,7 @@ class RetrievalIndex:
                 frequency = counts.get(term, 0)
                 if not frequency:
                     continue
-                document_frequency = len(self._postings.get(term, set()))
+                document_frequency = frequencies[term]
                 idf = math.log(1.0 + (count - document_frequency + 0.5) / (document_frequency + 0.5))
                 denominator = frequency + BM25_K1 * (
                     1.0 - BM25_B + BM25_B * length / average
@@ -511,7 +521,10 @@ class RetrievalIndex:
             "version": INDEX_VERSION,
             "chunk_chars": self.chunk_chars,
             "documents": [self._documents[key].to_dict() for key in sorted(self._documents)],
-            "chunks": [chunk.to_dict() for chunk in self._chunks],
+            "chunks": [
+                chunk.to_dict()
+                for chunk in sorted(self._chunks, key=lambda c: (c.doc_id, c.index))
+            ],
         }
 
     def digest(self) -> str:
@@ -522,12 +535,18 @@ class RetrievalIndex:
 
     def save(self, path: Path | str) -> str:
         target = Path(path)
+        payload = json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
+        size = len(payload.encode("utf-8"))
+        if size > MAX_INDEX_BYTES:
+            raise DocumentError(
+                f"index is {size} bytes, over the {MAX_INDEX_BYTES}-byte cap"
+            )
+        # Compute the digest — which refuses non-finite metadata — before any
+        # file is written, so a failed build never leaves an index behind.
+        digest = self.digest()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        return self.digest()
+        target.write_text(payload, encoding="utf-8")
+        return digest
 
     @classmethod
     def load(cls, path: Path | str) -> "RetrievalIndex":
