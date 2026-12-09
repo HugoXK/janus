@@ -4290,6 +4290,7 @@ def _beliefbench_command(
     *,
     dev_pack: Path | None = None,
     allow_holdout: bool = False,
+    allow_external: bool = False,
     require_clean: bool = False,
 ) -> str:
     """The normalized invocation recorded in the manifest.
@@ -4312,6 +4313,8 @@ def _beliefbench_command(
         command = f"{command} --dev-pack {dev_pack}"
     if allow_holdout:
         command = f"{command} --allow-holdout"
+    if allow_external:
+        command = f"{command} --allow-external"
     if require_clean:
         command = f"{command} --require-clean"
     return f"{command} --json" if as_json else command
@@ -4345,6 +4348,11 @@ def eval_beliefbench(
         "--allow-holdout",
         help="Load a split=holdout pack after HOLDOUT.sha256 matches",
     ),
+    allow_external: bool = typer.Option(
+        False,
+        "--allow-external",
+        help="Load an operator-supplied real-data pack (provenance is not in-repo)",
+    ),
     require_clean: bool = typer.Option(
         False,
         "--require-clean",
@@ -4361,6 +4369,7 @@ def eval_beliefbench(
             # A run that promises to fail on hits must be able to see them, so
             # --require-clean defers the refusal to the check below.
             enforce_contamination=not require_clean,
+            allow_external=allow_external,
         )
     except BeliefBenchPackError as exc:
         typer.echo(str(exc), err=True)
@@ -4428,6 +4437,7 @@ def eval_beliefbench(
             dev_pack=resolved_dev_pack if bench.split == "holdout" else dev_pack,
             allow_holdout=allow_holdout,
             require_clean=require_clean,
+            allow_external=allow_external,
         )
         if write_manifest(
             manifest,
@@ -4472,6 +4482,113 @@ def eval_beliefbench(
             f"directional_accuracy={report.directional_accuracy:.6g} "
             f"citation_coverage={report.citation_coverage:.6g}"
         )
+
+
+@eval_app.command("beliefbench-build")
+def eval_beliefbench_build(
+    prices: Path = typer.Option(
+        ..., "--prices", help="Long panel CSV: date,symbol,close"
+    ),
+    out: Path = typer.Option(..., "--out", help="Pack JSON to write"),
+    pack_id: str = typer.Option(..., "--pack-id", help="Pack identity, e.g. real-core-v1"),
+    version: str = typer.Option("1.0.0", "--version", help="Pack version"),
+    horizon: list[str] = typer.Option(
+        None,
+        "--horizon",
+        help="Horizon label to include; repeatable (1D/1W/1M/3M/1Y)",
+    ),
+    fold_every: int = typer.Option(
+        21, "--fold-every", help="Sessions between as-of folds"
+    ),
+    sectors: Optional[Path] = typer.Option(
+        None, "--sectors", help="CSV of symbol,sector for tags"
+    ),
+    allow_small: bool = typer.Option(
+        False,
+        "--allow-small",
+        help="Write even when the pack misses the coverage rule (not publishable)",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Build a real-data, walk-forward pack from an operator price panel.
+
+    A scenario is fixed at ``t`` and resolved at ``t + horizon``; the outcome is
+    the later close versus the close at ``t``. The pack is operator-supplied, so
+    reading it later needs ``allow_external`` — it is never committed or
+    redistributed here. The coverage gate matches the committed pack: a short
+    panel is refused unless ``--allow-small`` says the result is for inspection.
+    """
+
+    from .analysis.factors import FactorInputError, load_panel_csv
+    from .eval.beliefbench import BeliefBenchPackError, load_pack
+    from .eval.real_pack import (
+        HORIZONS,
+        PackBuildError,
+        build_walk_forward_pack,
+        coverage as pack_coverage_summary,
+        write_pack,
+    )
+
+    if not pack_id.strip():
+        raise typer.BadParameter("--pack-id must be non-empty")
+    wanted = list(horizon or HORIZONS)
+    sector_of = _sector_map(sectors) if sectors is not None else None
+    try:
+        panel, _volumes = load_panel_csv(prices, require_volume=False)
+        built = build_walk_forward_pack(
+            panel,
+            pack_id=pack_id,
+            version=version,
+            horizons=wanted,
+            fold_every=fold_every,
+            sectors=sector_of,
+        )
+        write_pack(out, built)
+        bench = load_pack(
+            out,
+            enforce_coverage=not allow_small,
+            allow_external=True,
+        )
+    except FactorInputError as exc:
+        raise typer.BadParameter(f"--prices: {exc}") from exc
+    except (PackBuildError, BeliefBenchPackError) as exc:
+        typer.echo(f"beliefbench-build: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    summary = pack_coverage_summary(built)
+    payload = {
+        "pack_id": bench.pack_id,
+        "version": bench.version,
+        "split": bench.split,
+        "scenarios": summary["scenarios"],
+        "coverage": {
+            "horizons": summary["horizons"],
+            "tags": summary["tags"],
+            "regimes": summary["regimes"],
+        },
+        "missing_regimes": summary["missing_regimes"],
+        "publishable": not allow_small,
+        "out": str(out),
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"pack {payload['pack_id']} version={payload['version']} "
+        f"scenarios={payload['scenarios']} out={out}"
+    )
+    typer.echo(
+        "horizons " + " ".join(f"{name}={count}" for name, count in summary["horizons"].items())
+    )
+    typer.echo("tags " + " ".join(f"{name}={count}" for name, count in summary["tags"].items()))
+    typer.echo(
+        "regimes " + " ".join(f"{name}={count}" for name, count in summary["regimes"].items())
+    )
+    if summary["missing_regimes"]:
+        typer.echo(
+            "missing regimes: " + ", ".join(summary["missing_regimes"]), err=True
+        )
+    typer.echo(f"publishable={'yes' if payload['publishable'] else 'no'}")
 
 
 @eval_app.command("leaderboard")
