@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Union
@@ -111,17 +112,58 @@ def _run_pragmas(connection: Any) -> IntegrityReport:
     )
 
 
-def _remove_sidecars(path: Path) -> None:
-    """Delete ``-wal``/``-shm`` siblings before a main file is replaced.
+SIDECAR_SUFFIXES = ("-wal", "-shm")
+PARKED_SUFFIX = ".replace.held"
 
-    A WAL is replayed by page number, not by database identity: leaving an old
-    sidecar next to a new main file would apply the old frames to the restored
-    pages. The caller has already decided to discard the destination, so its
-    uncommitted tail goes with it.
+
+def _park_sidecars(path: Path) -> list[tuple[Path, Path]]:
+    """Rename the ``-wal``/``-shm`` siblings aside, returning what moved.
+
+    A WAL is replayed by page number, not by database identity, so an old
+    sidecar must not survive next to a new main file. It is also the
+    destination's committed tail, so it is only *held*, never deleted: a rename
+    that fails has to put it back, and a rename that succeeds drops it.
     """
 
-    for suffix in ("-wal", "-shm"):
-        path.with_name(path.name + suffix).unlink(missing_ok=True)
+    parked: list[tuple[Path, Path]] = []
+    for suffix in SIDECAR_SUFFIXES:
+        sidecar = path.with_name(path.name + suffix)
+        if sidecar.exists():
+            held = path.with_name(path.name + suffix + PARKED_SUFFIX)
+            os.replace(sidecar, held)
+            parked.append((sidecar, held))
+    return parked
+
+
+def _unpark_sidecars(parked: list[tuple[Path, Path]]) -> None:
+    """Put held sidecars back after a replace that did not happen."""
+
+    for sidecar, held in parked:
+        os.replace(held, sidecar)
+
+
+def _drop_parked_sidecars(parked: list[tuple[Path, Path]]) -> None:
+    """Discard held sidecars once the new main file is in place."""
+
+    for _, held in parked:
+        held.unlink(missing_ok=True)
+
+
+def _replace_main_file(temporary: Path, path: Path) -> None:
+    """Replace ``path`` with ``temporary`` without losing its sidecars.
+
+    The order is: hold the sidecars, rename, then drop them. Any failure
+    between the first and the last step restores the sidecars, so a caller that
+    reports a failed replace leaves the destination exactly as it found it.
+    """
+
+    parked = _park_sidecars(path)
+    try:
+        os.replace(temporary, path)
+    except BaseException:
+        _unpark_sidecars(parked)
+        raise
+    _drop_parked_sidecars(parked)
 
 
 def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
@@ -154,8 +196,7 @@ def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
         temporary.unlink(missing_ok=True)
         raise
     destination.close()
-    _remove_sidecars(path)
-    os.replace(temporary, path)
+    _replace_main_file(temporary, path)
     return path
 
 
@@ -265,8 +306,10 @@ def restore(
         if not check.ok:
             why = "; ".join(check.integrity) or "integrity check failed"
             raise RestoreError(f"restored copy failed verification: {temporary} — {why}")
-        _remove_sidecars(dest)
-        os.replace(temporary, dest)
+        # The backup path treats this file as private; a restore must not relax
+        # the mode, and os.replace carries the temporary file's mode onto dest.
+        os.chmod(temporary, stat.S_IMODE(source.stat().st_mode))
+        _replace_main_file(temporary, dest)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

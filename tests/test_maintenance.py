@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
+from pathlib import Path
+
 from datetime import datetime, timezone
 
 import pytest
@@ -522,6 +526,50 @@ def test_restore_removes_stale_wal_sidecars(tmp_path) -> None:
     assert not destination.with_name(destination.name + "-shm").exists()
     restored = JanusStore(destination)
     assert restored.get_observation("news") is not None
+
+
+def test_a_failed_replace_keeps_the_destination_and_its_wal(
+    tmp_path, monkeypatch
+) -> None:
+    """A reported failure must not eat the destination's committed WAL tail."""
+
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"old database")
+    wal = destination.with_name(destination.name + "-wal")
+    wal.write_bytes(b"committed tail")
+
+    real_replace = maintenance.os.replace
+
+    def _refuse_the_main_file(src, dst, *args, **kwargs):
+        if Path(dst) == destination:
+            raise PermissionError("replace refused")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(maintenance.os, "replace", _refuse_the_main_file)
+    with pytest.raises(PermissionError, match="replace refused"):
+        restore(target, destination, force=True)
+
+    assert destination.read_bytes() == b"old database"
+    assert wal.read_bytes() == b"committed tail"
+    assert not destination.with_name(destination.name + "-wal" + ".replace.held").exists()
+    assert not destination.with_name(destination.name + "-shm" + ".replace.held").exists()
+    assert not destination.with_name(destination.name + ".restore.tmp").exists()
+
+
+def test_restore_keeps_the_backup_file_mode(tmp_path) -> None:
+    """The backup path chmods a dump to 0o600; restore must not undo that."""
+
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    os.chmod(target, 0o600)
+
+    destination = tmp_path / "live.db"
+    restore(target, destination, force=True)
+
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
+    assert JanusStore(destination).get_observation("news") is not None
 
 
 def test_backup_refuses_the_live_store_as_its_own_target(tmp_path) -> None:
