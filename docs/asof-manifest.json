@@ -155,6 +155,9 @@
   "eval stockbench": {
     "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
+  "eval trace": {
+    "time_free": "Score a research-agent trace: citations, leaks, budget and judge \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "events apply": {
     "time_free": "Read one template cell; a missing or thin cell exits 3 instead of guessing \u2014 it resolves supplied identifiers against stored records rather than selecting a view"
   },
