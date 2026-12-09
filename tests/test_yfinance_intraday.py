@@ -108,7 +108,10 @@ def test_registry_passes_the_interval_only_to_yfinance() -> None:
         build_source("fred", settings, interval="5m")
 
 
-def test_cli_refuses_an_unknown_interval_as_a_usage_error() -> None:
+def test_cli_refuses_an_unknown_interval_as_a_usage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
     result = CliRunner().invoke(
         app,
         [
@@ -127,4 +130,7 @@ def test_cli_refuses_an_unknown_interval_as_a_usage_error() -> None:
     )
 
     assert result.exit_code == 2
-    assert "unsupported interval" in result.output
+    # typer writes BadParameter to stderr; click's mix_stderr decides which
+    # attribute owns it, so read the message where it actually went.
+    message = result.output + result.stderr  # type: ignore[attr-defined]
+    assert "unsupported interval" in message

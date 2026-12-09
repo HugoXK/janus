@@ -13,8 +13,6 @@ from .base import DataSource, DataUnavailable
 if TYPE_CHECKING:
     from ..markets import Market
 
-#: Fetchers accept the symbol, window and (optionally) an interval keyword;
-#: daily and intraday adapters therefore share one injectable callable type.
 HistoryFetcher = Callable[..., Any]
 
 #: Intervals the adapter accepts. Intraday values are the vendor's minute forms;

@@ -160,7 +160,11 @@ minutes into a point-in-time read. The observation id is
 `yfinance:price:<entity>:<timestamp>` for intraday and
 `yfinance:price:<entity>:<date>` for daily, and `value.interval` names the bar
 size. Minute history is short-lived at the vendor and much larger on disk;
-retention applies by `observed_at` like every other row.
+retention applies by `observed_at` like every other row. Every value now also
+carries `timestamp` and `interval`, daily rows included, so a re-ingest after
+this change writes a new `raw_hash` for an unchanged daily bar; the row is
+replaced in place by id, which means only a hash-based audit across the upgrade
+sees the difference.
 
 Bare `YYYY-MM-DD` window bounds mean the whole UTC day: `--start 2025-01-01`
 begins at midnight and `--end 2026-12-07` runs through that day's last instant.
