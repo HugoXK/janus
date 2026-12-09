@@ -270,7 +270,7 @@ class AkShareSource(_ChinaPriceSource):
             import akshare as ak
         except ImportError as exc:
             raise DataUnavailable(
-                "akshare is not installed; install janus-market[china] or akshare"
+                "akshare is not installed; install akshare (optional, lazy-imported)"
             ) from exc
         # Both AkShare history endpoints take the bare code; the HK series is a
         # different endpoint, not the A-share one with a different symbol.
@@ -330,7 +330,7 @@ class TushareSource(_ChinaPriceSource):
             import tushare as ts
         except ImportError as exc:
             raise DataUnavailable(
-                "tushare is not installed; install janus-market[china] or tushare"
+                "tushare is not installed; install tushare (optional, lazy-imported)"
             ) from exc
         pro = ts.pro_api(self.token)
         # ``pro.daily`` is the A-share series; Hong Kong has its own endpoint.
@@ -369,7 +369,7 @@ class BaoStockSource(_ChinaPriceSource):
             import baostock as bs
         except ImportError as exc:
             raise DataUnavailable(
-                "baostock is not installed; install janus-market[china] or baostock"
+                "baostock is not installed; install baostock (optional, lazy-imported)"
             ) from exc
         login = bs.login()
         if getattr(login, "error_code", "0") != "0":

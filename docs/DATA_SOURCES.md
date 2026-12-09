@@ -16,9 +16,10 @@ client; the user is responsible for the terms of the source they configure.
 
 ### China and Hong Kong
 
-The `china` extra (`uv sync --extra china`) installs the three optional
-packages; each adapter imports its package lazily, so the rest of the tree works
-without them.
+The three vendors are optional and are not a declared extra, so installing the
+project never pulls them in: install the one you use (`uv pip install akshare`,
+`tushare` or `baostock`). Each adapter imports its package lazily, so the rest
+of the tree works without them.
 
 | Source | Data | Access | Terms / notes |
 | --- | --- | --- | --- |
