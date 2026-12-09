@@ -43,11 +43,15 @@ in the service layer, so calling the service directly is denied as well.
 
 - MCP authentication and authorization now exist for the local stdio transport
   (per-caller tokens, scopes, approvals, audit). They are not a hosted identity
-  system: there is no OAuth/OIDC, no transport encryption, and no multi-tenant
-  isolation. A caller holding both `write` and `admin` can self-approve only
-  with `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` (default requires a second caller).
-- The ledger now has hash-chain evidence (`docs/AUDIT-CHAIN.md`), but it is
-  not a signature: a same-user actor can drop the append-only triggers and
+  system: there is no OAuth/OIDC on the stdio transport, no transport
+  encryption, and no multi-tenant isolation. The HTTP panel's `--team-tokens`
+  file does accept an RS256 OIDC block with a local JWKS
+  (`docs/MCP.md`). A caller holding both `write` and `admin` can self-approve
+  only with `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` (default requires a second
+  caller).
+- The ledger now has hash-chain evidence (`docs/AUDIT-CHAIN.md`), but the chain
+  itself is not a signature: a same-user actor can drop the append-only triggers
+  and
   rewrite the whole chain. Export checkpoints to a separate location when
   truncation or a rewrite must be detectable.
 - The MCP audit trail is append-only at the database level but not hash-chained

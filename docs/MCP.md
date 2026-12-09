@@ -650,6 +650,48 @@ the newest 1000 lines, the file rotates to `<name>.1` once appending would pass
 refuses to start instead of falling back to open access, and two token ids may
 not share one secret.
 
+### OIDC/SSO
+
+An organisation that already runs an identity provider can add an `oidc` block
+to the same `--team-tokens` file. The server then accepts an RS256 JWT as a
+bearer token beside the static table (or with no static table at all):
+
+```json
+{
+  "oidc": {
+    "issuer": "https://idp.example",
+    "audience": "janus",
+    "jwks_file": "/etc/janus/idp-jwks.json",
+    "role_claim": "roles",
+    "clock_skew_seconds": 60,
+    "role_map": {
+      "janus-viewer":     ["read"],
+      "janus-researcher": ["read", "write"],
+      "janus-admin":      ["admin"]
+    }
+  }
+}
+```
+
+The verifier checks `alg == RS256`, the JWKS `kid`, the signature, `iss`,
+`aud`, `exp`, `nbf` and `iat`. `alg: none` and every HMAC-family algorithm are
+refused by name: the caller never chooses the verification key. The role claim
+may be a string or a list; the union of the mapped scopes is the caller's
+scope. A token whose roles map to no scope is a `403 insufficient_role`, not an
+empty principal.
+
+Only public key material is read. `jwks` may be an inline object instead of
+`jwks_file`; a test or an air-gapped install therefore never reaches the
+network. The verifier does not fetch discovery documents and is not an
+authorisation server. Each OIDC subject gets its own sliding window at the
+default rate limit, keyed by `sub` rather than the token, so a reissued JWT
+shares the caller's budget.
+
+Every refused JWT is audited with a specific reason (`jwt_expired`,
+`jwt_signature_invalid`, `jwt_audience_mismatch`, `insufficient_role`, …), while
+the HTTP reply stays the same `401` body as an unknown static token. A missing
+or malformed OIDC block refuses to start.
+
 On a team-mode authorization the response carries `X-Janus-Principal: <token_id>`
 next to `X-Request-ID`, so a caller can see which principal answered. CORS is
 narrowed to loopback origins: only an `Origin` whose host is `127.0.0.1`,
