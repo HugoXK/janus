@@ -6997,6 +6997,218 @@ casefile_app = typer.Typer(
 app.add_typer(casefile_app, name="casefile")
 
 
+plan_app = typer.Typer(
+    help="Approve a plan with an Ed25519 key and verify or replay it offline."
+)
+agent_app = typer.Typer(
+    help="Author, verify and replay bounded read-only research plans."
+)
+agent_app.add_typer(plan_app, name="plan")
+app.add_typer(agent_app, name="agent")
+
+
+def _plan_public_keys(items: list[str]) -> dict[str, str]:
+    """Parse repeated ``--public-key FINGERPRINT=BASE64`` options."""
+
+    trusted: dict[str, str] = {}
+    for item in items:
+        fingerprint, sep, key = item.partition("=")
+        fingerprint = fingerprint.strip()
+        key = key.strip()
+        if not sep or not fingerprint or not key:
+            raise typer.BadParameter(
+                f"--public-key: expected FINGERPRINT=BASE64, got {item!r}"
+            )
+        if fingerprint in trusted:
+            raise typer.BadParameter(f"--public-key: {fingerprint} given twice")
+        trusted[fingerprint] = key
+    return trusted
+
+
+def _load_plan_or_exit(path: Path):
+    from .agent.plan import PlanError, load_plan
+
+    try:
+        return load_plan(path)
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+
+def _plan_document_or_exit(path: Path) -> dict:
+    """Read plan JSON without judging it, so ``verify`` can classify refusals."""
+
+    from .agent.plan import MAX_PLAN_BYTES
+
+    try:
+        body = path.read_bytes()
+    except OSError as exc:
+        typer.echo(f"error [plan_unreadable]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if len(body) > MAX_PLAN_BYTES:
+        typer.echo(f"error [plan_budget]: plan exceeds {MAX_PLAN_BYTES} bytes", err=True)
+        raise typer.Exit(code=2)
+    try:
+        raw = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        typer.echo(f"error [plan_malformed]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not isinstance(raw, dict):
+        typer.echo("error [plan_malformed]: a plan must be a JSON object", err=True)
+        raise typer.Exit(code=2)
+    return raw
+
+
+def _plan_verify_exit(report: dict) -> int:
+    if report["status"] == "valid":
+        return 0
+    return 2 if report["code"] == "plan_malformed" else 1
+
+
+@plan_app.command("verify")
+def agent_verify(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    approval: Optional[Path] = typer.Option(
+        None, "--approval", help="Detached approval JSON to check against the plan"
+    ),
+    public_key: list[str] = typer.Option(
+        None, "--public-key", help="FINGERPRINT=BASE64 trusted approval key"
+    ),
+    now: Optional[str] = typer.Option(
+        None, "--now", help="Verification instant; an approval after it is refused"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Validate a plan and, when given, its detached operator approval.
+
+    Exit `0` for a valid plan (and valid approval), `1` for a plan that breaks
+    the read-only contract, and `2` for a malformed plan, approval or option.
+    """
+
+    from .agent.plan import PlanError, load_approval, verify_plan
+
+    document = _plan_document_or_exit(plan)
+    approval_doc = None
+    if approval is not None:
+        try:
+            approval_doc = load_approval(approval).to_dict()
+        except PlanError as exc:
+            typer.echo(f"error [{exc.code}]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+    try:
+        stamp = _as_of_option(now) if now is not None else None
+        trusted = _plan_public_keys(public_key or [])
+        report = verify_plan(
+            document,
+            approval=approval_doc,
+            trusted=trusted,
+            now=stamp,
+        )
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(report)
+    elif report["status"] == "valid":
+        typer.echo(
+            f"ok plan steps={report['steps']}/{report['max_steps']} "
+            f"as_of={report['as_of']} hash={report['plan_hash']} "
+            f"approved={'yes' if report['approved'] else 'no'}"
+        )
+        if report["approved"]:
+            typer.echo(f"signer {report['signer']}")
+    else:
+        typer.echo(f"error [{report['code']}]: {report['reason']}", err=True)
+    raise typer.Exit(code=_plan_verify_exit(report))
+
+
+@plan_app.command("approve")
+def agent_approve(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    identity: Path = typer.Option(
+        ..., "--identity", help="Existing Ed25519 seed PEM; never created here"
+    ),
+    out: Path = typer.Option(..., "--out", help="Approval JSON to create"),
+    approved_at: Optional[str] = typer.Option(
+        None, "--approved-at", help="Approval timestamp; defaults to now"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign one plan's hash with an existing Ed25519 identity.
+
+    The file is created exclusively: an existing approval is never replaced,
+    because a second approval for the same plan hides the first.
+    """
+
+    from .agent.plan import PlanError, approve_plan, plan_document
+    from .share.keys import Identity
+
+    parsed = _load_plan_or_exit(plan)
+    try:
+        key = Identity.load(identity)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error [plan_identity]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        stamp = _as_of_option(approved_at) if approved_at is not None else None
+        approval = approve_plan(parsed, key, approved_at=stamp)
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    body = json.dumps(approval.to_dict(), indent=2, sort_keys=True) + "\n"
+    try:
+        with open(out, "x", encoding="utf-8") as handle:
+            handle.write(body)
+    except FileExistsError as exc:
+        typer.echo(f"error [plan_approval_exists]: {out} already exists", err=True)
+        raise typer.Exit(code=2) from exc
+    except OSError as exc:
+        typer.echo(f"error [plan_approval_write]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(approval.to_dict())
+    else:
+        typer.echo(
+            f"wrote approval {out} plan={plan_document(parsed)['plan_hash']} "
+            f"signer={approval.fingerprint}"
+        )
+
+
+@plan_app.command("replay")
+def agent_replay(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the canonical read-only calls a runtime would replay.
+
+    This does not execute them and does not read a store: it is the ordered
+    contract a reviewer can diff before handing the plan to an agent.
+    """
+
+    parsed = _load_plan_or_exit(plan)
+    calls = parsed.replay()
+    if as_json:
+        _emit_json(
+            {
+                "plan_hash": parsed.plan_hash,
+                "objective": parsed.objective,
+                "as_of": parsed.as_of.isoformat(),
+                "calls": list(calls),
+            }
+        )
+        return
+    typer.echo(
+        f"plan {parsed.plan_hash} steps={len(calls)} "
+        f"as_of={parsed.as_of.isoformat()}"
+    )
+    for call in calls:
+        typer.echo(
+            f"{call['step']} {call['tool']} {call['as_of']} "
+            f"args={call['argument_hash']}"
+        )
+
+
+
 @casefile_app.command("export")
 def casefile_export(
     entity: list[str] = typer.Option(

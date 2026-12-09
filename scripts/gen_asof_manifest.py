@@ -48,6 +48,7 @@ WHY = {
     "actions": "the action queue is acted on at its present state",
     "spans": "span bookkeeping reads the ledger whole, not at one instant",
     "audit": "the audit ledger is chained and checked as a whole; a cut would break the chain",
+    "agent": "a plan carries its own per-step cut; approving one signs metadata, not a store view",
     "share": "the share workflow is present-state and each signed bundle carries its own snapshot",
     "gate": "it reports current CI state, which has no store instant",
     "entity": "the entity registry is current state rather than a time series",

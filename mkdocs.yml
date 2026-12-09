@@ -67,6 +67,8 @@ nav:
       - "Brand: Janus": BRAND.md
   - MCP:
       - "MCP surface": MCP.md
+  - Agent:
+      - "Bounded research plans": AGENT.md
   - Decisions:
       - "0001 — Name: Janus (雅努斯)": adr/0001-name.md
       - "ADR 0002: DSH shell, Python core, MCP contract": adr/0002-architecture.md
