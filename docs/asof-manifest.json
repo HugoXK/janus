@@ -287,6 +287,9 @@
   "model show": {
     "time_free": "Show one stored model artifact \u2014 the model registry is current registrations with no as-of column"
   },
+  "narrate": {
+    "as_of": "--as-of"
+  },
   "options implied": {
     "as_of": "--as-of"
   },
