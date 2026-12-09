@@ -29,9 +29,11 @@ def _seed(tmp_path: Path) -> Path:
     profile = {dimension: 0.5 for dimension in DIMENSIONS}
     profile["rsi_14"] = 1.0
     persona = build_persona(profile=profile, name="Fixture", persona_id="p1")
-    JanusStore(str(path)).insert_persona(
-        persona.model_copy(update={"created_at": CREATED})
-    )
+    store = JanusStore(str(path))
+    try:
+        store.insert_persona(persona.model_copy(update={"created_at": CREATED}))
+    finally:
+        store.close()
     return path
 
 
@@ -234,3 +236,24 @@ def test_an_empty_holdout_is_a_named_holdout_error(tmp_path: Path) -> None:
     text = result.output + _stderr(result)
     assert "error: holdout_empty:" in text
     assert "Traceback" not in text
+
+
+def test_a_missing_db_path_is_refused_and_creates_nothing(tmp_path: Path) -> None:
+    """The read must not create a store: a missing --db path is a named error."""
+
+    missing = tmp_path / "absent.db"
+    result = _invoke(missing)
+    assert result.exit_code == 1
+    text = result.output + _stderr(result)
+    assert "error [store_unavailable]:" in text
+    assert "Traceback" not in text
+    assert not missing.exists()
+    assert not (tmp_path / "absent.db-wal").exists()
+
+
+def test_a_run_leaves_an_existing_store_byte_identical(tmp_path: Path) -> None:
+    path = _seed(tmp_path)
+    before = path.read_bytes()
+    payload = _invoke(path, "--json")
+    assert payload.exit_code == 0, payload.output
+    assert path.read_bytes() == before

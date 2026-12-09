@@ -94,7 +94,9 @@ instant (`2026-02-09T20:00:00-08:00` and `2026-02-10T04:00:00+00:00`) select the
 same rows. A timezone-free stamp is a usage error, never "assume UTC".
 
 `janus persona replay` prints one held-out row for a single stored persona and
-writes nothing:
+writes nothing. It reads a store that already exists: a `--db` path (or the
+configured default) with no store behind it is refused as `store_unavailable`
+with exit 1, never created.
 
 ```
 janus persona replay --scenarios tests/fixtures/persona/evolution.json --persona p1 --as-of 2026-01-15T00:00:00+00:00

@@ -663,6 +663,31 @@ def _open_store(db: Optional[str]) -> JanusStore:
         raise typer.Exit(code=1) from exc
 
 
+def _open_existing_store(db: Optional[str]) -> JanusStore:
+    """Open a store that must already exist, so a read creates nothing.
+
+    ``_open_store`` creates and migrates a SQLite file, which is a write. A
+    command that promises not to write cannot use it on a path that has no
+    store behind it: a missing ``--db`` path (or configured default) is a named
+    ``store_unavailable`` instead of a new empty database.
+    """
+
+    target = db or load_settings().database
+    if target.startswith("sqlite://"):
+        target = target[len("sqlite://") :] or ":memory:"
+    elif "://" in target:
+        # Some other DSN: leave the backend seam to name the unsupported engine,
+        # as it did before this guard existed.
+        return _open_store(db)
+    if target != ":memory:" and not Path(target).exists():
+        typer.echo(
+            f"error [store_unavailable]: cannot open store: no store at {target}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    return _open_store(db)
+
+
 def _service(db: Optional[str]):
     from .mcp.service import JanusService
 
@@ -4054,7 +4079,8 @@ def persona_replay(
     Reads the scenarios from the named file, cuts them at ``--as-of``, and
     scores the train side with the existing fitness function. The holdout is
     only counted, never scored here, so a later resolution cannot move the
-    number this row reports. Nothing is written to the store.
+    number this row reports. The store is only read, never created: a missing
+    ``--db`` path is refused rather than turned into an empty database.
     """
 
     from .persona.evolution import EvolutionError, fitness, split_windows
@@ -4067,7 +4093,7 @@ def persona_replay(
         typer.echo(f"error: window_invalid: {exc}", err=True)
         raise typer.Exit(code=2) from exc
 
-    store = _open_store(db)
+    store = _open_existing_store(db)
     try:
         candidate = store.get_persona(persona)
         if candidate is None:
