@@ -84,18 +84,26 @@ def _link_problems(pages: list[Path], root: Path) -> list[str]:
 
     ``root`` is both the tree the pages live under and the base for the reported
     path, so the same resolution rules serve ``docs/`` and the root-level entry
-    points (#683) instead of a second checker.
+    points (#683) instead of a second checker. Each report is
+    ``file:line -> target (reason)``, so an unresolved link is where the reader
+    can see it (#683 AC1).
     """
 
     broken: list[str] = []
     for page in pages:
-        for target in LINK.findall(page.read_text(encoding="utf-8", errors="replace")):
+        text = page.read_text(encoding="utf-8", errors="replace")
+        for match in LINK.finditer(text):
+            target = match.group(1)
             if target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
+            # `file:line target`, so a 658-line README says where to look (#683 AC1).
+            # The index comes from the match offset in the text already read.
+            line = text.count("\n", 0, match.start()) + 1
+            prefix = f"{page.relative_to(root)}:{line}"
             path_part, _, anchor = target.partition("#")
             resolved = (page.parent / path_part).resolve() if path_part else page
             if not resolved.exists():
-                broken.append(f"{page.relative_to(root)} -> {target} (no such file)")
+                broken.append(f"{prefix} -> {target} (no such file)")
                 continue
             if resolved.is_dir():
                 landing = next(
@@ -108,14 +116,14 @@ def _link_problems(pages: list[Path], root: Path) -> list[str]:
                 )
                 if landing is None:
                     broken.append(
-                        f"{page.relative_to(root)} -> {target} "
+                        f"{prefix} -> {target} "
                         "(directory with no index.md/README.md landing page)"
                     )
                     continue
                 resolved = landing
             if anchor and resolved.suffix == ".md":
                 if _slug(anchor) not in _anchors(resolved):
-                    broken.append(f"{page.relative_to(root)} -> {target} (no such anchor)")
+                    broken.append(f"{prefix} -> {target} (no such anchor)")
     return broken
 
 
@@ -146,7 +154,7 @@ def test_a_dead_root_link_is_broken(tmp_path: Path) -> None:
     (tmp_path / "docs" / "index.md").write_text("# Docs\n", encoding="utf-8")
 
     assert _link_problems([readme], tmp_path) == [
-        "README.md -> docs/does-not-exist.md (no such file)"
+        "README.md:2 -> docs/does-not-exist.md (no such file)"
     ]
 
 
