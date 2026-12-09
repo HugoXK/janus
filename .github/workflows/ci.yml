@@ -197,6 +197,7 @@ jobs:
             tests/test_mcp_paging.py \
             tests/test_mcp_resources.py \
             tests/test_mcp_compat.py \
+            tests/test_mcp_unauthenticated.py \
             -o addopts='' -q -rs | tee "$RUNNER_TEMP/mcp-pytest.log"
           uv run python scripts/mcp_skip_baseline.py "$RUNNER_TEMP/mcp-pytest.log" --baseline 5
 
