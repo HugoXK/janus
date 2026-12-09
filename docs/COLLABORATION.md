@@ -16,22 +16,27 @@ janus team add-caller bob   --home ~/janus-team
 janus team verify --home ~/janus-team
 ```
 
-`add-caller` creates `callers/<id>/janus.db`, the same layout the MCP tenancy
-rule uses. Alice and Bob share the workspace directory, not a token and not a
-database:
+`add-caller` registers `callers/<id>/` with a `caller.json`, the same layout the
+MCP tenancy rule uses; it names the store path but creates no database. The
+`janus.db` appears when the MCP wiring first opens that caller's store. Alice
+and Bob share the workspace directory, not a token and not a database:
 
 ```text
 ~/janus-team/
   workspace.json
   callers/
-    alice/janus.db
-    bob/janus.db
+    alice/caller.json      # janus.db appears when the store is opened
+    bob/caller.json
 ```
 
-`janus team verify` refuses a caller whose resolved store is the shared
-`<home>/janus.db`, or two callers that resolve to one file. A caller id is
-matched exactly; `Alice` after `alice` is a collision, never a second name for
-the same store.
+`janus team verify` refuses a caller whose store is the shared
+`<home>/janus.db`, or two callers whose stores are one file. Identity is the
+file, not its name: existing stores are compared by device/inode, so a hardlink
+is caught as well as a symlink. A caller id is matched exactly; `Alice` after
+`alice` is a collision, never a second name for the same store. Owner-only
+permissions (`0700` on a directory, `0600` on a file) are applied only when
+`init` creates them; a workspace directory that already existed keeps the mode
+the operator gave it.
 
 There is no account database. Tokens stay in the operator's environment:
 

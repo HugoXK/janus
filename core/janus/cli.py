@@ -1321,7 +1321,11 @@ def team_add_caller(
     home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Create ``<home>/callers/<id>/janus.db``; never share another caller's store."""
+    """Register a caller and name ``<home>/callers/<id>/janus.db``; never share a store.
+
+    The database file is created when the store is opened, not here; a caller
+    directory that already records another id is refused as a collision.
+    """
 
     from .team import TeamError, add_caller
 

@@ -69,6 +69,54 @@ def test_a_symlinked_store_is_reported_as_shared(tmp_path: Path) -> None:
     assert any("shared store" in problem for problem in report["problems"])
 
 
+def test_a_hardlinked_store_is_reported_as_shared(tmp_path: Path) -> None:
+    """One inode, two names: a hardlink is the same file, so it must be refused."""
+
+    add_caller(tmp_path, "alice", now=NOW)
+    add_caller(tmp_path, "bob", now=NOW)
+    alice = tmp_path / "callers" / "alice" / "janus.db"
+    alice.write_bytes(b"")
+    os.link(alice, tmp_path / "callers" / "bob" / "janus.db")
+
+    report = verify_workspace(tmp_path)
+
+    assert report["ok"] is False
+    assert any("share the store" in problem for problem in report["problems"])
+
+
+def test_a_lone_store_outside_the_workspace_is_not_a_sharing_violation(
+    tmp_path: Path,
+) -> None:
+    """The invariant is sharing, not containment: one caller, one file stays ok.
+
+    ``verify`` promises that no two callers share a store; a caller that keeps its
+    own store elsewhere in the tree still has its own file, so it is not reported.
+    """
+
+    add_caller(tmp_path, "alice", now=NOW)
+    foreign = tmp_path.parent / f"{tmp_path.name}-foreign.db"
+    foreign.write_bytes(b"")
+    (tmp_path / "callers" / "alice" / "janus.db").symlink_to(foreign)
+
+    report = verify_workspace(tmp_path)
+
+    assert report["ok"] is True
+    assert report["problems"] == []
+
+
+def test_list_refuses_metadata_that_renames_the_directory(tmp_path: Path) -> None:
+    """Two directories must never answer to one caller id (review F1)."""
+
+    add_caller(tmp_path, "alice", now=NOW)
+    add_caller(tmp_path, "bob", now=NOW)
+    (tmp_path / "callers" / "alice" / "caller.json").write_text(
+        json.dumps({"caller_id": "bob"}) + "\n", encoding="utf-8"
+    )
+
+    with pytest.raises(TeamError, match="records caller_id 'bob'"):
+        list_callers(tmp_path)
+
+
 def test_list_refuses_a_directory_without_metadata(tmp_path: Path) -> None:
     init_workspace(tmp_path, now=NOW)
     (tmp_path / "callers" / "ghost").mkdir(parents=True)

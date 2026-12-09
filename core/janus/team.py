@@ -7,8 +7,10 @@ module adds the *file* half of a shared workspace, not an identity provider.
   hosted service and holds no token: the operator still supplies each caller's
   token through ``JANUS_MCP_TOKENS``.
 * Each caller owns ``<home>/callers/<id>/janus.db`` (the rule in
-  :mod:`janus.mcp.tenancy`). Two callers share the workspace directory, never a
-  token and never a database file.
+  :mod:`janus.mcp.tenancy`), a file that is created when the store is first
+  opened. Two callers share the workspace directory, never a token and never a
+  database file; ``verify`` compares store identity by device/inode, so a
+  hardlink counts as sharing.
 The module is deliberately read-mostly. ``add_caller`` creates the same caller
 directory the MCP wiring would create and ``verify`` only reads.
 """
@@ -216,6 +218,13 @@ def list_callers(home: str | Path) -> list[dict[str, Any]]:
                 "caller_metadata_invalid",
                 f"caller directory {child.name!r} has no caller_id",
             )
+        # The directory name is the slug of the id, so a metadata edit must not
+        # turn one directory into a second name for another caller (review F1).
+        if caller_id.lower() != child.name:
+            raise TeamError(
+                "caller_metadata_invalid",
+                f"caller directory {child.name!r} records caller_id {caller_id!r}",
+            )
         store = child / STORE_NAME
         rows.append(
             {
@@ -231,23 +240,44 @@ def list_callers(home: str | Path) -> list[dict[str, Any]]:
 def verify_workspace(home: str | Path) -> dict[str, Any]:
     """Read-only invariants for a shared workspace.
 
-    The important one is negative: no caller's resolved store may be the shared
-    ``<home>/janus.db`` or another caller's file. A workspace that passes this
-    check can honestly be described as per-caller storage.
+    The important one is negative: no caller's store may be the shared
+    ``<home>/janus.db`` or another caller's store. Identity is the file itself,
+    not one of its names: when the store exists it is compared by device/inode,
+    so a hardlink is caught as well as a symlink (#735 review B1). A store that
+    does not exist yet is compared by resolved path.
+
+    A workspace that passes this check has per-caller storage. It says nothing
+    about where outside the workspace a caller keeps its own file, and nothing
+    about the permissions of a workspace directory that already existed before
+    ``init`` (owner-only modes are applied only when this module creates one).
     """
 
     workspace = load_workspace(home)
     callers = list_callers(home)
     problems: list[str] = []
     shared = os.path.realpath(str(Path(home).expanduser() / "janus.db"))
-    seen: dict[str, str] = {}
+    shared_identity: Optional[tuple[int, int]] = None
+    try:
+        shared_stat = os.stat(shared)
+    except OSError:
+        shared_stat = None
+    if shared_stat is not None:
+        shared_identity = (shared_stat.st_dev, shared_stat.st_ino)
+    seen: dict[object, str] = {}
     for row in callers:
         resolved = os.path.realpath(row["store"])
-        if resolved == shared:
+        try:
+            stats = os.stat(row["store"])
+        except OSError:
+            stats = None
+        identity: object = (
+            (stats.st_dev, stats.st_ino) if stats is not None else resolved
+        )
+        if resolved == shared or identity == shared_identity:
             problems.append(
                 f"caller {row['caller_id']!r} resolves to the shared store {shared}"
             )
-        first = seen.setdefault(resolved, row["caller_id"])
+        first = seen.setdefault(identity, row["caller_id"])
         if first != row["caller_id"]:
             problems.append(
                 f"callers {first!r} and {row['caller_id']!r} share the store {resolved}"
