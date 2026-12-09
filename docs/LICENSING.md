@@ -122,6 +122,57 @@ messages outside the local store must, before its first write:
 Do not add a new `if source == ...` exception. Add or change the posture row
 instead, and cite the terms in the table above.
 
+## Entitlement windows and SLA
+
+A posture says *may* Janus move a source. A contract register says *whether the
+licence is active right now*, *how many seats it covers*, and *what support the
+vendor promised*. Point the config at a local JSON file:
+
+```toml
+[data]
+entitlements = "/etc/janus/entitlements.json"
+```
+
+```json
+{
+  "contracts": [
+    {
+      "vendor": "Tiingo",
+      "sources": ["tiingo"],
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": "2027-01-01T00:00:00+00:00",
+      "seats": 5,
+      "sla_hours": 24,
+      "support": "support@tiingo.example",
+      "notes": "renewal quote pending"
+    }
+  ]
+}
+```
+
+Windows are half-open `[valid_from, valid_to)` and must be timezone-aware.
+Two contracts may cover one source only if their windows do not overlap; a
+renewal that starts before the old contract ends is refused. `seats` and
+`sla_hours` are optional positive integers. A source id with a suffix
+(`tiingo:ACME`) resolves to its vendor row.
+
+Once a register is configured, `guard_outbound` checks it **after** the legal
+posture has allowed the write: a source with no active contract is refused with
+`entitlement_inactive`, one audit row is appended, and no output file is
+written. A contract can therefore only narrow an allowed export, never widen a
+denied posture. With no register configured the gate behaves exactly as before.
+
+`janus license entitlements --as-of T [--source S] [--seat S=N] [--json]`
+reports every row as `active`, `expired`, `not_yet` or `uncontracted`, with the
+window, seat cap, whether the supplied usage fits, the SLA hours and support
+contact. `janus license entitlement <source> --as-of T` prints one row and exits
+`1` unless it is active. Both accept `--file` to read a register without
+changing config.
+
+The register is local and read-only: no network lookup, no credential, and no
+parsing of contract text. It proves what the operator recorded, not that the
+vendor's terms say it.
+
 ## Non-goals
 
 Janus does not parse licence text, map SPDX identifiers, discover licences,
