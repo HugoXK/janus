@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -307,4 +308,51 @@ def test_a_run_leaves_an_existing_store_byte_identical(tmp_path: Path) -> None:
     before = path.read_bytes()
     payload = _invoke(path, "--json")
     assert payload.exit_code == 0, payload.output
+    assert path.read_bytes() == before
+
+
+def test_a_store_a_writer_still_holds_open_is_replayed(tmp_path: Path) -> None:
+    """F1 (#798): the schema can still live in the WAL when replay reads it."""
+
+    path = tmp_path / "live.db"
+    profile = {dimension: 0.5 for dimension in DIMENSIONS}
+    profile["rsi_14"] = 1.0
+    persona = build_persona(profile=profile, name="Fixture", persona_id="p1")
+    store = JanusStore(str(path))
+    try:
+        store.insert_persona(persona.model_copy(update={"created_at": CREATED}))
+        before = path.read_bytes()
+        payload = _invoke(path, "--json")
+        assert payload.exit_code == 0, payload.output + _stderr(payload)
+        assert json.loads(payload.output)["digest"] == DIGEST
+        # The writer is still open: replay read the un-checkpointed rows and did
+        # not touch the store file.
+        assert path.read_bytes() == before
+        assert store.get_persona("p1") is not None
+    finally:
+        store.close()
+
+
+def test_a_store_behind_the_running_schema_is_refused_not_migrated(
+    tmp_path: Path,
+) -> None:
+    """F2 (#798): the read path must not migrate a store the write path owns."""
+
+    path = _seed(tmp_path)
+    connection = sqlite3.connect(str(path))
+    try:
+        connection.execute(
+            "DELETE FROM schema_migrations "
+            "WHERE version = (SELECT MAX(version) FROM schema_migrations)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    before = path.read_bytes()
+    payload = _invoke(path, "--json")
+    assert payload.exit_code == 1
+    text = payload.output + _stderr(payload)
+    assert "error [store_unavailable]:" in text
+    assert "janus schema migrate" in text
+    assert "Traceback" not in text
     assert path.read_bytes() == before

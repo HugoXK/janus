@@ -668,45 +668,28 @@ def _refuse_store(detail: str) -> None:
     raise typer.Exit(code=1)
 
 
-def _has_janus_schema(path: Path) -> bool:
-    """True when ``path`` already holds a migrated Janus store.
-
-    The probe opens the file ``mode=ro`` *and* ``immutable=1``. A plain
-    read-only open of a WAL database creates ``-shm``/``-wal`` next to it,
-    which is a write the caller promised not to make; ``immutable=1`` skips
-    locking and the side files entirely. The main file is never written by the
-    probe either way.
-    """
-
-    import sqlite3
-
-    uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
-    connection = sqlite3.connect(uri, uri=True)
-    try:
-        found = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
-        ).fetchone()
-        if found is None:
-            return False
-        row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
-    finally:
-        connection.close()
-    return row is not None and int(row[0] or 0) >= 1
-
-
 def _open_existing_store(db: Optional[str]) -> JanusStore:
-    """Open a store that must already exist, so a read creates nothing.
+    """Open a store that must already exist, read-only, so a read writes nothing.
 
-    ``_open_store`` creates and migrates a SQLite file, which is a write. A
-    command that promises not to write cannot use it on a path that has no
-    store behind it: a missing ``--db`` path (or configured default) is a named
-    ``store_unavailable`` instead of a new empty database. The same refusal
-    covers a path that exists but does not hold a Janus store — a zero-byte
-    file or an unrelated SQLite database — because ``init_schema`` would write
-    forty Janus tables into it.
+    ``_open_store`` connects read-write: it sets ``journal_mode = wal``, creates
+    and migrates the schema, and a closing connection checkpoints the WAL into
+    the main file. A command that promises to write nothing cannot use it, so
+    this guard opens the file ``mode=ro`` for the whole command. That connection
+    reads rows a live writer still holds in ``-wal`` — an ``immutable=1`` probe
+    did not, and refused a healthy store as "not a Janus store" — and it never
+    migrates a store built by an older binary.
+
+    Every refusal is a named ``store_unavailable`` exit 1: no store behind the
+    path, a zero-byte file, a foreign SQLite database. A store whose schema is
+    behind this build is refused with the command that upgrades it, because
+    migrating here would be the write this command promises not to make.
     """
 
     import sqlite3
+
+    from .memory.encryption import EncryptionError
+    from .memory.migrations import LATEST_VERSION
+    from .memory.store import open_store
 
     target = db or load_settings().database
     if target.startswith("sqlite://"):
@@ -719,16 +702,28 @@ def _open_existing_store(db: Optional[str]) -> JanusStore:
         return _open_store(db)
     path = Path(target)
     try:
-        if not path.exists():
+        if not path.exists() or path.stat().st_size == 0:
             _refuse_store(f"no store at {target}")
-        if path.stat().st_size == 0:
-            _refuse_store(f"no store at {target}")
-        if not _has_janus_schema(path):
-            _refuse_store(f"not a Janus store at {target}")
+        store = open_store(str(path), read_only=True)
+    except EncryptionError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except sqlite3.DatabaseError:
+        _refuse_store(f"not a Janus store at {target}")
     except (sqlite3.Error, OSError) as exc:
         detail = str(exc).strip() or exc.__class__.__name__
         _refuse_store(detail)
-    return _open_store(db)
+    version = store.schema_version
+    if version < 1:
+        store.close()
+        _refuse_store(f"not a Janus store at {target}")
+    if version < LATEST_VERSION:
+        store.close()
+        _refuse_store(
+            f"store schema version {version} is behind this build "
+            f"({LATEST_VERSION}): run 'janus schema migrate --db {target}'"
+        )
+    return store
 
 
 def _service(db: Optional[str]):

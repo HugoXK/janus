@@ -49,8 +49,13 @@ class Backend(Protocol):
     def normalize(self, dsn: str) -> str:
         """Return the engine-specific target (a path for SQLite)."""
 
-    def connect(self, target: str):
-        """Open one connection configured the way the store expects."""
+    def connect(self, target: str, *, read_only: bool = False):
+        """Open one connection configured the way the store expects.
+
+        ``read_only`` opens an existing database without the engine's write
+        setup (SQLite: ``mode=ro``, no ``journal_mode`` pragma), for commands
+        that promise not to write (#798).
+        """
 
 
 def _registry() -> list[Backend]:
