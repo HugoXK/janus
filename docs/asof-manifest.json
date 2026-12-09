@@ -347,6 +347,15 @@
   "retention run": {
     "as_of": "--as-of"
   },
+  "retrieve build": {
+    "time_free": "Build a deterministic point-in-time document index from JSONL \u2014 it indexes a supplied corpus or cites a stored chunk; the only cut is the explicit --as-of on search"
+  },
+  "retrieve cite": {
+    "time_free": "Print the exact citation span for one chunk \u2014 it indexes a supplied corpus or cites a stored chunk; the only cut is the explicit --as-of on search"
+  },
+  "retrieve search": {
+    "as_of": "--as-of"
+  },
   "review audit": {
     "as_of": "--as-of"
   },

@@ -260,6 +260,9 @@ eval_app = typer.Typer(
 packs_app = typer.Typer(
     help="Verify versioned scenario packs and build a multi-pack leaderboard."
 )
+retrieve_app = typer.Typer(
+    help="Build and query a point-in-time document index with exact citation spans."
+)
 exec_app = typer.Typer(
     help="Simulate fills, costs and capacity for a batch of orders over recorded liquidity."
 )
@@ -304,6 +307,7 @@ app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
 app.add_typer(eval_app, name="eval")
 eval_app.add_typer(packs_app, name="packs")
+app.add_typer(retrieve_app, name="retrieve")
 app.add_typer(risk_app, name="risk")
 portfolio_app = typer.Typer(
     help="Paper portfolio: sizing, an append-only ledger, rebalancing and limits."
@@ -7342,3 +7346,120 @@ def license_audit(
 
 
 app.add_typer(license_app, name="license")
+
+
+@retrieve_app.command("build")
+def retrieve_build(
+    input_path: Path = typer.Option(
+        ..., "--input", help="JSONL file: one document object per line"
+    ),
+    out: Path = typer.Option(..., "--out", help="Destination index JSON file"),
+    chunk_chars: int = typer.Option(
+        900, "--chunk-chars", help="Maximum characters per citation chunk"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Build a deterministic point-in-time document index from JSONL.
+
+    Each line carries ``doc_id``, ``entity_id``, ``source``, ``published_at``
+    and ``text``; ``observed_at``, ``title``, ``url`` and ``metadata`` are
+    optional. ``observed_at`` is when Janus first saw the document, so a
+    backfilled filing is invisible at a cut before that read even when its
+    publication date is earlier.
+    """
+
+    from .retrieval.index import DocumentError, RetrievalIndex
+
+    try:
+        index = RetrievalIndex.from_jsonl(input_path, chunk_chars=chunk_chars)
+    except DocumentError as exc:
+        typer.echo(f"retrieval build refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    digest = index.save(out)
+    payload = {
+        "status": "built",
+        "documents": len(index.documents),
+        "chunks": len(index.chunks),
+        "digest": digest,
+        "out": str(out),
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"index built: {payload['documents']} documents, {payload['chunks']} "
+            f"chunks, digest {digest[:12]} -> {out}"
+        )
+
+
+@retrieve_app.command("search")
+def retrieve_search(
+    query: str = typer.Argument(..., help="Lexical query"),
+    index_path: Path = typer.Option(..., "--index", help="Index JSON file"),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp; documents available after it are invisible"
+    ),
+    entity: Optional[str] = typer.Option(None, "--entity", help="Filter to one entity"),
+    source: Optional[str] = typer.Option(None, "--source", help="Filter to one source"),
+    limit: int = typer.Option(10, "--limit", help="Maximum hits"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Search documents that were available at ``--as-of``."""
+
+    from .retrieval.index import DocumentError, IndexFormatError, RetrievalIndex
+
+    stamp = _stamp_option(as_of)
+    try:
+        index = RetrievalIndex.load(index_path)
+        hits = index.search(
+            query,
+            as_of=stamp,
+            limit=limit,
+            entity_id=entity,
+            source=source,
+        )
+    except (DocumentError, IndexFormatError) as exc:
+        typer.echo(f"retrieval search refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {"as_of": _utc_stamp(stamp), "hits": [hit.to_dict() for hit in hits]},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if not hits:
+        typer.echo("no hits")
+        return
+    for hit in hits:
+        typer.echo(
+            f"{hit.chunk.chunk_id} {hit.score:.4f} {hit.document.source} "
+            f"{hit.document.published_at.date()} {hit.chunk.text[:100]}"
+        )
+
+
+@retrieve_app.command("cite")
+def retrieve_cite(
+    chunk_id: str = typer.Argument(..., help="Chunk id printed by search"),
+    index_path: Path = typer.Option(..., "--index", help="Index JSON file"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the exact citation span for one chunk."""
+
+    from .retrieval.index import DocumentError, IndexFormatError, RetrievalIndex
+
+    try:
+        citation = RetrievalIndex.load(index_path).citation(chunk_id)
+    except (DocumentError, IndexFormatError) as exc:
+        typer.echo(f"retrieval cite refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        typer.echo(json.dumps(citation.to_dict(), indent=2, sort_keys=True))
+        return
+    typer.echo(
+        f"{citation.doc_id} [{citation.start}:{citation.end}] "
+        f"{citation.source} {citation.published_at.isoformat()}"
+    )
+    typer.echo(citation.excerpt)
