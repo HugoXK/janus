@@ -66,6 +66,7 @@ WHY = {
     "bundle": "bundles are content-addressed packs, not a time-sliced view",
     "archive": "archive maintenance moves or verifies rows and bytes as an administrative act",
     "consensus": "consensus snapshots are imported as published records rather than selected as a view",
+    "fx": "it records or resolves a published rate at the caller's instant rather than selecting a view",
     "eval": "evaluation reads the dataset it is handed; the cut belongs to the caller",
     "options": "it computes from explicit inputs rather than from a store view",
     "sentiment": "it scores supplied text rather than reading a view",

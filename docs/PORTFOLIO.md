@@ -226,7 +226,9 @@ Four limitations, stated because they change what the number means:
    fill simulation, and no execution path; `fill` records what the caller says
    happened. This is why the module can never claim a realized return.
 2. **Long-only, no margin.** The ledger is long-only: no shorts, no financing,
-   no FX, single currency per account, cash does not earn interest.
+   single currency per account, cash does not earn interest. A point-in-time FX
+   store exists (`janus fx`), but portfolio NAV does not yet convert between
+   currencies.
 3. **Valuation only from explicit marks.** A position without a mark event is
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.

@@ -33,6 +33,7 @@ nav:
       - "Ingestion": INGESTION.md
       - "Data sources and terms": DATA_SOURCES.md
       - "Trading calendars": CALENDARS.md
+      - "FX rates": FX.md
       - "Reproducible research bundles": BUNDLE.md
       - "Earnings-call transcripts": TRANSCRIPTS.md
       - "Research case files": CASEFILE.md
