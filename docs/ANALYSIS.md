@@ -379,6 +379,13 @@ The forecasts CSV is `prediction_id,as_of,probability,outcome,realized_at
 cohort carried the difference. The report carries the model card and its own
 digest, so the same prices, forecasts and seed reproduce it exactly.
 
+The report names two different depths. `folds_fitted` is the number of HMM
+refits behind the labels that were returned, after any early folds dropped for
+insufficient history; `eligible_instants` is the number of distinct prediction
+instants that survived warmup. They differ when `--max-folds` caps the walk:
+several instants then share one fold, and the printed `folds_fitted` is the
+walk-forward depth, not the number of labelled instants.
+
 ### Regime-sliced drift provenance
 
 `build_drift_report` and `build_dashboard_drift` accept `regime_source` and

@@ -7986,7 +7986,8 @@ def regime_evaluate(
         )
         typer.echo(
             f"samples={report['samples']} scored={score['scored_pairs']} "
-            f"folds={report['folds']}"
+            f"folds_fitted={report['folds_fitted']} "
+            f"eligible_instants={report['eligible_instants']}"
         )
         typer.echo(
             f"hmm_brier={score['hmm_brier']} rule_brier={score['rule_brier']} "

@@ -25,6 +25,7 @@ from janus.forecast.drift import SettledPoint, build_drift_report
 from janus.forecast.drift_dashboard import build_dashboard_drift
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "regime" / "prices.csv"
+FORECASTS = Path(__file__).resolve().parent / "fixtures" / "regime" / "forecasts.csv"
 
 
 def _prices() -> pd.DataFrame:
@@ -32,26 +33,7 @@ def _prices() -> pd.DataFrame:
 
 
 def _samples() -> list[ForecastSample]:
-    frame = _prices()
-    samples: list[ForecastSample] = []
-    for index in range(120, len(frame) - 6, 7):
-        as_of = frame.index[index].to_pydatetime().replace(tzinfo=timezone.utc)
-        realized = frame.index[index + 5].to_pydatetime().replace(
-            tzinfo=timezone.utc
-        )
-        change = frame["close"].iloc[index + 5] - frame["close"].iloc[index]
-        breadth = float(frame["breadth"].iloc[index])
-        samples.append(
-            ForecastSample(
-                prediction_id=f"p{index}",
-                as_of=as_of,
-                probability=min(max(0.5 + (breadth - 0.5) * 0.4, 0.05), 0.95),
-                outcome=1 if change > 0 else 0,
-                realized_at=realized,
-                horizon="1W",
-            )
-        )
-    return samples
+    return read_forecast_csv(FORECASTS)
 
 
 def test_model_card_names_features_window_version_and_failure_modes() -> None:
@@ -151,6 +133,57 @@ def test_evaluation_is_deterministic_and_reports_a_paired_interval() -> None:
     assert first["model_card"]["model_version"] == first["model_version"]
     assert set(first["by_regime"]) == {"hmm", "rule"}
     assert any("exchangeable" in item for item in first["limitations"])
+
+
+def test_the_forecast_fixture_is_generated_from_the_price_fixture() -> None:
+    from scripts.gen_regime_forecasts import render
+
+    assert FORECASTS.read_text(encoding="utf-8") == render()
+
+
+def test_the_committed_fixture_reproduces_the_documented_negative_result() -> None:
+    report = evaluate_regime_slices(_samples(), _prices())
+
+    assert report["score"]["verdict"] == "inconclusive"
+    assert report["score"]["delta"] == pytest.approx(-0.020562869166173493)
+    assert report["score"]["ci_low"] == pytest.approx(-0.059456479197779556)
+    assert report["score"]["ci_high"] == pytest.approx(0.021308470505198088)
+    assert report["folds_fitted"] == 22
+    assert report["eligible_instants"] == 22
+
+
+def test_report_counts_refits_separately_from_labelled_instants() -> None:
+    report = evaluate_regime_slices(
+        _samples(), _prices(), bootstrap=60, min_bin=2, max_folds=8
+    )
+
+    assert report["folds_fitted"] == 4
+    assert report["eligible_instants"] == 19
+    assert report["folds_fitted"] < report["eligible_instants"]
+
+
+def test_cli_prints_refits_and_eligible_instants_separately() -> None:
+    result = CliRunner().invoke(
+        app,
+        [
+            "regime",
+            "evaluate",
+            "--prices",
+            str(FIXTURE),
+            "--forecasts",
+            str(FORECASTS),
+            "--bootstrap",
+            "40",
+            "--min-bin",
+            "2",
+            "--max-folds",
+            "8",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "folds_fitted=4" in result.output
+    assert "eligible_instants=19" in result.output
 
 
 def test_a_short_sample_is_refused_by_name() -> None:

@@ -30,7 +30,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
 
 import pandas as pd
 
@@ -113,6 +113,30 @@ class RegimeLabel:
             "hmm_probabilities": dict(self.hmm_probabilities),
             "rule": self.rule,
         }
+
+
+@dataclass(frozen=True)
+class RegimeLabelSet:
+    """Labels for every requested instant, plus the walk-forward depth.
+
+    ``folds_fitted`` is the number of HMM refits behind the labels that were
+    actually returned. It is not the number of labelled instants: when
+    ``--max-folds`` is smaller than the number of distinct ``as_of`` values,
+    several instants share one fold, and early folds dropped for insufficient
+    history are not refits of the returned walk.
+    """
+
+    labels: list[RegimeLabel]
+    folds_fitted: int
+
+    def __iter__(self) -> Iterator[RegimeLabel]:
+        return iter(self.labels)
+
+    def __len__(self) -> int:
+        return len(self.labels)
+
+    def __getitem__(self, index: int) -> RegimeLabel:
+        return self.labels[index]
 
 
 def _utc(value: datetime) -> datetime:
@@ -273,18 +297,22 @@ def assign_regime_labels(
     max_iter: int = DEFAULT_MAX_ITER,
     tolerance: float = DEFAULT_TOLERANCE,
     max_folds: int = DEFAULT_MAX_FOLDS,
-) -> list[RegimeLabel]:
+) -> RegimeLabelSet:
     """Label each instant with the HMM argmax and the rule-based baseline.
 
     The HMM is refit at every fold (or once, when there is a single instant) on
     rows at or before that fold. A prediction between folds takes the label of
     the most recent fold at or before it, so the label it sees is never fitted
     on a row after the prediction.
+
+    The returned :class:`RegimeLabelSet` also carries ``folds_fitted``, the
+    number of refits that produced these labels, so a caller can report the
+    walk-forward depth instead of the number of labelled instants.
     """
 
     stamps = [_utc(stamp) for stamp in as_ofs]
     if not stamps:
-        return []
+        return RegimeLabelSet(labels=[], folds_fitted=0)
     folds = _fold_stamps(stamps, max_folds)
     while True:
         try:
@@ -384,7 +412,7 @@ def assign_regime_labels(
                 rule=candidates[-1] if candidates else "unknown",
             )
         )
-    return labeled
+    return RegimeLabelSet(labels=labeled, folds_fitted=len(fold_reports))
 
 
 def _population(values: Sequence[float]) -> Optional[float]:
@@ -531,7 +559,7 @@ def evaluate_regime_slices(
     if visible_prices.empty:
         raise RegimeEvaluationError("no price rows fall at or before the cutoff")
 
-    labels = assign_regime_labels(
+    label_set = assign_regime_labels(
         visible_prices,
         [sample.as_of for sample in chosen],
         window=window,
@@ -540,6 +568,7 @@ def evaluate_regime_slices(
         min_observations=min_observations,
         max_folds=max_folds,
     )
+    labels = label_set.labels
     label_by_stamp = {_utc(label.as_of): label for label in labels}
     rows: list[dict[str, Any]] = []
     skipped_before_warmup = 0
@@ -593,7 +622,8 @@ def evaluate_regime_slices(
         "samples": len(chosen),
         "eligible_samples": len(rows),
         "skipped_before_warmup": skipped_before_warmup,
-        "folds": len({row["as_of"] for row in rows}),
+        "folds_fitted": label_set.folds_fitted,
+        "eligible_instants": len({row["as_of"] for row in rows}),
         "window": window,
         "seed": seed,
         "min_bin": min_bin,
@@ -657,6 +687,7 @@ __all__ = [
     "ForecastSample",
     "RegimeEvaluationError",
     "RegimeLabel",
+    "RegimeLabelSet",
     "assign_regime_labels",
     "evaluate_regime_slices",
     "read_forecast_csv",
