@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -4035,6 +4036,80 @@ def persona_tournament(
             f"[{result['brier_ci'][0]:.3f}, {result['brier_ci'][1]:.3f}] "
             f"hit={result['hit_rate']:.3f} drawdown={drawdown}"
         )
+
+
+@persona_app.command("replay")
+def persona_replay(
+    scenarios: Path = typer.Option(..., "--scenarios", help="Tournament scenario JSON"),
+    persona: str = typer.Option(..., "--persona", help="Stored persona id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time split cut"),
+    holdout_fraction: float = typer.Option(
+        0.25, "--holdout-fraction", help="Minimum share the holdout must carry"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """One held-out fidelity row for one stored persona.
+
+    Reads the scenarios from the named file, cuts them at ``--as-of``, and
+    scores the train side with the existing fitness function. The holdout is
+    only counted, never scored here, so a later resolution cannot move the
+    number this row reports. Nothing is written to the store.
+    """
+
+    from .persona.evolution import EvolutionError, fitness, split_windows
+    from .persona.lineage import persona_digest
+    from .persona.tournament import TournamentScenario
+
+    try:
+        stamp = _as_of_option(as_of)
+    except typer.BadParameter as exc:
+        typer.echo(f"error: window_invalid: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    store = _open_store(db)
+    try:
+        candidate = store.get_persona(persona)
+        if candidate is None:
+            raise EvolutionError("window_invalid", f"unknown persona {persona!r}")
+        payload = json.loads(scenarios.read_text(encoding="utf-8"))
+        rows = [TournamentScenario.from_dict(row) for row in payload["scenarios"]]
+        train, holdout = split_windows(rows, stamp, holdout_fraction)
+        report = fitness(rows, candidate, stamp)
+    except EvolutionError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        typer.echo(f"error: window_invalid: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    digest = hashlib.sha256(
+        json.dumps(
+            {"fitness": report, "persona_digest": persona_digest(candidate)},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    row = {
+        "persona_id": report["persona_id"],
+        "as_of": stamp.isoformat(),
+        "n": report["n"],
+        "brier": report["brier"],
+        "log_loss": report["log_loss"],
+        "score": report["score"],
+        "holdout_n": len(holdout),
+        "train_n": len(train),
+        "digest": digest,
+    }
+    if as_json:
+        typer.echo(json.dumps(row, sort_keys=True, separators=(",", ":")))
+        return
+    typer.echo(
+        f"persona_id={row['persona_id']} as_of={row['as_of']} n={row['n']} "
+        f"brier={row['brier']:.6f} log_loss={row['log_loss']:.6f} "
+        f"score={row['score']:.6f} holdout_n={row['holdout_n']} "
+        f"train_n={row['train_n']} digest={row['digest']}"
+    )
 
 
 @transcript_app.command("import")

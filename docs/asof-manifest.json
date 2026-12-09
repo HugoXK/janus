@@ -332,6 +332,9 @@
   "persona list": {
     "time_free": "List stored personas and their weights \u2014 personas carry no as-of column, so no view exists to select"
   },
+  "persona replay": {
+    "as_of": "--as-of"
+  },
   "persona tournament": {
     "time_free": "Compare every stored persona on the same fixed scenario set \u2014 personas carry no as-of column, so no view exists to select"
   },

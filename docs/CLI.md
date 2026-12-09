@@ -93,6 +93,18 @@ and selects the store's point-in-time view at that instant; two spellings of one
 instant (`2026-02-09T20:00:00-08:00` and `2026-02-10T04:00:00+00:00`) select the
 same rows. A timezone-free stamp is a usage error, never "assume UTC".
 
+`janus persona replay` prints one held-out row for a single stored persona and
+writes nothing:
+
+```
+janus persona replay --scenarios tests/fixtures/persona/evolution.json --persona p1 --as-of 2026-01-15T00:00:00+00:00
+persona_id=p1 as_of=2026-01-15T00:00:00+00:00 n=4 brier=0.210287 log_loss=0.613488 score=0.789713 holdout_n=2 train_n=4 digest=1a5049191bb542b1ba92dd40bc78e846c590b6267d04e69414eeffa532b67edf
+```
+
+`score` is the existing `fitness()` on the training side, `holdout_n`/`train_n`
+are the split counts at the cut, and the digest covers the fitness row plus the
+persona digest, so appending a later resolution cannot move it.
+
 The rule is executable: `docs/asof-manifest.json` lists every command path and
 says either `{"as_of": "--as-of"}` or `{"time_free": "<why>"}`, and
 `tests/test_asof_manifest.py` fails when the manifest and the real Click tree
