@@ -147,6 +147,24 @@ def test_hk_half_day_keeps_its_early_close(calendars: CalendarStore) -> None:
     assert market_close("XHKG", date(2026, 2, 16), calendars=calendars) == closed
 
 
+def test_the_committed_examples_serve_the_documented_call() -> None:
+    """The docs example must run against the calendars this repo ships.
+
+    XNYS has a registry row but no fixture under ``examples/calendars/``, and
+    the shipped ``XNAS`` fixture is not a registry code, so ``XHKG`` is the one
+    venue both halves of the lookup serve end to end.
+    """
+
+    store = CalendarStore(ROOT / "examples" / "calendars")
+    assert session_bounds("XHKG", date(2026, 2, 16), calendars=store) == (
+        datetime(2026, 2, 16, 1, 30, tzinfo=timezone.utc),
+        datetime(2026, 2, 16, 4, 0, tzinfo=timezone.utc),
+    )
+    assert market_close("XHKG", date(2026, 1, 5), calendars=store) == datetime(
+        2026, 1, 5, 8, 0, tzinfo=timezone.utc
+    )
+
+
 def test_as_of_selects_the_calendar_revision(calendars: CalendarStore) -> None:
     before = datetime(2025, 12, 1, tzinfo=timezone.utc)
     after = datetime(2026, 2, 1, tzinfo=timezone.utc)

@@ -245,7 +245,9 @@ def session_bounds(
     The fixture stores local ``HH:MM`` clocks; this converts them with the
     market's IANA zone, so a daylight-saving change is the zone's problem and
     not a second table. A half-day returns its early close. A closed day raises
-    :class:`MarketClosed` with the venue's own reason.
+    :class:`MarketClosed` with the venue's own reason. A local clock that falls
+    inside a spring-forward gap is normalised by ``zoneinfo``; today's fixtures
+    open at 09:30, after the gap.
     """
 
     market, store = _market_and_store(code, day, calendars)

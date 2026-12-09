@@ -117,7 +117,7 @@ from janus.markets import is_trading_day, market_close, session_bounds
 
 is_trading_day("XHKG", date(2026, 2, 16))          # True (half-day)
 session_bounds("XHKG", date(2026, 2, 16))          # (01:30Z, 04:00Z)
-market_close("XNYS", date(2026, 1, 2))             # 21:00Z
+market_close("XHKG", date(2026, 1, 5))             # 08:00Z
 ```
 
 - The venue's `timezone` is the registry row; the local `HH:MM` clocks come from
@@ -129,6 +129,10 @@ market_close("XNYS", date(2026, 1, 2))             # 21:00Z
 - A venue with no fixture, an uncovered year, or an unknown code raises
   `MarketCalendarError` naming both the MIC and the ISO date. Nothing falls back
   to New York or USD.
+- A venue needs **both** a registry row and a committed calendar file. `XNYS`
+  has the row but no fixture in `examples/calendars/`, and the shipped `XNAS`
+  fixture is not a registry code, so both refuse here; the example above uses
+  `XHKG`, the one venue this repository serves end to end.
 - `as_of` selects the calendar revision exactly as the CLI does.
 
 ## Adding a venue
