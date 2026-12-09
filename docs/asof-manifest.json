@@ -149,6 +149,9 @@
   "eval stockbench": {
     "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
+  "eval verify-leaderboard": {
+    "time_free": "Verify a detached leaderboard signature offline \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "events apply": {
     "time_free": "Read one template cell; a missing or thin cell exits 3 instead of guessing \u2014 it resolves supplied identifiers against stored records rather than selecting a view"
   },
