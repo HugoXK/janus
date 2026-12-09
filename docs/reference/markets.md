@@ -93,8 +93,10 @@ ValueError: unknown market code 'HKFE'; known codes: XHKG, XNYS, XSHG, hkex, hon
 ```
 
 Nothing defaults to `XNYS`. A caller that wants a US default must choose it
-explicitly; `janus.data.yfinance_source.resolve_ticker_market()` does so for a
-bare US ticker and resolves a dotted ticker by its registered suffix.
+explicitly — no adapter guesses one. `janus.data.yfinance_source.YFinanceSource.fetch`
+takes the entity id it is handed, does no ticker-to-market resolution, and labels
+every observation `USD` whatever market the id belongs to
+(`core/janus/data/yfinance_source.py:28`, `:60`).
 
 ## Boundaries
 
