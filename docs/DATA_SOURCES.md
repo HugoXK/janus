@@ -32,6 +32,13 @@ no suffix is refused rather than guessed. The daily bar is stamped at the
 exchange close in the exchange zone and converted to UTC, and a vendor row
 outside the requested window is dropped.
 
+**Adjustment posture:** all three request unadjusted bars (AkShare `adjust=""`,
+Tushare `pro.daily`, BaoStock `adjustflag="3"`). `adj_close` is therefore `null`
+and no `split_factor` is written, so a corporate action shows up in the quality
+report as `unadjusted_split` until an operator declares the split factor for
+that security. The US adapter is the exception: `YFinanceSource` fills
+`adj_close` from the vendor's adjusted column.
+
 All three carry the same licence posture: storage allowed, export and share
 denied. They are reachable from `janus ingest --source akshare|tushare|baostock`
 and from the source registry; MCP exposes no fetch path.

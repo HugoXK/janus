@@ -15,8 +15,13 @@ ImportError out of the scheduler.
 Point-in-time semantics: the daily bar is stamped at the exchange close in the
 exchange's own zone, converted to UTC. A row dated after ``end`` is dropped even
 if a vendor returns it, and a future bar is never dated at the request time.
-Corporate-action adjusted closes are carried only when the vendor supplies them;
-the unadjusted close is always the required field.
+
+Adjustment posture: these adapters request unadjusted bars (AkShare ``adjust=""``,
+Tushare ``pro.daily``, BaoStock ``adjustflag="3"``), so ``adj_close`` is ``None``
+and no ``split_factor`` is written. A corporate action surfaces as an
+``unadjusted_split`` warning from the quality layer until an operator declares
+the split factor; ``docs/DATA_SOURCES.md`` states the same next to the China
+table, and ``tests/test_china_sources.py`` pins the posture.
 """
 
 from __future__ import annotations
@@ -112,9 +117,11 @@ def _date(value: Any) -> Optional[date]:
 
 
 class _ChinaPriceSource(DataSource):
-    """Shared normalization; subclasses only talk to their vendor."""
+    """Shared normalization; subclasses only talk to their vendor.
 
-    currency: str = "CNY"
+    The currency and MIC of a row come from :func:`market_for`, never from a
+    class attribute: one class emits both ``CNY`` and ``HKD`` rows.
+    """
 
     def __init__(self, rows_fetcher: Optional[RowsFetcher] = None) -> None:
         self._rows_fetcher = rows_fetcher

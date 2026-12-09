@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -97,6 +98,84 @@ def test_baostock_falls_back_to_the_injected_rows() -> None:
     source = BaoStockSource(rows_fetcher=_ak_rows)
 
     assert source.fetch("000001.SZ", START, END)[0].value["mic"] == "XSHE"
+
+
+def test_every_adapter_asks_its_vendor_for_unadjusted_bars(monkeypatch) -> None:
+    """The adjustment posture is deliberate and pinned, not incidental.
+
+    ``adj_close`` is ``None`` and no split factor is written, so a corporate
+    action reaches the quality report as ``unadjusted_split``; the docstring
+    and ``docs/DATA_SOURCES.md`` say so next to the China table.
+    """
+
+    calls: dict[str, dict] = {}
+
+    class _Empty:
+        error_code = "0"
+        fields = ["date"]
+
+        @staticmethod
+        def next() -> bool:
+            return False
+
+        @staticmethod
+        def get_row_data() -> list:
+            return []
+
+    class _FakeAkshare:
+        @staticmethod
+        def stock_zh_a_hist(**kwargs):
+            calls["akshare"] = kwargs
+            return []
+
+    class _FakePro:
+        @staticmethod
+        def daily(**kwargs):
+            calls["tushare"] = kwargs
+            return []
+
+    class _FakeTushare:
+        @staticmethod
+        def pro_api(token):
+            calls["tushare_token"] = token
+            return _FakePro()
+
+    class _FakeBaoStock:
+        @staticmethod
+        def login() -> _Empty:
+            return _Empty()
+
+        @staticmethod
+        def query_history_k_data_plus(*args, **kwargs) -> _Empty:
+            calls["baostock"] = kwargs
+            return _Empty()
+
+        @staticmethod
+        def logout() -> None:
+            return None
+
+    monkeypatch.setitem(sys.modules, "akshare", _FakeAkshare)
+    monkeypatch.setitem(sys.modules, "tushare", _FakeTushare)
+    monkeypatch.setitem(sys.modules, "baostock", _FakeBaoStock)
+
+    AkShareSource().fetch("600519.SH", START, END)
+    TushareSource(token="t").fetch("600519.SH", START, END)
+    BaoStockSource().fetch("600519.SH", START, END)
+
+    assert calls["akshare"]["adjust"] == ""
+    assert "adj" not in calls["tushare"]
+    assert calls["baostock"]["adjustflag"] == "3"
+
+
+def test_every_adapted_row_carries_no_adjusted_close_or_split_factor() -> None:
+    for source in (
+        AkShareSource(rows_fetcher=_ak_rows),
+        TushareSource(rows_fetcher=_ak_rows),
+        BaoStockSource(rows_fetcher=_ak_rows),
+    ):
+        item = source.fetch("600519.SH", START, END)[0]
+        assert item.value["adj_close"] is None, source.name
+        assert "split_factor" not in item.value, source.name
 
 
 def test_market_is_inferred_only_for_a_known_suffix_or_six_digit_rule() -> None:
