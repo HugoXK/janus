@@ -15,7 +15,9 @@ Contract
   :func:`resolve_market` accepts -- a fixture MIC or alias the registry refuses
   is never advertised as known. Nothing defaults to XNYS.
 - Sessions are resolved by ``CalendarStore`` at a date; this table is static
-  facts only and reads no clock.
+  facts only and reads no clock. :func:`is_trading_day`, :func:`session_bounds`
+  and :func:`market_close` expose that resolution in UTC; a closed day is a
+  typed refusal, never a silent fallback to another market.
 - Currency is never inferred from a ticker string: ``unit`` comes from
   :class:`Market`.
 
@@ -27,12 +29,14 @@ a missing root contributes no fixtures instead of changing the answer.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date as Date
+from datetime import datetime, time as dt_time, timezone
 from functools import lru_cache
 from os import environ
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .data.calendars import CalendarError, CalendarStore
+from .data.calendars import CalendarError, CalendarStore, CalendarUnavailable
 
 _PACKAGE_CALENDAR_ROOT = Path(__file__).resolve().parents[2] / "examples" / "calendars"
 
@@ -161,3 +165,126 @@ def resolve_market(code: str, *, calendars: CalendarStore | None = None) -> Mark
         f"unknown market code {text!r}; known codes: "
         + ", ".join(known_codes(store))
     )
+
+
+class MarketCalendarError(LookupError):
+    """A market's calendar cannot answer for a date.
+
+    The message always carries the resolved MIC and the ISO date, so a caller
+    that asked for ``XSHG`` on a day the fixture does not cover can name both
+    instead of receiving a bare ``unknown MIC`` or a silent close.
+    """
+
+    def __init__(self, mic: str, day: Date, reason: str) -> None:
+        self.mic = mic
+        self.day = day
+        self.reason = reason
+        super().__init__(
+            f"market {mic} has no session for {day.isoformat()}: {reason}"
+        )
+
+
+class MarketClosed(MarketCalendarError, ValueError):
+    """The date is answerable and the venue is closed.
+
+    ``reason`` is the calendar's own reason (``weekend`` or a holiday name), so
+    a caller can distinguish a weekend from a holiday without parsing prose.
+    """
+
+
+def _store_for(calendars: CalendarStore | None) -> CalendarStore:
+    return calendars if calendars is not None else _default_store()
+
+
+def _market_and_store(
+    code: str, day: Date, calendars: CalendarStore | None
+) -> tuple[Market, CalendarStore]:
+    store = _store_for(calendars)
+    try:
+        market = resolve_market(code, calendars=store)
+    except ValueError as exc:
+        raise MarketCalendarError(str(code).strip() or "<empty>", day, str(exc)) from exc
+    return market, store
+
+
+def _session(market: Market, day: Date, as_of: datetime | None, store: CalendarStore):
+    try:
+        return store.session(market.mic, day, as_of)
+    except (CalendarError, CalendarUnavailable) as exc:
+        raise MarketCalendarError(market.mic, day, str(exc)) from exc
+
+
+def is_trading_day(
+    code: str,
+    day: Date,
+    *,
+    as_of: datetime | None = None,
+    calendars: CalendarStore | None = None,
+) -> bool:
+    """Whether ``code``'s venue holds a session on ``day``.
+
+    ``as_of`` selects the calendar revision; the default is the newest fixture
+    the process can see, which is what a live check wants. A weekend, holiday
+    or half-day is answered from the fixture; a venue with no fixture or an
+    uncovered year raises :class:`MarketCalendarError` naming both.
+    """
+
+    market, store = _market_and_store(code, day, calendars)
+    return _session(market, day, as_of, store).status == "session"
+
+
+def session_bounds(
+    code: str,
+    day: Date,
+    *,
+    as_of: datetime | None = None,
+    calendars: CalendarStore | None = None,
+) -> tuple[datetime, datetime]:
+    """The venue's session as ``(open_utc, close_utc)`` for ``day``.
+
+    The fixture stores local ``HH:MM`` clocks; this converts them with the
+    market's IANA zone, so a daylight-saving change is the zone's problem and
+    not a second table. A half-day returns its early close. A closed day raises
+    :class:`MarketClosed` with the venue's own reason.
+    """
+
+    market, store = _market_and_store(code, day, calendars)
+    session = _session(market, day, as_of, store)
+    if session.status != "session" or not session.open or not session.close:
+        raise MarketClosed(
+            market.mic,
+            day,
+            session.reason or session.status or "no session",
+        )
+    zone = ZoneInfo(market.timezone)
+    try:
+        opened = datetime.combine(
+            day, dt_time.fromisoformat(session.open), tzinfo=zone
+        ).astimezone(timezone.utc)
+        closed = datetime.combine(
+            day, dt_time.fromisoformat(session.close), tzinfo=zone
+        ).astimezone(timezone.utc)
+    except ValueError as exc:
+        raise MarketCalendarError(market.mic, day, f"invalid clock: {exc}") from exc
+    if closed <= opened:
+        raise MarketCalendarError(
+            market.mic, day, f"close {session.close} is not after open {session.open}"
+        )
+    return opened, closed
+
+
+def market_close(
+    code: str,
+    day: Date,
+    *,
+    as_of: datetime | None = None,
+    calendars: CalendarStore | None = None,
+) -> datetime:
+    """The UTC close instant for ``code`` on ``day``.
+
+    A price published for the day becomes visible at this instant, so callers
+    that stamp daily observations use one definition instead of a new
+    ``23:59:59Z`` per adapter.
+    """
+
+    return session_bounds(code, day, as_of=as_of, calendars=calendars)[1]

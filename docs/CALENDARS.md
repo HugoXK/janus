@@ -105,6 +105,32 @@ file, range over 731 days), `3` insufficient data (no version at or before
 `as_of`, year outside `covered_years`). `sessions` prints every date in the
 range, ascending, and exits 3 if any row is `unknown`.
 
+## Reading a session from Python
+
+`janus.markets` resolves a MIC, exchange alias or bare market code and exposes
+the same answer in UTC, so a caller does not re-implement the local-clock
+conversion:
+
+```python
+from datetime import date
+from janus.markets import is_trading_day, market_close, session_bounds
+
+is_trading_day("XHKG", date(2026, 2, 16))          # True (half-day)
+session_bounds("XHKG", date(2026, 2, 16))          # (01:30Z, 04:00Z)
+market_close("XNYS", date(2026, 1, 2))             # 21:00Z
+```
+
+- The venue's `timezone` is the registry row; the local `HH:MM` clocks come from
+  the calendar file. A daylight-saving transition is therefore the zone's
+  problem, not a second table.
+- A holiday or weekend is `is_trading_day(...) is False`; `session_bounds` and
+  `market_close` raise `MarketClosed` carrying `mic`, `day` and the calendar's
+  own `reason`.
+- A venue with no fixture, an uncovered year, or an unknown code raises
+  `MarketCalendarError` naming both the MIC and the ISO date. Nothing falls back
+  to New York or USD.
+- `as_of` selects the calendar revision exactly as the CLI does.
+
 ## Adding a venue
 
 1. Create `calendars/<MIC>/` and a file named for the retrieval date.
