@@ -17,8 +17,14 @@
   "asof": {
     "time_free": "Query observations published at or before a point in time \u2014 its instant is the required `when` argument, so no default view is selected"
   },
+  "audit anchor": {
+    "time_free": "Sign an existing checkpoint or audit export as an offline anchor \u2014 the audit ledger is chained and checked as a whole; a cut would break the chain"
+  },
   "audit backfill": {
     "time_free": "Chain prediction/outcome rows written before the audit migration \u2014 the audit ledger is chained and checked as a whole; a cut would break the chain"
+  },
+  "audit checkpoint": {
+    "as_of": "--as-of"
   },
   "audit citations": {
     "as_of": "--as-of"

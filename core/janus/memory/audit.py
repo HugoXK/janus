@@ -8,7 +8,10 @@ error instead of silent history drift.
 The chain proves *internal* consistency only. It is not a signature: a process
 that can write the SQLite file can also drop the append-only triggers. Export a
 checkpoint to an external place (the CLI ``janus audit export``) if truncation
-of the newest rows matters.
+of the newest rows matters, and sign that checkpoint with ``janus audit
+checkpoint`` when the verifier needs proof of *who* published the head. The
+Ed25519 anchor lives in :mod:`janus.memory.audit_sign` and is optional; a store
+with no anchor behaves exactly as before.
 """
 
 from __future__ import annotations

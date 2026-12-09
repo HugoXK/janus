@@ -44,6 +44,40 @@ janus audit verify --db ~/.janus/janus.db --checkpoint audit-2026-11-28.json
 chained source row with the payload that was audited. `--require-complete` also
 scans `prediction` and `outcome` for rows that have no audit entry.
 
+## Off-machine anchors {#anchors}
+
+`export` and `--checkpoint` detect truncation only while the checkpoint lives
+somewhere the store cannot rewrite. `audit checkpoint` closes that gap by
+signing the head with Ed25519 and writing a small anchor a verifier can check
+with only a public key:
+
+```sh
+# The release job holds the private key; it never enters the store.
+janus audit checkpoint --db ~/.janus/janus.db --out audit-anchor.json \
+  --key release-ed25519.pem --key-id release-2026
+
+# An auditor needs only the published public key.
+janus audit verify --db ~/.janus/janus.db \
+  --checkpoint audit-anchor.json --public-key release-ed25519.pub.pem
+```
+
+An anchor is JSON with `version`, `algorithm`, `key_id`, `signed_at`, the
+`checkpoint` object and a base64 `signature`. The signature covers the canonical
+JSON of the other five fields, so changing the head, the key id or the signed-at
+time fails with `anchor_signature_mismatch`. `audit anchor --source <export>`
+re-signs a checkpoint that was produced earlier, which lets an operator anchor an
+export after the fact without re-reading the store.
+
+The key can be a PEM PKCS#8 private key, a raw 32-byte Ed25519 seed, or a path in
+`JANUS_AUDIT_KEY`; the public key is PEM or raw. Only Ed25519 is accepted — a key
+of another type is refused by name. `--as-of` on `audit checkpoint` anchors a
+prefix, so a head that existed on a disputed day can be signed later without
+committing to rows appended since.
+
+An anchor is not a timestamp authority. It proves that the holder of the private
+key signed this checkpoint; a verifier that needs "not before" freshness must
+combine it with an external timestamp or an object-storage immutability policy.
+
 `--as-of <T>` verifies only the contiguous prefix recorded at or before `T`, and
 the reported `count`, `head_seq` and `head_hash` are that prefix's head, not the
 global one — a row appended (or tampered with) after the cut cannot change what
