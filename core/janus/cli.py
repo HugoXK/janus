@@ -1864,7 +1864,7 @@ def audit_anchor(
     key_source, default_key_id = _audit_signing_key(key)
     load_settings()
     try:
-        checkpoint = AuditChain.checkpoint_from_file(source)
+        checkpoint = AuditChain.checkpoint_from_file(source, allow_signed=True)
         anchor = sign_checkpoint(
             checkpoint,
             key_source,

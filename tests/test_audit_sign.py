@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.serialization import (
 from typer.testing import CliRunner
 
 from janus.cli import app
-from janus.memory.audit import AuditChain, AuditCheckpoint
+from janus.memory.audit import AuditChain, AuditCheckpoint, AuditError
 from janus.memory.audit_sign import (
     ANCHOR_VERSION,
     CheckpointSignatureError,
@@ -158,12 +158,13 @@ def test_the_canonical_body_covers_every_signed_field(tmp_path: Path) -> None:
         verify_checkpoint_anchor(anchor, public)
 
 
-def test_checkpoint_from_file_reads_a_signed_anchor(tmp_path: Path) -> None:
+def test_checkpoint_from_file_refuses_a_signed_anchor(tmp_path: Path) -> None:
     private, _ = _keys(tmp_path)
     anchor = sign_checkpoint(_checkpoint(), private)
     target = tmp_path / "anchor.json"
     write_anchor(anchor, target)
-    assert AuditChain.checkpoint_from_file(target) == _checkpoint()
+    with pytest.raises(AuditError, match="signed anchor"):
+        AuditChain.checkpoint_from_file(target)
 
 
 def test_cli_checkpoint_and_verify_round_trip(tmp_path: Path) -> None:
@@ -249,6 +250,98 @@ def test_cli_verify_refuses_a_tampered_anchor(tmp_path: Path) -> None:
     )
     assert verified.exit_code == 1
     assert "signature" in _plain(verified.output).lower()
+
+
+def test_cli_verify_refuses_a_signed_anchor_without_a_public_key(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    _chain(db)
+    private, _ = _keys(tmp_path)
+    anchor = tmp_path / "anchor.json"
+    signed = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--out",
+            str(anchor),
+            "--key",
+            str(private),
+        ],
+    )
+    assert signed.exit_code == 0, signed.output
+    raw = json.loads(anchor.read_text())
+    raw["signature"] = "not-even-base64!!"
+    anchor.write_text(json.dumps(raw))
+
+    verified = runner.invoke(
+        app,
+        ["audit", "verify", "--db", str(db), "--checkpoint", str(anchor)],
+    )
+    assert verified.exit_code == 1
+    text = _plain(verified.output)
+    assert "signed anchor" in text
+    assert "--public-key" in text
+    assert "audit chain OK" not in text
+
+
+def test_cli_anchor_re_signs_a_signed_anchor(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    _chain(db)
+    private, _ = _keys(tmp_path)
+    rotated = tmp_path / "rotated.pem"
+    rotated_public = tmp_path / "rotated.pub.pem"
+    rotated_key = Ed25519PrivateKey.generate()
+    rotated.write_bytes(
+        rotated_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    )
+    rotated_public.write_bytes(
+        rotated_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    first = tmp_path / "anchor.json"
+    second = tmp_path / "anchor2.json"
+    signed = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--out",
+            str(first),
+            "--key",
+            str(private),
+        ],
+    )
+    assert signed.exit_code == 0, signed.output
+
+    resigned = runner.invoke(
+        app,
+        [
+            "audit",
+            "anchor",
+            "--source",
+            str(first),
+            "--out",
+            str(second),
+            "--key",
+            str(rotated),
+            "--key-id",
+            "rotated-2026",
+        ],
+    )
+    assert resigned.exit_code == 0, resigned.output
+    original = read_anchor(first)
+    rotated_anchor = read_anchor(second)
+    assert rotated_anchor["checkpoint"] == original["checkpoint"]
+    assert rotated_anchor["key_id"] != original["key_id"]
+    verified_checkpoint = verify_checkpoint_anchor(rotated_anchor, rotated_public)
+    assert verified_checkpoint == AuditCheckpoint(
+        count=original["checkpoint"]["count"],
+        head_seq=original["checkpoint"]["head_seq"],
+        head_hash=original["checkpoint"]["head_hash"],
+    )
 
 
 def test_cli_anchor_resigns_an_export(tmp_path: Path) -> None:

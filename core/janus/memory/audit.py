@@ -989,15 +989,26 @@ class AuditChain:
         )
 
     @classmethod
-    def checkpoint_from_file(cls, path: Union[str, Path]) -> AuditCheckpoint:
+    def checkpoint_from_file(
+        cls, path: Union[str, Path], *, allow_signed: bool = False
+    ) -> AuditCheckpoint:
         """Read a checkpoint from an export or a bare checkpoint file.
 
         The values are not verified here; run ``verify_export`` first when the
-        file is untrusted.
+        file is untrusted. A signed anchor carries a ``signature`` this method
+        cannot check, so by default it is refused by name instead of silently
+        returning the nested checkpoint: without a public key the caller would
+        compare an unsigned copy of a file it believes it verified. Re-signing
+        passes ``allow_signed=True``, because that path deliberately reads the
+        checkpoint to wrap it in a new signature.
         """
 
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "signature" in data and not allow_signed:
+                raise AuditError(
+                    "--checkpoint is a signed anchor; pass --public-key"
+                )
             raw = data.get("checkpoint", data)
             return AuditCheckpoint(
                 count=int(raw["count"]),
