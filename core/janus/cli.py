@@ -7069,6 +7069,40 @@ def release_manifest(
         typer.echo(f"signature {Path(out).with_name(SIGNATURE_NAME)} key_id {signature['key_id']}")
 
 
+@release_app.command("sign-asym")
+def release_sign_asym(
+    manifest: Path = typer.Option(..., "--manifest", help="MANIFEST.json to sign"),
+    key: Path = typer.Option(
+        ..., "--key", help="RSA private key PEM (never commit this file)"
+    ),
+    out: Path = typer.Option(
+        ..., "--out", help="Path of the MANIFEST.sig.rsa envelope to write"
+    ),
+    key_id: str = typer.Option(
+        "", "--key-id", help="Key identifier; defaults to the public-key fingerprint"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign the manifest with an RSA private key and publish the envelope.
+
+    This is the asymmetric path: an installer verifies with the public key, so
+    the signing secret never leaves the release job. The HMAC path remains for
+    a fully local release.
+    """
+
+    from .release_asym import AsymmetricSignatureError, write_signature
+
+    try:
+        payload = write_signature(manifest, out, private_key=key, key_id=key_id)
+    except AsymmetricSignatureError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(f"asymmetric signature {out} key_id {payload['key_id']}")
+
+
 @release_app.command("verify")
 def release_verify(
     dist: Path = typer.Option(..., "--dist", help="Directory holding the release artifacts"),
@@ -7082,6 +7116,12 @@ def release_verify(
     key_env: str = typer.Option(
         DEFAULT_KEY_ENV, "--key-env", help="Environment variable holding the HMAC key"
     ),
+    sig_asym: Optional[Path] = typer.Option(
+        None, "--sig-asym", help="Check the RSA envelope over the manifest bytes"
+    ),
+    public_key: Optional[Path] = typer.Option(
+        None, "--public-key", help="Published RSA public key for --sig-asym"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Verify --dist against its manifest; one changed byte fails."""
@@ -7094,6 +7134,8 @@ def release_verify(
             expect_tag=expect_tag,
             signature_path=signature,
             key=key,
+            asymmetric_signature_path=sig_asym,
+            public_key_path=public_key,
         )
     except ReleaseError as exc:
         typer.echo(f"error: {exc}", err=True)

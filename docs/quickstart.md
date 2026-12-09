@@ -10,7 +10,7 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). From the repository
 root:
 
 ```text
-uv sync --extra dev
+uv sync --locked --extra dev
 ```
 
 `uv run` puts the `janus` entry point on `PATH` for the rest of the page. From

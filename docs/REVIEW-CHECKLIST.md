@@ -21,7 +21,7 @@ drift apart.
    gate means editing one place.
 
    ```
-   make install            # uv sync --extra dev + the pre-push guard
+   make install            # uv sync --locked --extra dev + the pre-push guard
    uv run pytest
    uv run ruff check .
    make sast

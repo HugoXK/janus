@@ -274,7 +274,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync --extra dev
+uv sync --locked --extra dev
 uv run janus quickstart
 uv run janus demo
 uv run pytest

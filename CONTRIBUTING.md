@@ -9,7 +9,7 @@ covers the code and review workflow.
 ## Development
 
 ```bash
-make install            # uv sync --extra dev + the pre-push guard
+make install            # uv sync --locked --extra dev + the pre-push guard
 uv run pytest
 uv run ruff check .
 make sast

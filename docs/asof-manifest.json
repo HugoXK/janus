@@ -335,6 +335,9 @@
   "release manifest": {
     "time_free": "Write a deterministic manifest for the artifacts in --dist \u2014 it signs, packs, or verifies release artifacts and reads no market store"
   },
+  "release sign-asym": {
+    "time_free": "Sign the manifest with an RSA private key and publish the envelope \u2014 it signs, packs, or verifies release artifacts and reads no market store"
+  },
   "release verify": {
     "time_free": "Verify --dist against its manifest; one changed byte fails \u2014 it signs, packs, or verifies release artifacts and reads no market store"
   },
