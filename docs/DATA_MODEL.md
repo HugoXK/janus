@@ -18,6 +18,25 @@ at the requested `as_of` time.**
 - All timestamps are timezone-aware and normalized to UTC by `UtcModel`; naive
   timestamps are rejected at validation time.
 
+### Postgres bootstrap
+
+`scripts/postgres_bootstrap.py` makes the v1 DDL runnable on Postgres without
+changing the store engine. It covers `MIGRATIONS[0]` plus the
+`schema_migrations` table; v2 and later carry SQLite-only `AUTOINCREMENT`,
+pragmas and triggers and are out of scope.
+
+```bash
+python scripts/postgres_bootstrap.py --emit > janus-v1.sql
+python scripts/postgres_bootstrap.py --dsn postgresql://user:pass@localhost/janus --apply
+```
+
+`--emit` needs no driver or network and writes the statements to stdout.
+`--apply` imports `psycopg` on demand, runs every statement in one transaction,
+and prints `applied N statements`; a missing driver is a named exit `2` with an
+install hint, never a traceback. The script never prints the DSN. SQLite remains
+the only registered backend, so `postgresql://` is still refused by
+`resolve_backend` until the engine work lands.
+
 ## Tables
 
 ### `observation`
