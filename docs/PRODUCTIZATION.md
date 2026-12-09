@@ -44,7 +44,7 @@ and docs agree.
 | Security and release | 4.0 | No lockfile, reproducible build, asymmetric signing, or required dependency audit |
 | Documentation | 3.0 | Large surface, but release claims had drifted from the code before this pass |
 | Agent/LLM layer | 1.5 | No runtime LLM integration; this is deliberate for determinism, but it is a UX gap |
-| Multi-market/China | 2.0 | Market registry and calendars exist; data adapters and entity mapping do not |
+| Multi-market/China | 2.1 | Market registry and calendars exist, with UTC session bounds exposed to Python; data adapters and entity mapping do not |
 | Collaboration | 2.0 | Signed sharing and team auth exist; no sync, hosted identity, or shared workspace |
 
 **Reading the score:** about 4.0/5 as auditable research infrastructure, about
