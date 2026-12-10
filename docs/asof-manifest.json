@@ -356,6 +356,15 @@
   "quickstart": {
     "time_free": "Initialise a local store and print the shortest path to the console \u2014 it initialises the store and reports current row counts, with no point-in-time view selected"
   },
+  "regime card": {
+    "time_free": "Print the static model card: features, window, version and failure modes \u2014 it prints a static model card or evaluates supplied prices and forecasts; evaluate and drift accept an explicit --as-of cut"
+  },
+  "regime drift": {
+    "as_of": "--as-of"
+  },
+  "regime evaluate": {
+    "as_of": "--as-of"
+  },
   "release manifest": {
     "time_free": "Write a deterministic manifest for the artifacts in --dist \u2014 it signs, packs, or verifies release artifacts and reads no market store"
   },

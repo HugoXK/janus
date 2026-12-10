@@ -436,9 +436,16 @@ The block is shaped per horizon and per regime:
                          "delta": 0.014, "threshold": 0.05, "samples": 42,
                          "n_recent": 18, "n_baseline": 24}},
   "by_regime": {"risk-on": {"...": "same keys"}},
+  "regime_source": "caller-supplied",
+  "regime_version": "unversioned",
   "digest": "..."
 }
 ```
+
+- `regime_source` and `regime_version` name the labeller that defined the
+  cohorts. A caller-supplied label is `caller-supplied` / `unversioned`; an
+  HMM-labelled report uses `gaussian-hmm` / `regime-hmm-v1`. A relabel changes
+  which cohort each forecast belongs to, so the pair belongs in the payload.
 
 - The statistic is the recent-versus-baseline comparison already defined in
   `forecast/drift.py`: the recent window is `(as_of - recent_days, as_of]` and
