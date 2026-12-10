@@ -5,6 +5,15 @@
   "actions list": {
     "as_of": "--as-of"
   },
+  "agent plan approve": {
+    "time_free": "Sign one plan's hash with an existing Ed25519 identity \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
+  "agent plan replay": {
+    "time_free": "Print the canonical read-only calls a runtime would replay \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
+  "agent plan verify": {
+    "time_free": "Validate a plan and, when given, its detached operator approval \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
   "archive export": {
     "as_of": "--as-of"
   },
