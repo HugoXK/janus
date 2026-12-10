@@ -757,6 +757,37 @@ def test_restore_refuses_a_stale_held_sidecar(tmp_path) -> None:
     assert not destination.with_name(destination.name + ".restore.tmp").exists()
 
 
+def test_a_refused_shm_park_puts_the_wal_back(tmp_path) -> None:
+    """A stale held ``-shm`` must not strand the ``-wal`` it already parked.
+
+    The ``-wal`` is the destination's committed tail, so a refusal discovered
+    only after it moved aside has to leave both sidecars where the caller found
+    them: no refusal may change the destination in any way.
+    """
+
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"old database")
+    wal = destination.with_name(destination.name + "-wal")
+    shm = destination.with_name(destination.name + "-shm")
+    wal.write_bytes(b"fresh tail")
+    shm.write_bytes(b"fresh shm")
+    held = destination.with_name(destination.name + "-shm" + ".replace.held")
+    held.write_bytes(b"STALE-SHM-FROM-A-CRASHED-REPLACE")
+
+    with pytest.raises(ParkedSidecarError, match="interrupted replace"):
+        restore(target, destination, force=True)
+
+    # Both sidecars are back, and none of them is left in a held name.
+    assert wal.read_bytes() == b"fresh tail"
+    assert shm.read_bytes() == b"fresh shm"
+    assert held.read_bytes() == b"STALE-SHM-FROM-A-CRASHED-REPLACE"
+    assert not destination.with_name(destination.name + "-wal" + ".replace.held").exists()
+    assert destination.read_bytes() == b"old database"
+    assert not destination.with_name(destination.name + ".restore.tmp").exists()
+
+
 def test_a_failed_backup_replace_leaves_no_readable_copy(tmp_path, monkeypatch) -> None:
     """A replace that fails leaves no full-store temp for anyone to read."""
 

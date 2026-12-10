@@ -133,13 +133,17 @@ def _park_sidecars(path: Path) -> list[tuple[Path, Path]]:
 
     A held name that already exists is refused rather than overwritten: it is
     the only copy of a tail left by an interrupted replace, and ``os.replace``
-    would destroy it without ever reading it back.
+    would destroy it without ever reading it back. A refusal after an earlier
+    sidecar moved puts that one back, so a caller that reports a failed replace
+    leaves the destination exactly as it found it — sidecars included.
     """
 
     parked: list[tuple[Path, Path]] = []
-    for suffix in SIDECAR_SUFFIXES:
-        sidecar = path.with_name(path.name + suffix)
-        if sidecar.exists():
+    try:
+        for suffix in SIDECAR_SUFFIXES:
+            sidecar = path.with_name(path.name + suffix)
+            if not sidecar.exists():
+                continue
             held = path.with_name(path.name + suffix + PARKED_SUFFIX)
             if held.exists():
                 raise ParkedSidecarError(
@@ -147,24 +151,26 @@ def _park_sidecars(path: Path) -> list[tuple[Path, Path]]:
                     f"{held}; move it aside (restore it by hand, or delete it "
                     f"once the destination is known good) before replacing {path}"
                 )
-            try:
-                os.replace(sidecar, held)
-            except BaseException:
-                # A later sidecar failed to move: the earlier ones are already
-                # held, so put them back before reporting the failed replace.
-                try:
-                    _unpark_sidecars(parked)
-                except OSError:
-                    pass
-                raise
+            os.replace(sidecar, held)
             parked.append((sidecar, held))
+    except BaseException:
+        # A later sidecar was refused or failed to move: the earlier ones are
+        # already held, so put them back before reporting the failed replace.
+        # The refusal is the error the caller acts on, so it is what propagates.
+        try:
+            _unpark_sidecars(parked)
+        except OSError:
+            pass
+        raise
     return parked
 
 
 def _unpark_sidecars(parked: list[tuple[Path, Path]]) -> None:
     """Put held sidecars back after a replace that did not happen."""
 
-    for sidecar, held in parked:
+    # Undo the parks in reverse, like a stack: the last sidecar moved is the
+    # first one put back.
+    for sidecar, held in reversed(parked):
         os.replace(held, sidecar)
 
 
