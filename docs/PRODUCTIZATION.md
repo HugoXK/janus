@@ -37,7 +37,7 @@ and docs agree.
 | Forecast and calibration | 4.0 | No real-market walk-forward result is published; calibration numbers are synthetic |
 | Analysis | 4.0 | Regime is still a rule-based placeholder; fundamentals stop at SEC filings |
 | Data ingestion | 3.0 | No China/HK adapters; options/sentiment/transcripts/consensus are import-only |
-| Review and persona | 3.5 | Persona evolution is not shipped; debrief is metric-first, not narrative |
+| Review and persona | 4.0 | Offline evolution has a held-out gate and versioned artifacts; the AgentDescent numeric proposer is a follow-up and debrief is metric-first, not narrative |
 | Portfolio | 3.5 | No optimizer, costs, or tax lots; paper only by design |
 | Interface | 3.5 | Console exists but first-run path is still CLI-first; no hosted/multi-user UI |
 | Evaluation | 3.0 | No public real-data result; holdout is a committed synthetic pack |
@@ -128,7 +128,7 @@ non-goal). The gap between the first two numbers is the 0.3.0 work.
 
 - Intraday/streaming ingestion, still with no execution path.
 - Hosted multi-tenant API and OAuth/OIDC, sharing the same contracts as local.
-- Persona evolution and memory consolidation.
+- AgentDescent numeric persona proposals and memory consolidation.
 - Mobile/PWA polish, accessibility, and complete Chinese localisation.
 - Public scenario-pack registry and leaderboard.
 

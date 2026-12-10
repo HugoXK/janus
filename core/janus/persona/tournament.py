@@ -260,9 +260,22 @@ class PersonaTournament:
     @classmethod
     def load(cls, path: str | Path) -> "PersonaTournament":
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        scenarios = [
-            TournamentScenario.from_dict(item) for item in payload.get("scenarios", [])
-        ]
+        raw = payload.get("scenarios", [])
+        # A string here used to be iterated character by character and surface
+        # as a TypeError traceback; name the field and the offending index
+        # instead so the CLI boundary can refuse it with exit 2.
+        if not isinstance(raw, list):
+            raise ValueError(
+                f"{path}: 'scenarios' must be a list, got {type(raw).__name__}"
+            )
+        scenarios = []
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                raise ValueError(
+                    f"{path}: scenarios[{index}] must be an object, "
+                    f"got {type(item).__name__}"
+                )
+            scenarios.append(TournamentScenario.from_dict(item))
         return cls(scenarios)
 
     def save(self, path: str | Path) -> Path:

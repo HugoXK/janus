@@ -684,6 +684,39 @@ A persona is never turned into a prompt role-play.
 - **Determinism:** no RNG and no wall clock is read; the same fixture, persona
   and `as_of` produce the same JSON sha256.
 
+## Persona evolution artifacts (v1)
+
+`evolve()` is the offline run around the existing gate; `janus persona evolve`
+is its CLI boundary. It adds no scoring model and no store write on the read
+path.
+
+- **Two cuts, one interval:** `fitness_cut` ends the fitting data and `as_of`
+  ends the evaluation data. The gate scores only rows in
+  `(fitness_cut, as_of]`, the same right-open interval
+  `evaluate_promotion()` uses. Rows after `as_of` are counted in `ignored_n` and
+  cannot change the verdict.
+- **Report:** `winner`, `decision`, `incumbent_id`, `candidate_id`,
+  `heldout_delta`, `seed`, `persona_digest`, both cuts, `train_n`, `holdout_n`,
+  `ignored_n`, both scores, and the versioned id/version/digest. `artifact_digest`
+  is the sha256 of every other field, so the same fixture and personas are
+  byte-identical across runs.
+- **Versioning:** a promotion writes a new row addressed by the candidate digest
+  (`<incumbent>@<digest12>`) with `rules["parent_id"]` and a
+  `rules["evolution"]` record (both scores, both cuts, the delta and the seed).
+  The lineage module's `rules["fitness"]` is left to its own calibration and
+  drawdown metrics rather than inventing a third one. `created_at` is the run's
+  `as_of`, never the wall clock,
+  so the stored digest is reproducible. A second run is idempotent; a different
+  payload at the same id is a named `promotion_conflict`, never an overwrite.
+- **Safety gate:** `no_promotion` (including a tie) writes nothing, and
+  `promote()` refuses to be called on it so a caller cannot mistake "the
+  incumbent stays" for a version. The incumbent row is never mutated.
+- **Optional dependency:** the pure run never imports AgentDescent. The
+  `[evolution]` extra is the seam for an AgentDescent proposer; asking for
+  `--proposer agentdescent` without it raises
+  `EvolutionError("dependency_missing")` with the install hint, never a
+  traceback, and `import janus` is unaffected.
+
 ## Attribution and the luck null (v1)
 
 `core/janus/review/attribution.py` replaces the heuristic split for the cases a

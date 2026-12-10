@@ -23,13 +23,53 @@ research loop. Run `janus --help` for the full surface and
 | `janus thesis` | Lifecycle transitions of a thesis, cited and reversible | `docs/THESIS_LIFECYCLE.md` |
 | `janus forecast` | Prediction rows, settlement, calibration-weighted combination | `docs/FORECASTING.md` |
 | `janus review` | Debriefs, calibration report, the per-decision audit bundle | `docs/DATA_MODEL.md` |
-| `janus persona` | Stored personas and calibration tournaments | `docs/CALIBRATION_DRIFT.md` |
+| `janus persona` | Stored personas, calibration tournaments, and held-out evolution | `docs/CALIBRATION_DRIFT.md` |
 | `janus features` | Feature catalog, materialised vectors, drift SLO gates | `docs/DATA_MODEL.md` |
 | `janus beliefbench` | The BeliefBench baseline arms and their manifest | `docs/BELIEFBENCH.md` |
 
 `janus beliefbench` is the same command as `janus eval beliefbench`; the
 top-level name exists because the evaluation is a first-class loop step, not a
 sub-step of `eval`.
+
+## Persona evolution
+
+`janus persona evolve` runs the offline promotion gate and optionally writes one
+versioned persona:
+
+```bash
+janus persona evolve scenarios.json \
+  --incumbent base --candidate candidate.json \
+  --fitness-cut 2026-01-01T00:00:00+00:00 \
+  --as-of 2026-02-01T00:00:00+00:00 --apply
+```
+
+- `--fitness-cut` ends the fitting window; the gate scores only rows resolved in
+  `(fitness_cut, as_of]`. A row after `as_of` is counted as `ignored_n` and is
+  never scored.
+- The result is `promote` only on a **strict** held-out improvement. A tie or a
+  loss is `no_promotion`, and `--apply` writes nothing in that case. Without
+  `--apply` the command is a dry run.
+- `--apply` writes one row whose id and version derive from the candidate
+  digest (`base@<digest12>`, `0.1.0+<digest12>`), with `rules["parent_id"]` and
+  a `rules["evolution"]` record carrying both scores (`incumbent_score`,
+  `candidate_score`) plus `heldout_delta`, `fitness_cut`, `as_of` and `seed`.
+  Running the same command again is idempotent.
+- Promoting an already-promoted persona keeps that shape instead of chaining
+  the local segment: a second promotion writes `0.1.0+<new digest12>`, never
+  `0.1.0+<a>+<b>` (not a PEP 440 version). The chain is the id
+  (`base@<a>@<b>`) plus `rules["parent_id"]` on each row.
+- `--json` emits one canonical, byte-identical artifact per run
+  (`winner`, `decision`, `incumbent_id`, `candidate_id`, `heldout_delta`,
+  `seed`, `persona_digest`, `fitness_cut`, `as_of`, `train_n`, `holdout_n`,
+  `ignored_n`, `incumbent_score`, `candidate_score`, `versioned_id`,
+  `versioned_version`, `versioned_digest` and `artifact_digest`); the store
+  line is text-mode only. On `no_promotion`, `versioned_id`,
+  `versioned_version` and `versioned_digest` name the row a promotion *would*
+  have written — nothing is stored, so on that decision they are hypothetical.
+- `--proposer agentdescent` is the optional dependency seam: it imports the
+  `evolution` extra and fails with `error [dependency_missing]` and the install
+  hint when it is absent. This card does not let AgentDescent rewrite numeric
+  weights; supply `--candidate` for a reproducible run.
 
 ## Data commands
 
