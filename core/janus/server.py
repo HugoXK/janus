@@ -121,7 +121,12 @@ def _fixture_drift(as_of: datetime) -> dict[str, Any]:
         )
         for index, offset in enumerate(days)
     ]
-    return build_dashboard_drift(points, as_of=as_of)
+    return build_dashboard_drift(
+        points,
+        as_of=as_of,
+        regime_source="fixture",
+        regime_version="fixture-regime-v1",
+    )
 
 
 def _fixture(panel: str, requested_as_of: Optional[str] = None) -> dict[str, Any]:

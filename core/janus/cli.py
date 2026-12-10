@@ -263,6 +263,7 @@ audit_app = typer.Typer(
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
 transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
 consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
+fx_app = typer.Typer(help="Record and resolve point-in-time FX rates.")
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
@@ -314,6 +315,7 @@ app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
+app.add_typer(fx_app, name="fx")
 app.add_typer(eval_app, name="eval")
 eval_app.add_typer(packs_app, name="packs")
 app.add_typer(retrieve_app, name="retrieve")
@@ -4406,6 +4408,122 @@ def consensus_surprise(
         )
 
 
+def _fx_error(exc: Exception) -> None:
+    from .data.fx import FxError
+
+    if isinstance(exc, FxError):
+        typer.echo(f"error [{exc.code}]: {exc.detail}", err=True)
+        raise typer.Exit(code=2)
+    raise exc
+
+
+@fx_app.command("add")
+def fx_add(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    rate: float = typer.Option(..., "--rate", help="Units of quote per one base"),
+    as_of: str = typer.Option(..., "--as-of", help="Publication timestamp"),
+    source: str = typer.Option("manual", "--source", help="Where the rate came from"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Record one published FX rate at an explicit instant."""
+
+    from .data.fx import FxError, FxRateStore
+
+    stamp = _stamp_option(as_of)
+    try:
+        stored = FxRateStore(_open_store(db)).record(
+            base, quote, stamp, rate, source=source
+        )
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json(stored.to_dict())
+    else:
+        typer.echo(
+            f"{stored.base}/{stored.quote} {stored.rate:.6g} "
+            f"as_of={stored.as_of.isoformat()} source={stored.source}"
+        )
+
+
+@fx_app.command("rate")
+def fx_rate(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    amount: Optional[float] = typer.Option(None, "--amount", help="Amount to convert"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Resolve the latest FX rate at a cut and optionally convert an amount."""
+
+    from .data.fx import FxError, FxRateStore
+
+    stamp = _stamp_option(as_of)
+    store = FxRateStore(_open_store(db))
+    try:
+        if amount is None:
+            rate, derived = store.rate(base, quote, stamp)
+            payload = {**rate.to_dict(), "derived": derived}
+        else:
+            payload = store.convert(amount, base, quote, stamp)
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json(payload)
+    elif amount is None:
+        typer.echo(
+            f"{payload['base']}/{payload['quote']} {payload['rate']:.6g} "
+            f"as_of={payload['as_of']} derived={payload['derived']} "
+            f"source={payload['source']}"
+        )
+    else:
+        typer.echo(
+            f"{payload['amount']:.6g} {payload['base']} = "
+            f"{payload['converted']:.6g} {payload['quote']} "
+            f"(rate {payload['rate']:.6g} at {payload['rate_as_of']}, "
+            f"{payload['derived']})"
+        )
+
+
+@fx_app.command("history")
+def fx_history(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    before: Optional[str] = typer.Option(
+        None, "--before", help="Only rows published at or before this instant"
+    ),
+    limit: int = typer.Option(20, "--limit", help="Maximum rows (newest first)"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List stored observations for one pair, newest first."""
+
+    from .data.fx import FxError, FxRateStore
+
+    cut = _stamp_option(before, "--before") if before else None
+    try:
+        rows = FxRateStore(_open_store(db)).history(
+            base, quote, before=cut, limit=limit
+        )
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json([row.to_dict() for row in rows])
+        return
+    if not rows:
+        typer.echo(f"no {base}/{quote} rates recorded")
+        return
+    for row in rows:
+        typer.echo(
+            f"{row.as_of.isoformat()}  {row.rate:.6g}  source={row.source}"
+        )
+
+
 def _require_manifest_for_json(as_json: bool, manifest: Optional[Path]) -> None:
     """Decide a usage error before any store or archive is opened.
 
@@ -4960,6 +5078,53 @@ def eval_packs_leaderboard(
     )
     if excluded:
         typer.echo("excluded: " + ", ".join(excluded))
+
+
+@eval_app.command("trace")
+def eval_trace(
+    trace: Path = typer.Option(..., "--trace", help="JSONL trace, one step per line"),
+    max_steps: int = typer.Option(
+        50, "--max-steps", help="Step budget the trace is measured against"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit the report as JSON"),
+) -> None:
+    """Score a research-agent trace: citations, leaks, budget and judge.
+
+    A temporal leak (a cited document published after the step's ``as_of``)
+    exits `1`, because that trace cannot be used as evidence regardless of its
+    other scores. Uncited claims are reported but do not by themselves fail.
+    """
+
+    from .eval.trace import TraceError, evaluate_trace, load_trace, trace_payload
+
+    try:
+        steps = load_trace(trace)
+        report = evaluate_trace(steps, max_steps=max_steps)
+    except TraceError as exc:
+        typer.echo(f"trace: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    payload = trace_payload(report)
+    if as_json:
+        _emit_json(payload)
+    else:
+        judge = payload["judge"]
+        coverage = payload["citation_coverage"]
+        typer.echo(
+            f"steps={report.steps} claims={report.claims} "
+            f"cited={report.cited_claims} uncited={report.uncited_claims} "
+            f"coverage={'none' if coverage is None else f'{coverage:.6f}'} "
+            f"lookahead={report.lookahead_claims} writes={report.write_steps} "
+            f"repeated={report.repeated_calls} budget={report.max_steps} "
+            f"budget_ok={'true' if report.budget_ok else 'false'}"
+        )
+        typer.echo("tools=" + (",".join(report.tools) if report.tools else "none"))
+        typer.echo(
+            f"judge n={judge['n']} agreement={judge['agreement']} "
+            f"kappa={judge['kappa']}"
+        )
+        typer.echo(f"trace_hash {payload['trace_hash']}")
+    if report.lookahead_claims:
+        raise typer.Exit(code=1)
 
 
 # `janus beliefbench` is the same command as `janus eval beliefbench`: the CLI
@@ -7508,6 +7673,218 @@ casefile_app = typer.Typer(
 app.add_typer(casefile_app, name="casefile")
 
 
+plan_app = typer.Typer(
+    help="Approve a plan with an Ed25519 key and verify or replay it offline."
+)
+agent_app = typer.Typer(
+    help="Author, verify and replay bounded read-only research plans."
+)
+agent_app.add_typer(plan_app, name="plan")
+app.add_typer(agent_app, name="agent")
+
+
+def _plan_public_keys(items: list[str]) -> dict[str, str]:
+    """Parse repeated ``--public-key FINGERPRINT=BASE64`` options."""
+
+    trusted: dict[str, str] = {}
+    for item in items:
+        fingerprint, sep, key = item.partition("=")
+        fingerprint = fingerprint.strip()
+        key = key.strip()
+        if not sep or not fingerprint or not key:
+            raise typer.BadParameter(
+                f"--public-key: expected FINGERPRINT=BASE64, got {item!r}"
+            )
+        if fingerprint in trusted:
+            raise typer.BadParameter(f"--public-key: {fingerprint} given twice")
+        trusted[fingerprint] = key
+    return trusted
+
+
+def _load_plan_or_exit(path: Path):
+    from .agent.plan import PlanError, load_plan
+
+    try:
+        return load_plan(path)
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+
+def _plan_document_or_exit(path: Path) -> dict:
+    """Read plan JSON without judging it, so ``verify`` can classify refusals."""
+
+    from .agent.plan import MAX_PLAN_BYTES
+
+    try:
+        body = path.read_bytes()
+    except OSError as exc:
+        typer.echo(f"error [plan_unreadable]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if len(body) > MAX_PLAN_BYTES:
+        typer.echo(f"error [plan_budget]: plan exceeds {MAX_PLAN_BYTES} bytes", err=True)
+        raise typer.Exit(code=2)
+    try:
+        raw = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        typer.echo(f"error [plan_malformed]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not isinstance(raw, dict):
+        typer.echo("error [plan_malformed]: a plan must be a JSON object", err=True)
+        raise typer.Exit(code=2)
+    return raw
+
+
+def _plan_verify_exit(report: dict) -> int:
+    if report["status"] == "valid":
+        return 0
+    return 2 if report["code"] == "plan_malformed" else 1
+
+
+@plan_app.command("verify")
+def agent_verify(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    approval: Optional[Path] = typer.Option(
+        None, "--approval", help="Detached approval JSON to check against the plan"
+    ),
+    public_key: list[str] = typer.Option(
+        None, "--public-key", help="FINGERPRINT=BASE64 trusted approval key"
+    ),
+    now: Optional[str] = typer.Option(
+        None, "--now", help="Verification instant; an approval after it is refused"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Validate a plan and, when given, its detached operator approval.
+
+    Exit `0` for a valid plan (and valid approval), `1` for a plan that breaks
+    the read-only contract, and `2` for a malformed plan, approval or option.
+    """
+
+    from .agent.plan import PlanError, load_approval, verify_plan
+
+    document = _plan_document_or_exit(plan)
+    approval_doc = None
+    if approval is not None:
+        try:
+            approval_doc = load_approval(approval).to_dict()
+        except PlanError as exc:
+            typer.echo(f"error [{exc.code}]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+    try:
+        stamp = _as_of_option(now) if now is not None else None
+        trusted = _plan_public_keys(public_key or [])
+        report = verify_plan(
+            document,
+            approval=approval_doc,
+            trusted=trusted,
+            now=stamp,
+        )
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(report)
+    elif report["status"] == "valid":
+        typer.echo(
+            f"ok plan steps={report['steps']}/{report['max_steps']} "
+            f"as_of={report['as_of']} hash={report['plan_hash']} "
+            f"approved={'yes' if report['approved'] else 'no'}"
+        )
+        if report["approved"]:
+            typer.echo(f"signer {report['signer']}")
+    else:
+        typer.echo(f"error [{report['code']}]: {report['reason']}", err=True)
+    raise typer.Exit(code=_plan_verify_exit(report))
+
+
+@plan_app.command("approve")
+def agent_approve(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    identity: Path = typer.Option(
+        ..., "--identity", help="Existing Ed25519 seed PEM; never created here"
+    ),
+    out: Path = typer.Option(..., "--out", help="Approval JSON to create"),
+    approved_at: Optional[str] = typer.Option(
+        None, "--approved-at", help="Approval timestamp; defaults to now"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign one plan's hash with an existing Ed25519 identity.
+
+    The file is created exclusively: an existing approval is never replaced,
+    because a second approval for the same plan hides the first.
+    """
+
+    from .agent.plan import PlanError, approve_plan, plan_document
+    from .share.keys import Identity
+
+    parsed = _load_plan_or_exit(plan)
+    try:
+        key = Identity.load(identity)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error [plan_identity]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        stamp = _as_of_option(approved_at) if approved_at is not None else None
+        approval = approve_plan(parsed, key, approved_at=stamp)
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    body = json.dumps(approval.to_dict(), indent=2, sort_keys=True) + "\n"
+    try:
+        with open(out, "x", encoding="utf-8") as handle:
+            handle.write(body)
+    except FileExistsError as exc:
+        typer.echo(f"error [plan_approval_exists]: {out} already exists", err=True)
+        raise typer.Exit(code=2) from exc
+    except OSError as exc:
+        typer.echo(f"error [plan_approval_write]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(approval.to_dict())
+    else:
+        typer.echo(
+            f"wrote approval {out} plan={plan_document(parsed)['plan_hash']} "
+            f"signer={approval.fingerprint}"
+        )
+
+
+@plan_app.command("replay")
+def agent_replay(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the canonical read-only calls a runtime would replay.
+
+    This does not execute them and does not read a store: it is the ordered
+    contract a reviewer can diff before handing the plan to an agent.
+    """
+
+    parsed = _load_plan_or_exit(plan)
+    calls = parsed.replay()
+    if as_json:
+        _emit_json(
+            {
+                "plan_hash": parsed.plan_hash,
+                "objective": parsed.objective,
+                "as_of": parsed.as_of.isoformat(),
+                "calls": list(calls),
+            }
+        )
+        return
+    typer.echo(
+        f"plan {parsed.plan_hash} steps={len(calls)} "
+        f"as_of={parsed.as_of.isoformat()}"
+    )
+    for call in calls:
+        typer.echo(
+            f"{call['step']} {call['tool']} {call['as_of']} "
+            f"args={call['argument_hash']}"
+        )
+
+
+
 @casefile_app.command("export")
 def casefile_export(
     entity: list[str] = typer.Option(
@@ -8126,3 +8503,273 @@ def retrieve_cite(
         f"{citation.source} {citation.published_at.isoformat()}"
     )
     typer.echo(citation.excerpt)
+
+
+regime_app = typer.Typer(
+    help="Regime probabilities, model cards, calibration evaluation and drift."
+)
+app.add_typer(regime_app, name="regime")
+
+
+@regime_app.command("card")
+def regime_card(
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the static model card: features, window, version and failure modes."""
+
+    from .analysis.regime_model import model_card
+
+    card = model_card()
+    if as_json:
+        _emit_json(card)
+        return
+    window = card["training_window"]
+    typer.echo(
+        f"{card['model']} {card['model_version']} "
+        f"features={','.join(card['features'])} "
+        f"window={window['default_rows']} min={window['minimum_rows']}"
+    )
+    typer.echo(f"status: {card['evaluation']['status']}")
+    for mode in card["known_failure_modes"]:
+        typer.echo(f"failure: {mode}")
+
+
+@regime_app.command("evaluate")
+def regime_evaluate(
+    prices: Path = typer.Option(
+        ..., "--prices", help="CSV with date,close[,breadth]"
+    ),
+    forecasts: Optional[Path] = typer.Option(
+        None, "--forecasts", help="CSV of settled forecasts (default: the store)"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Evaluate only information available at this instant"
+    ),
+    window: Optional[int] = typer.Option(
+        None, "--window", help="Trailing rows per HMM fit (default: model default)"
+    ),
+    seed: int = typer.Option(7, "--seed", help="Deterministic HMM and bootstrap seed"),
+    n_states: int = typer.Option(2, "--states", help="HMM states"),
+    max_folds: int = typer.Option(
+        120, "--max-folds", help="Maximum walk-forward refits"
+    ),
+    min_bin: int = typer.Option(
+        5, "--min-bin", help="Earlier outcomes needed before a label is scored"
+    ),
+    bootstrap: int = typer.Option(
+        1000, "--bootstrap", help="Bootstrap resamples for the paired interval"
+    ),
+    require_improvement: bool = typer.Option(
+        False,
+        "--require-improvement",
+        help="Exit 1 unless the HMM slice wins with an interval above zero",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compare HMM and rule-based regime slices out of sample.
+
+    The score is temporal: a label's base rate is estimated only from outcomes
+    realised before the forecast's own ``as_of``. A negative result is printed
+    and exits zero; only ``--require-improvement`` turns it into a gate.
+    """
+
+    from .analysis.regime_eval import (
+        RegimeEvaluationError,
+        evaluate_regime_slices,
+        read_forecast_csv,
+        read_price_csv,
+        store_forecasts,
+    )
+    from .analysis.regime_model import (
+        DEFAULT_WINDOW,
+        InsufficientRegimeHistory,
+        NonFiniteRegimeFeature,
+        RegimeModelError,
+    )
+
+    if bootstrap < 0:
+        raise typer.BadParameter("--bootstrap must be non-negative")
+    if min_bin < 1:
+        raise typer.BadParameter("--min-bin must be at least 1")
+    if max_folds < 1:
+        raise typer.BadParameter("--max-folds must be at least 1")
+    if n_states < 2:
+        raise typer.BadParameter("--states must be at least 2")
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    try:
+        frame = read_price_csv(prices)
+        if forecasts is not None:
+            samples = read_forecast_csv(forecasts)
+        else:
+            store = _open_store(db)
+            try:
+                samples = store_forecasts(store, as_of=stamp)
+            finally:
+                store.close()
+        report = evaluate_regime_slices(
+            samples,
+            frame,
+            as_of=stamp,
+            window=(
+                DEFAULT_WINDOW if window is None else int(window)
+            ),
+            seed=seed,
+            n_states=n_states,
+            max_folds=max_folds,
+            min_bin=min_bin,
+            bootstrap=bootstrap,
+        )
+    except (
+        OSError,
+        RegimeEvaluationError,
+        RegimeModelError,
+        InsufficientRegimeHistory,
+        NonFiniteRegimeFeature,
+    ) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    if as_json:
+        _emit_json(report)
+    else:
+        score = report["score"]
+        low = score["ci_low"]
+        high = score["ci_high"]
+        interval = (
+            "unavailable"
+            if low is None or high is None
+            else f"[{low:+.4f}, {high:+.4f}]"
+        )
+        typer.echo(
+            f"samples={report['samples']} scored={score['scored_pairs']} "
+            f"folds_fitted={report['folds_fitted']} "
+            f"eligible_instants={report['eligible_instants']}"
+        )
+        typer.echo(
+            f"hmm_brier={score['hmm_brier']} rule_brier={score['rule_brier']} "
+            f"delta={score['delta']} ci95={interval}"
+        )
+        typer.echo(f"verdict={score['verdict']} (default remains rule-based)")
+        if score["verdict"] != "hmm_better":
+            typer.echo(
+                "negative or inconclusive result: the rule-based label remains "
+                "the dashboard default",
+                err=True,
+            )
+    if require_improvement and report["score"]["verdict"] != "hmm_better":
+        raise typer.Exit(code=1)
+
+
+@regime_app.command("drift")
+def regime_drift(
+    prices: Path = typer.Option(
+        ..., "--prices", help="CSV with date,close[,breadth]"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Cut settled outcomes at this instant"
+    ),
+    window: Optional[int] = typer.Option(
+        None, "--window", help="Trailing rows per HMM fit (default: model default)"
+    ),
+    seed: int = typer.Option(7, "--seed", help="Deterministic HMM seed"),
+    n_states: int = typer.Option(2, "--states", help="HMM states"),
+    window_days: int = typer.Option(
+        30, "--window-days", help="Recent cohort window in days"
+    ),
+    baseline_days: int = typer.Option(
+        90, "--baseline-days", help="Preceding baseline window in days"
+    ),
+    min_samples: int = typer.Option(
+        20, "--min-samples", help="Settled forecasts needed per window"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Build a regime-sliced drift report labelled by the HMM.
+
+    The report names ``regime_source`` and ``regime_version`` so a reader can
+    tell an HMM slice from a caller-supplied rule slice.
+    """
+
+    from .analysis.regime_eval import (
+        RegimeEvaluationError,
+        assign_regime_labels,
+        read_price_csv,
+        store_forecasts,
+    )
+    from .analysis.regime_model import (
+        DEFAULT_WINDOW,
+        MODEL_FAMILY,
+        MODEL_VERSION,
+        RegimeModelError,
+    )
+    from .forecast.drift import DriftError, SettledPoint, build_drift_report
+
+    if min_samples < 1:
+        raise typer.BadParameter("--min-samples must be at least 1")
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    store = _open_store(db)
+    try:
+        samples = store_forecasts(store, as_of=stamp)
+    finally:
+        store.close()
+    if len(samples) < min_samples:
+        raise typer.BadParameter(
+            f"only {len(samples)} settled binary forecasts; "
+            f"--min-samples is {min_samples}"
+        )
+    if stamp is None:
+        stamp = max(sample.realized_at for sample in samples)
+    try:
+        frame = read_price_csv(prices)
+        labels = assign_regime_labels(
+            frame,
+            [sample.as_of for sample in samples],
+            window=DEFAULT_WINDOW if window is None else int(window),
+            seed=seed,
+            n_states=n_states,
+        )
+    except (OSError, RegimeEvaluationError, RegimeModelError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    by_stamp = {label.as_of: label for label in labels}
+    points = [
+        SettledPoint(
+            prediction_id=sample.prediction_id,
+            outcome_id=sample.prediction_id,
+            probability=sample.probability,
+            outcome=float(sample.outcome),
+            realized_at=sample.realized_at,
+            source="ledger",
+            horizon=sample.horizon,
+            regime=by_stamp[sample.as_of].hmm,
+        )
+        for sample in samples
+        if sample.as_of in by_stamp
+    ]
+    try:
+        report = build_drift_report(
+            points,
+            as_of=stamp,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            regime_source=MODEL_FAMILY,
+            regime_version=MODEL_VERSION,
+        )
+    except (DriftError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    payload = report.to_dict()
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"status={payload['status']} regime_source={payload['regime_source']} "
+        f"regime_version={payload['regime_version']} slices={len(payload['slices'])}"
+    )
+    for item in payload["slices"]:
+        if item["kind"] != "regime":
+            continue
+        typer.echo(
+            f"regime {item['label']}: status={item['status']} "
+            f"recent={item['n_recent']} baseline={item['n_baseline']}"
+        )

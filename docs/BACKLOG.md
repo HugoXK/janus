@@ -42,6 +42,7 @@ summary further down stays as history.
 | JAN-923 | ci | P2 | shipped | One `setup-uv` pin across every workflow, enforced by a text test |
 | JAN-924 | ci | P2 | shipped | The merge wrapper reads mergeStateStatus, the field gh actually exposes |
 | JAN-925 | data | P2 | shipped | Market sessions resolve to UTC open and close through the registry |
+| JAN-926 | security | P2 | shipped | seat publication check cannot be disabled by one unattributed claim |
 | JAN-927 | core | P2 | shipped | verify a backup and restore it without risking the live store |
 
 ### Sample fragments (fixtures, not commitments)

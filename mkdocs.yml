@@ -33,6 +33,7 @@ nav:
       - "Ingestion": INGESTION.md
       - "Data sources and terms": DATA_SOURCES.md
       - "Trading calendars": CALENDARS.md
+      - "FX rates": FX.md
       - "Reproducible research bundles": BUNDLE.md
       - "Earnings-call transcripts": TRANSCRIPTS.md
       - "Point-in-time retrieval and citations": RETRIEVAL.md
@@ -70,6 +71,8 @@ nav:
       - "Markets": reference/markets.md
   - MCP:
       - "MCP surface": MCP.md
+  - Agent:
+      - "Bounded research plans": AGENT.md
   - Decisions:
       - "0001 — Name: Janus (雅努斯)": adr/0001-name.md
       - "ADR 0002: DSH shell, Python core, MCP contract": adr/0002-architecture.md
@@ -96,6 +99,7 @@ nav:
       - "JAN-923": backlog/JAN-923.md
       - "JAN-924": backlog/JAN-924.md
       - "JAN-925": backlog/JAN-925.md
+      - "JAN-926": backlog/JAN-926.md
       - "JAN-927": backlog/JAN-927.md
   - Competitive:
       - "2026-12-01 — Market-agent memo: point-in-time memory is the capability, not the analysis": competitive/2026-12-01-market-agent-memory.md

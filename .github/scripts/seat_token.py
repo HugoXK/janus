@@ -751,13 +751,20 @@ def _publication_failure(
 
     A claim is only as good as the publication it was minted from. The review
     account must have posted the digest for this head before the claim can bind
-    a verdict; otherwise a hand-typed #652-style claim would still verify. The
-    operator CLI's bare bodies carry no author, so that local file path is
-    exempt exactly as it is for the ordering rule — a real PR comment always has
-    a login, and the gate always goes through the attributed path.
+    a verdict; otherwise a hand-typed #652-style claim would still verify.
+
+    The only exempt path is the operator's local file, where *every* entry is a
+    bare body and nothing is attributable. Branching on "any claim has no
+    author" let a single unattributed row exempt the whole head: post a claim,
+    delete the account, and an attributed hand-typed claim for the same head and
+    digest verified without any publication (#703). An API row is always
+    structured, and ``_as_comments`` maps a row with no login to ``""`` rather
+    than ``None``; only a bare body produces an author-less claim. So "all
+    entries are bare strings" is exactly the operator path, and any mixed or
+    structured list goes through the publication check.
     """
 
-    if any(author is None for _claim, author in at_head):
+    if claim_comments and all(isinstance(entry, str) for entry in claim_comments):
         return None
     seats = {claim.seat for claim, _ in at_head}
     publications = [
@@ -806,8 +813,9 @@ def _publication_failure(
     return (
         f"seat: no digest for the claim at {head} for {seat} was ever published "
         f"by the review account ({logins}); it published none for this head"
-        f"{where}. A claim minted before its digest was published cannot bind a "
-        "verdict"
+        f"{where}. The claim carries Seat-token-sha256: {digest}, which has no "
+        "publication from the review account at this head; a claim minted "
+        "before its digest was published cannot bind a verdict"
     )
 
 

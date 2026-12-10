@@ -27,6 +27,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS = REPO_ROOT / "docs"
 MKDOCS_YML = REPO_ROOT / "mkdocs.yml"
 
+# The entry points a reader reaches before the docs site. They sit outside
+# `docs/`, so the docs link gate never saw them (#683).
+ROOT_MARKDOWN = (
+    "README.md",
+    "README.zh.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "AGENTS.md",
+)
+
 # `[text](target)` and `[text](target "title")`, target without whitespace.
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 # A nav entry: `- "Title": path/to/page.md`, quoted or bare.
@@ -62,7 +73,7 @@ def _anchors(page: Path) -> set[str]:
     return anchors
 
 
-def _link_problems(pages: list[Path], docs_root: Path) -> list[str]:
+def _link_problems(pages: list[Path], root: Path) -> list[str]:
     """Internal links that would not land on the built site, as readable strings.
 
     A directory is not a page: mkdocs leaves a `dir/` link as-is (an INFO line under
@@ -70,17 +81,29 @@ def _link_problems(pages: list[Path], docs_root: Path) -> list[str]:
     it work. So a directory target is accepted only when the directory actually
     renders such a landing page (`index.md` or `README.md`, which mkdocs renames);
     otherwise it is reported, because the built site would 404 (#579 review).
+
+    ``root`` is both the tree the pages live under and the base for the reported
+    path, so the same resolution rules serve ``docs/`` and the root-level entry
+    points (#683) instead of a second checker. Each report is
+    ``file:line -> target (reason)``, so an unresolved link is where the reader
+    can see it (#683 AC1).
     """
 
     broken: list[str] = []
     for page in pages:
-        for target in LINK.findall(page.read_text(encoding="utf-8", errors="replace")):
+        text = page.read_text(encoding="utf-8", errors="replace")
+        for match in LINK.finditer(text):
+            target = match.group(1)
             if target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
+            # `file:line target`, so a 658-line README says where to look (#683 AC1).
+            # The index comes from the match offset in the text already read.
+            line = text.count("\n", 0, match.start()) + 1
+            prefix = f"{page.relative_to(root)}:{line}"
             path_part, _, anchor = target.partition("#")
             resolved = (page.parent / path_part).resolve() if path_part else page
             if not resolved.exists():
-                broken.append(f"{page.relative_to(docs_root)} -> {target} (no such file)")
+                broken.append(f"{prefix} -> {target} (no such file)")
                 continue
             if resolved.is_dir():
                 landing = next(
@@ -93,15 +116,19 @@ def _link_problems(pages: list[Path], docs_root: Path) -> list[str]:
                 )
                 if landing is None:
                     broken.append(
-                        f"{page.relative_to(docs_root)} -> {target} "
+                        f"{prefix} -> {target} "
                         "(directory with no index.md/README.md landing page)"
                     )
                     continue
                 resolved = landing
             if anchor and resolved.suffix == ".md":
                 if _slug(anchor) not in _anchors(resolved):
-                    broken.append(f"{page.relative_to(docs_root)} -> {target} (no such anchor)")
+                    broken.append(f"{prefix} -> {target} (no such anchor)")
     return broken
+
+
+def _root_pages() -> list[Path]:
+    return [REPO_ROOT / name for name in ROOT_MARKDOWN if (REPO_ROOT / name).is_file()]
 
 
 def test_relative_links_resolve() -> None:
@@ -109,6 +136,26 @@ def test_relative_links_resolve() -> None:
 
     broken = _link_problems(_pages(), DOCS)
     assert not broken, "broken internal links:\n" + "\n".join(broken)
+
+
+def test_root_markdown_links_resolve() -> None:
+    """The six root entry points use the same resolver as `docs/` (#683)."""
+
+    broken = _link_problems(_root_pages(), REPO_ROOT)
+    assert not broken, "broken root-level links:\n" + "\n".join(broken)
+
+
+def test_a_dead_root_link_is_broken(tmp_path: Path) -> None:
+    """The predicate, proven in both directions rather than trusted."""
+
+    readme = tmp_path / "README.md"
+    readme.write_text("[ok](docs/index.md)\n[dead](docs/does-not-exist.md)\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "index.md").write_text("# Docs\n", encoding="utf-8")
+
+    assert _link_problems([readme], tmp_path) == [
+        "README.md:2 -> docs/does-not-exist.md (no such file)"
+    ]
 
 
 def test_a_directory_link_without_a_landing_page_is_broken(tmp_path: Path) -> None:

@@ -5,6 +5,15 @@
   "actions list": {
     "as_of": "--as-of"
   },
+  "agent plan approve": {
+    "time_free": "Sign one plan's hash with an existing Ed25519 identity \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
+  "agent plan replay": {
+    "time_free": "Print the canonical read-only calls a runtime would replay \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
+  "agent plan verify": {
+    "time_free": "Validate a plan and, when given, its detached operator approval \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
   "archive export": {
     "as_of": "--as-of"
   },
@@ -164,6 +173,9 @@
   "eval stockbench": {
     "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
+  "eval trace": {
+    "time_free": "Score a research-agent trace: citations, leaks, budget and judge \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "eval verify-leaderboard": {
     "time_free": "Verify a detached leaderboard signature offline \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
@@ -225,6 +237,15 @@
     "time_free": "Settle a P(up) forecast against a price pair \u2014 it fits, predicts, or settles from explicit inputs rather than selecting one store view"
   },
   "fundamentals quality": {
+    "as_of": "--as-of"
+  },
+  "fx add": {
+    "as_of": "--as-of"
+  },
+  "fx history": {
+    "time_free": "List stored observations for one pair, newest first \u2014 it records or resolves a published rate at the caller's instant rather than selecting a view"
+  },
+  "fx rate": {
     "as_of": "--as-of"
   },
   "ingest": {
@@ -352,6 +373,15 @@
   },
   "quickstart": {
     "time_free": "Initialise a local store and print the shortest path to the console \u2014 it initialises the store and reports current row counts, with no point-in-time view selected"
+  },
+  "regime card": {
+    "time_free": "Print the static model card: features, window, version and failure modes \u2014 it prints a static model card or evaluates supplied prices and forecasts; evaluate and drift accept an explicit --as-of cut"
+  },
+  "regime drift": {
+    "as_of": "--as-of"
+  },
+  "regime evaluate": {
+    "as_of": "--as-of"
   },
   "release manifest": {
     "time_free": "Write a deterministic manifest for the artifacts in --dist \u2014 it signs, packs, or verifies release artifacts and reads no market store"

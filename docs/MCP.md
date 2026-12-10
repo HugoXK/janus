@@ -119,7 +119,7 @@ rather than for a truthiness value. `JANUS_MCP_DEFAULT_LIMIT` moves the bound
 
 | Resource | Materialized entity id | Required features |
 | --- | --- | --- |
-| `janus://market` | `panel:market` | `regime`, `breadth`, `volatility`, `indices`; optional `regime_probabilities`, `regime_stability`, `regime_model`, `drift` |
+| `janus://market` | `panel:market` | `regime`, `breadth`, `volatility`, `indices`; optional `regime_probabilities`, `regime_stability`, `regime_model`, `drift` (the drift block names `regime_source` and `regime_version`) |
 | `janus://sector`, `janus://sector/{name}` | `panel:sector` | `benchmark`, `sectors` (one object per sector with `sector`, `relative_return_63d`, `rs_ratio`, `rs_momentum`, `quadrant`, `breadth`) |
 | `janus://stock/{entity}` | the entity id itself | whatever the stock dashboard carries, e.g. `close` |
 
