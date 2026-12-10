@@ -300,16 +300,25 @@
     "as_of": "--as-of"
   },
   "mcp approve": {
-    "time_free": "Approve one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+    "time_free": "Approve one pending MCP write request (requires an admin token) \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
   },
   "mcp audit": {
     "as_of": "--as-of"
   },
   "mcp audit stats": {
-    "time_free": "Show the audit row count, the cap, and how many rows were pruned \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+    "time_free": "Show the audit row count, the cap, and how many rows were pruned \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
   },
   "mcp deny": {
-    "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+    "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
+  },
+  "mcp tenant adopt": {
+    "time_free": "Copy the legacy store into a caller namespace and prove the copy \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
+  },
+  "mcp tenant list": {
+    "time_free": "List caller namespaces, their stores and which one is active \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
+  },
+  "mcp tenant status": {
+    "time_free": "Show one caller namespace, including the first-run state \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
   },
   "metrics": {
     "time_free": "Print this process's counters; nothing is exported \u2014 it prints this process's counters and reads no store"

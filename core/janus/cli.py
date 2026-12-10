@@ -255,9 +255,14 @@ retention_app = typer.Typer(help="Apply retention and export redacted data.")
 deadletter_app = typer.Typer(
     help="Scrub credentials from dead-letter rows written before the write-path fix."
 )
-mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
+mcp_app = typer.Typer(
+    help="Inspect scoped MCP approvals and audit records, and manage caller stores."
+)
 mcp_audit_app = typer.Typer(
     help="Show the append-only MCP audit trail and its retention counters."
+)
+tenant_app = typer.Typer(
+    help="Adopt the legacy store into a caller namespace and inspect namespaces."
 )
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
 audit_app = typer.Typer(
@@ -314,6 +319,7 @@ app.add_typer(retention_app, name="retention")
 app.add_typer(deadletter_app, name="dead-letter")
 app.add_typer(mcp_app, name="mcp")
 mcp_app.add_typer(mcp_audit_app, name="audit")
+mcp_app.add_typer(tenant_app, name="tenant")
 app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
@@ -1347,6 +1353,125 @@ def mcp_approvals(
                 f"{approval['tool']}  {approval['caller_id']}  "
                 f"expires={approval['expires_at']}"
             )
+
+
+def _active_caller_id() -> Optional[str]:
+    """The caller this process would open, or ``None`` when it shares a store.
+
+    Reporting is advisory: a missing or invalid token must not make ``tenant
+    list`` fail, because the operator needs to see the namespaces precisely
+    when the token is the thing that is wrong.
+    """
+
+    from .mcp.auth import AuthorizationError
+    from .mcp.tenancy import TenancyError, isolation_enabled, resolve_caller
+
+    try:
+        if not isolation_enabled():
+            return None
+        return resolve_caller().id
+    except (AuthorizationError, TenancyError):
+        return None
+
+
+def _emit_tenancy_error(exc: Exception) -> None:
+    from .mcp.tenancy import TenancyError
+
+    if isinstance(exc, TenancyError):
+        typer.echo(json.dumps({"error": exc.to_dict()}, indent=2, sort_keys=True), err=True)
+        raise typer.Exit(code=1)
+    raise exc
+
+
+@tenant_app.command("adopt")
+def mcp_tenant_adopt(
+    caller: str = typer.Option(..., "--caller", help="Caller id that adopts the store"),
+    source: Optional[str] = typer.Option(
+        None, "--from", help="Store to copy (default: settings.database)"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report the plan; write nothing"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Copy the legacy store into a caller namespace and prove the copy."""
+
+    from .mcp.tenancy import TenancyError, adopt_caller_store
+
+    settings = load_settings()
+    try:
+        plan = adopt_caller_store(
+            settings.home,
+            caller,
+            source or settings.database,
+            dry_run=dry_run,
+        )
+    except TenancyError as exc:
+        _emit_tenancy_error(exc)
+        return
+    payload = plan.as_dict()
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    change = "would adopt" if plan.dry_run else "adopted"
+    typer.echo(
+        f"{change} {plan.source} -> {plan.target} "
+        f"({len(plan.tables)} tables, {payload['rows']} rows, "
+        f"schema v{plan.schema_version}, audit {plan.audit_head[:12]})"
+    )
+
+
+@tenant_app.command("list")
+def mcp_tenant_list(
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List caller namespaces, their stores and which one is active."""
+
+    from .mcp.tenancy import tenant_namespaces
+
+    settings = load_settings()
+    rows = tenant_namespaces(settings.home, active_caller=_active_caller_id())
+    if as_json:
+        typer.echo(json.dumps(rows, indent=2, sort_keys=True))
+        return
+    if not rows:
+        typer.echo(f"no caller stores under {settings.home / 'callers'}")
+        return
+    for row in rows:
+        state = "active" if row["active"] else ""
+        if not row["exists"]:
+            typer.echo(f"{row['caller_id']}  no store yet  {state}".rstrip())
+            continue
+        typer.echo(
+            f"{row['caller_id']}  schema=v{row['schema_version']}  "
+            f"digest={row['store_digest']}  audit={str(row['audit_head'])[:12]}  {state}".rstrip()
+        )
+
+
+@tenant_app.command("status")
+def mcp_tenant_status(
+    caller: str = typer.Option(..., "--caller", help="Caller id to inspect"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show one caller namespace, including the first-run state."""
+
+    from .mcp.tenancy import TenancyError, tenant_status
+
+    settings = load_settings()
+    try:
+        row = tenant_status(settings.home, caller, active_caller=_active_caller_id())
+    except TenancyError as exc:
+        _emit_tenancy_error(exc)
+        return
+    if as_json:
+        typer.echo(json.dumps(row, indent=2, sort_keys=True))
+        return
+    if not row["exists"]:
+        typer.echo(f"{row['caller_id']}  no store yet  {row['path']}")
+        return
+    typer.echo(
+        f"{row['caller_id']}  schema=v{row['schema_version']}  "
+        f"digest={row['store_digest']}  audit={str(row['audit_head'])[:12]}  "
+        f"{'active' if row['active'] else 'inactive'}"
+    )
 
 
 @mcp_audit_app.callback(invoke_without_command=True)
