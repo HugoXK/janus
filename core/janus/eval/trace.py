@@ -206,6 +206,7 @@ class TraceReport:
     max_steps: int
     budget_ok: bool
     confusion: Confusion
+    steps_digest: str = ""
     trace_hash: str = ""
 
     @property
@@ -228,6 +229,7 @@ class TraceReport:
             "max_steps": self.max_steps,
             "budget_ok": self.budget_ok,
             "judge": self.confusion.to_dict(),
+            "steps_digest": self.steps_digest,
             "trace_hash": self.trace_hash,
         }
 
@@ -236,6 +238,11 @@ def _digest(payload: Any) -> str:
     body = {key: value for key, value in payload.items() if key != "trace_hash"}
     text = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _steps_digest(steps: Iterable[TraceStep]) -> str:
+    """Digest of the ordered step content; aggregates alone cannot tell two traces apart."""
+    return _digest({"steps": [step.to_dict() for step in steps]})
 
 
 def _arguments_digest(arguments: Any, step: int) -> str:
@@ -262,9 +269,13 @@ def parse_step(raw: Mapping[str, Any], *, previous: int) -> TraceStep:
     if not isinstance(tool, str) or not tool.strip():
         raise TraceError(f"step {step}: tool must be a non-empty string")
     as_of = _aware(raw.get("as_of"), field="as_of", step=step)
-    citations_raw = raw.get("citations") or []
+    citations_raw = raw.get("citations", [])
+    if citations_raw is None:
+        citations_raw = []
     if not isinstance(citations_raw, list):
-        raise TraceError(f"step {step}: citations must be a list")
+        raise TraceError(
+            f"step {step}: citations must be a list, not {type(citations_raw).__name__}"
+        )
     citations: list[TraceCitation] = []
     for index, entry in enumerate(citations_raw):
         if not isinstance(entry, Mapping):
@@ -312,6 +323,10 @@ def load_trace(path: str | Path) -> tuple[TraceStep, ...]:
         lines = target.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
         raise TraceError(f"cannot read trace {target}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise TraceError(
+            f"trace {target} is not valid UTF-8: byte {exc.start} {exc.reason}"
+        ) from exc
     steps: list[TraceStep] = []
     previous = 0
     for number, line in enumerate(lines, start=1):
@@ -346,7 +361,7 @@ def evaluate_trace(steps: Iterable[TraceStep], *, max_steps: int = 50) -> TraceR
         raise TraceError("max_steps must be an integer >= 1")
     claims = [step for step in ordered if step.claim is not None]
     cited = [step for step in claims if step.citations]
-    lookahead = [step for step in claims if step.lookahead()]
+    lookahead = [step for step in ordered if step.lookahead()]
     repeated = 0
     for previous, current in zip(ordered, ordered[1:]):
         if (current.tool, current.arguments_digest) == (
@@ -384,6 +399,7 @@ def evaluate_trace(steps: Iterable[TraceStep], *, max_steps: int = 50) -> TraceR
         max_steps=max_steps,
         budget_ok=len(ordered) <= max_steps,
         confusion=confusion,
+        steps_digest=_steps_digest(ordered),
     )
     payload = report.to_dict()
     payload["trace_hash"] = _digest(payload)

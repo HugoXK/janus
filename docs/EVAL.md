@@ -402,13 +402,15 @@ line:
 
 `step` must strictly increase; `tool` and `as_of` are required and the stamp
 must be timezone-aware. A citation's `published_at` is optional; when present
-and later than the step's `as_of`, the claim counts as a **lookahead** and the
-command exits `1`. Citation offsets must satisfy `0 <= start < end`.
+and later than the step's `as_of`, the step counts as a **lookahead** and the
+command exits `1`, whether or not the step carries a `claim` — deleting a
+`claim` must not hide a leak. Citation offsets must satisfy `0 <= start < end`.
 
 The report includes:
 
 - `claims`, `cited_claims`, `uncited_claims` and `citation_coverage`;
-- `lookahead_claims`, so a temporal leak is a number, not a footnote;
+- `lookahead_claims`, the number of steps citing a document published after
+  their `as_of` (claim-bearing or not), so a temporal leak is a number;
 - `write_steps` for known mutating tools and `repeated_calls` for consecutive
   identical `(tool, arguments)` pairs;
 - `tools`, the step count and `budget_ok` against `--max-steps`;
@@ -418,8 +420,9 @@ The report includes:
   perfect for a judge that always says supported.
 
 `janus eval trace --trace FILE [--max-steps N] [--json]` prints a `trace_hash`
-over every field except itself; the same file and budget produce the same
-digest. The evaluator is a pure read: no store, no network, no clock, no
+over every aggregate field except itself plus a digest of the ordered step
+content, so the same file and budget produce the same digest and two different
+traces cannot collide on equal counts. The evaluator is a pure read: no store, no network, no clock, no
 randomness. It measures traceability and calibration, not whether a claim is
 true, and it is not investment advice.
 

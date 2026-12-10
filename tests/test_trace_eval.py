@@ -232,3 +232,90 @@ def test_the_cli_reports_a_clean_trace(tmp_path) -> None:
     assert result.exit_code == 0, result.output + result.stderr
     assert "steps=1" in result.output
     assert "trace_hash" in result.output
+
+
+def test_a_claim_less_step_still_reports_a_lookahead() -> None:
+    report = evaluate_trace(
+        _steps(
+            {
+                "claim": None,
+                "citations": [
+                    {
+                        "observation_id": "future",
+                        "start": 0,
+                        "end": 5,
+                        "published_at": "2026-07-01T00:00:00+00:00",
+                    }
+                ],
+            }
+        )
+    )
+    assert report.claims == 0
+    assert report.lookahead_claims == 1
+
+
+def test_the_cli_fails_a_claim_less_leak(tmp_path) -> None:
+    path = tmp_path / "trace.jsonl"
+    path.write_text(
+        json.dumps(
+            _raw(
+                1,
+                claim=None,
+                citations=[
+                    {
+                        "observation_id": "future",
+                        "start": 0,
+                        "end": 5,
+                        "published_at": "2026-07-01T00:00:00+00:00",
+                    }
+                ],
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        app, ["eval", "trace", "--trace", str(path), "--max-steps", "1", "--json"]
+    )
+    assert result.exit_code == 1, result.output + result.stderr
+    assert json.loads(result.output)["lookahead_claims"] == 1
+
+
+def test_a_non_utf8_trace_is_a_named_error(tmp_path) -> None:
+    path = tmp_path / "trace.jsonl"
+    path.write_bytes(b'{"step": 1}\n\xff')
+    with pytest.raises(TraceError) as excinfo:
+        load_trace(path)
+    assert "UTF-8" in str(excinfo.value)
+    result = runner.invoke(app, ["eval", "trace", "--trace", str(path)])
+    assert result.exit_code == 2
+    assert "trace:" in result.output
+
+
+@pytest.mark.parametrize("bad", [{}, "", 0, False])
+def test_citations_must_be_a_list(bad) -> None:
+    with pytest.raises(TraceError) as excinfo:
+        parse_step(_raw(1, citations=bad), previous=0)
+    assert "citations must be a list" in str(excinfo.value)
+
+
+def test_the_digest_covers_step_content_not_only_aggregates() -> None:
+    first = evaluate_trace(_steps({"claim": "trace A"}))
+    second = evaluate_trace(_steps({"claim": "trace B"}))
+    assert first.claims == second.claims == 1
+    assert first.trace_hash != second.trace_hash
+    wider = evaluate_trace(
+        _steps(
+            {
+                "citations": [
+                    {
+                        "observation_id": "obs-1",
+                        "start": 0,
+                        "end": 9,
+                        "published_at": "2026-05-01T00:00:00+00:00",
+                    }
+                ]
+            }
+        )
+    )
+    assert wider.trace_hash != first.trace_hash
