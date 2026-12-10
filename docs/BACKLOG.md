@@ -44,6 +44,7 @@ summary further down stays as history.
 | JAN-925 | data | P2 | shipped | Market sessions resolve to UTC open and close through the registry |
 | JAN-926 | security | P2 | shipped | seat publication check cannot be disabled by one unattributed claim |
 | JAN-927 | core | P2 | shipped | verify a backup and restore it without risking the live store |
+| JAN-928 | analysis | P2 | shipped | regime readers refuse an empty CSV by name and `python -m janus.cli` reaches every group |
 
 ### Sample fragments (fixtures, not commitments)
 

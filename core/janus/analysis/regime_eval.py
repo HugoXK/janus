@@ -159,7 +159,7 @@ def read_price_csv(path: str | Path) -> pd.DataFrame:
 
     try:
         frame = pd.read_csv(path)
-    except (OSError, pd.errors.ParserError) as exc:
+    except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         raise RegimeEvaluationError(f"cannot read prices {path}: {exc}") from exc
     if "date" not in frame.columns or "close" not in frame.columns:
         raise RegimeEvaluationError("prices need 'date' and 'close' columns")
@@ -191,7 +191,7 @@ def read_forecast_csv(path: str | Path) -> list[ForecastSample]:
 
     try:
         frame = pd.read_csv(path)
-    except (OSError, pd.errors.ParserError) as exc:
+    except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         raise RegimeEvaluationError(f"cannot read forecasts {path}: {exc}") from exc
     required = {"prediction_id", "as_of", "probability", "outcome", "realized_at"}
     missing = sorted(required - set(frame.columns))
