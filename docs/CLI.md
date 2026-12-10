@@ -54,6 +54,10 @@ janus persona evolve scenarios.json \
   a `rules["evolution"]` record carrying both scores (`incumbent_score`,
   `candidate_score`) plus `heldout_delta`, `fitness_cut`, `as_of` and `seed`.
   Running the same command again is idempotent.
+- Promoting an already-promoted persona keeps that shape instead of chaining
+  the local segment: a second promotion writes `0.1.0+<new digest12>`, never
+  `0.1.0+<a>+<b>` (not a PEP 440 version). The chain is the id
+  (`base@<a>@<b>`) plus `rules["parent_id"]` on each row.
 - `--json` emits one canonical, byte-identical artifact per run
   (`winner`, `decision`, `incumbent_id`, `candidate_id`, `heldout_delta`,
   `seed`, `persona_digest`, `fitness_cut`, `as_of`, `train_n`, `holdout_n`,

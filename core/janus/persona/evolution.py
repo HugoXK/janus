@@ -358,13 +358,23 @@ def _versioned_persona(
         "as_of": as_of.isoformat(),
         "seed": seed,
     }
+    # A promotion of an already-promoted persona must not append to the whole
+    # version: a second one would mint ``0.1.0+<a>+<b>``, and a PEP 440 version
+    # has exactly one local separator. The local segment therefore names this
+    # promotion only; the chain lives in the id and in ``rules["parent_id"]``.
+    public_version = incumbent.version.split("+", 1)[0].strip()
+    if not public_version:
+        raise EvolutionError(
+            "version_invalid",
+            f"incumbent {incumbent.id} has no public version in {incumbent.version!r}",
+        )
     return Persona(
         id=f"{incumbent.id}@{prefix}",
         name=candidate.name,
         profile=dict(candidate.profile),
         weights=dict(candidate.weights),
         rules=rules,
-        version=f"{incumbent.version}+{prefix}",
+        version=f"{public_version}+{prefix}",
         created_at=as_of,
     )
 

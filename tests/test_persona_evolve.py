@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 from typer.testing import CliRunner
 
 from janus.cli import app
@@ -51,7 +52,12 @@ def _seed(path: Path, contrarian: float = 0.0) -> None:
     store.insert_persona(_persona(contrarian, "base"))
 
 
-def _invoke(path: Path, *extra: str) -> "object":
+def _invoke(
+    path: Path,
+    *extra: str,
+    incumbent: str = "base",
+    candidate: Path = CANDIDATE,
+) -> "object":
     return runner.invoke(
         app,
         [
@@ -59,9 +65,9 @@ def _invoke(path: Path, *extra: str) -> "object":
             "evolve",
             str(FIXTURE),
             "--incumbent",
-            "base",
+            incumbent,
             "--candidate",
-            str(CANDIDATE),
+            str(candidate),
             "--fitness-cut",
             CUT.isoformat(),
             "--as-of",
@@ -270,3 +276,57 @@ def test_a_scenarios_payload_that_is_not_a_list_is_a_typed_refusal(
     assert result.exit_code == 2
     assert "scenarios" in result.output
     assert "Traceback" not in result.output
+
+
+def test_a_second_chained_promotion_writes_a_pep_440_version(tmp_path: Path) -> None:
+    """#807 B1: promoting an already-promoted persona stays a version.
+
+    The old artifact builder appended ``+<prefix>`` to the incumbent's whole
+    version, so a second promotion minted ``0.1.0+<a>+<b>`` -- two local
+    separators, which ``packaging.version.Version`` refuses. The local segment
+    names this promotion; the chain lives in the id and ``rules["parent_id"]``.
+    """
+
+    path = tmp_path / "janus.db"
+    _seed(path)
+    weaker = tmp_path / "weaker.json"
+    body = json.loads(CANDIDATE.read_text(encoding="utf-8"))
+    body["id"] = "acme-weaker"
+    body["name"] = "Weaker candidate"
+    body["profile"]["contrarian"] = 0.5
+    weaker.write_text(json.dumps(body), encoding="utf-8")
+
+    first = _invoke(path, "--apply", "--json", candidate=weaker)
+    assert first.exit_code == 0, first.output
+    first_payload = json.loads(first.output)
+    assert first_payload["decision"] == "promote"
+    assert Version(first_payload["versioned_version"])
+
+    second = _invoke(
+        path,
+        "--apply",
+        "--json",
+        incumbent=first_payload["versioned_id"],
+    )
+    assert second.exit_code == 0, second.output
+    second_payload = json.loads(second.output)
+    assert second_payload["decision"] == "promote"
+    assert second_payload["versioned_id"] != first_payload["versioned_id"]
+
+    version = Version(second_payload["versioned_version"])
+    assert version.local is not None
+    assert version.local.count(".") == 0
+    # The local segment is exactly this promotion's digest prefix, so the id
+    # chain and the version cannot drift apart.
+    prefix = second_payload["versioned_id"].rsplit("@", 1)[1]
+    assert second_payload["versioned_version"] == f"0.1.0+{prefix}"
+
+    stored = JanusStore(str(path)).get_persona(second_payload["versioned_id"])
+    assert stored is not None
+    assert stored.version == second_payload["versioned_version"]
+    assert stored.rules["parent_id"] == first_payload["versioned_id"]
+    assert {persona.id for persona in JanusStore(str(path)).list_personas()} == {
+        "base",
+        first_payload["versioned_id"],
+        second_payload["versioned_id"],
+    }
