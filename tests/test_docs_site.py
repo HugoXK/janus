@@ -28,7 +28,9 @@ DOCS = REPO_ROOT / "docs"
 MKDOCS_YML = REPO_ROOT / "mkdocs.yml"
 
 # The entry points a reader reaches before the docs site. They sit outside
-# `docs/`, so the docs link gate never saw them (#683).
+# `docs/`, so the docs link gate never saw them (#683). This tuple is the set
+# that must exist — the pages walked are discovered by glob, so a seventh root
+# file is checked without editing this list (#813).
 ROOT_MARKDOWN = (
     "README.md",
     "README.zh.md",
@@ -40,6 +42,9 @@ ROOT_MARKDOWN = (
 
 # `[text](target)` and `[text](target "title")`, target without whitespace.
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+# `<a href="target">`, single- or double-quoted: the language switch and the
+# license badge are the relative shapes that ship today (#813).
+HREF = re.compile(r"<a\b[^>]*?\bhref\s*=\s*([\"'])([^\"']+)\1", re.IGNORECASE)
 # A nav entry: `- "Title": path/to/page.md`, quoted or bare.
 NAV_ENTRY = re.compile(r"^\s+-\s+(?:\"[^\"]+\"|'[^']+'|[^:]+):\s+(\S+\.md)\s*$")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -73,6 +78,20 @@ def _anchors(page: Path) -> set[str]:
     return anchors
 
 
+def _link_targets(text: str) -> list[tuple[int, str]]:
+    """Every link target in the text, with the offset it starts at.
+
+    Markdown `[text](target)` is the common shape. A relative `<a href>` is the
+    one the language switch and the license badge use, and it has to travel
+    through the same resolver or a rename ships a dead link with a green gate
+    (#813).
+    """
+
+    targets = [(match.start(), match.group(1)) for match in LINK.finditer(text)]
+    targets += [(match.start(), match.group(2)) for match in HREF.finditer(text)]
+    return sorted(targets)
+
+
 def _link_problems(pages: list[Path], root: Path) -> list[str]:
     """Internal links that would not land on the built site, as readable strings.
 
@@ -87,19 +106,26 @@ def _link_problems(pages: list[Path], root: Path) -> list[str]:
     points (#683) instead of a second checker. Each report is
     ``file:line -> target (reason)``, so an unresolved link is where the reader
     can see it (#683 AC1).
+
+    A `#fragment` with no path resolves inside the page it appears on, so its
+    anchor is looked up in that page instead of being skipped (#813).
     """
 
     broken: list[str] = []
     for page in pages:
         text = page.read_text(encoding="utf-8", errors="replace")
-        for match in LINK.finditer(text):
-            target = match.group(1)
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+        for offset, target in _link_targets(text):
+            if target.startswith(("http://", "https://", "mailto:")):
                 continue
             # `file:line target`, so a 658-line README says where to look (#683 AC1).
             # The index comes from the match offset in the text already read.
-            line = text.count("\n", 0, match.start()) + 1
+            line = text.count("\n", 0, offset) + 1
             prefix = f"{page.relative_to(root)}:{line}"
+            if target.startswith("#"):
+                anchor = target[1:]
+                if anchor and _slug(anchor) not in _anchors(page):
+                    broken.append(f"{prefix} -> {target} (no such anchor)")
+                continue
             path_part, _, anchor = target.partition("#")
             resolved = (page.parent / path_part).resolve() if path_part else page
             if not resolved.exists():
@@ -127,8 +153,18 @@ def _link_problems(pages: list[Path], root: Path) -> list[str]:
     return broken
 
 
-def _root_pages() -> list[Path]:
-    return [REPO_ROOT / name for name in ROOT_MARKDOWN if (REPO_ROOT / name).is_file()]
+def _root_pages(root: Path = REPO_ROOT) -> list[Path]:
+    """The root entry points, discovered by glob rather than hand-listed.
+
+    A missing entry point is a failure, not a smaller walk: dropping
+    `README.md` must not leave the remaining files silently green, and a new
+    root `*.md` must be checked without editing this module (#813).
+    """
+
+    missing = [name for name in ROOT_MARKDOWN if not (root / name).is_file()]
+    if missing:
+        raise AssertionError(f"root entry point(s) missing: {missing}")
+    return sorted(root.glob("*.md"))
 
 
 def test_relative_links_resolve() -> None:
@@ -176,6 +212,51 @@ def test_a_directory_link_without_a_landing_page_is_broken(tmp_path: Path) -> No
     # rendered index, and the explicit README.md link has no such file.
     assert any("no index.md/README.md landing page" in problem for problem in problems)
     assert any("no such file" in problem for problem in problems)
+
+
+def test_a_dead_relative_html_href_is_broken(tmp_path: Path) -> None:
+    """A relative `<a href>` is a link too: the language switch breaks silently (#813)."""
+
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        '<a href="docs/index.md">ok</a>\n<a href="docs/does-not-exist.md">dead</a>\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "index.md").write_text("# Docs\n", encoding="utf-8")
+
+    assert _link_problems([readme], tmp_path) == [
+        "README.md:2 -> docs/does-not-exist.md (no such file)"
+    ]
+
+
+def test_an_in_file_fragment_that_does_not_exist_is_broken(tmp_path: Path) -> None:
+    """A table of contents points into its own file, so that fragment is a target (#813)."""
+
+    page = tmp_path / "README.md"
+    page.write_text(
+        "# Table of contents\n\n- [ok](#table-of-contents)\n- [dead](#no-such-heading)\n",
+        encoding="utf-8",
+    )
+
+    assert _link_problems([page], tmp_path) == [
+        "README.md:4 -> #no-such-heading (no such anchor)"
+    ]
+
+
+def test_the_root_entry_point_set_fails_closed_and_grows(tmp_path: Path) -> None:
+    """A missing entry point fails; an extra root page is discovered, not ignored (#813)."""
+
+    for name in ROOT_MARKDOWN:
+        (tmp_path / name).write_text(f"# {name}\n", encoding="utf-8")
+    (tmp_path / "ANNOUNCEMENT.md").write_text("# New\n", encoding="utf-8")
+
+    discovered = {page.name for page in _root_pages(tmp_path)}
+    assert discovered == set(ROOT_MARKDOWN) | {"ANNOUNCEMENT.md"}
+
+    (tmp_path / "README.md").unlink()
+    with pytest.raises(AssertionError, match="README.md"):
+        _root_pages(tmp_path)
 
 
 def test_every_page_is_in_the_nav() -> None:
