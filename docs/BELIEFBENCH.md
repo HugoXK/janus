@@ -228,3 +228,38 @@ A pack becomes comparable through a registry entry, not by editing this page.
 `docs/PACKS.md` defines the registry format, the `janus eval packs verify`
 publication gate, and the multi-pack leaderboard that keeps synthetic, real-data
 and holdout results separate.
+
+## Building a real-data pack
+
+The committed corpus is synthetic so it is reproducible without licensed data.
+`janus eval beliefbench-build` mints the same schema from an operator price
+panel (`date,symbol,close`), one scenario per symbol, fold and horizon:
+
+```sh
+janus eval beliefbench-build \
+  --prices prices.csv \
+  --sectors sectors.csv \
+  --pack-id real-core-v1 \
+  --out packs/real-core-v1.json
+```
+
+- A scenario is fixed at `t` and resolved at `t + horizon` (`1D/1W/1M/3M/1Y`
+  are 1/5/21/63/252 sessions). The question is the close at `t`; the outcome is
+  `1` when the later close is strictly above it. Evidence carries the `as_of`
+  close and its timestamp, never a later row.
+- The regime is computed from the trailing 50-session mean and 20-session
+  volatility at `t`, so it cannot be chosen after seeing the outcome.
+- The same panel produces byte-identical JSON; `provenance.panel_sha256` names
+  the exact input.
+- The pack is marked `provenance.authored = "operator-supplied"`. It is not
+  committed and `load_pack` refuses it unless the reader passes
+  `allow_external=True`; `janus eval beliefbench` does that for a real-data pack.
+  This project never fetches or redistributes the panel.
+- The same coverage rule as the committed pack applies (100 scenarios, five
+  horizons, six tags, all three regimes). A short panel exits `1`;
+  `--allow-small` writes it for inspection and marks it not publishable.
+
+The builder is a pack writer, not an answer engine. Running
+`janus eval beliefbench --pack packs/real-core-v1.json --allow-external` scores
+the baselines on the operator's own history; the deterministic failure states
+and the manifest are unchanged.

@@ -21,7 +21,7 @@ drift apart.
    gate means editing one place.
 
    ```
-   make install            # uv sync --extra dev + the pre-push guard
+   make install            # uv sync --locked --extra dev + the pre-push guard
    uv run pytest
    uv run ruff check .
    make sast
@@ -66,6 +66,11 @@ drift apart.
    GitHub reports whole seconds, so a claim and a verdict in the same second are
    indistinguishable and the tie goes to the reviewer. A claim from a real login
    that carries no `created_at` is refused rather than assumed early.
+   **The claim must be untouched.** The gate refuses a claim whose `updated_at`
+   differs from `created_at` by more than two seconds, whose `editor` is set, or
+   whose `updated_at` is missing — including an author's own edit (#749). Delete
+   the edited comment and post a fresh claim; never edit another account's
+   comment in place.
    The effective tier is `max(declared label, floor(changed paths))`: editing
    `.github/scripts/**`, `.github/workflows/**`, the merge scripts, CODEOWNERS,
    the Makefile or a gate test forces T2 whatever the label says.

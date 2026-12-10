@@ -61,6 +61,7 @@ def _claim(
             f"Seat-token-sha256: {token_hash}\n"
         ),
         "created_at": "2026-12-04T00:00:00Z",
+        "updated_at": "2026-12-04T00:00:00Z",
     }
 
 
@@ -313,6 +314,7 @@ def _legacy_claim(*, login: str = DISPATCHER, seat: str = "Janus Reviewer 1") ->
         "user": {"login": login},
         "body": f"claim: {seat} at {HEAD}\n",
         "created_at": "2026-12-04T00:00:00Z",
+        "updated_at": "2026-12-04T00:00:00Z",
     }
 
 

@@ -35,6 +35,7 @@ nav:
       - "Trading calendars": CALENDARS.md
       - "Reproducible research bundles": BUNDLE.md
       - "Earnings-call transcripts": TRANSCRIPTS.md
+      - "Point-in-time retrieval and citations": RETRIEVAL.md
       - "Research case files": CASEFILE.md
   - Reasoning:
       - "Forecasting": FORECASTING.md
@@ -65,6 +66,8 @@ nav:
       - "Review checklist": REVIEW-CHECKLIST.md
       - "Janus backlog — 50 issues": BACKLOG.md
       - "Brand: Janus": BRAND.md
+  - Reference:
+      - "Markets": reference/markets.md
   - MCP:
       - "MCP surface": MCP.md
   - Decisions:
@@ -90,6 +93,9 @@ nav:
       - "JAN-916": backlog/JAN-916.md
       - "JAN-921": backlog/JAN-921.md
       - "JAN-922": backlog/JAN-922.md
+      - "JAN-923": backlog/JAN-923.md
+      - "JAN-924": backlog/JAN-924.md
+      - "JAN-925": backlog/JAN-925.md
   - Competitive:
       - "2026-12-01 — Market-agent memo: point-in-time memory is the capability, not the analysis": competitive/2026-12-01-market-agent-memory.md
       - "2026-12-07 — Research-console UI: what to borrow, what to refuse": competitive/2026-12-07-research-console-ui.md

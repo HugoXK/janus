@@ -198,6 +198,33 @@ There is no audit of an external model's training data — that cannot be observ
 from this repository — and the absence is a stated limitation, not a clean bill
 of health. The manifest proves comparability, not correctness.
 
+### Signed leaderboards
+
+A deterministic file still does not prove who published it. `--sign-key` writes
+a detached Ed25519 signature over the exact Markdown bytes and leaves the
+Markdown unchanged:
+
+```sh
+janus eval leaderboard --pack PACK --manifest MANIFEST \
+  --out leaderboard.md --sign-key ~/.janus/identity/ed25519.pem
+janus eval verify-leaderboard --leaderboard leaderboard.md \
+  --signature leaderboard.md.sig.json --public-key "$JANUS_PUBLISHER_KEY"
+```
+
+The signature file (`leaderboard.md.sig.json`) carries `version`,
+`algorithm: ed25519`, `key_id` (the same short fingerprint the share identity
+uses), `markdown_sha256`, and the base64 signature. Verification needs only the
+two files and the publisher's raw 32-byte public key in base64 — no pack,
+manifest, rerun or network. The key is supplied by the reader, not read from the
+signature file: a signature that carries its own key proves only internal
+consistency. A wrong key, a mismatched `key_id`, an edited Markdown byte, or a
+swapped signature exits `1`.
+
+This proves the bytes and the key, not the identity behind the key. Publishing a
+fingerprint out of band, key rotation and revocation are operator policy; the
+tool does not claim a score is true, only that a holder of the private key
+signed these bytes. Signing is optional and off by default.
+
 ## InvestorBench
 
 InvestorBench runs under the same policy: the **first 50 items** in released
