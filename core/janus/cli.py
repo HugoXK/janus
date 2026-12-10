@@ -1138,6 +1138,11 @@ def ingest(
     vintage: Optional[str] = typer.Option(
         None, "--vintage", help="ALFRED vintage date for FRED"
     ),
+    interval: str = typer.Option(
+        "1d",
+        "--interval",
+        help="yfinance bar interval: 1d or 1m/2m/5m/15m/30m/60m/90m/1h",
+    ),
     retries: int = typer.Option(3, "--retries", help="Per-entity fetch retries"),
     concurrency: int = typer.Option(
         1, "--concurrency", help="Maximum fetches in flight"
@@ -1186,7 +1191,9 @@ def ingest(
 
     settings = load_settings(config_path=config)
     try:
-        adapter = build_source(source, settings, feeds=feed, vintage=vintage)
+        adapter = build_source(
+            source, settings, feeds=feed, vintage=vintage, interval=interval
+        )
     except SourceUnavailable as exc:
         raise typer.BadParameter(str(exc)) from exc
     except OSError as exc:
@@ -6369,6 +6376,7 @@ def features_materialize(
     ``--from-store``, because no JSON file can know which rows were ingested.
     """
 
+    from .analysis.bars import IntradayGrainError
     from .analysis.feature_store import FeatureConflict, FeatureStore
     from .analysis.panel_features import build_features, materialize_build
     from .memory.entities import EntityIdError
@@ -6400,6 +6408,9 @@ def features_materialize(
         except EntityIdError as exc:
             typer.echo(f"error [entity-id]: {exc}", err=True)
             raise typer.Exit(code=1) from exc
+        except IntradayGrainError as exc:
+            typer.echo(f"error [intraday-grain]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
         except ValueError as exc:
             typer.echo(f"error [features]: {exc}", err=True)
             raise typer.Exit(code=2) from exc
