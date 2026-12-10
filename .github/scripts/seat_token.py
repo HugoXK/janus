@@ -140,6 +140,23 @@ TOKEN_MISSING = (
 )
 
 
+class Comment(NamedTuple):
+    """One issue comment as the gate sees it.
+
+    ``updated_at`` and ``editor`` are the immutability evidence (#749): GitHub
+    records a cross-account edit in ``editor`` (GraphQL) and moves
+    ``updated_at`` in REST. A comment whose body is a claim may only authorise a
+    verdict when both agree it was never edited.
+    """
+
+    login: Optional[str]
+    body: str
+    created_at: Optional[str]
+    id: Optional[int]
+    updated_at: Optional[str]
+    editor: Optional[str]
+
+
 class Claim(NamedTuple):
     seat: str
     head: str
@@ -416,15 +433,23 @@ def parse_reviewer(body: str) -> tuple[Optional[str], Optional[str]]:
     return matches[0].group("value").strip(), None
 
 
-def _as_comments(
-    entries: "Sequence[object]",
-) -> "list[tuple[Optional[str], str, Optional[str], Optional[int]]]":
-    """Normalize comment entries into ``(login, body, created_at, id)`` rows.
+def _editor_login(value: object) -> Optional[str]:
+    """An API ``editor`` field as a login, or ``None`` when nobody edited it."""
+
+    if isinstance(value, dict):
+        value = value.get("login")
+    text = "" if value is None else str(value).strip()
+    return text or None
+
+
+def _as_comments(entries: "Sequence[object]") -> "list[Comment]":
+    """Normalize comment entries into :class:`Comment` rows.
 
     ``review_gate`` and ``check-verdict`` pass the issue-comment API rows
     straight through, so a stranger's comment keeps its author and every claim
-    keeps the time it was posted and the id a refusal can name (#559 item 4). A
-    ``(login, body)`` pair, a ``(login, body, created_at)`` triple and a bare
+    keeps the time it was posted and the id a refusal can name (#559 item 4).
+    ``updated_at``/``editor`` are carried for the immutability rule (#749). A
+    ``(login, body[, created_at[, id[, updated_at[, editor]]]])`` row and a bare
     body are still accepted: the operator CLI reads bodies it selected itself,
     and a caller that has no timestamp must not be silently given one. A bare
     body has no author: ``None`` is the trusted operator path, and a comment
@@ -433,10 +458,10 @@ def _as_comments(
     dispatcher login, so it is not a claim.
     """
 
-    comments: list[tuple[Optional[str], str, Optional[str], Optional[int]]] = []
+    comments: list[Comment] = []
     for entry in entries:
         if isinstance(entry, str):
-            comments.append((None, entry, None, None))
+            comments.append(Comment(None, entry, None, None, None, None))
         elif isinstance(entry, dict):
             user = entry.get("user") if isinstance(entry.get("user"), dict) else {}
             login = entry.get("login")
@@ -448,15 +473,16 @@ def _as_comments(
             except (TypeError, ValueError):
                 comment_id = None
             comments.append(
-                (
+                Comment(
                     "" if login is None else str(login),
                     str(entry.get("body") or ""),
                     _text(entry.get("created_at")),
                     comment_id,
+                    _text(entry.get("updated_at")),
+                    _editor_login(entry.get("editor")),
                 )
             )
         else:
-            # A (login, body[, created_at[, id]]) row.
             parts = [part for part in entry] if isinstance(entry, (tuple, list)) else []
             login = parts[0] if parts else None
             body = parts[1] if len(parts) > 1 else ""
@@ -466,11 +492,13 @@ def _as_comments(
             except (TypeError, ValueError):
                 comment_id = None
             comments.append(
-                (
+                Comment(
                     "" if login is None else str(login),
                     str(body or ""),
                     _text(parts[2]) if len(parts) > 2 else None,
                     comment_id,
+                    _text(parts[4]) if len(parts) > 4 else None,
+                    _editor_login(parts[5]) if len(parts) > 5 else None,
                 )
             )
     return comments
@@ -487,6 +515,60 @@ def _names_head(head: str, named: "Sequence[str]") -> bool:
     """Whether *head* is named by any token in *named* (short shas are prefixes)."""
 
     return any(head.startswith(token) for token in named)
+
+
+#: GitHub reports whole seconds and both stamps can land in one second, so a
+#: difference of up to two seconds is still "never edited". Anything larger, or
+#: a non-null GraphQL ``editor``, is a rewrite.
+IMMUTABLE_TOLERANCE_SECONDS = 2
+
+
+def _edit_failure(comment: Comment, head: str) -> Optional[str]:
+    """Why an edited claim at *head* cannot authorise a verdict, or ``None``.
+
+    A claim is "I am taking this seat"; if its text can be rewritten in place,
+    the account that signs verdicts can rewrite the digest of a dispatcher claim
+    and then sign a PASS against its own edit (#749). The rule is fail-closed for
+    every editor, including the author: an edit invalidates that claim, and the
+    remedy is a fresh, untouched claim. A different, unedited claim at the same
+    head can still bind, so a stale edited comment never blocks a re-claim.
+    """
+
+    author = comment.login or "unknown"
+    created = comment.created_at or "unknown"
+    updated = comment.updated_at or "unknown"
+    if comment.editor:
+        return (
+            f"seat: the claim at {head[:7]} by {author} was edited by "
+            f"{comment.editor} (created {created}, updated {updated}); a claim "
+            "must be immutable — delete it and post a fresh claim"
+        )
+    if comment.updated_at is None:
+        if comment.created_at is None:
+            # The ordering rule already refuses a claim with no created_at; let
+            # it own that message instead of reporting a second missing field.
+            return None
+        return (
+            f"seat: the claim at {head[:7]} by {author} has no updated_at, so "
+            "the gate cannot prove it was never edited; post a fresh claim and "
+            "do not edit it"
+        )
+    created_at = instant(comment.created_at)
+    updated_at = instant(comment.updated_at)
+    if created_at is None or updated_at is None:
+        return (
+            f"seat: the claim at {head[:7]} by {author} has an unreadable "
+            f"timestamp (created {created}, updated {updated}); an unprovable "
+            "claim cannot authorise a verdict"
+        )
+    delta = (updated_at - created_at).total_seconds()
+    if abs(delta) > IMMUTABLE_TOLERANCE_SECONDS:
+        return (
+            f"seat: the claim at {head[:7]} by {author} was edited (created "
+            f"{created}, updated {updated}); a claim must be immutable — delete "
+            "it and post a fresh claim"
+        )
+    return None
 
 
 def _published_links(
@@ -563,9 +645,9 @@ def mint(
     rows = _as_comments(comments)
     published = [
         link
-        for author, body, _at, _id in rows
-        if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
-        for link in _published_links(body)
+        for row in rows
+        if row.login and row.login.strip().casefold() in SEAT_PUBLISHING_LOGINS
+        for link in _published_links(row.body)
     ]
     mine = [
         link
@@ -591,10 +673,11 @@ def mint(
         heads = ", ".join(sorted({head_token for link in mine for head_token in link[1]}))
         return None, f"seat: no seat-published digest for {wanted} at {head}; published at {heads} — one head only"
     dispatcher = [
-        author
-        for author, body, _at, _id in rows
-        if author and author.strip().casefold() in DISPATCHER_LOGINS
-        and _published_links(body)
+        row.login
+        for row in rows
+        if row.login
+        and row.login.strip().casefold() in DISPATCHER_LOGINS
+        and _published_links(row.body)
     ]
     note = (
         f"; {_logins(set(dispatcher))} published a digest, but only "
@@ -679,9 +762,9 @@ def _publication_failure(
     seats = {claim.seat for claim, _ in at_head}
     publications = [
         link
-        for author, body, _at, _id in _as_comments(claim_comments)
-        if author and author.strip().casefold() in SEAT_PUBLISHING_LOGINS
-        for link in _published_links(body)
+        for row in _as_comments(claim_comments)
+        if row.login and row.login.strip().casefold() in SEAT_PUBLISHING_LOGINS
+        for link in _published_links(row.body)
     ]
     matching = [
         link
@@ -759,23 +842,42 @@ def verify(
     assert token is not None  # parse_verdict returns a token or an error
 
     claims: list[tuple[Claim, Optional[str]]] = []
+    edited_at_head: list[str] = []
     legacy = 0
     ignored: list[str] = []
-    for author, body, created_at, comment_id in _as_comments(claim_comments):
-        claim, claim_error = parse_claim(body, author=author, created_at=created_at)
+    for comment in _as_comments(claim_comments):
+        author, body = comment.login, comment.body
+        claim, claim_error = parse_claim(
+            body, author=author, created_at=comment.created_at
+        )
         if claim_error is not None:
             return None, claim_error
         if claim is not None:
+            if claim.head == head:
+                edit_error = _edit_failure(comment, head)
+                if edit_error is not None:
+                    # The edited claim cannot bind; a different untouched claim
+                    # at this head still can (#749 AC3).
+                    edited_at_head.append(edit_error)
+                    continue
             claims.append((claim, author))
         elif author is None or author.strip().casefold() in DISPATCHER_LOGINS:
             if is_legacy_claim(body):
                 legacy += 1
+                match = _claim_line(body)
+                if match is not None and match.group("head").lower() == head:
+                    edit_error = _edit_failure(comment, head)
+                    if edit_error is not None:
+                        # AC2(a): the edit removed the digest line. The comment
+                        # still names a claim, so it is not a harmless legacy
+                        # comment; it is a rewritten one.
+                        edited_at_head.append(edit_error)
         elif _claim_line(body) is not None:
             # A correctly shaped claim from the review account (or anyone else)
             # is ignored by design, but silence is what made the operator post
             # the same comment twice (#538/#548). Name it when it is the reason
             # no claim matched.
-            shown = "?" if comment_id is None else str(comment_id)
+            shown = "?" if comment.id is None else str(comment.id)
             logins = ", ".join(sorted(DISPATCHER_LOGINS))
             ignored.append(
                 f"claim comment {shown} by {author} ignored: only a dispatcher "
@@ -785,6 +887,8 @@ def verify(
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
     matching = [pair for pair in claims if pair[0].token_sha256 == digest]
     if not matching:
+        if edited_at_head and not any(claim.head == head for claim, _ in claims):
+            return None, edited_at_head[0]
         if any(claim.head == head for claim, _ in claims):
             claimed = sorted(
                 {claim.token_sha256 for claim, _ in claims if claim.head == head}

@@ -69,8 +69,10 @@ def _install(
                     "user": {"login": "HugoXK"},
                     "body": f"claim: Janus Reviewer 1 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
                     # A claim is stamped by the API; the gate refuses one it
-                    # cannot show to precede the verdict (#545).
+                    # cannot show to precede the verdict (#545). An untouched
+                    # comment has the same update and creation time (#749).
                     "created_at": "2026-12-03T23:00:00Z",
+                    "updated_at": "2026-12-03T23:00:00Z",
                 },
             ]
         raise AssertionError(f"unexpected path: {path}")
