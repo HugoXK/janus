@@ -173,7 +173,7 @@ from .memory.maintenance import (
     vacuum,
     verify_backup,
 )
-from .memory.audit import AuditChain, AuditError
+from .memory.audit import AuditChain, AuditCheckpoint, AuditError
 from .memory.encryption import EncryptionError
 from .memory.entities import EntityGraph
 from .memory.migrations import apply_migrations, current_version
@@ -1968,7 +1968,13 @@ def audit_verify(
     checkpoint: Optional[str] = typer.Option(
         None,
         "--checkpoint",
-        help="Exported audit JSON to compare against",
+        help="Exported audit JSON or signed anchor to compare against",
+        is_eager=True,
+    ),
+    public_key: Optional[str] = typer.Option(
+        None,
+        "--public-key",
+        help="Verify a signed anchor with this Ed25519 public key (PEM or raw)",
         is_eager=True,
     ),
     require_complete: bool = typer.Option(
@@ -1998,7 +2004,18 @@ def audit_verify(
     load_settings()
     chain = AuditChain(_open_store(db))
     try:
-        expected = AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
+        if public_key is not None and checkpoint is None:
+            raise typer.BadParameter(
+                "--public-key requires --checkpoint naming a signed anchor"
+            )
+        expected: Optional[AuditCheckpoint] = None
+        if checkpoint and public_key is not None:
+            from .memory.audit_sign import read_anchor, verify_checkpoint_anchor
+
+            anchor = read_anchor(checkpoint)
+            expected = verify_checkpoint_anchor(anchor, public_key)
+        else:
+            expected = AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
         report = chain.verify(
             checkpoint=expected, require_complete=require_complete, as_of=stamp
         )
@@ -2212,6 +2229,131 @@ def audit_export(
     chain = AuditChain(_open_store(db))
     checkpoint = chain.export(out, as_of=stamp)
     typer.echo(f"exported {checkpoint.count} entries to {out}")
+
+
+def _audit_signing_key(key: Optional[str]) -> tuple[str, str]:
+    """Resolve the signing key path and key id, refusing an anonymous key."""
+
+    source = key or os.environ.get("JANUS_AUDIT_KEY")
+    if not source:
+        raise typer.BadParameter(
+            "provide --key or set JANUS_AUDIT_KEY to a file holding an Ed25519 "
+            "private key (PEM or raw 32-byte seed)"
+        )
+    return source, os.environ.get("JANUS_AUDIT_KEY_ID") or "local"
+
+
+@audit_app.command("checkpoint")
+def audit_checkpoint(
+    out: Path = typer.Option(..., "--out", help="Destination anchor JSON file"),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Anchor only the prefix recorded at or before this instant",
+        callback=_audit_as_of_callback,
+    ),
+    key: Optional[str] = typer.Option(
+        None,
+        "--key",
+        help="Ed25519 private key file (PEM or raw seed); defaults to JANUS_AUDIT_KEY",
+    ),
+    key_id: Optional[str] = typer.Option(
+        None, "--key-id", help="Key id recorded in the anchor"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign the chain head with Ed25519 and write an offline anchor.
+
+    The anchor is small enough to publish, email or copy to object storage. A
+    verifier needs only the public key, so possession of the store is no longer
+    enough to rewrite history unseen.
+    """
+
+    from .memory.audit_sign import sign_checkpoint, write_anchor
+
+    source, default_key_id = _audit_signing_key(key)
+    stamp = _as_of_option(as_of) if as_of else None
+    load_settings()
+    chain = AuditChain(_open_store(db))
+    try:
+        checkpoint = chain.checkpoint(as_of=stamp)
+        anchor = sign_checkpoint(
+            checkpoint,
+            source,
+            key_id=key_id or default_key_id,
+        )
+    except AuditError as exc:
+        typer.echo(f"audit checkpoint refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    write_anchor(anchor, out)
+    payload = {
+        "status": "signed",
+        "algorithm": anchor["algorithm"],
+        "key_id": anchor["key_id"],
+        "count": checkpoint.count,
+        "head_seq": checkpoint.head_seq,
+        "head_hash": checkpoint.head_hash,
+        "out": str(out),
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"audit anchor signed: {checkpoint.count} entries, "
+            f"head {checkpoint.head_hash[:12]} key {anchor['key_id']} -> {out}"
+        )
+
+
+@audit_app.command("anchor")
+def audit_anchor(
+    source: Path = typer.Option(
+        ..., "--source", help="Checkpoint or audit export to re-sign"
+    ),
+    out: Path = typer.Option(..., "--out", help="Destination anchor JSON file"),
+    key: Optional[str] = typer.Option(
+        None,
+        "--key",
+        help="Ed25519 private key file (PEM or raw seed); defaults to JANUS_AUDIT_KEY",
+    ),
+    key_id: Optional[str] = typer.Option(
+        None, "--key-id", help="Key id recorded in the anchor"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign an existing checkpoint or audit export as an offline anchor."""
+
+    from .memory.audit_sign import sign_checkpoint, write_anchor
+
+    key_source, default_key_id = _audit_signing_key(key)
+    load_settings()
+    try:
+        checkpoint = AuditChain.checkpoint_from_file(source, allow_signed=True)
+        anchor = sign_checkpoint(
+            checkpoint,
+            key_source,
+            key_id=key_id or default_key_id,
+        )
+    except AuditError as exc:
+        typer.echo(f"audit anchor refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    write_anchor(anchor, out)
+    payload = {
+        "status": "signed",
+        "algorithm": anchor["algorithm"],
+        "key_id": anchor["key_id"],
+        "count": checkpoint.count,
+        "head_seq": checkpoint.head_seq,
+        "head_hash": checkpoint.head_hash,
+        "out": str(out),
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"audit anchor signed: {checkpoint.count} entries, "
+            f"head {checkpoint.head_hash[:12]} key {anchor['key_id']} -> {out}"
+        )
 
 
 def _share_signer(key_id: str):
