@@ -254,6 +254,7 @@ audit_app = typer.Typer(
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
 transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
 consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
+fx_app = typer.Typer(help="Record and resolve point-in-time FX rates.")
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
@@ -305,6 +306,7 @@ app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
+app.add_typer(fx_app, name="fx")
 app.add_typer(eval_app, name="eval")
 eval_app.add_typer(packs_app, name="packs")
 app.add_typer(retrieve_app, name="retrieve")
@@ -4346,6 +4348,122 @@ def consensus_surprise(
             f"{result.direction} actual={result.actual:.6g} "
             f"estimate={result.estimate:.6g} surprise={result.surprise:+.6g} "
             f"surprise_pct={pct}"
+        )
+
+
+def _fx_error(exc: Exception) -> None:
+    from .data.fx import FxError
+
+    if isinstance(exc, FxError):
+        typer.echo(f"error [{exc.code}]: {exc.detail}", err=True)
+        raise typer.Exit(code=2)
+    raise exc
+
+
+@fx_app.command("add")
+def fx_add(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    rate: float = typer.Option(..., "--rate", help="Units of quote per one base"),
+    as_of: str = typer.Option(..., "--as-of", help="Publication timestamp"),
+    source: str = typer.Option("manual", "--source", help="Where the rate came from"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Record one published FX rate at an explicit instant."""
+
+    from .data.fx import FxError, FxRateStore
+
+    stamp = _stamp_option(as_of)
+    try:
+        stored = FxRateStore(_open_store(db)).record(
+            base, quote, stamp, rate, source=source
+        )
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json(stored.to_dict())
+    else:
+        typer.echo(
+            f"{stored.base}/{stored.quote} {stored.rate:.6g} "
+            f"as_of={stored.as_of.isoformat()} source={stored.source}"
+        )
+
+
+@fx_app.command("rate")
+def fx_rate(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    amount: Optional[float] = typer.Option(None, "--amount", help="Amount to convert"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Resolve the latest FX rate at a cut and optionally convert an amount."""
+
+    from .data.fx import FxError, FxRateStore
+
+    stamp = _stamp_option(as_of)
+    store = FxRateStore(_open_store(db))
+    try:
+        if amount is None:
+            rate, derived = store.rate(base, quote, stamp)
+            payload = {**rate.to_dict(), "derived": derived}
+        else:
+            payload = store.convert(amount, base, quote, stamp)
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json(payload)
+    elif amount is None:
+        typer.echo(
+            f"{payload['base']}/{payload['quote']} {payload['rate']:.6g} "
+            f"as_of={payload['as_of']} derived={payload['derived']} "
+            f"source={payload['source']}"
+        )
+    else:
+        typer.echo(
+            f"{payload['amount']:.6g} {payload['base']} = "
+            f"{payload['converted']:.6g} {payload['quote']} "
+            f"(rate {payload['rate']:.6g} at {payload['rate_as_of']}, "
+            f"{payload['derived']})"
+        )
+
+
+@fx_app.command("history")
+def fx_history(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    before: Optional[str] = typer.Option(
+        None, "--before", help="Only rows published at or before this instant"
+    ),
+    limit: int = typer.Option(20, "--limit", help="Maximum rows (newest first)"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List stored observations for one pair, newest first."""
+
+    from .data.fx import FxError, FxRateStore
+
+    cut = _stamp_option(before, "--before") if before else None
+    try:
+        rows = FxRateStore(_open_store(db)).history(
+            base, quote, before=cut, limit=limit
+        )
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json([row.to_dict() for row in rows])
+        return
+    if not rows:
+        typer.echo(f"no {base}/{quote} rates recorded")
+        return
+    for row in rows:
+        typer.echo(
+            f"{row.as_of.isoformat()}  {row.rate:.6g}  source={row.source}"
         )
 
 

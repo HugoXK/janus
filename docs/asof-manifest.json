@@ -221,6 +221,15 @@
   "fundamentals quality": {
     "as_of": "--as-of"
   },
+  "fx add": {
+    "as_of": "--as-of"
+  },
+  "fx history": {
+    "time_free": "List stored observations for one pair, newest first \u2014 it records or resolves a published rate at the caller's instant rather than selecting a view"
+  },
+  "fx rate": {
+    "as_of": "--as-of"
+  },
   "ingest": {
     "time_free": "Fetch observations from a shipped adapter and write them to the store \u2014 it fetches an explicit window from a source and writes it; it selects no stored view"
   },
