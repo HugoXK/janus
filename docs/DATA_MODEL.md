@@ -21,9 +21,8 @@ at the requested `as_of` time.**
 ### Postgres bootstrap
 
 `scripts/postgres_bootstrap.py` makes the v1 DDL runnable on Postgres without
-changing the store engine. It covers `MIGRATIONS[0]` plus the
-`schema_migrations` table; v2 and later carry SQLite-only `AUTOINCREMENT`,
-pragmas and triggers and are out of scope.
+changing the store engine: `MIGRATIONS[0]` plus `schema_migrations`. v2+ carry
+SQLite-only `AUTOINCREMENT`, pragmas and triggers and are out of scope.
 
 ```bash
 python scripts/postgres_bootstrap.py --emit > janus-v1.sql
@@ -33,9 +32,10 @@ python scripts/postgres_bootstrap.py --dsn postgresql://user:pass@localhost/janu
 `--emit` needs no driver or network and writes the statements to stdout.
 `--apply` imports `psycopg` on demand and runs every statement in one
 transaction; a missing driver is exit `2` with an install hint, never a
-traceback. A failed apply masks quoted and URI-shaped driver text, so the DSN
-and password stay out of output. SQLite remains the only registered backend, so
-`postgresql://` is still refused by `resolve_backend` until the engine work lands.
+traceback. A failed apply masks the DSN itself, quoted tokens and URI-shaped
+driver text, so the DSN and a quoted password stay out of output. SQLite remains
+the only registered backend, so `postgresql://` is still refused by
+`resolve_backend` until the engine work lands.
 
 ## Tables
 

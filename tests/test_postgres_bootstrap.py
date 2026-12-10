@@ -42,17 +42,20 @@ def test_apply_refuses_a_non_postgres_dsn(dsn: str) -> None:
 
 def test_apply_never_echoes_a_malformed_postgres_dsn() -> None:
     pytest.importorskip("psycopg", reason="psycopg is not installed")
-    result = _run("--apply", "--dsn", "postgresql://user:s3cr3t@[bad/db")
+    result = _run("--apply", "--dsn", 'postgresql://user:pa"ss@[bad/db')
     assert result.returncode == 2
-    assert "s3cr3t" not in result.stderr and "postgresql://" not in result.stderr
+    for part in ("pa", "ss@", "bad/db", "postgresql://"):
+        assert part not in result.stderr
 
 
-@pytest.mark.parametrize("message", [
-    'invalid URI: "postgresql://user:s3cr3t@[bad/db"',
-    'unexpected spaces found in "my s3cr3t"',
+@pytest.mark.parametrize("message,dsn", [
+    ('invalid URI: "postgresql://user:s3cr3t@[bad/db"', "postgresql://user:s3cr3t@[bad/db"),
+    ('invalid URI: "postgresql://user:pa"ss@[bad/db"', 'postgresql://user:pa"ss@[bad/db'),
+    ('unexpected spaces found in "my s3cr3t"', "postgresql://user:my s3cr3t@[bad/db"),
 ])
-def test_redacted_masks_the_dsn_and_a_quoted_password(message: str) -> None:
-    assert "s3cr3t" not in _redacted(message) and "postgresql://" not in _redacted(message)
+def test_redacted_masks_the_dsn_and_a_quoted_password(message: str, dsn: str) -> None:
+    out = _redacted(message, dsn)
+    assert "postgresql://" not in out and "s3cr3t" not in out and "ss@" not in out
 
 
 def test_usage_errors() -> None:
@@ -60,8 +63,7 @@ def test_usage_errors() -> None:
     assert result.returncode == 2 and "--apply requires --dsn" in result.stderr
     result = _run("--emit", "--dsn", "postgresql://user:pass@localhost/janus")
     assert result.returncode == 2 and "only applies with --apply" in result.stderr
-    result = _run("--emit", "--apply", "--dsn", "postgresql://user:pass@localhost/janus")
-    assert result.returncode == 2
+    assert _run("--emit", "--apply", "--dsn", "postgresql://u:p@h/db").returncode == 2
 
 
 @pytest.mark.skipif(not os.environ.get("JANUS_POSTGRES_DSN"), reason="JANUS_POSTGRES_DSN is not set")

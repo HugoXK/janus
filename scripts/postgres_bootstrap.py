@@ -38,10 +38,11 @@ _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
 _URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
 
 
-def _redacted(message: str) -> str:
-    """Mask quoted and URI-shaped tokens: driver errors quote the DSN or secret."""
+def _redacted(message: str, dsn: str = "") -> str:
+    """Mask the DSN itself, then any quoted or URI-shaped token the driver echoed."""
 
-    text = re.sub(r'"[^"\n]*"', "<redacted>", message)
+    text = message.replace(dsn, "<redacted-dsn>") if dsn else message
+    text = re.sub(r'"[^"\n]*"', "<redacted>", text)
     return " ".join(_URI.sub("<redacted-uri>", text).split()) or "no detail"
 
 
@@ -57,11 +58,8 @@ def _apply(dsn: str) -> int:
     try:
         import psycopg  # type: ignore[import-not-found]
     except ImportError:
-        print(
-            "error: postgres driver not installed (pip install psycopg); "
-            "--emit needs no driver",
-            file=sys.stderr,
-        )
+        print("error: postgres driver not installed (pip install psycopg); "
+              "--emit needs no driver", file=sys.stderr)
         return 2
 
     batch = statements()
@@ -72,7 +70,7 @@ def _apply(dsn: str) -> int:
                     cursor.execute(statement)
     except Exception as exc:  # psycopg's error hierarchy is driver-specific
         # Never echo the driver's message raw: it quotes the DSN or the password.
-        print(f"error: postgres apply failed: {_redacted(str(exc))}", file=sys.stderr)
+        print(f"error: postgres apply failed: {_redacted(str(exc), dsn)}", file=sys.stderr)
         return 2
     print(f"applied {len(batch)} statements")
     return 0
