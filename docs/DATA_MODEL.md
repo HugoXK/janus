@@ -497,8 +497,10 @@ or truncated before completion, so an interrupted backup leaves either the
 previous complete file (with `--force`) or no target at all — never a readable
 partial database at the restore path. The live store is refused as its own
 target, because replacing it would discard the connection the copy is reading
-from. If the process is killed mid-backup, delete the leftover `.tmp` before
-retrying.
+from. The temporary is floored to `0600` before the rename, and a replace that
+fails removes it along with any `-wal`/`-shm` it left, so a reported failure
+does not leave a world-readable copy of the whole store behind. If the process
+is killed mid-backup, delete the leftover `.tmp` before retrying.
 
 ### Verify and restore
 
@@ -520,11 +522,16 @@ destination, so a corrupt source or an interrupted copy leaves an existing
 destination byte-identical. The report names both paths, the byte count and the
 schema version.
 
-Both replace paths also delete stale `<path>-wal` and `<path>-shm` siblings
-before the rename. A WAL is replayed by page number, not by database identity,
-so leaving an old sidecar next to a new main file would apply the old frames to
-the restored pages. The destination is being discarded anyway, so its
-uncommitted tail goes with it.
+Both replace paths move stale `<path>-wal` and `<path>-shm` siblings aside to
+`<path><suffix>.replace.held` before the rename, and put them back if the
+rename fails. A WAL is replayed by page number, not by database identity, so
+leaving an old sidecar next to a new main file would apply the old frames to
+the restored pages; the destination is being discarded anyway, so a *successful*
+replace drops the held copy with its uncommitted tail. A failed one restores
+it, because that held file is the only copy of the destination's committed
+tail. A held name left behind by an interrupted replace is refused rather than
+overwritten — move it aside by hand before retrying; a replace that reads it
+can never be the one that deletes it.
 
 The restore replaces the file on disk; it does not coordinate with a process
 that still has the old inode open. Close any `janus serve`, scheduled brief, or

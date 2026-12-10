@@ -2681,8 +2681,8 @@ def db_backup(
 
     try:
         target = backup(_open_store(db), out, force=force)
-    except (BackupError, FileExistsError) as exc:
-        typer.echo(str(exc), err=True)
+    except (BackupError, FileExistsError, RestoreError, OSError, sqlite3.Error) as exc:
+        typer.echo(f"backup failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"wrote {target}")
 
@@ -2723,8 +2723,8 @@ def db_restore(
 
     try:
         payload = restore(backup_file, to, force=force)
-    except RestoreError as exc:
-        typer.echo(str(exc), err=True)
+    except (RestoreError, OSError, sqlite3.Error) as exc:
+        typer.echo(f"restore failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))

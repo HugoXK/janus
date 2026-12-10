@@ -17,6 +17,7 @@ from janus.memory import maintenance
 from janus.memory.maintenance import (
     CONTROL_PLANE_TABLES,
     BackupError,
+    ParkedSidecarError,
     RestoreError,
     _table_names,
     backup,
@@ -379,7 +380,11 @@ def test_restore_writes_a_verified_copy(tmp_path) -> None:
     restored = JanusStore(restored_path)
     assert stats(restored)["total_rows"] == 2
     assert restored.get_observation("news") is not None
-    assert not restored_path.with_name(restored_path.name + ".restore.tmp").exists()
+    temporary = restored_path.with_name(restored_path.name + ".restore.tmp")
+    assert not temporary.exists()
+    # The copy's own sidecars belong to no database once it is renamed away.
+    assert not temporary.with_name(temporary.name + "-wal").exists()
+    assert not temporary.with_name(temporary.name + "-shm").exists()
 
 
 def test_restore_refuses_a_corrupt_backup_and_leaves_the_target_untouched(
@@ -685,7 +690,9 @@ def test_foreign_key_violations_are_reported_not_a_traceback(tmp_path) -> None:
     assert report.foreign_key_errors[0]["parent"] == "parent"
 
 
-def test_a_failed_sidecar_park_restores_the_ones_already_held(tmp_path) -> None:
+def test_a_failed_sidecar_park_restores_the_ones_already_held(
+    tmp_path, monkeypatch
+) -> None:
     store = _seed(tmp_path / "janus.db")
     target = tmp_path / "backup.db"
     target.write_bytes(b"old database")
@@ -693,14 +700,132 @@ def test_a_failed_sidecar_park_restores_the_ones_already_held(tmp_path) -> None:
     shm = target.with_name(target.name + "-shm")
     wal.write_bytes(b"committed tail")
     shm.write_bytes(b"stale shm")
-    # A directory at the parked -shm path makes the second rename fail after
-    # the -wal has already been moved aside.
-    target.with_name(target.name + "-shm" + ".replace.held").mkdir()
 
-    with pytest.raises(OSError):
+    # Fail only the -shm rename, so the -wal has already been moved aside when
+    # the second park fails and has to be put back.
+    real_replace = maintenance.os.replace
+
+    def _refuse_the_shm_park(source, destination):
+        if Path(source) == shm:
+            raise PermissionError("sidecar park refused")
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(maintenance.os, "replace", _refuse_the_shm_park)
+
+    with pytest.raises(PermissionError, match="sidecar park refused"):
         backup(store, target, force=True)
 
     assert target.read_bytes() == b"old database"
     assert wal.read_bytes() == b"committed tail"
     assert not target.with_name(target.name + "-wal" + ".replace.held").exists()
     assert shm.read_bytes() == b"stale shm"
+
+
+def test_a_stale_held_sidecar_is_refused_not_overwritten(tmp_path) -> None:
+    """The only copy of a destination WAL tail must not be renamed over."""
+
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    target.write_bytes(b"old database")
+    wal = target.with_name(target.name + "-wal")
+    wal.write_bytes(b"fresh tail")
+    held = target.with_name(target.name + "-wal" + ".replace.held")
+    held.write_bytes(b"STALE-COMMITTED-TAIL-FROM-A-CRASHED-REPLACE")
+
+    with pytest.raises(ParkedSidecarError, match="interrupted replace"):
+        backup(store, target, force=True)
+
+    assert held.read_bytes() == b"STALE-COMMITTED-TAIL-FROM-A-CRASHED-REPLACE"
+    assert wal.read_bytes() == b"fresh tail"
+    assert target.read_bytes() == b"old database"
+
+
+def test_restore_refuses_a_stale_held_sidecar(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"old database")
+    destination.with_name(destination.name + "-wal").write_bytes(b"fresh tail")
+    held = destination.with_name(destination.name + "-wal" + ".replace.held")
+    held.write_bytes(b"STALE-COMMITTED-TAIL-FROM-A-CRASHED-REPLACE")
+
+    with pytest.raises(ParkedSidecarError, match="interrupted replace"):
+        restore(target, destination, force=True)
+
+    assert held.read_bytes() == b"STALE-COMMITTED-TAIL-FROM-A-CRASHED-REPLACE"
+    assert destination.read_bytes() == b"old database"
+    assert not destination.with_name(destination.name + ".restore.tmp").exists()
+
+
+def test_a_failed_backup_replace_leaves_no_readable_copy(tmp_path, monkeypatch) -> None:
+    """A replace that fails leaves no full-store temp for anyone to read."""
+
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    target.write_bytes(b"old database")
+    temporary = target.with_name(target.name + ".tmp")
+    seen: dict[str, int | bool] = {}
+
+    def _refuse_the_replace(temp, path):
+        seen["mode"] = stat.S_IMODE(temp.stat().st_mode)
+        seen["exists_at_replace"] = temp.exists()
+        raise PermissionError("replace refused")
+
+    monkeypatch.setattr(maintenance, "_replace_main_file", _refuse_the_replace)
+
+    with pytest.raises(PermissionError, match="replace refused"):
+        backup(store, target, force=True)
+
+    assert seen == {"mode": 0o600, "exists_at_replace": True}
+    assert target.read_bytes() == b"old database"
+    assert not temporary.exists()
+    assert not temporary.with_name(temporary.name + "-wal").exists()
+    assert not temporary.with_name(temporary.name + "-shm").exists()
+
+
+def test_db_cli_backup_failure_is_a_message_not_a_traceback(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path).close()
+    monkeypatch.setenv("JANUS_DB", str(path))
+    directory = tmp_path / "adir"
+    directory.mkdir()
+
+    result = runner.invoke(app, ["db", "backup", str(directory), "--force"])
+
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert "backup failed" in result.output
+    assert not directory.with_name(directory.name + ".tmp").exists()
+
+
+def test_a_failed_unpark_does_not_mask_the_replace_error(tmp_path, monkeypatch) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = backup(store, tmp_path / "backup.db")
+    destination = tmp_path / "live.db"
+    destination.write_bytes(b"old database")
+    wal = destination.with_name(destination.name + "-wal")
+    wal.write_bytes(b"committed tail")
+
+    real_replace = maintenance.os.replace
+
+    def _refuse(src, dst):
+        if Path(dst) == destination:
+            raise PermissionError("replace refused")
+        if Path(dst) == wal:
+            raise PermissionError("unpark refused")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(maintenance.os, "replace", _refuse)
+
+    with pytest.raises(PermissionError, match="replace refused"):
+        restore(target, destination, force=True)
+
+    assert destination.read_bytes() == b"old database"
+    held = destination.with_name(destination.name + "-wal" + ".replace.held")
+    # The payload is still the only copy of the tail, so it stays at the held
+    # path rather than being dropped while the unpark is broken.
+    assert held.read_bytes() == b"committed tail"
+    assert not wal.exists()
+

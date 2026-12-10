@@ -47,6 +47,10 @@ class RestoreError(RuntimeError):
     """A backup cannot be verified, or the destination cannot be replaced."""
 
 
+class ParkedSidecarError(RestoreError):
+    """A replace would overwrite a sidecar an interrupted replace left parked."""
+
+
 def _store_path(target: StoreOrPath) -> str:
     if isinstance(target, JanusStore):
         return target.path
@@ -126,6 +130,10 @@ def _park_sidecars(path: Path) -> list[tuple[Path, Path]]:
     sidecar must not survive next to a new main file. It is also the
     destination's committed tail, so it is only *held*, never deleted: a rename
     that fails has to put it back, and a rename that succeeds drops it.
+
+    A held name that already exists is refused rather than overwritten: it is
+    the only copy of a tail left by an interrupted replace, and ``os.replace``
+    would destroy it without ever reading it back.
     """
 
     parked: list[tuple[Path, Path]] = []
@@ -133,6 +141,12 @@ def _park_sidecars(path: Path) -> list[tuple[Path, Path]]:
         sidecar = path.with_name(path.name + suffix)
         if sidecar.exists():
             held = path.with_name(path.name + suffix + PARKED_SUFFIX)
+            if held.exists():
+                raise ParkedSidecarError(
+                    f"a sidecar from an interrupted replace is still parked at "
+                    f"{held}; move it aside (restore it by hand, or delete it "
+                    f"once the destination is known good) before replacing {path}"
+                )
             try:
                 os.replace(sidecar, held)
             except BaseException:
@@ -161,6 +175,13 @@ def _drop_parked_sidecars(parked: list[tuple[Path, Path]]) -> None:
         held.unlink(missing_ok=True)
 
 
+def _drop_sidecars(path: Path) -> None:
+    """Remove the ``-wal``/``-shm`` siblings of a scratch copy that is gone."""
+
+    for suffix in SIDECAR_SUFFIXES:
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
 def _replace_main_file(temporary: Path, path: Path) -> None:
     """Replace ``path`` with ``temporary`` without losing its sidecars.
 
@@ -173,7 +194,13 @@ def _replace_main_file(temporary: Path, path: Path) -> None:
     try:
         os.replace(temporary, path)
     except BaseException:
-        _unpark_sidecars(parked)
+        try:
+            _unpark_sidecars(parked)
+        except OSError:
+            # Putting the payload back failed too. The rename error is what the
+            # caller acts on, so it is the one that propagates; the held copy
+            # stays where a later run refuses to overwrite it.
+            pass
         raise
     _drop_parked_sidecars(parked)
 
@@ -206,12 +233,22 @@ def backup(store: JanusStore, target: Path, *, force: bool = False) -> Path:
     except BaseException:
         destination.close()
         temporary.unlink(missing_ok=True)
+        _drop_sidecars(temporary)
         raise
     destination.close()
-    _replace_main_file(temporary, path)
-    # The dump holds the whole store. sqlite3 creates its file with 0o666, so
-    # under a 0o002 umask the finished backup would otherwise be world-readable.
-    os.chmod(path, 0o600)
+    # The dump holds the whole store and sqlite3 creates it with 0o666, so a
+    # temp that survives a failed replace must already be private: the rename
+    # is not allowed to be the only step that floors the mode.
+    os.chmod(temporary, 0o600)
+    try:
+        _replace_main_file(temporary, path)
+    except BaseException:
+        # A replace that failed leaves the full copy at <target>.tmp; keeping a
+        # complete store there after telling the caller the backup failed is a
+        # leak, not a retry aid, so it goes with the error.
+        temporary.unlink(missing_ok=True)
+        _drop_sidecars(temporary)
+        raise
     return path
 
 
@@ -335,8 +372,13 @@ def restore(
         # store group- or world-readable.
         os.chmod(temporary, 0o600)
         _replace_main_file(temporary, dest)
+        # Opening the copy as a database lets SQLite leave its own -wal/-shm
+        # beside the temporary path. They belong to no database once the main
+        # file has moved, and a 0o644 sidecar next to a 0o600 store is a leak.
+        _drop_sidecars(temporary)
     except BaseException:
         temporary.unlink(missing_ok=True)
+        _drop_sidecars(temporary)
         raise
 
     return {
