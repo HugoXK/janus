@@ -19,6 +19,7 @@ failure leaves the database unchanged. The script never prints the DSN.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -39,6 +40,10 @@ def statements() -> list[str]:
             f"error: expected migration {PORTABLE_VERSION}, found {migration.version}"
         )
     body = migration.sql + "\n" + MIGRATIONS_TABLE
+    # A bare ";" split is valid only because v1 has no semicolon inside a
+    # literal or a comment. A later default value that contains one would be
+    # cut in half and fail as a syntax error, so that migration needs a real
+    # splitter rather than this one.
     parts = [part.strip() for part in body.split(";")]
     return [part for part in parts if part]
 
@@ -47,10 +52,21 @@ def render() -> str:
     return ";\n".join(statements()) + ";\n"
 
 
+_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
+
+
+def _named_scheme(dsn: str) -> str:
+    """The scheme alone: a wrong DSN must never echo its userinfo or password."""
+
+    match = _SCHEME.match(dsn)
+    return repr(match.group(1).lower()) if match else "no scheme"
+
+
 def _apply(dsn: str) -> int:
     if not dsn.startswith("postgresql://"):
         print(
-            f"error: unsupported dsn {dsn!r}; expected postgresql://...",
+            f"error: unsupported dsn scheme {_named_scheme(dsn)}; "
+            "expected postgresql://...",
             file=sys.stderr,
         )
         return 2

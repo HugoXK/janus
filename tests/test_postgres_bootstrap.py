@@ -52,7 +52,17 @@ def test_apply_refuses_a_non_postgres_dsn() -> None:
     result = _run("--apply", "--dsn", "sqlite:///tmp/janus.db")
     assert result.returncode == 2
     assert "unsupported dsn" in result.stderr
-    assert "sqlite:///" in result.stderr
+    assert "sqlite" in result.stderr
+    assert "sqlite:///" not in result.stderr
+
+
+def test_apply_never_echoes_the_credentials_of_a_wrong_dsn() -> None:
+    result = _run("--apply", "--dsn", "mysql://user:hunter2@host/db")
+    assert result.returncode == 2
+    assert "hunter2" not in result.stderr
+    assert "user" not in result.stderr
+    assert "unsupported dsn" in result.stderr
+    assert "mysql" in result.stderr
 
 
 def test_apply_without_a_dsn_is_a_usage_error() -> None:
