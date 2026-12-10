@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pandas as pd
+import pytest
 
-from janus.data.yfinance_source import YFinanceSource
+from janus.data.calendars import CalendarStore
+from janus.data.yfinance_source import YFinanceSource, resolve_ticker_market
+from janus.markets import MARKETS
 from janus.memory.models import ObservationKind
 
 
@@ -80,3 +84,63 @@ def test_empty_frame_returns_nothing() -> None:
         datetime(2026, 1, 4, tzinfo=timezone.utc),
     )
     assert rows == []
+
+
+def test_hk_ticker_is_quoted_in_hkd_and_passes_through_unchanged() -> None:
+    seen: list[str] = []
+
+    def fetch(ticker: str, start, end):
+        seen.append(ticker)
+        return _frame()
+
+    rows = YFinanceSource(history_fetcher=fetch).fetch(
+        "0700.HK",
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 4, tzinfo=timezone.utc),
+    )
+    assert seen == ["0700.HK"]
+    assert {row.unit for row in rows} == {"HKD"}
+
+
+def test_us_ticker_keeps_the_existing_usd_unit() -> None:
+    rows = YFinanceSource(history_fetcher=lambda ticker, start, end: _frame()).fetch(
+        "AAPL",
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 4, tzinfo=timezone.utc),
+    )
+    assert {row.unit for row in rows} == {"USD"}
+
+
+def test_a_market_code_or_alias_resolves_to_the_same_registry_row() -> None:
+    assert resolve_ticker_market("0700.HK") is MARKETS["XHKG"]
+    assert resolve_ticker_market("XHKG") is MARKETS["XHKG"]
+    assert resolve_ticker_market("HKEX") is MARKETS["XHKG"]
+    assert resolve_ticker_market("600519.SS") is MARKETS["XSHG"]
+
+
+def test_an_unknown_suffix_is_refused_before_any_fetch() -> None:
+    calls: list[str] = []
+
+    def fetch(ticker: str, start, end):
+        calls.append(ticker)
+        return _frame()
+
+    source = YFinanceSource(history_fetcher=fetch)
+    with pytest.raises(ValueError, match=r"\.HK"):
+        source.fetch(
+            "0700.XX",
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+            datetime(2026, 1, 4, tzinfo=timezone.utc),
+        )
+    assert calls == []
+
+
+def test_xhkg_calendar_session_keeps_its_timezone_and_status() -> None:
+    store = CalendarStore(Path(__file__).parents[1] / "examples" / "calendars")
+    session = store.session(
+        "XHKG",
+        date(2026, 1, 15),
+        as_of=datetime(2026, 1, 20, tzinfo=timezone.utc),
+    )
+    assert session.timezone == "Asia/Hong_Kong"
+    assert session.status == "session"

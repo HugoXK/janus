@@ -270,8 +270,9 @@ class TeamAuth:
         *,
         audit: Optional[DenialAudit] = None,
         clock: Callable[[], float] = time.monotonic,
+        oidc: Optional[Any] = None,
     ) -> None:
-        if not tokens:
+        if not tokens and oidc is None:
             raise ValueError("no team tokens configured; refusing to start")
         records: dict[str, TokenRecord] = {}
         seen_ids: set[str] = set()
@@ -304,6 +305,11 @@ class TeamAuth:
         self._windows: dict[str, deque[float]] = {
             digest: deque() for digest in records
         }
+        # OIDC subjects are not provisioned, so their windows are created on
+        # first use. Keyed by subject, not by token, so a reissued JWT shares
+        # the caller's budget.
+        self._oidc_windows: dict[str, deque[float]] = {}
+        self.oidc = oidc
         self._lock = threading.Lock()
         self.audit = audit if audit is not None else DenialAudit()
         self._clock = clock
@@ -320,6 +326,7 @@ class TeamAuth:
         *,
         audit: Optional[DenialAudit] = None,
         clock: Callable[[], float] = time.monotonic,
+        oidc_clock: Callable[[], float] = time.time,
     ) -> "TeamAuth":
         """Build from ``{"tokens": {token_id: {"token", "scopes", ...}}}``.
 
@@ -329,10 +336,24 @@ class TeamAuth:
 
         if not isinstance(config, Mapping):
             raise ValueError("team token config must be a JSON object")
-        entries = config.get("tokens", config)
+        oidc = None
+        oidc_raw = config.get("oidc")
+        if oidc_raw is not None:
+            from .oidc import OIDCVerifier
+
+            try:
+                oidc = OIDCVerifier.from_config(oidc_raw, clock=oidc_clock)
+            except ValueError as exc:
+                raise ValueError(f"oidc: {exc}") from exc
+        if "tokens" in config:
+            entries = config.get("tokens")
+        elif oidc is not None:
+            entries = {}
+        else:
+            entries = config
         if not isinstance(entries, Mapping):
             raise ValueError("'tokens' must be an object keyed by token id")
-        if not entries:
+        if not entries and oidc is None:
             raise ValueError("no team tokens configured; refusing to start")
         tokens: dict[str, TokenRecord] = {}
         secret_owner: dict[str, str] = {}
@@ -374,7 +395,7 @@ class TeamAuth:
             tokens[raw] = TokenRecord(
                 token_id=token_id, scopes=scopes, rate_limit_per_min=limit
             )
-        return cls(tokens, audit=audit, clock=clock)
+        return cls(tokens, audit=audit, clock=clock, oidc=oidc)
 
     def _deny(
         self,
@@ -441,6 +462,19 @@ class TeamAuth:
         window.append(now)
         return None
 
+    def _check_oidc_rate(self, subject: str) -> Optional[int]:
+        """One sliding window per OIDC subject, at the default budget."""
+
+        now = self._clock()
+        window = self._oidc_windows.setdefault(subject, deque())
+        while window and window[0] <= now - WINDOW_SECONDS:
+            window.popleft()
+        if len(window) >= DEFAULT_RATE_LIMIT_PER_MIN:
+            retry_after = math.ceil(window[0] + WINDOW_SECONDS - now)
+            return max(1, retry_after)
+        window.append(now)
+        return None
+
     def authorize(
         self,
         headers: Mapping[str, str],
@@ -465,6 +499,41 @@ class TeamAuth:
         token = parts[1]
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         record = self._records.get(digest)
+        if record is None and self.oidc is not None:
+            try:
+                principal = self.oidc.verify(token)
+            except AuthError as exc:
+                if exc.status == 403:
+                    raise self._deny(
+                        403,
+                        exc.reason,
+                        route=route,
+                        supplied=token,
+                        required=required,
+                    ) from exc
+                self._refuse_unresolved(
+                    exc.reason, route=route, supplied=token, required=required
+                )
+            if not principal.scopes.allows(required):
+                raise self._deny(
+                    403,
+                    "insufficient_scope",
+                    route=route,
+                    supplied=token,
+                    required=required,
+                )
+            with self._lock:
+                retry_after = self._check_oidc_rate(principal.token_id)
+            if retry_after is not None:
+                raise self._deny(
+                    429,
+                    "rate_limited",
+                    route=route,
+                    supplied=token,
+                    required=required,
+                    retry_after=retry_after,
+                )
+            return principal
         if record is None:
             self._refuse_unresolved(
                 "unknown_token", route=route, supplied=token, required=required

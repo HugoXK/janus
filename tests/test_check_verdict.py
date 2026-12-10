@@ -111,6 +111,7 @@ def _claim(
     }
     if created_at is not None:
         row["created_at"] = created_at
+        row["updated_at"] = created_at
     return row
 
 

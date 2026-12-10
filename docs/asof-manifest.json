@@ -158,6 +158,9 @@
   "eval stockbench": {
     "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
+  "eval verify-leaderboard": {
+    "time_free": "Verify a detached leaderboard signature offline \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "events apply": {
     "time_free": "Read one template cell; a missing or thin cell exits 3 instead of guessing \u2014 it resolves supplied identifiers against stored records rather than selecting a view"
   },
@@ -242,6 +245,12 @@
   "license check": {
     "time_free": "Fail when a shipped adapter has no posture or an override is invalid \u2014 it reports package metadata rather than store rows"
   },
+  "license entitlement": {
+    "as_of": "--as-of"
+  },
+  "license entitlements": {
+    "as_of": "--as-of"
+  },
   "license list": {
     "time_free": "List every source posture in stable source order \u2014 it reports package metadata rather than store rows"
   },
@@ -287,6 +296,9 @@
   "model show": {
     "time_free": "Show one stored model artifact \u2014 the model registry is current registrations with no as-of column"
   },
+  "narrate": {
+    "as_of": "--as-of"
+  },
   "options implied": {
     "as_of": "--as-of"
   },
@@ -317,6 +329,9 @@
   "portfolio rebalance": {
     "as_of": "--as-of"
   },
+  "portfolio risk": {
+    "as_of": "--as-of"
+  },
   "portfolio show": {
     "as_of": "--as-of"
   },
@@ -335,6 +350,9 @@
   "release manifest": {
     "time_free": "Write a deterministic manifest for the artifacts in --dist \u2014 it signs, packs, or verifies release artifacts and reads no market store"
   },
+  "release sign-asym": {
+    "time_free": "Sign the manifest with an RSA private key and publish the envelope \u2014 it signs, packs, or verifies release artifacts and reads no market store"
+  },
   "release verify": {
     "time_free": "Verify --dist against its manifest; one changed byte fails \u2014 it signs, packs, or verifies release artifacts and reads no market store"
   },
@@ -348,6 +366,15 @@
     "as_of": "--as-of"
   },
   "retention run": {
+    "as_of": "--as-of"
+  },
+  "retrieve build": {
+    "time_free": "Build a deterministic point-in-time document index from JSONL \u2014 it indexes a supplied corpus or cites a stored chunk; the only cut is the explicit --as-of on search"
+  },
+  "retrieve cite": {
+    "time_free": "Print the exact citation span for one chunk \u2014 it indexes a supplied corpus or cites a stored chunk; the only cut is the explicit --as-of on search"
+  },
+  "retrieve search": {
     "as_of": "--as-of"
   },
   "review audit": {

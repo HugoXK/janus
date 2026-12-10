@@ -80,6 +80,7 @@ WHY = {
     "portfolio": "it operates on supplied holdings rather than on a view",
     "release": "it signs, packs, or verifies release artifacts and reads no market store",
     "casefile": "case files are sealed bundles assembled from given ids, not a store view",
+    "retrieve": "it indexes a supplied corpus or cites a stored chunk; the only cut is the explicit --as-of on search",
     "calendar": "the calendar is a static schedule, not store rows",
     "license": "it reports package metadata rather than store rows",
     "asof": "its instant is the required `when` argument, so no default view is selected",

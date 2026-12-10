@@ -14,6 +14,14 @@ client; the user is responsible for the terms of the source they configure.
 | GDELT | Global news events | Public, no key | Noisy; syndication folded, not counted twice; attribution to the GDELT Project |
 | RSS / IR | Company and publisher feeds | Public | Respect robots.txt and publisher terms |
 
+## Multi-market tickers
+
+`YFinanceSource` reads the currency from `janus.markets`: `0700.HK` is stored as
+`HKD`, `600519.SS` as `CNY`, and a bare US ticker such as `AAPL` as `USD`. A
+dotted ticker whose suffix is not registered (`.HK`, `.SS`) is refused by name
+before any fetch; it is never silently labelled USD. Market codes and aliases
+(`XHKG`, `HKEX`) resolve to the same registry row.
+
 ## Rules
 
 1. **Do not commit or redistribute licensed data.** Tests use small, synthetic

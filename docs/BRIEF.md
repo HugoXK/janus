@@ -46,6 +46,68 @@ There is deliberately **no render timestamp** in the output. The header prints
 same question differ, which the determinism requirement forbids. `as_of` is the
 only clock the brief has.
 
+## Narration (opt-in, read-only)
+
+`janus narrate --as-of <ISO timestamp> [--watchlist A,B] [--benchmark SPY] [--json]`
+turns the same deterministic payload into prose. The default path is an offline
+template: one sentence per fact, each carrying that fact's stored source, and no
+network call. It is the same brief, not a second answer.
+
+An OpenAI-compatible endpoint can be enabled explicitly:
+
+```bash
+export JANUS_NARRATE_BASE_URL=http://127.0.0.1:8000/v1
+export JANUS_NARRATE_MODEL=local-model
+export JANUS_NARRATE_API_KEY=...        # optional for a local server
+janus narrate --as-of 2026-11-28 --watchlist ACME,BETA --strict
+```
+
+The model is asked to rephrase only, and its reply is validated against the
+payload's facts. A sentence is accepted only when every citation is a fact id in
+the payload, every number in it also appears in the cited facts, it shares real
+content with those facts, and it does not assert the opposite direction of a
+value they state (`risk-on` against a cited `risk-off`, `collapsing` against a
+cited `expand`). An invented citation, an uncited number, a sentence that cites
+a fact and says nothing about it, or a reversed sentence is refused and listed
+with a reason; `--strict` exits 3 when anything was refused or coverage is below
+`--min-coverage` (default 0.95). `--input FILE` narrates a saved
+`janus brief --json` payload without opening the store.
+
+The support check is a deterministic heuristic — content-token overlap plus a
+small polarity lexicon — not entailment. It catches the empty-sentence class and
+the reversal class; it cannot catch every misstatement, so a cited sentence can
+still misstate the fact it cites. `coverage` is the share of facts restated by
+at least one accepted sentence, and it measures traceability, not truth: do not
+read it as a correctness check and do not report it as one.
+
+### Citation coverage on the committed mini set
+
+`tests/test_narrate.py` measures citation coverage over the committed
+`tests/fixtures/financebench-mini.json` through the committed loader. Each item
+becomes one fact (the committed question plus its gold answer, the item id as
+its stored source), the offline template narrates the payload, and the result is
+re-run through the same validator a provider reply meets. Coverage is the share
+of item facts restated by an accepted, cited sentence: 3/3 items,
+`coverage = 1.000000`, against the `≥ 0.95` bar. The same test drops one citation
+and asserts the number falls to `0.666667`, so the bar is pinned from both sides
+and the number is not free.
+
+The boundary is deliberate: the provider narrates, it never computes, ranks, or
+writes. There is no store handle in the module and no provider SDK in the
+default install. The provider key is read from `JANUS_NARRATE_API_KEY` only, not
+from a command-line option and never from the payload. A prompt-injection string
+in a stored headline is copied as data and still has to satisfy the citation
+validator.
+
+Residual prompt-injection risk, stated because the validator is a heuristic and
+not an entailment check: accepted prose is still model prose. A hostile or
+confused model can produce a sentence that cites the right fact, adds no number,
+shares vocabulary with it, keeps its direction, and nevertheless misstates it.
+What that cannot do is change the deterministic brief: the layer has no write
+path, no store handle and no order path, so the facts, the forecast and the
+settlement path are unchanged. Treat the narration as a reading of the brief,
+never as the brief.
+
 ## Citation audit
 
 `janus audit citations --as-of <ISO timestamp> [--watchlist A,B] [--benchmark SPY] [--min-coverage 0.66] [--json]`
