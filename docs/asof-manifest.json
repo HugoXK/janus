@@ -167,6 +167,9 @@
   "eval stockbench": {
     "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
+  "eval trace": {
+    "time_free": "Score a research-agent trace: citations, leaks, budget and judge \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "eval verify-leaderboard": {
     "time_free": "Verify a detached leaderboard signature offline \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },

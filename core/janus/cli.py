@@ -5023,6 +5023,53 @@ def eval_packs_leaderboard(
         typer.echo("excluded: " + ", ".join(excluded))
 
 
+@eval_app.command("trace")
+def eval_trace(
+    trace: Path = typer.Option(..., "--trace", help="JSONL trace, one step per line"),
+    max_steps: int = typer.Option(
+        50, "--max-steps", help="Step budget the trace is measured against"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit the report as JSON"),
+) -> None:
+    """Score a research-agent trace: citations, leaks, budget and judge.
+
+    A temporal leak (a cited document published after the step's ``as_of``)
+    exits `1`, because that trace cannot be used as evidence regardless of its
+    other scores. Uncited claims are reported but do not by themselves fail.
+    """
+
+    from .eval.trace import TraceError, evaluate_trace, load_trace, trace_payload
+
+    try:
+        steps = load_trace(trace)
+        report = evaluate_trace(steps, max_steps=max_steps)
+    except TraceError as exc:
+        typer.echo(f"trace: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    payload = trace_payload(report)
+    if as_json:
+        _emit_json(payload)
+    else:
+        judge = payload["judge"]
+        coverage = payload["citation_coverage"]
+        typer.echo(
+            f"steps={report.steps} claims={report.claims} "
+            f"cited={report.cited_claims} uncited={report.uncited_claims} "
+            f"coverage={'none' if coverage is None else f'{coverage:.6f}'} "
+            f"lookahead={report.lookahead_claims} writes={report.write_steps} "
+            f"repeated={report.repeated_calls} budget={report.max_steps} "
+            f"budget_ok={'true' if report.budget_ok else 'false'}"
+        )
+        typer.echo("tools=" + (",".join(report.tools) if report.tools else "none"))
+        typer.echo(
+            f"judge n={judge['n']} agreement={judge['agreement']} "
+            f"kappa={judge['kappa']}"
+        )
+        typer.echo(f"trace_hash {payload['trace_hash']}")
+    if report.lookahead_claims:
+        raise typer.Exit(code=1)
+
+
 # `janus beliefbench` is the same command as `janus eval beliefbench`: the CLI
 # UX card lists it among the six top-level groups, and a second implementation
 # would be a second set of baselines.
