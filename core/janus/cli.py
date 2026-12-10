@@ -228,6 +228,9 @@ share_app = typer.Typer(help="Approval-first, signed sharing.")
 team_app = typer.Typer(
     help="Shared workspace and per-caller stores."
 )
+team_audit_app = typer.Typer(
+    help="Project every caller store's MCP audit trail into one export."
+)
 forecast_app = typer.Typer(help="Create, list, and settle forecasts.")
 hierarchical_app = typer.Typer(help="Partial-pooling hierarchical direction model.")
 forecast_app.add_typer(hierarchical_app, name="hierarchical")
@@ -304,6 +307,7 @@ sentiment_app = typer.Typer(
 )
 app.add_typer(share_app, name="share")
 app.add_typer(team_app, name="team")
+team_app.add_typer(team_audit_app, name="audit")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
 app.add_typer(universe_app, name="universe")
@@ -1529,6 +1533,41 @@ def team_verify(
             typer.echo(f"problem: {problem}", err=True)
     if not report["ok"]:
         raise typer.Exit(code=1)
+
+
+@team_audit_app.command("export")
+def team_audit_export(
+    out: Optional[Path] = typer.Option(
+        None, "--out", help="Write the manifest here (default: stdout)"
+    ),
+    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON only"),
+) -> None:
+    """Project every caller store's MCP audit rows into one deterministic export.
+
+    The export is read-only (``mode=ro``, no ``open_store``), so it never
+    creates a database, migrates a schema, or drops an audit row. A caller
+    whose store or ``mcp_audit`` table is absent is named ``no_audit_table`` in
+    the manifest instead of vanishing; a store whose retention window pruned
+    rows is reported through ``incomplete`` and ``pruned_total``, so a partial
+    trail is not read as a complete one (#818).
+    """
+
+    from .team import TeamError
+    from .team_export import export_audit
+
+    stamp = _stamp_option(as_of) if as_of else None
+    target = home or load_settings().home
+    try:
+        manifest = export_audit(target, out=out, as_of=stamp)
+    except TeamError as exc:
+        typer.echo(f"team audit export: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if out is None or as_json:
+        _emit_json(manifest)
+    if manifest["incomplete"]:
+        typer.echo(f"incomplete: pruned={manifest['pruned_total']}")
 
 
 def _stamp_option(

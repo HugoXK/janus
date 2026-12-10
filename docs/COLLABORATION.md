@@ -69,6 +69,34 @@ be the caller that approves it. `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` is the
 documented downgrade and logs that it is in effect; leave it unset otherwise.
 Writes stay disabled unless `JANUS_MCP_WRITE_APPROVALS=1`.
 
+## One export for every caller's audit trail
+
+Each caller owns a store, so "who approved what" is spread across files. The
+export projects every `mcp_audit` row into one document without writing to any
+of them:
+
+```bash
+janus team audit export --home ~/team --out audit.json
+janus team audit export --home ~/team --as-of 2026-02-02T12:00:00+00:00 --out then.json
+```
+
+Rows carry `caller_id`, `tool`, `argument_hash`, `approval_id`, `decision`,
+`recorded_at`, `store`, and `seq`, ordered by caller, then instant, then sequence,
+so two exports of the same home are byte-identical and can be diffed. `store` is
+the path inside the workspace (`callers/alice/janus.db`), never an absolute path,
+so sharing an export does not publish the operator's filesystem layout.
+
+The manifest is honest about its own limits. `incomplete` is true when any store
+reports pruned rows **or** when any caller's store or `mcp_audit` table is
+absent — a trail that is not on disk is not a shorter trail. `missing_stores`
+counts the latter, each named `no_audit_table`, and `pruned_total` sums the
+former. `pruned_total` is the store's current counter, not a value reconstructed
+at `--as-of`, so an as-of export can over-report pruning but never under-report
+it; that direction is the safe one and the manifest says so rather than implying
+precision it does not have. The command prints `incomplete: pruned=<n>` when the
+window pruned rows. The read path is `mode=ro` and never calls `open_store`, so
+it cannot create a database, migrate a schema, or remove an audit row.
+
 ## What this is not
 
 - No hosted identity provider, no account directory, and no OAuth flow.
