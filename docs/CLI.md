@@ -229,6 +229,26 @@ must be re-issued; `accept` never adopts one silently.
 `schema_version`, so packaging and deployment checks do not parse the text
 form. The text form (`janus 0.2.0 (schema 6)`) is unchanged.
 
+## Team workspaces
+
+`janus team` manages the file half of a shared workspace: one caller directory
+per person and a read-only `verify`. It creates no account and contacts no
+service.
+
+```bash
+janus team init --home ~/janus-team --name research
+janus team add-caller alice --home ~/janus-team
+janus team list --home ~/janus-team [--json]
+janus team verify --home ~/janus-team [--json]
+```
+
+`init`, `add-caller`, `list` and `verify` are current-state commands with no
+point-in-time cut. `add-caller` records the caller and names its store path;
+the `janus.db` is created when the store is opened. `verify` refuses a caller
+whose store is the shared `<home>/janus.db` or another caller's file, comparing
+existing stores by device/inode so a hardlink is caught too. See
+[Team collaboration](COLLABORATION.md) for the token registry and the per-caller
+store layout.
 ## Regime labels, evaluation and drift
 
 `janus regime` exposes the probabilistic regime model as research tooling. The

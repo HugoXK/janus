@@ -71,6 +71,7 @@ nav:
       - "Markets": reference/markets.md
   - MCP:
       - "MCP surface": MCP.md
+      - "Team collaboration: named callers and per-caller stores": COLLABORATION.md
   - Agent:
       - "Bounded research plans": AGENT.md
   - Decisions:
