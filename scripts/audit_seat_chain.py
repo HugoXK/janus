@@ -44,7 +44,7 @@ def _get(path: str) -> Any:
         f"https://api.github.com/repos/{os.environ['GH_REPO']}{path}",
         headers={"Authorization": f"Bearer {token}", "User-Agent": "janus-audit-seat-chain"},
     )
-    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # fixed https URL
+    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # fixed https URL, no user-controlled input
         return json.loads(response.read().decode())
 
 
