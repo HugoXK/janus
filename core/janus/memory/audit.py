@@ -68,6 +68,27 @@ BACKFILL_ROWS_KEY = "backfill_rows"
 MAX_EXPORT_BYTES = 50 * 1024 * 1024
 
 
+def _is_anchor_envelope(data: Any) -> bool:
+    """True when ``data`` is a signed-anchor envelope, signed or stripped.
+
+    The marker cannot be ``signature`` alone: deleting that key would turn a
+    signed anchor back into an accepted unsigned checkpoint. A chain export
+    carries ``version: 1`` (an integer), ``chain_format_version`` and ``entries``
+    and none of the anchor fields, so it cannot be caught here.
+    """
+
+    if not isinstance(data, dict):
+        return False
+    from .audit_sign import ANCHOR_VERSION  # local: audit_sign imports this module
+
+    if data.get("version") == ANCHOR_VERSION:
+        return True
+    nested = data.get("checkpoint")
+    return isinstance(nested, dict) and any(
+        field in data for field in ("signature", "algorithm", "key_id", "signed_at")
+    )
+
+
 class UnsupportedChainVersionError(AuditError):
     """The store or export uses a chain format this build does not read."""
 
@@ -995,19 +1016,21 @@ class AuditChain:
         """Read a checkpoint from an export or a bare checkpoint file.
 
         The values are not verified here; run ``verify_export`` first when the
-        file is untrusted. A signed anchor carries a ``signature`` this method
-        cannot check, so by default it is refused by name instead of silently
-        returning the nested checkpoint: without a public key the caller would
-        compare an unsigned copy of a file it believes it verified. Re-signing
-        passes ``allow_signed=True``, because that path deliberately reads the
+        file is untrusted. A signed anchor is refused by name instead of
+        silently returning the nested checkpoint: without a public key the
+        caller would compare an unsigned copy of a file it believes it
+        verified. The refusal keys on the anchor *shape*, not on the presence of
+        ``signature``, because deleting that one key must not downgrade a signed
+        anchor to an accepted unsigned checkpoint. Re-signing passes
+        ``allow_signed=True``, because that path deliberately reads the
         checkpoint to wrap it in a new signature.
         """
 
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-            if isinstance(data, dict) and "signature" in data and not allow_signed:
+            if not allow_signed and _is_anchor_envelope(data):
                 raise AuditError(
-                    "--checkpoint is a signed anchor; pass --public-key"
+                    f"--checkpoint {path} is a signed anchor; pass --public-key"
                 )
             raw = data.get("checkpoint", data)
             return AuditCheckpoint(
@@ -1016,6 +1039,8 @@ class AuditChain:
                 head_hash=str(raw["head_hash"]),
             )
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            # AuditError is deliberately absent: the anchor refusal above must
+            # keep its own message instead of becoming "invalid checkpoint file".
             raise AuditError(f"invalid checkpoint file: {exc}") from exc
 
     # ------------------------------------------------------------------

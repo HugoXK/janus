@@ -167,6 +167,16 @@ def test_checkpoint_from_file_refuses_a_signed_anchor(tmp_path: Path) -> None:
         AuditChain.checkpoint_from_file(target)
 
 
+def test_checkpoint_from_file_refuses_an_anchor_without_its_signature(tmp_path: Path) -> None:
+    private, _ = _keys(tmp_path)
+    anchor = sign_checkpoint(_checkpoint(), private)
+    anchor.pop("signature")
+    target = tmp_path / "stripped.json"
+    write_anchor(anchor, target)
+    with pytest.raises(AuditError, match="signed anchor"):
+        AuditChain.checkpoint_from_file(target)
+
+
 def test_cli_checkpoint_and_verify_round_trip(tmp_path: Path) -> None:
     db = tmp_path / "janus.db"
     _chain(db)
@@ -273,6 +283,40 @@ def test_cli_verify_refuses_a_signed_anchor_without_a_public_key(tmp_path: Path)
     assert signed.exit_code == 0, signed.output
     raw = json.loads(anchor.read_text())
     raw["signature"] = "not-even-base64!!"
+    anchor.write_text(json.dumps(raw))
+
+    verified = runner.invoke(
+        app,
+        ["audit", "verify", "--db", str(db), "--checkpoint", str(anchor)],
+    )
+    assert verified.exit_code == 1
+    text = _plain(verified.output)
+    assert "signed anchor" in text
+    assert "--public-key" in text
+    assert "audit chain OK" not in text
+
+
+def test_cli_verify_refuses_an_anchor_whose_signature_was_deleted(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    _chain(db)
+    private, _ = _keys(tmp_path)
+    anchor = tmp_path / "anchor.json"
+    signed = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--out",
+            str(anchor),
+            "--key",
+            str(private),
+        ],
+    )
+    assert signed.exit_code == 0, signed.output
+    raw = json.loads(anchor.read_text())
+    raw.pop("signature")
     anchor.write_text(json.dumps(raw))
 
     verified = runner.invoke(
