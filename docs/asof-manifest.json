@@ -26,8 +26,14 @@
   "asof": {
     "time_free": "Query observations published at or before a point in time \u2014 its instant is the required `when` argument, so no default view is selected"
   },
+  "audit anchor": {
+    "time_free": "Sign an existing checkpoint or audit export as an offline anchor \u2014 the audit ledger is chained and checked as a whole; a cut would break the chain"
+  },
   "audit backfill": {
     "time_free": "Chain prediction/outcome rows written before the audit migration \u2014 the audit ledger is chained and checked as a whole; a cut would break the chain"
+  },
+  "audit checkpoint": {
+    "as_of": "--as-of"
   },
   "audit citations": {
     "as_of": "--as-of"
@@ -300,16 +306,25 @@
     "as_of": "--as-of"
   },
   "mcp approve": {
-    "time_free": "Approve one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+    "time_free": "Approve one pending MCP write request (requires an admin token) \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
   },
   "mcp audit": {
     "as_of": "--as-of"
   },
   "mcp audit stats": {
-    "time_free": "Show the audit row count, the cap, and how many rows were pruned \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+    "time_free": "Show the audit row count, the cap, and how many rows were pruned \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
   },
   "mcp deny": {
-    "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
+    "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
+  },
+  "mcp tenant adopt": {
+    "time_free": "Copy the legacy store into a caller namespace and prove the copy \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
+  },
+  "mcp tenant list": {
+    "time_free": "List caller namespaces, their stores and which one is active \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
+  },
+  "mcp tenant status": {
+    "time_free": "Show one caller namespace, including the first-run state \u2014 the MCP approval queue and caller namespaces are present-state work, not a time-sliced view"
   },
   "metrics": {
     "time_free": "Print this process's counters; nothing is exported \u2014 it prints this process's counters and reads no store"
@@ -334,6 +349,9 @@
   },
   "persona list": {
     "time_free": "List stored personas and their weights \u2014 personas carry no as-of column, so no view exists to select"
+  },
+  "persona replay": {
+    "as_of": "--as-of"
   },
   "persona tournament": {
     "time_free": "Compare every stored persona on the same fixed scenario set \u2014 personas carry no as-of column, so no view exists to select"

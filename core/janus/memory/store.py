@@ -85,19 +85,24 @@ def open_store(
     *,
     master_key: Optional[bytes] = None,
     environ: Optional[dict[str, str]] = None,
+    read_only: bool = False,
 ) -> "JanusStore":
     """Open a store, using the environment master key only when it is encrypted.
 
     A plaintext store stays plaintext even when ``JANUS_MASTER_KEY`` is set: the
     key is loaded lazily after the store reports that it needs one.
+    ``read_only`` opens an existing store without migrating it and without the
+    engine's write setup, for commands that promise not to write (#798).
     """
 
     if master_key is not None:
-        return JanusStore(path, master_key=master_key)
+        return JanusStore(path, master_key=master_key, read_only=read_only)
     try:
-        return JanusStore(path)
+        return JanusStore(path, read_only=read_only)
     except KeyMissingError:
-        return JanusStore(path, master_key=load_master_key(environ))
+        return JanusStore(
+            path, master_key=load_master_key(environ), read_only=read_only
+        )
 
 
 class JanusStore:
@@ -112,17 +117,23 @@ class JanusStore:
         path: Union[str, Path] = ":memory:",
         *,
         master_key: Optional[bytes] = None,
+        read_only: bool = False,
     ) -> None:
         self.path = str(path)
         self._lock = threading.RLock()
+        self._read_only = read_only
         # #577: the engine is chosen here, not by a bare sqlite3.connect, so a
         # later backend only appends to the registry in ``memory.backends``.
         backend = resolve_backend(self.path)
         self.backend = backend.name
         self.path = backend.normalize(self.path)
-        raw = backend.connect(self.path)
+        raw = backend.connect(self.path, read_only=read_only)
         self._conn = _LockedConnection(raw, self._lock)
-        self.init_schema()
+        if not read_only:
+            # A read-only open must never migrate: on a store built by an older
+            # binary that is the write a replay-style command promises not to
+            # make (#798).
+            self.init_schema()
         self._master_key = master_key
         self._key_manager: Optional[KeyManager] = None
         self._sealer: Optional[Sealer] = None
@@ -131,6 +142,16 @@ class JanusStore:
     def _bootstrap_encryption(self) -> None:
         """Open an encrypted store only when its master key is available."""
 
+        if self._read_only:
+            # A read-only connection cannot create keys, and a file without the
+            # table is not a migrated store: the caller refuses it rather than
+            # having this constructor write the schema into place (#798).
+            present = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'encryption_key'"
+            ).fetchone()
+            if present is None:
+                return
         row = self._conn.execute("SELECT 1 FROM encryption_key LIMIT 1").fetchone()
         if row is not None:
             if self._master_key is None:
@@ -145,7 +166,7 @@ class JanusStore:
             manager.dek(active)  # fail closed on a wrong master key
             self._key_manager = manager
             self._sealer = Sealer(manager)
-        elif self._master_key is not None:
+        elif self._master_key is not None and not self._read_only:
             self.enable_encryption()
 
     @property

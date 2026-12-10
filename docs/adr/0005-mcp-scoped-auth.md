@@ -51,9 +51,11 @@ process convention.
 
 ### 7. Per-caller store boundary
 
-`JANUS_MCP_ISOLATION` (`1`/`true`/`yes`/`on`, case-insensitive; unset, `shared`,
-`0`/`false` keep the shared store) selects a per-caller database at
-`$JANUS_HOME/callers/<caller-id>/janus.db`. `caller.json`
+`JANUS_MCP_ISOLATION` (unset or `per-caller` means per-caller; `1`/`true`/
+`yes`/`on` are accepted aliases, case-insensitive; `shared`, `0`/`false` keep
+the shared store) selects a per-caller database at
+`$JANUS_HOME/callers/<caller-id>/janus.db`. The default was flipped here (#421)
+so an install that never sets the variable is still isolated. `caller.json`
 (`{"caller_id": "<raw id>"}`) marks the directory, so a store found on disk
 names the caller it belongs to. Caller ids must match
 `^[a-z0-9][a-z0-9-]{0,63}$`; an invalid id, or two ids that collide after
@@ -63,10 +65,11 @@ identity and is never averaged across callers. The boundary is the tool
 boundary, not OS isolation: a process running as the same OS user can still open
 any of these files directly.
 
-*Status:* the resolver (`caller_store_path`) and the server wiring land in #574
-and #575. On `main` at `8f9dedad`, `build_server` still opens
-`settings.database` once (`core/janus/mcp/server.py:185`), so the variable is not
-read yet and every caller shares one store.
+*Status:* the resolver (`caller_store_path`) and the server wiring landed in
+#574/#575; #421 flipped the default to per-caller and added
+`janus mcp tenant adopt|list|status` so an existing `settings.database` is
+copied and proven into a caller namespace before the default changes under it.
+`build_server` opens `callers/<id>/janus.db` unless `JANUS_MCP_ISOLATION=shared`.
 
 ## Consequences
 

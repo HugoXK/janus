@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -173,7 +174,7 @@ from .memory.maintenance import (
     vacuum,
     verify_backup,
 )
-from .memory.audit import AuditChain, AuditError
+from .memory.audit import AuditChain, AuditCheckpoint, AuditError
 from .memory.encryption import EncryptionError
 from .memory.entities import EntityGraph
 from .memory.migrations import apply_migrations, current_version
@@ -255,9 +256,14 @@ retention_app = typer.Typer(help="Apply retention and export redacted data.")
 deadletter_app = typer.Typer(
     help="Scrub credentials from dead-letter rows written before the write-path fix."
 )
-mcp_app = typer.Typer(help="Inspect scoped MCP approvals and audit records.")
+mcp_app = typer.Typer(
+    help="Inspect scoped MCP approvals and audit records, and manage caller stores."
+)
 mcp_audit_app = typer.Typer(
     help="Show the append-only MCP audit trail and its retention counters."
+)
+tenant_app = typer.Typer(
+    help="Adopt the legacy store into a caller namespace and inspect namespaces."
 )
 entity_app = typer.Typer(help="Resolve and inspect the entity graph.")
 audit_app = typer.Typer(
@@ -314,6 +320,7 @@ app.add_typer(retention_app, name="retention")
 app.add_typer(deadletter_app, name="dead-letter")
 app.add_typer(mcp_app, name="mcp")
 mcp_app.add_typer(mcp_audit_app, name="audit")
+mcp_app.add_typer(tenant_app, name="tenant")
 app.add_typer(entity_app, name="entity")
 app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
@@ -660,6 +667,69 @@ def _open_store(db: Optional[str]) -> JanusStore:
         detail = str(exc).strip() or exc.__class__.__name__
         typer.echo(f"error [store_unavailable]: cannot open store: {detail}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+def _refuse_store(detail: str) -> None:
+    typer.echo(f"error [store_unavailable]: cannot open store: {detail}", err=True)
+    raise typer.Exit(code=1)
+
+
+def _open_existing_store(db: Optional[str]) -> JanusStore:
+    """Open a store that must already exist, read-only, so a read writes nothing.
+
+    ``_open_store`` connects read-write: it sets ``journal_mode = wal``, creates
+    and migrates the schema, and a closing connection checkpoints the WAL into
+    the main file. A command that promises to write nothing cannot use it, so
+    this guard opens the file ``mode=ro`` for the whole command. That connection
+    reads rows a live writer still holds in ``-wal`` — an ``immutable=1`` probe
+    did not, and refused a healthy store as "not a Janus store" — and it never
+    migrates a store built by an older binary.
+
+    Every refusal is a named ``store_unavailable`` exit 1: no store behind the
+    path, a zero-byte file, a foreign SQLite database. A store whose schema is
+    behind this build is refused with the command that upgrades it, because
+    migrating here would be the write this command promises not to make.
+    """
+
+    import sqlite3
+
+    from .memory.encryption import EncryptionError
+    from .memory.migrations import LATEST_VERSION
+    from .memory.store import open_store
+
+    target = db or load_settings().database
+    if target.startswith("sqlite://"):
+        target = target[len("sqlite://") :] or ":memory:"
+    elif "://" in target:
+        # Some other DSN: leave the backend seam to name the unsupported engine,
+        # as it did before this guard existed.
+        return _open_store(db)
+    if target == ":memory:":
+        return _open_store(db)
+    path = Path(target)
+    try:
+        if not path.exists() or path.stat().st_size == 0:
+            _refuse_store(f"no store at {target}")
+        store = open_store(str(path), read_only=True)
+    except EncryptionError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except sqlite3.DatabaseError:
+        _refuse_store(f"not a Janus store at {target}")
+    except (sqlite3.Error, OSError) as exc:
+        detail = str(exc).strip() or exc.__class__.__name__
+        _refuse_store(detail)
+    version = store.schema_version
+    if version < 1:
+        store.close()
+        _refuse_store(f"not a Janus store at {target}")
+    if version < LATEST_VERSION:
+        store.close()
+        _refuse_store(
+            f"store schema version {version} is behind this build "
+            f"({LATEST_VERSION}): run 'janus schema migrate --db {target}'"
+        )
+    return store
 
 
 def _service(db: Optional[str]):
@@ -1349,6 +1419,125 @@ def mcp_approvals(
             )
 
 
+def _active_caller_id() -> Optional[str]:
+    """The caller this process would open, or ``None`` when it shares a store.
+
+    Reporting is advisory: a missing or invalid token must not make ``tenant
+    list`` fail, because the operator needs to see the namespaces precisely
+    when the token is the thing that is wrong.
+    """
+
+    from .mcp.auth import AuthorizationError
+    from .mcp.tenancy import TenancyError, isolation_enabled, resolve_caller
+
+    try:
+        if not isolation_enabled():
+            return None
+        return resolve_caller().id
+    except (AuthorizationError, TenancyError):
+        return None
+
+
+def _emit_tenancy_error(exc: Exception) -> None:
+    from .mcp.tenancy import TenancyError
+
+    if isinstance(exc, TenancyError):
+        typer.echo(json.dumps({"error": exc.to_dict()}, indent=2, sort_keys=True), err=True)
+        raise typer.Exit(code=1)
+    raise exc
+
+
+@tenant_app.command("adopt")
+def mcp_tenant_adopt(
+    caller: str = typer.Option(..., "--caller", help="Caller id that adopts the store"),
+    source: Optional[str] = typer.Option(
+        None, "--from", help="Store to copy (default: settings.database)"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report the plan; write nothing"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Copy the legacy store into a caller namespace and prove the copy."""
+
+    from .mcp.tenancy import TenancyError, adopt_caller_store
+
+    settings = load_settings()
+    try:
+        plan = adopt_caller_store(
+            settings.home,
+            caller,
+            source or settings.database,
+            dry_run=dry_run,
+        )
+    except TenancyError as exc:
+        _emit_tenancy_error(exc)
+        return
+    payload = plan.as_dict()
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    change = "would adopt" if plan.dry_run else "adopted"
+    typer.echo(
+        f"{change} {plan.source} -> {plan.target} "
+        f"({len(plan.tables)} tables, {payload['rows']} rows, "
+        f"schema v{plan.schema_version}, audit {plan.audit_head[:12]})"
+    )
+
+
+@tenant_app.command("list")
+def mcp_tenant_list(
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List caller namespaces, their stores and which one is active."""
+
+    from .mcp.tenancy import tenant_namespaces
+
+    settings = load_settings()
+    rows = tenant_namespaces(settings.home, active_caller=_active_caller_id())
+    if as_json:
+        typer.echo(json.dumps(rows, indent=2, sort_keys=True))
+        return
+    if not rows:
+        typer.echo(f"no caller stores under {settings.home / 'callers'}")
+        return
+    for row in rows:
+        state = "active" if row["active"] else ""
+        if not row["exists"]:
+            typer.echo(f"{row['caller_id']}  no store yet  {state}".rstrip())
+            continue
+        typer.echo(
+            f"{row['caller_id']}  schema=v{row['schema_version']}  "
+            f"digest={row['store_digest']}  audit={str(row['audit_head'])[:12]}  {state}".rstrip()
+        )
+
+
+@tenant_app.command("status")
+def mcp_tenant_status(
+    caller: str = typer.Option(..., "--caller", help="Caller id to inspect"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show one caller namespace, including the first-run state."""
+
+    from .mcp.tenancy import TenancyError, tenant_status
+
+    settings = load_settings()
+    try:
+        row = tenant_status(settings.home, caller, active_caller=_active_caller_id())
+    except TenancyError as exc:
+        _emit_tenancy_error(exc)
+        return
+    if as_json:
+        typer.echo(json.dumps(row, indent=2, sort_keys=True))
+        return
+    if not row["exists"]:
+        typer.echo(f"{row['caller_id']}  no store yet  {row['path']}")
+        return
+    typer.echo(
+        f"{row['caller_id']}  schema=v{row['schema_version']}  "
+        f"digest={row['store_digest']}  audit={str(row['audit_head'])[:12]}  "
+        f"{'active' if row['active'] else 'inactive'}"
+    )
+
+
 @mcp_audit_app.callback(invoke_without_command=True)
 def mcp_audit(
     ctx: typer.Context,
@@ -1843,7 +2032,13 @@ def audit_verify(
     checkpoint: Optional[str] = typer.Option(
         None,
         "--checkpoint",
-        help="Exported audit JSON to compare against",
+        help="Exported audit JSON or signed anchor to compare against",
+        is_eager=True,
+    ),
+    public_key: Optional[str] = typer.Option(
+        None,
+        "--public-key",
+        help="Verify a signed anchor with this Ed25519 public key (PEM or raw)",
         is_eager=True,
     ),
     require_complete: bool = typer.Option(
@@ -1873,7 +2068,18 @@ def audit_verify(
     load_settings()
     chain = AuditChain(_open_store(db))
     try:
-        expected = AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
+        if public_key is not None and checkpoint is None:
+            raise typer.BadParameter(
+                "--public-key requires --checkpoint naming a signed anchor"
+            )
+        expected: Optional[AuditCheckpoint] = None
+        if checkpoint and public_key is not None:
+            from .memory.audit_sign import read_anchor, verify_checkpoint_anchor
+
+            anchor = read_anchor(checkpoint)
+            expected = verify_checkpoint_anchor(anchor, public_key)
+        else:
+            expected = AuditChain.checkpoint_from_file(checkpoint) if checkpoint else None
         report = chain.verify(
             checkpoint=expected, require_complete=require_complete, as_of=stamp
         )
@@ -2087,6 +2293,131 @@ def audit_export(
     chain = AuditChain(_open_store(db))
     checkpoint = chain.export(out, as_of=stamp)
     typer.echo(f"exported {checkpoint.count} entries to {out}")
+
+
+def _audit_signing_key(key: Optional[str]) -> tuple[str, str]:
+    """Resolve the signing key path and key id, refusing an anonymous key."""
+
+    source = key or os.environ.get("JANUS_AUDIT_KEY")
+    if not source:
+        raise typer.BadParameter(
+            "provide --key or set JANUS_AUDIT_KEY to a file holding an Ed25519 "
+            "private key (PEM or raw 32-byte seed)"
+        )
+    return source, os.environ.get("JANUS_AUDIT_KEY_ID") or "local"
+
+
+@audit_app.command("checkpoint")
+def audit_checkpoint(
+    out: Path = typer.Option(..., "--out", help="Destination anchor JSON file"),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Anchor only the prefix recorded at or before this instant",
+        callback=_audit_as_of_callback,
+    ),
+    key: Optional[str] = typer.Option(
+        None,
+        "--key",
+        help="Ed25519 private key file (PEM or raw seed); defaults to JANUS_AUDIT_KEY",
+    ),
+    key_id: Optional[str] = typer.Option(
+        None, "--key-id", help="Key id recorded in the anchor"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign the chain head with Ed25519 and write an offline anchor.
+
+    The anchor is small enough to publish, email or copy to object storage. A
+    verifier needs only the public key, so possession of the store is no longer
+    enough to rewrite history unseen.
+    """
+
+    from .memory.audit_sign import sign_checkpoint, write_anchor
+
+    source, default_key_id = _audit_signing_key(key)
+    stamp = _as_of_option(as_of) if as_of else None
+    load_settings()
+    chain = AuditChain(_open_store(db))
+    try:
+        checkpoint = chain.checkpoint(as_of=stamp)
+        anchor = sign_checkpoint(
+            checkpoint,
+            source,
+            key_id=key_id or default_key_id,
+        )
+    except AuditError as exc:
+        typer.echo(f"audit checkpoint refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    write_anchor(anchor, out)
+    payload = {
+        "status": "signed",
+        "algorithm": anchor["algorithm"],
+        "key_id": anchor["key_id"],
+        "count": checkpoint.count,
+        "head_seq": checkpoint.head_seq,
+        "head_hash": checkpoint.head_hash,
+        "out": str(out),
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"audit anchor signed: {checkpoint.count} entries, "
+            f"head {checkpoint.head_hash[:12]} key {anchor['key_id']} -> {out}"
+        )
+
+
+@audit_app.command("anchor")
+def audit_anchor(
+    source: Path = typer.Option(
+        ..., "--source", help="Checkpoint or audit export to re-sign"
+    ),
+    out: Path = typer.Option(..., "--out", help="Destination anchor JSON file"),
+    key: Optional[str] = typer.Option(
+        None,
+        "--key",
+        help="Ed25519 private key file (PEM or raw seed); defaults to JANUS_AUDIT_KEY",
+    ),
+    key_id: Optional[str] = typer.Option(
+        None, "--key-id", help="Key id recorded in the anchor"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign an existing checkpoint or audit export as an offline anchor."""
+
+    from .memory.audit_sign import sign_checkpoint, write_anchor
+
+    key_source, default_key_id = _audit_signing_key(key)
+    load_settings()
+    try:
+        checkpoint = AuditChain.checkpoint_from_file(source, allow_signed=True)
+        anchor = sign_checkpoint(
+            checkpoint,
+            key_source,
+            key_id=key_id or default_key_id,
+        )
+    except AuditError as exc:
+        typer.echo(f"audit anchor refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    write_anchor(anchor, out)
+    payload = {
+        "status": "signed",
+        "algorithm": anchor["algorithm"],
+        "key_id": anchor["key_id"],
+        "count": checkpoint.count,
+        "head_seq": checkpoint.head_seq,
+        "head_hash": checkpoint.head_hash,
+        "out": str(out),
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"audit anchor signed: {checkpoint.count} entries, "
+            f"head {checkpoint.head_hash[:12]} key {anchor['key_id']} -> {out}"
+        )
 
 
 def _share_signer(key_id: str):
@@ -4035,6 +4366,81 @@ def persona_tournament(
             f"[{result['brier_ci'][0]:.3f}, {result['brier_ci'][1]:.3f}] "
             f"hit={result['hit_rate']:.3f} drawdown={drawdown}"
         )
+
+
+@persona_app.command("replay")
+def persona_replay(
+    scenarios: Path = typer.Option(..., "--scenarios", help="Tournament scenario JSON"),
+    persona: str = typer.Option(..., "--persona", help="Stored persona id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time split cut"),
+    holdout_fraction: float = typer.Option(
+        0.25, "--holdout-fraction", help="Minimum share the holdout must carry"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """One held-out fidelity row for one stored persona.
+
+    Reads the scenarios from the named file, cuts them at ``--as-of``, and
+    scores the train side with the existing fitness function. The holdout is
+    only counted, never scored here, so a later resolution cannot move the
+    number this row reports. The store is only read, never created: a missing
+    ``--db`` path is refused rather than turned into an empty database.
+    """
+
+    from .persona.evolution import EvolutionError, fitness, split_windows
+    from .persona.lineage import persona_digest
+    from .persona.tournament import TournamentScenario
+
+    try:
+        stamp = _as_of_option(as_of)
+    except typer.BadParameter as exc:
+        typer.echo(f"error: window_invalid: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    store = _open_existing_store(db)
+    try:
+        candidate = store.get_persona(persona)
+        if candidate is None:
+            raise EvolutionError("window_invalid", f"unknown persona {persona!r}")
+        payload = json.loads(scenarios.read_text(encoding="utf-8"))
+        rows = [TournamentScenario.from_dict(row) for row in payload["scenarios"]]
+        train, holdout = split_windows(rows, stamp, holdout_fraction)
+        report = fitness(rows, candidate, stamp)
+    except EvolutionError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        typer.echo(f"error: window_invalid: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    digest = hashlib.sha256(
+        json.dumps(
+            {"fitness": report, "persona_digest": persona_digest(candidate)},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    row = {
+        "persona_id": report["persona_id"],
+        "as_of": stamp.isoformat(),
+        "n": report["n"],
+        "brier": report["brier"],
+        "log_loss": report["log_loss"],
+        "score": report["score"],
+        "holdout_n": len(holdout),
+        "train_n": len(train),
+        "digest": digest,
+    }
+    if as_json:
+        typer.echo(json.dumps(row, sort_keys=True, separators=(",", ":")))
+        return
+    typer.echo(
+        f"persona_id={row['persona_id']} as_of={row['as_of']} n={row['n']} "
+        f"brier={row['brier']:.6f} log_loss={row['log_loss']:.6f} "
+        f"score={row['score']:.6f} holdout_n={row['holdout_n']} "
+        f"train_n={row['train_n']} digest={row['digest']}"
+    )
 
 
 @persona_app.command("evolve")

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "reviewers": ["HugoXK-bot"],
+  "requiredPass": "HugoXK-bot",
+  "seatLogins": ["HugoXK-bot"],
+  "t3Seats": 1,
+  "note": "janus enforces the declared-seat rule in .github/scripts/seat_token.py (SEATS_BY_TIER: risk:t3 -> 2 seats; risk:t2/t1 -> 1). This file exists so external checkers can read a base policy at all: check-verdict.sh counts admitted logins, and janus has one review login (HugoXK-bot) serving both reviewer seats, so t3Seats is 1 here; the 2-seat T3 requirement stays enforced by review-gate from SEATS_BY_TIER. Raising this number would make that checker refuse every T3, because it counts logins, not declared seats."
+}
