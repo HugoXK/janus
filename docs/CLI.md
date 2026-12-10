@@ -51,12 +51,17 @@ janus persona evolve scenarios.json \
   `--apply` the command is a dry run.
 - `--apply` writes one row whose id and version derive from the candidate
   digest (`base@<digest12>`, `0.1.0+<digest12>`), with `rules["parent_id"]` and
-  a `rules["evolution"]` record carrying both scores and the cuts. Running the
-  same command again is idempotent.
+  a `rules["evolution"]` record carrying both scores (`incumbent_score`,
+  `candidate_score`) plus `heldout_delta`, `fitness_cut`, `as_of` and `seed`.
+  Running the same command again is idempotent.
 - `--json` emits one canonical, byte-identical artifact per run
-  (`decision`, `winner`, `heldout_delta`, `seed`, `train_n`, `holdout_n`,
-  `ignored_n`, `persona_digest`, `versioned_id`, `versioned_digest` and
-  `artifact_digest`); the store line is text-mode only.
+  (`winner`, `decision`, `incumbent_id`, `candidate_id`, `heldout_delta`,
+  `seed`, `persona_digest`, `fitness_cut`, `as_of`, `train_n`, `holdout_n`,
+  `ignored_n`, `incumbent_score`, `candidate_score`, `versioned_id`,
+  `versioned_version`, `versioned_digest` and `artifact_digest`); the store
+  line is text-mode only. On `no_promotion`, `versioned_id`,
+  `versioned_version` and `versioned_digest` name the row a promotion *would*
+  have written — nothing is stored, so on that decision they are hypothetical.
 - `--proposer agentdescent` is the optional dependency seam: it imports the
   `evolution` extra and fails with `error [dependency_missing]` and the install
   hint when it is absent. This card does not let AgentDescent rewrite numeric

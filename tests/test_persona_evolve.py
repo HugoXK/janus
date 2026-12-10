@@ -148,6 +148,9 @@ def test_apply_writes_one_versioned_row_and_is_idempotent(tmp_path: Path) -> Non
     assert versioned.rules["parent_id"] == "base"
     assert versioned.rules["evolution"]["as_of"] == AS_OF.isoformat()
     assert versioned.rules["evolution"]["fitness_cut"] == CUT.isoformat()
+    assert versioned.rules["evolution"]["incumbent_score"] == pytest.approx(
+        payload["incumbent_score"]
+    )
     assert versioned.rules["evolution"]["candidate_score"] == pytest.approx(
         payload["candidate_score"]
     )
@@ -234,3 +237,36 @@ def test_an_unknown_incumbent_names_the_id(tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert "window_invalid" in result.output
     assert "missing" in result.output
+
+
+def test_a_scenarios_payload_that_is_not_a_list_is_a_typed_refusal(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "janus.db"
+    _seed(path)
+    broken = tmp_path / "broken.json"
+    broken.write_text(json.dumps({"scenarios": "x"}), encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        [
+            "persona",
+            "evolve",
+            str(broken),
+            "--incumbent",
+            "base",
+            "--candidate",
+            str(CANDIDATE),
+            "--fitness-cut",
+            CUT.isoformat(),
+            "--as-of",
+            AS_OF.isoformat(),
+        ],
+        env={"JANUS_DB": str(path)},
+    )
+
+    # `{"scenarios": "x"}` used to iterate the string and surface a TypeError as
+    # a traceback; the boundary must name the field and exit 2 instead.
+    assert result.exit_code == 2
+    assert "scenarios" in result.output
+    assert "Traceback" not in result.output

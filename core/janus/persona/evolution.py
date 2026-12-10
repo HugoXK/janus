@@ -57,6 +57,8 @@ class EvolutionError(ValueError):
     def __init__(self, code: str, detail: str) -> None:
         super().__init__(f"{code}: {detail}")
         self.code = code
+        # The CLI renders the code itself, so `str(exc)` would repeat it.
+        self.detail = detail
 
 
 def _require_aware(value: Any, name: str) -> None:
@@ -332,6 +334,7 @@ def _versioned_persona(
     fitness_cut: datetime,
     as_of: datetime,
     seed: int,
+    incumbent_score: float,
     candidate_score: float,
 ) -> Persona:
     """The new persona version a promotion writes.
@@ -349,6 +352,7 @@ def _versioned_persona(
     # held-out score lives in the evolution record instead of inventing one.
     rules["evolution"] = {
         "heldout_delta": float(heldout_delta),
+        "incumbent_score": float(incumbent_score),
         "candidate_score": float(candidate_score),
         "fitness_cut": fitness_cut.isoformat(),
         "as_of": as_of.isoformat(),
@@ -415,6 +419,7 @@ def evolve(
         fitness_cut=fitness_cut,
         as_of=as_of,
         seed=seed,
+        incumbent_score=incumbent_score,
         candidate_score=candidate_score,
     )
     payload: dict[str, Any] = {
@@ -472,6 +477,7 @@ def promote(
         ),
         as_of=_require_instant(datetime.fromisoformat(report.as_of), "as_of"),
         seed=report.seed,
+        incumbent_score=report.incumbent_score,
         candidate_score=report.candidate_score,
     )
     digest = persona_digest(versioned)

@@ -4092,7 +4092,7 @@ def persona_evolve(
         try:
             require_agentdescent()
         except EvolutionError as exc:
-            typer.echo(f"error [{exc.code}]: {exc}", err=True)
+            typer.echo(f"error [{exc.code}]: {exc.detail}", err=True)
             raise typer.Exit(code=1) from exc
         typer.echo(
             "error [proposer_unavailable]: AgentDescent is installed, but the "
@@ -4128,7 +4128,7 @@ def persona_evolve(
             else None
         )
     except EvolutionError as exc:
-        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        typer.echo(f"error [{exc.code}]: {exc.detail}", err=True)
         raise typer.Exit(code=1 if exc.code == "promotion_conflict" else 2) from exc
     except (KeyError, ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
