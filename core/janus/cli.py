@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -666,6 +667,69 @@ def _open_store(db: Optional[str]) -> JanusStore:
         detail = str(exc).strip() or exc.__class__.__name__
         typer.echo(f"error [store_unavailable]: cannot open store: {detail}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+def _refuse_store(detail: str) -> None:
+    typer.echo(f"error [store_unavailable]: cannot open store: {detail}", err=True)
+    raise typer.Exit(code=1)
+
+
+def _open_existing_store(db: Optional[str]) -> JanusStore:
+    """Open a store that must already exist, read-only, so a read writes nothing.
+
+    ``_open_store`` connects read-write: it sets ``journal_mode = wal``, creates
+    and migrates the schema, and a closing connection checkpoints the WAL into
+    the main file. A command that promises to write nothing cannot use it, so
+    this guard opens the file ``mode=ro`` for the whole command. That connection
+    reads rows a live writer still holds in ``-wal`` — an ``immutable=1`` probe
+    did not, and refused a healthy store as "not a Janus store" — and it never
+    migrates a store built by an older binary.
+
+    Every refusal is a named ``store_unavailable`` exit 1: no store behind the
+    path, a zero-byte file, a foreign SQLite database. A store whose schema is
+    behind this build is refused with the command that upgrades it, because
+    migrating here would be the write this command promises not to make.
+    """
+
+    import sqlite3
+
+    from .memory.encryption import EncryptionError
+    from .memory.migrations import LATEST_VERSION
+    from .memory.store import open_store
+
+    target = db or load_settings().database
+    if target.startswith("sqlite://"):
+        target = target[len("sqlite://") :] or ":memory:"
+    elif "://" in target:
+        # Some other DSN: leave the backend seam to name the unsupported engine,
+        # as it did before this guard existed.
+        return _open_store(db)
+    if target == ":memory:":
+        return _open_store(db)
+    path = Path(target)
+    try:
+        if not path.exists() or path.stat().st_size == 0:
+            _refuse_store(f"no store at {target}")
+        store = open_store(str(path), read_only=True)
+    except EncryptionError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except sqlite3.DatabaseError:
+        _refuse_store(f"not a Janus store at {target}")
+    except (sqlite3.Error, OSError) as exc:
+        detail = str(exc).strip() or exc.__class__.__name__
+        _refuse_store(detail)
+    version = store.schema_version
+    if version < 1:
+        store.close()
+        _refuse_store(f"not a Janus store at {target}")
+    if version < LATEST_VERSION:
+        store.close()
+        _refuse_store(
+            f"store schema version {version} is behind this build "
+            f"({LATEST_VERSION}): run 'janus schema migrate --db {target}'"
+        )
+    return store
 
 
 def _service(db: Optional[str]):
@@ -4302,6 +4366,81 @@ def persona_tournament(
             f"[{result['brier_ci'][0]:.3f}, {result['brier_ci'][1]:.3f}] "
             f"hit={result['hit_rate']:.3f} drawdown={drawdown}"
         )
+
+
+@persona_app.command("replay")
+def persona_replay(
+    scenarios: Path = typer.Option(..., "--scenarios", help="Tournament scenario JSON"),
+    persona: str = typer.Option(..., "--persona", help="Stored persona id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time split cut"),
+    holdout_fraction: float = typer.Option(
+        0.25, "--holdout-fraction", help="Minimum share the holdout must carry"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """One held-out fidelity row for one stored persona.
+
+    Reads the scenarios from the named file, cuts them at ``--as-of``, and
+    scores the train side with the existing fitness function. The holdout is
+    only counted, never scored here, so a later resolution cannot move the
+    number this row reports. The store is only read, never created: a missing
+    ``--db`` path is refused rather than turned into an empty database.
+    """
+
+    from .persona.evolution import EvolutionError, fitness, split_windows
+    from .persona.lineage import persona_digest
+    from .persona.tournament import TournamentScenario
+
+    try:
+        stamp = _as_of_option(as_of)
+    except typer.BadParameter as exc:
+        typer.echo(f"error: window_invalid: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    store = _open_existing_store(db)
+    try:
+        candidate = store.get_persona(persona)
+        if candidate is None:
+            raise EvolutionError("window_invalid", f"unknown persona {persona!r}")
+        payload = json.loads(scenarios.read_text(encoding="utf-8"))
+        rows = [TournamentScenario.from_dict(row) for row in payload["scenarios"]]
+        train, holdout = split_windows(rows, stamp, holdout_fraction)
+        report = fitness(rows, candidate, stamp)
+    except EvolutionError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        typer.echo(f"error: window_invalid: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    digest = hashlib.sha256(
+        json.dumps(
+            {"fitness": report, "persona_digest": persona_digest(candidate)},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    row = {
+        "persona_id": report["persona_id"],
+        "as_of": stamp.isoformat(),
+        "n": report["n"],
+        "brier": report["brier"],
+        "log_loss": report["log_loss"],
+        "score": report["score"],
+        "holdout_n": len(holdout),
+        "train_n": len(train),
+        "digest": digest,
+    }
+    if as_json:
+        typer.echo(json.dumps(row, sort_keys=True, separators=(",", ":")))
+        return
+    typer.echo(
+        f"persona_id={row['persona_id']} as_of={row['as_of']} n={row['n']} "
+        f"brier={row['brier']:.6f} log_loss={row['log_loss']:.6f} "
+        f"score={row['score']:.6f} holdout_n={row['holdout_n']} "
+        f"train_n={row['train_n']} digest={row['digest']}"
+    )
 
 
 @transcript_app.command("import")
