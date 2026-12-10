@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Optional
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..memory.entities import check_entity_id
 from ..memory.models import Observation, ObservationKind
@@ -112,6 +112,13 @@ class YFinanceSource(DataSource):
                 f"unsupported interval {interval!r}; choose from "
                 f"{', '.join(VALID_INTERVALS)}"
             )
+        try:
+            ZoneInfo(market_zone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise DataUnavailable(
+                f"unknown market_zone {market_zone!r}; expected an IANA zone "
+                f"such as 'America/New_York'"
+            ) from exc
         self._history_fetcher = history_fetcher
         self.interval = normalised
         self.market_zone = market_zone

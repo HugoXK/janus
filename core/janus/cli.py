@@ -6031,6 +6031,7 @@ def features_materialize(
     ``--from-store``, because no JSON file can know which rows were ingested.
     """
 
+    from .analysis.bars import IntradayGrainError
     from .analysis.feature_store import FeatureConflict, FeatureStore
     from .analysis.panel_features import build_features, materialize_build
     from .memory.entities import EntityIdError
@@ -6062,6 +6063,9 @@ def features_materialize(
         except EntityIdError as exc:
             typer.echo(f"error [entity-id]: {exc}", err=True)
             raise typer.Exit(code=1) from exc
+        except IntradayGrainError as exc:
+            typer.echo(f"error [intraday-grain]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
         except ValueError as exc:
             typer.echo(f"error [features]: {exc}", err=True)
             raise typer.Exit(code=2) from exc

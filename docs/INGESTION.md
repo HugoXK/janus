@@ -156,7 +156,12 @@ it. An intraday bar is stamped at its **close** in UTC — 09:30 New York is
 14:30 UTC, so a 5-minute bar is `14:35:00Z` — and a vendor index without an
 offset is interpreted in `America/New_York` first. A bar whose close is outside
 `--start/--end` is dropped, so a vendor's wider response cannot smuggle future
-minutes into a point-in-time read. The observation id is
+minutes into a point-in-time read. A daily bar is stamped at `23:59:59Z`, so the
+same filter drops it when `--end` precedes that instant (`--end
+2026-02-02T20:00:00Z` keeps no row for the `2026-02-02` daily bar). An intraday
+row cannot feed the daily panel: `janus features materialize --from-store`
+refuses a non-daily `interval` with `error [intraday-grain]` and exit `2`
+instead of collapsing the day to one bar. The observation id is
 `yfinance:price:<entity>:<timestamp>` for intraday and
 `yfinance:price:<entity>:<date>` for daily, and `value.interval` names the bar
 size. Minute history is short-lived at the vendor and much larger on disk;

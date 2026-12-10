@@ -12,6 +12,7 @@ from janus.config import Settings
 from janus.data.base import DataUnavailable
 from janus.data.registry import SourceUnavailable, build_source
 from janus.data.yfinance_source import YFinanceSource
+from janus.memory.store import JanusStore
 
 START = datetime(2026, 2, 2, 0, 0, tzinfo=timezone.utc)
 END = datetime(2026, 2, 2, 23, 59, 59, tzinfo=timezone.utc)
@@ -134,3 +135,81 @@ def test_cli_refuses_an_unknown_interval_as_a_usage_error(
     # attribute owns it, so read the message where it actually went.
     message = result.output + result.stderr  # type: ignore[attr-defined]
     assert "unsupported interval" in message
+
+
+def _intraday_store(tmp_path: Path) -> JanusStore:
+    """A store that holds only the three 5-minute bars from ``_intraday_frame``."""
+
+    source = YFinanceSource(
+        history_fetcher=lambda ticker, start, end: _intraday_frame(),
+        interval="5m",
+    )
+    store = JanusStore(str(tmp_path / "janus.db"))
+    for observation in source.fetch("AAPL", START, END):
+        store.insert_observation(observation)
+    return store
+
+
+def test_the_daily_frame_refuses_an_intraday_only_store(tmp_path: Path) -> None:
+    from janus.analysis.bars import IntradayGrainError
+    from janus.analysis.panel_features import price_frame
+
+    store = _intraday_store(tmp_path)
+
+    with pytest.raises(IntradayGrainError, match="5m"):
+        price_frame(store, "AAPL", datetime(2026, 2, 3, tzinfo=timezone.utc))
+
+
+def test_materialize_refuses_intraday_bars_instead_of_collapsing_them(
+    tmp_path: Path,
+) -> None:
+    _intraday_store(tmp_path)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "features",
+            "materialize",
+            "--from-store",
+            "--entity-id",
+            "AAPL",
+            "--as-of",
+            "2026-02-03T00:00:00+00:00",
+            "--db",
+            str(tmp_path / "janus.db"),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output + result.stderr  # type: ignore[attr-defined]
+    message = result.output + result.stderr  # type: ignore[attr-defined]
+    assert "intraday-grain" in message
+    assert "5m" in message
+    # The refusal must not leave a half-written vector behind.
+    assert "materialized" not in result.output
+
+
+def test_daily_rows_that_name_their_interval_still_build_a_frame(
+    tmp_path: Path,
+) -> None:
+    from janus.analysis.panel_features import price_frame
+
+    source = YFinanceSource(
+        history_fetcher=lambda ticker, start, end: _intraday_frame(),
+        interval="1d",
+    )
+    store = JanusStore(str(tmp_path / "janus.db"))
+    for observation in source.fetch("AAPL", START, END):
+        store.insert_observation(observation)
+
+    frame = price_frame(store, "AAPL", datetime(2026, 2, 3, tzinfo=timezone.utc))
+
+    assert len(frame) == 1
+
+
+def test_an_unknown_market_zone_is_refused_at_construction() -> None:
+    with pytest.raises(DataUnavailable, match="market_zone"):
+        YFinanceSource(
+            history_fetcher=lambda ticker, start, end: _intraday_frame(),
+            interval="5m",
+            market_zone="America/New_Yrok",
+        )
