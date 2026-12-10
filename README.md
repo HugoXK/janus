@@ -274,7 +274,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync --extra dev
+uv sync --locked --extra dev
 uv run janus quickstart
 uv run janus demo
 uv run pytest
@@ -337,8 +337,10 @@ uv run janus serve --port 8801
 generates a random token, prints it once on the startup line, and every `/api/*`
 request without `Authorization: Bearer <token>` answers `401`. To choose the
 token yourself, export `JANUS_API_TOKEN`; for scoped reviewer/team seats use
-`--team-tokens <file>`. `/health`, `/metrics`, `/openapi.json` and the static
-console stay reachable without the token, and the `/metrics` per-path counter is
+`--team-tokens <file>` and see [docs/COLLABORATION.md](docs/COLLABORATION.md)
+for the workspace and the per-caller store layout. `/health`, `/metrics`,
+`/openapi.json` and the static console stay reachable without the token, and the
+`/metrics` per-path counter is
 capped (extra paths fold into one overflow bucket) so it cannot be grown without
 bound. Binding stays loopback-only: none of this makes the server safe to expose.
 

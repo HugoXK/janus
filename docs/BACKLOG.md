@@ -35,10 +35,17 @@ summary further down stays as history.
 | JAN-909 | ci | P2 | shipped | The 500-example fuzz run happens on a schedule, not on memory |
 | JAN-910 | dx | P2 | shipped | `make lint` runs CI's own mypy invocation instead of swallowing the failure |
 | JAN-912 | interface | P2 | shipped | Every console `t()` pair is checked for two non-empty readings |
+| JAN-913 | docs | P2 | shipped | README parity gate: every heading and command difference is fixed or allowlisted |
 | JAN-915 | ci | P2 | shipped | The nightly job runs the benchmark selection and fails when it collects nothing |
 | JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
 | JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
+| JAN-923 | ci | P2 | shipped | One `setup-uv` pin across every workflow, enforced by a text test |
+| JAN-924 | ci | P2 | shipped | The merge wrapper reads mergeStateStatus, the field gh actually exposes |
+| JAN-925 | data | P2 | shipped | Market sessions resolve to UTC open and close through the registry |
+| JAN-926 | security | P2 | shipped | seat publication check cannot be disabled by one unattributed claim |
+| JAN-927 | core | P2 | shipped | verify a backup and restore it without risking the live store |
+| JAN-928 | analysis | P2 | shipped | regime readers refuse an empty CSV by name and `python -m janus.cli` reaches every group |
 
 ### Sample fragments (fixtures, not commitments)
 

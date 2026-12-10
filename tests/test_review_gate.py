@@ -29,6 +29,7 @@ def _claim(head: str = HEAD) -> dict:
         "user": {"login": "HugoXK"},
         "body": f"claim: Janus Reviewer 1 at {head}\nSeat-token-sha256: {SEAT_HASH}\n",
         "created_at": "2026-11-28T23:00:00Z",
+        "updated_at": "2026-11-28T23:00:00Z",
     }
 
 
@@ -398,6 +399,7 @@ def _late_claim(created_at: str | None) -> dict:
     }
     if created_at is not None:
         row["created_at"] = created_at
+        row["updated_at"] = created_at
     return row
 
 
@@ -512,6 +514,7 @@ def _install_seats(monkeypatch, *, labels: list[str], tokens: list[str]) -> None
                     f"Seat-token-sha256: {hashlib.sha256(token.encode()).hexdigest()}\n"
                 ),
                 "created_at": "2026-11-28T23:00:00Z",
+                "updated_at": "2026-11-28T23:00:00Z",
             }
             for index, token in enumerate(tokens)
         ],

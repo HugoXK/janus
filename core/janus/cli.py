@@ -163,7 +163,16 @@ from .forecast.registry import (
     ModelArtifact,
     ModelRegistry,
 )
-from .memory.maintenance import backup, integrity_check, stats, vacuum
+from .memory.maintenance import (
+    BackupError,
+    RestoreError,
+    backup,
+    integrity_check,
+    restore,
+    stats,
+    vacuum,
+    verify_backup,
+)
 from .memory.audit import AuditChain, AuditError
 from .memory.encryption import EncryptionError
 from .memory.entities import EntityGraph
@@ -216,6 +225,9 @@ schema_app = typer.Typer(help="Export and verify the domain contract schema.")
 model_app = typer.Typer(help="Inspect content-addressed model artifacts.")
 persona_app = typer.Typer(help="Inspect personas and run calibration tournaments.")
 share_app = typer.Typer(help="Approval-first, signed sharing.")
+team_app = typer.Typer(
+    help="Shared workspace and per-caller stores."
+)
 forecast_app = typer.Typer(help="Create, list, and settle forecasts.")
 hierarchical_app = typer.Typer(help="Partial-pooling hierarchical direction model.")
 forecast_app.add_typer(hierarchical_app, name="hierarchical")
@@ -254,11 +266,15 @@ audit_app = typer.Typer(
 db_app = typer.Typer(help="Check, back up, and maintain the SQLite store.")
 transcript_app = typer.Typer(help="Import and query earnings-call transcripts.")
 consensus_app = typer.Typer(help="Import and query consensus estimates and guidance.")
+fx_app = typer.Typer(help="Record and resolve point-in-time FX rates.")
 eval_app = typer.Typer(
     help="Run evaluation harnesses: operator-supplied benchmarks and the committed BeliefBench pack."
 )
 packs_app = typer.Typer(
     help="Verify versioned scenario packs and build a multi-pack leaderboard."
+)
+retrieve_app = typer.Typer(
+    help="Build and query a point-in-time document index with exact citation spans."
 )
 exec_app = typer.Typer(
     help="Simulate fills, costs and capacity for a batch of orders over recorded liquidity."
@@ -287,6 +303,7 @@ sentiment_app = typer.Typer(
     help="Score local sentiment rows with source credibility and exponential decay."
 )
 app.add_typer(share_app, name="share")
+app.add_typer(team_app, name="team")
 app.add_typer(blob_app, name="blob")
 app.add_typer(security_app, name="security")
 app.add_typer(universe_app, name="universe")
@@ -302,8 +319,10 @@ app.add_typer(audit_app, name="audit")
 app.add_typer(db_app, name="db")
 app.add_typer(transcript_app, name="transcript")
 app.add_typer(consensus_app, name="consensus")
+app.add_typer(fx_app, name="fx")
 app.add_typer(eval_app, name="eval")
 eval_app.add_typer(packs_app, name="packs")
+app.add_typer(retrieve_app, name="retrieve")
 app.add_typer(risk_app, name="risk")
 portfolio_app = typer.Typer(
     help="Paper portfolio: sizing, an append-only ledger, rebalancing and limits."
@@ -775,6 +794,115 @@ def brief(
     )
 
 
+@app.command()
+def narrate(
+    input_path: Optional[Path] = typer.Option(
+        None, "--input", help="A deterministic brief JSON file instead of the store"
+    ),
+    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    watchlist: Optional[str] = typer.Option(
+        None, "--watchlist", help="Comma-separated entities for the four-section brief"
+    ),
+    benchmark: Optional[str] = typer.Option(
+        None, "--benchmark", help="Entity whose price history defines the regime"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    provider_url: Optional[str] = typer.Option(
+        None,
+        "--provider-url",
+        help="OpenAI-compatible base URL; default is offline template narration",
+    ),
+    model: Optional[str] = typer.Option(None, "--model", help="Provider model name"),
+    min_coverage: float = typer.Option(
+        0.95, "--min-coverage", help="Fail --strict below this citation coverage"
+    ),
+    strict: bool = typer.Option(
+        False, "--strict", help="Exit 3 when a sentence is refused or coverage is low"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Narrate a deterministic brief; read-only, cited, offline by default.
+
+    The model may rephrase but never computes or writes. A sentence is refused
+    and named in the report when it cites an unknown fact, adds a number its
+    cited facts do not state, says nothing about them, or reverses the direction
+    they state; the support check is a deterministic heuristic, not entailment,
+    so an accepted sentence can still misstate the fact it cites. The provider
+    key is read from ``JANUS_NARRATE_API_KEY`` only, never from the command
+    line. With no provider URL the template path runs offline and makes no
+    network call.
+    """
+
+    from .brief.narrate import (
+        NarrateError,
+        narrate as run_narration,
+        render_narration_text,
+    )
+    from .brief.render import BriefRangeError, render_market_brief
+
+    if not math.isfinite(min_coverage) or not (0.0 <= min_coverage <= 1.0):
+        raise typer.BadParameter("--min-coverage must be between 0 and 1")
+
+    if input_path is not None:
+        try:
+            payload = json.loads(input_path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            typer.echo(f"narrate: cannot read --input: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(f"--input is not valid JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise typer.BadParameter("--input must hold a JSON object")
+    else:
+        # A bare date is resolved by `_brief_as_of`; an ISO timestamp goes
+        # through the shared `_stamp_option` parser so a naive value is refused
+        # before the store is opened, same as every other `--as-of` command.
+        stamp = (
+            _brief_as_of(None)
+            if as_of is None
+            else (
+                _stamp_option(as_of, "--as-of")
+                if ("T" in as_of or " " in as_of)
+                else _brief_as_of(as_of)
+            )
+        )
+        entities = _brief_watchlist(watchlist)
+        configured = load_settings().data.get("benchmark")
+        symbol = benchmark or (
+            str(configured) if configured else entities[0] if entities else "SPY"
+        )
+        try:
+            payload = render_market_brief(
+                _open_store(db), stamp, watchlist=entities, benchmark=symbol
+            )
+        except BriefRangeError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+
+    try:
+        result = run_narration(
+            payload,
+            base_url=provider_url,
+            model=model,
+        )
+    except NarrateError as exc:
+        typer.echo(f"narrate: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(result)
+    else:
+        typer.echo(render_narration_text(result))
+
+    if strict and (result["refused"] or result["coverage"] < min_coverage):
+        typer.echo(
+            f"narrate FAILED: refused={len(result['refused'])} "
+            f"coverage={result['coverage']:.6f} below {min_coverage:.6f}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+
 @briefs_app.command("run")
 def briefs_run(
     schedule: Optional[Path] = typer.Option(
@@ -1006,7 +1134,8 @@ def serve(
 @app.command()
 def ingest(
     source: str = typer.Option(
-        ..., "--source", help="tiingo|yfinance|fred|sec_edgar|gdelt|rss"
+        ..., "--source",
+        help="tiingo|yfinance|akshare|tushare|baostock|fred|sec_edgar|gdelt|rss",
     ),
     entities: str = typer.Option(
         ..., "--entities", help="Comma-separated entity ids the source should fetch"
@@ -1018,6 +1147,11 @@ def ingest(
     ),
     vintage: Optional[str] = typer.Option(
         None, "--vintage", help="ALFRED vintage date for FRED"
+    ),
+    interval: str = typer.Option(
+        "1d",
+        "--interval",
+        help="yfinance bar interval: 1d or 1m/2m/5m/15m/30m/60m/90m/1h",
     ),
     retries: int = typer.Option(3, "--retries", help="Per-entity fetch retries"),
     concurrency: int = typer.Option(
@@ -1067,7 +1201,9 @@ def ingest(
 
     settings = load_settings(config_path=config)
     try:
-        adapter = build_source(source, settings, feeds=feed, vintage=vintage)
+        adapter = build_source(
+            source, settings, feeds=feed, vintage=vintage, interval=interval
+        )
     except SourceUnavailable as exc:
         raise typer.BadParameter(str(exc)) from exc
     except OSError as exc:
@@ -1283,6 +1419,116 @@ def mcp_audit_stats(
             f"above max: remaining={stats['rows']} > max={stats['max_rows']} "
             "(only allowed rows are pruned)"
         )
+
+
+@team_app.command("init")
+def team_init(
+    home: Optional[Path] = typer.Option(
+        None, "--home", help="Workspace directory (default: settings home)"
+    ),
+    name: str = typer.Option("", "--name", help="Workspace label"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Create the workspace marker without creating an account or a service."""
+
+    from .team import TeamError, init_workspace
+
+    target = home or load_settings().home
+    try:
+        workspace = init_workspace(target, name=name)
+    except TeamError as exc:
+        typer.echo(f"team init: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(workspace)
+        return
+    typer.echo(
+        f"workspace {workspace['workspace_id']} name={workspace['name']} home={target}"
+    )
+
+
+@team_app.command("add-caller")
+def team_add_caller(
+    caller_id: str = typer.Argument(..., help="Lowercase caller id, e.g. alice"),
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Register a caller and name ``<home>/callers/<id>/janus.db``; never share a store.
+
+    The database file is created when the store is opened, not here; a caller
+    directory that already records another id is refused as a collision.
+    """
+
+    from .team import TeamError, add_caller
+
+    target = home or load_settings().home
+    try:
+        row = add_caller(target, caller_id)
+    except TeamError as exc:
+        typer.echo(f"team add-caller: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(row)
+        return
+    typer.echo(
+        f"{row['caller_id']} store={row['store']} exists={'yes' if row['exists'] else 'no'}"
+    )
+
+
+@team_app.command("list")
+def team_list(
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List callers and the store each one owns."""
+
+    from .team import TeamError, list_callers
+
+    target = home or load_settings().home
+    try:
+        rows = list_callers(target)
+    except TeamError as exc:
+        typer.echo(f"team list: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json({"callers": rows})
+        return
+    if not rows:
+        typer.echo("no callers; run 'janus team add-caller <id>'")
+        return
+    for row in rows:
+        typer.echo(
+            f"{row['caller_id']}  store={row['store']}  "
+            f"exists={'yes' if row['exists'] else 'no'}"
+        )
+
+
+@team_app.command("verify")
+def team_verify(
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Check that every caller resolves to its own store, not the shared one."""
+
+    from .team import TeamError, verify_workspace
+
+    target = home or load_settings().home
+    try:
+        report = verify_workspace(target)
+    except TeamError as exc:
+        typer.echo(f"team verify: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(report)
+    else:
+        typer.echo(
+            f"workspace {report['workspace']['workspace_id']} "
+            f"callers={len(report['callers'])} ok={'yes' if report['ok'] else 'no'}"
+        )
+        for problem in report["problems"]:
+            typer.echo(f"problem: {problem}", err=True)
+    if not report["ok"]:
+        raise typer.Exit(code=1)
 
 
 def _stamp_option(
@@ -2557,10 +2803,58 @@ def db_backup(
 
     try:
         target = backup(_open_store(db), out, force=force)
-    except FileExistsError as exc:
-        typer.echo(str(exc), err=True)
+    except (BackupError, FileExistsError, RestoreError, OSError, sqlite3.Error) as exc:
+        typer.echo(f"backup failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"wrote {target}")
+
+
+@db_app.command("verify")
+def db_verify(
+    backup_file: Path = typer.Argument(..., help="Backup file to verify"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Verify a backup read-only: integrity, foreign keys and schema version."""
+
+    report = verify_backup(backup_file)
+    if as_json:
+        typer.echo(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"ok={report.ok} path={report.path} bytes={report.bytes} "
+            f"schema={report.schema_version} "
+            f"code_schema={report.code_schema_version} "
+            f"future_schema={str(report.future_schema).lower()} "
+            f"integrity={', '.join(report.integrity)} "
+            f"foreign_key_errors={len(report.foreign_key_errors)}"
+        )
+    if not report.ok:
+        raise typer.Exit(code=1)
+
+
+@db_app.command("restore")
+def db_restore(
+    backup_file: Path = typer.Argument(..., help="Verified backup to restore"),
+    to: Path = typer.Option(..., "--to", help="Destination database path"),
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite an existing non-empty destination"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Restore a verified backup; close any store using the destination first."""
+
+    try:
+        payload = restore(backup_file, to, force=force)
+    except (RestoreError, OSError, sqlite3.Error) as exc:
+        typer.echo(f"restore failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"restored {payload['backup']} -> {payload['restored']} "
+            f"bytes={payload['bytes']} schema={payload['schema_version']}"
+        )
 
 
 @db_app.command("vacuum")
@@ -4029,9 +4323,6 @@ def main() -> None:
     app()
 
 
-if __name__ == "__main__":
-    main()
-
 archive_app = typer.Typer(help="Export, import, and verify as-of snapshot archives.")
 app.add_typer(archive_app, name="archive")
 
@@ -4352,6 +4643,122 @@ def consensus_surprise(
             f"{result.direction} actual={result.actual:.6g} "
             f"estimate={result.estimate:.6g} surprise={result.surprise:+.6g} "
             f"surprise_pct={pct}"
+        )
+
+
+def _fx_error(exc: Exception) -> None:
+    from .data.fx import FxError
+
+    if isinstance(exc, FxError):
+        typer.echo(f"error [{exc.code}]: {exc.detail}", err=True)
+        raise typer.Exit(code=2)
+    raise exc
+
+
+@fx_app.command("add")
+def fx_add(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    rate: float = typer.Option(..., "--rate", help="Units of quote per one base"),
+    as_of: str = typer.Option(..., "--as-of", help="Publication timestamp"),
+    source: str = typer.Option("manual", "--source", help="Where the rate came from"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Record one published FX rate at an explicit instant."""
+
+    from .data.fx import FxError, FxRateStore
+
+    stamp = _stamp_option(as_of)
+    try:
+        stored = FxRateStore(_open_store(db)).record(
+            base, quote, stamp, rate, source=source
+        )
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json(stored.to_dict())
+    else:
+        typer.echo(
+            f"{stored.base}/{stored.quote} {stored.rate:.6g} "
+            f"as_of={stored.as_of.isoformat()} source={stored.source}"
+        )
+
+
+@fx_app.command("rate")
+def fx_rate(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    amount: Optional[float] = typer.Option(None, "--amount", help="Amount to convert"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Resolve the latest FX rate at a cut and optionally convert an amount."""
+
+    from .data.fx import FxError, FxRateStore
+
+    stamp = _stamp_option(as_of)
+    store = FxRateStore(_open_store(db))
+    try:
+        if amount is None:
+            rate, derived = store.rate(base, quote, stamp)
+            payload = {**rate.to_dict(), "derived": derived}
+        else:
+            payload = store.convert(amount, base, quote, stamp)
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json(payload)
+    elif amount is None:
+        typer.echo(
+            f"{payload['base']}/{payload['quote']} {payload['rate']:.6g} "
+            f"as_of={payload['as_of']} derived={payload['derived']} "
+            f"source={payload['source']}"
+        )
+    else:
+        typer.echo(
+            f"{payload['amount']:.6g} {payload['base']} = "
+            f"{payload['converted']:.6g} {payload['quote']} "
+            f"(rate {payload['rate']:.6g} at {payload['rate_as_of']}, "
+            f"{payload['derived']})"
+        )
+
+
+@fx_app.command("history")
+def fx_history(
+    base: str = typer.Option(..., "--base", help="Base currency, e.g. USD"),
+    quote: str = typer.Option(..., "--quote", help="Quote currency, e.g. HKD"),
+    before: Optional[str] = typer.Option(
+        None, "--before", help="Only rows published at or before this instant"
+    ),
+    limit: int = typer.Option(20, "--limit", help="Maximum rows (newest first)"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List stored observations for one pair, newest first."""
+
+    from .data.fx import FxError, FxRateStore
+
+    cut = _stamp_option(before, "--before") if before else None
+    try:
+        rows = FxRateStore(_open_store(db)).history(
+            base, quote, before=cut, limit=limit
+        )
+    except FxError as exc:
+        _fx_error(exc)
+        return
+    if as_json:
+        _emit_json([row.to_dict() for row in rows])
+        return
+    if not rows:
+        typer.echo(f"no {base}/{quote} rates recorded")
+        return
+    for row in rows:
+        typer.echo(
+            f"{row.as_of.isoformat()}  {row.rate:.6g}  source={row.source}"
         )
 
 
@@ -4721,6 +5128,11 @@ def eval_leaderboard(
     out: Path = typer.Option(
         ..., "--out", "-o", help="Markdown file to write the artefact to"
     ),
+    sign_key: Optional[Path] = typer.Option(
+        None,
+        "--sign-key",
+        help="Ed25519 private key (PEM) to sign the artefact; writes <out>.sig.json",
+    ),
 ) -> None:
     """Write a static, deterministic leaderboard for one scenario pack.
 
@@ -4728,15 +5140,23 @@ def eval_leaderboard(
     it reproducible is the defect this family of cards exists to prevent. The
     artefact carries the pack sha256, the scenario count, the subset rule, the
     four structural caveats and an explicit not-advice line.
+
+    With ``--sign-key`` the exact Markdown bytes are signed and a detached
+    ``<out>.sig.json`` is written; the Markdown itself is unchanged.
     """
 
     from .eval.beliefbench import BeliefBenchPackError, load_pack
     from .eval.leaderboard import LeaderboardError, load_manifest, write_leaderboard
+    from .eval.leaderboard_sign import (
+        LeaderboardSignatureError,
+        sign_leaderboard,
+        write_signature,
+    )
 
     try:
         bench = load_pack(pack)
         recorded = load_manifest(manifest)
-        write_leaderboard(
+        written = write_leaderboard(
             out,
             bench,
             recorded,
@@ -4747,9 +5167,62 @@ def eval_leaderboard(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
 
+    signature_path = None
+    if sign_key is not None:
+        from .share.keys import Identity
+
+        try:
+            identity = Identity.load_or_create(sign_key)
+            envelope = sign_leaderboard(written.read_bytes(), identity)
+            signature_path = write_signature(f"{written}.sig.json", envelope)
+        except (LeaderboardSignatureError, OSError, ValueError) as exc:
+            typer.echo(f"leaderboard signature: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
     typer.echo(
         f"leaderboard {out} pack={bench.pack_id} scenarios={len(bench)} "
         f"pack_sha256={recorded['pack_sha256']}"
+    )
+    if signature_path is not None:
+        typer.echo(f"signature {signature_path}")
+
+
+@eval_app.command("verify-leaderboard")
+def eval_verify_leaderboard(
+    leaderboard: Path = typer.Option(
+        ..., "--leaderboard", help="Signed Markdown artefact"
+    ),
+    signature: Path = typer.Option(
+        ..., "--signature", help="Detached <out>.sig.json"
+    ),
+    public_key: str = typer.Option(
+        ...,
+        "--public-key",
+        help="Publisher's raw 32-byte Ed25519 public key, base64",
+    ),
+) -> None:
+    """Verify a detached leaderboard signature offline.
+
+    The public key is supplied by the reader, never read from the signature
+    file: a signature that carries its own key only proves internal consistency.
+    Exits 0 on success and 1 on any mismatch.
+    """
+
+    from .eval.leaderboard_sign import (
+        LeaderboardSignatureError,
+        load_signature,
+        verify_leaderboard,
+    )
+
+    try:
+        envelope = load_signature(signature)
+        verify_leaderboard(leaderboard.read_bytes(), envelope, public_key)
+    except (LeaderboardSignatureError, OSError) as exc:
+        typer.echo(f"leaderboard signature: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"verified {leaderboard} key_id={envelope['key_id']} "
+        f"sha256={envelope['markdown_sha256']}"
     )
 
 
@@ -4843,6 +5316,53 @@ def eval_packs_leaderboard(
     )
     if excluded:
         typer.echo("excluded: " + ", ".join(excluded))
+
+
+@eval_app.command("trace")
+def eval_trace(
+    trace: Path = typer.Option(..., "--trace", help="JSONL trace, one step per line"),
+    max_steps: int = typer.Option(
+        50, "--max-steps", help="Step budget the trace is measured against"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit the report as JSON"),
+) -> None:
+    """Score a research-agent trace: citations, leaks, budget and judge.
+
+    A temporal leak (a cited document published after the step's ``as_of``)
+    exits `1`, because that trace cannot be used as evidence regardless of its
+    other scores. Uncited claims are reported but do not by themselves fail.
+    """
+
+    from .eval.trace import TraceError, evaluate_trace, load_trace, trace_payload
+
+    try:
+        steps = load_trace(trace)
+        report = evaluate_trace(steps, max_steps=max_steps)
+    except TraceError as exc:
+        typer.echo(f"trace: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    payload = trace_payload(report)
+    if as_json:
+        _emit_json(payload)
+    else:
+        judge = payload["judge"]
+        coverage = payload["citation_coverage"]
+        typer.echo(
+            f"steps={report.steps} claims={report.claims} "
+            f"cited={report.cited_claims} uncited={report.uncited_claims} "
+            f"coverage={'none' if coverage is None else f'{coverage:.6f}'} "
+            f"lookahead={report.lookahead_claims} writes={report.write_steps} "
+            f"repeated={report.repeated_calls} budget={report.max_steps} "
+            f"budget_ok={'true' if report.budget_ok else 'false'}"
+        )
+        typer.echo("tools=" + (",".join(report.tools) if report.tools else "none"))
+        typer.echo(
+            f"judge n={judge['n']} agreement={judge['agreement']} "
+            f"kappa={judge['kappa']}"
+        )
+        typer.echo(f"trace_hash {payload['trace_hash']}")
+    if report.lookahead_claims:
+        raise typer.Exit(code=1)
 
 
 # `janus beliefbench` is the same command as `janus eval beliefbench`: the CLI
@@ -6030,6 +6550,7 @@ def features_materialize(
     ``--from-store``, because no JSON file can know which rows were ingested.
     """
 
+    from .analysis.bars import IntradayGrainError
     from .analysis.feature_store import FeatureConflict, FeatureStore
     from .analysis.panel_features import build_features, materialize_build
     from .memory.entities import EntityIdError
@@ -6061,6 +6582,9 @@ def features_materialize(
         except EntityIdError as exc:
             typer.echo(f"error [entity-id]: {exc}", err=True)
             raise typer.Exit(code=1) from exc
+        except IntradayGrainError as exc:
+            typer.echo(f"error [intraday-grain]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
         except ValueError as exc:
             typer.echo(f"error [features]: {exc}", err=True)
             raise typer.Exit(code=2) from exc
@@ -7015,6 +7539,122 @@ def portfolio_optimize(
     )
     typer.echo(f"optimizer_hash {report.optimizer_hash}")
 
+@portfolio_app.command("risk")
+def portfolio_risk(
+    prices_path: Path = typer.Option(
+        ..., "--prices", help="Long panel CSV (date,symbol,close)"
+    ),
+    weights_path: Path = typer.Option(
+        ..., "--weights", help="JSON object mapping symbol to target weight"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp (required, no default)"
+    ),
+    equity: float = typer.Option(
+        1_000_000.0, "--equity", help="Book equity used for currency P&L"
+    ),
+    confidence: float = typer.Option(
+        0.95, "--confidence", help="VaR/CVaR confidence level in (0, 1)"
+    ),
+    horizon: int = typer.Option(
+        20, "--horizon", help="Holding horizon in sessions"
+    ),
+    window: int = typer.Option(
+        252, "--window", help="Return observations used for the estimate"
+    ),
+    min_observations: int = typer.Option(
+        60, "--min-observations", help="Minimum aligned returns required"
+    ),
+    factors: Optional[Path] = typer.Option(
+        None, "--factors", help="Wide factor-return CSV (date,factor1,...)"
+    ),
+    stress: Optional[Path] = typer.Option(
+        None, "--stress", help="Stress-scenario JSON file"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output"),
+) -> None:
+    """VaR/CVaR, component risk, factor betas and stress tests for a book.
+
+    A research output: weights are inputs, not recommendations, and nothing is
+    executed. The printed ``risk_hash`` covers every field except itself.
+    """
+
+    from .analysis.factors import FactorInputError, load_panel_csv
+    from .portfolio.risk import (
+        InsufficientRiskHistory,
+        RiskInputError,
+        load_factor_returns,
+        load_stress_file,
+        risk_payload,
+        risk_report,
+    )
+    from .portfolio.risk_budget import BudgetInputError
+
+    stamp = _as_of_option(as_of)
+    try:
+        raw_weights = json.loads(weights_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise typer.BadParameter(f"--weights: cannot read {weights_path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise typer.BadParameter(f"--weights: {weights_path} is not valid JSON: {exc}") from exc
+    if not isinstance(raw_weights, dict) or not raw_weights:
+        raise typer.BadParameter("--weights: expected a non-empty JSON object")
+
+    try:
+        # A risk report needs closes, not volume.
+        panel, _ = load_panel_csv(prices_path, require_volume=False)
+    except FactorInputError as exc:
+        raise typer.BadParameter(f"--prices: {exc}") from exc
+
+    try:
+        factor_returns = load_factor_returns(factors) if factors is not None else None
+        scenarios = load_stress_file(stress) if stress is not None else None
+        report = risk_report(
+            raw_weights,
+            panel,
+            as_of=stamp,
+            equity=equity,
+            confidence=confidence,
+            horizon_days=horizon,
+            window=window,
+            min_observations=min_observations,
+            factor_returns=factor_returns,
+            stress=scenarios,
+        )
+    except InsufficientRiskHistory as exc:
+        typer.echo(f"portfolio risk: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except (RiskInputError, BudgetInputError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    payload = risk_payload(report)
+    if as_json:
+        _emit_json(payload)
+        return
+
+    for name in report.names:
+        typer.echo(
+            f"{name.symbol} weight={name.weight:.6f} vol={name.volatility:.6f} "
+            f"component_var={name.component_var:.6f} share={name.share:.6f}"
+        )
+    for exposure in report.factor_exposures:
+        typer.echo(f"factor {exposure.factor} beta={exposure.beta:.6f}")
+    if report.factor_r2 is not None:
+        typer.echo(f"factor r2={report.factor_r2:.6f}")
+    for scenario in report.stress:
+        typer.echo(
+            f"stress {scenario.name} return={scenario.return_pct:.6f} "
+            f"pnl={scenario.pnl:.2f} {scenario.description}".rstrip()
+        )
+    typer.echo(
+        f"sigma_p={report.sigma_p:.6f} annualized_vol={report.annualized_volatility:.6f} "
+        f"var={report.parametric_var:.6f} cvar={report.parametric_cvar:.6f} "
+        f"historical_var={report.historical_var:.6f} "
+        f"historical_cvar={report.historical_cvar:.6f} "
+        f"cash={report.cash_weight:.6f} status={report.status}"
+    )
+    typer.echo(f"risk_hash {payload['risk_hash']}")
+
 
 @portfolio_app.command("rebalance")
 def portfolio_rebalance(
@@ -7188,6 +7828,40 @@ def release_manifest(
         typer.echo(f"signature {Path(out).with_name(SIGNATURE_NAME)} key_id {signature['key_id']}")
 
 
+@release_app.command("sign-asym")
+def release_sign_asym(
+    manifest: Path = typer.Option(..., "--manifest", help="MANIFEST.json to sign"),
+    key: Path = typer.Option(
+        ..., "--key", help="RSA private key PEM (never commit this file)"
+    ),
+    out: Path = typer.Option(
+        ..., "--out", help="Path of the MANIFEST.sig.rsa envelope to write"
+    ),
+    key_id: str = typer.Option(
+        "", "--key-id", help="Key identifier; defaults to the public-key fingerprint"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign the manifest with an RSA private key and publish the envelope.
+
+    This is the asymmetric path: an installer verifies with the public key, so
+    the signing secret never leaves the release job. The HMAC path remains for
+    a fully local release.
+    """
+
+    from .release_asym import AsymmetricSignatureError, write_signature
+
+    try:
+        payload = write_signature(manifest, out, private_key=key, key_id=key_id)
+    except AsymmetricSignatureError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(f"asymmetric signature {out} key_id {payload['key_id']}")
+
+
 @release_app.command("verify")
 def release_verify(
     dist: Path = typer.Option(..., "--dist", help="Directory holding the release artifacts"),
@@ -7201,6 +7875,12 @@ def release_verify(
     key_env: str = typer.Option(
         DEFAULT_KEY_ENV, "--key-env", help="Environment variable holding the HMAC key"
     ),
+    sig_asym: Optional[Path] = typer.Option(
+        None, "--sig-asym", help="Check the RSA envelope over the manifest bytes"
+    ),
+    public_key: Optional[Path] = typer.Option(
+        None, "--public-key", help="Published RSA public key for --sig-asym"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Verify --dist against its manifest; one changed byte fails."""
@@ -7213,6 +7893,8 @@ def release_verify(
             expect_tag=expect_tag,
             signature_path=signature,
             key=key,
+            asymmetric_signature_path=sig_asym,
+            public_key_path=public_key,
         )
     except ReleaseError as exc:
         typer.echo(f"error: {exc}", err=True)
@@ -7231,6 +7913,218 @@ casefile_app = typer.Typer(
     help="Freeze a multi-entity research case file and verify it offline."
 )
 app.add_typer(casefile_app, name="casefile")
+
+
+plan_app = typer.Typer(
+    help="Approve a plan with an Ed25519 key and verify or replay it offline."
+)
+agent_app = typer.Typer(
+    help="Author, verify and replay bounded read-only research plans."
+)
+agent_app.add_typer(plan_app, name="plan")
+app.add_typer(agent_app, name="agent")
+
+
+def _plan_public_keys(items: list[str]) -> dict[str, str]:
+    """Parse repeated ``--public-key FINGERPRINT=BASE64`` options."""
+
+    trusted: dict[str, str] = {}
+    for item in items:
+        fingerprint, sep, key = item.partition("=")
+        fingerprint = fingerprint.strip()
+        key = key.strip()
+        if not sep or not fingerprint or not key:
+            raise typer.BadParameter(
+                f"--public-key: expected FINGERPRINT=BASE64, got {item!r}"
+            )
+        if fingerprint in trusted:
+            raise typer.BadParameter(f"--public-key: {fingerprint} given twice")
+        trusted[fingerprint] = key
+    return trusted
+
+
+def _load_plan_or_exit(path: Path):
+    from .agent.plan import PlanError, load_plan
+
+    try:
+        return load_plan(path)
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+
+def _plan_document_or_exit(path: Path) -> dict:
+    """Read plan JSON without judging it, so ``verify`` can classify refusals."""
+
+    from .agent.plan import MAX_PLAN_BYTES
+
+    try:
+        body = path.read_bytes()
+    except OSError as exc:
+        typer.echo(f"error [plan_unreadable]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if len(body) > MAX_PLAN_BYTES:
+        typer.echo(f"error [plan_budget]: plan exceeds {MAX_PLAN_BYTES} bytes", err=True)
+        raise typer.Exit(code=2)
+    try:
+        raw = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        typer.echo(f"error [plan_malformed]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not isinstance(raw, dict):
+        typer.echo("error [plan_malformed]: a plan must be a JSON object", err=True)
+        raise typer.Exit(code=2)
+    return raw
+
+
+def _plan_verify_exit(report: dict) -> int:
+    if report["status"] == "valid":
+        return 0
+    return 2 if report["code"] == "plan_malformed" else 1
+
+
+@plan_app.command("verify")
+def agent_verify(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    approval: Optional[Path] = typer.Option(
+        None, "--approval", help="Detached approval JSON to check against the plan"
+    ),
+    public_key: list[str] = typer.Option(
+        None, "--public-key", help="FINGERPRINT=BASE64 trusted approval key"
+    ),
+    now: Optional[str] = typer.Option(
+        None, "--now", help="Verification instant; an approval after it is refused"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Validate a plan and, when given, its detached operator approval.
+
+    Exit `0` for a valid plan (and valid approval), `1` for a plan that breaks
+    the read-only contract, and `2` for a malformed plan, approval or option.
+    """
+
+    from .agent.plan import PlanError, load_approval, verify_plan
+
+    document = _plan_document_or_exit(plan)
+    approval_doc = None
+    if approval is not None:
+        try:
+            approval_doc = load_approval(approval).to_dict()
+        except PlanError as exc:
+            typer.echo(f"error [{exc.code}]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+    try:
+        stamp = _as_of_option(now) if now is not None else None
+        trusted = _plan_public_keys(public_key or [])
+        report = verify_plan(
+            document,
+            approval=approval_doc,
+            trusted=trusted,
+            now=stamp,
+        )
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(report)
+    elif report["status"] == "valid":
+        typer.echo(
+            f"ok plan steps={report['steps']}/{report['max_steps']} "
+            f"as_of={report['as_of']} hash={report['plan_hash']} "
+            f"approved={'yes' if report['approved'] else 'no'}"
+        )
+        if report["approved"]:
+            typer.echo(f"signer {report['signer']}")
+    else:
+        typer.echo(f"error [{report['code']}]: {report['reason']}", err=True)
+    raise typer.Exit(code=_plan_verify_exit(report))
+
+
+@plan_app.command("approve")
+def agent_approve(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    identity: Path = typer.Option(
+        ..., "--identity", help="Existing Ed25519 seed PEM; never created here"
+    ),
+    out: Path = typer.Option(..., "--out", help="Approval JSON to create"),
+    approved_at: Optional[str] = typer.Option(
+        None, "--approved-at", help="Approval timestamp; defaults to now"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Sign one plan's hash with an existing Ed25519 identity.
+
+    The file is created exclusively: an existing approval is never replaced,
+    because a second approval for the same plan hides the first.
+    """
+
+    from .agent.plan import PlanError, approve_plan, plan_document
+    from .share.keys import Identity
+
+    parsed = _load_plan_or_exit(plan)
+    try:
+        key = Identity.load(identity)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error [plan_identity]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        stamp = _as_of_option(approved_at) if approved_at is not None else None
+        approval = approve_plan(parsed, key, approved_at=stamp)
+    except PlanError as exc:
+        typer.echo(f"error [{exc.code}]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    body = json.dumps(approval.to_dict(), indent=2, sort_keys=True) + "\n"
+    try:
+        with open(out, "x", encoding="utf-8") as handle:
+            handle.write(body)
+    except FileExistsError as exc:
+        typer.echo(f"error [plan_approval_exists]: {out} already exists", err=True)
+        raise typer.Exit(code=2) from exc
+    except OSError as exc:
+        typer.echo(f"error [plan_approval_write]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json(approval.to_dict())
+    else:
+        typer.echo(
+            f"wrote approval {out} plan={plan_document(parsed)['plan_hash']} "
+            f"signer={approval.fingerprint}"
+        )
+
+
+@plan_app.command("replay")
+def agent_replay(
+    plan: Path = typer.Option(..., "--plan", help="Research plan JSON"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the canonical read-only calls a runtime would replay.
+
+    This does not execute them and does not read a store: it is the ordered
+    contract a reviewer can diff before handing the plan to an agent.
+    """
+
+    parsed = _load_plan_or_exit(plan)
+    calls = parsed.replay()
+    if as_json:
+        _emit_json(
+            {
+                "plan_hash": parsed.plan_hash,
+                "objective": parsed.objective,
+                "as_of": parsed.as_of.isoformat(),
+                "calls": list(calls),
+            }
+        )
+        return
+    typer.echo(
+        f"plan {parsed.plan_hash} steps={len(calls)} "
+        f"as_of={parsed.as_of.isoformat()}"
+    )
+    for call in calls:
+        typer.echo(
+            f"{call['step']} {call['tool']} {call['as_of']} "
+            f"args={call['argument_hash']}"
+        )
+
 
 
 @casefile_app.command("export")
@@ -7577,4 +8471,555 @@ def license_audit(
         )
 
 
+def _seat_options(items: list[str]) -> dict[str, int]:
+    """Parse repeated ``--seat SOURCE=N`` options, naming the bad one."""
+
+    parsed: dict[str, int] = {}
+    for item in items:
+        source, _, value = item.partition("=")
+        source = source.strip()
+        if not source or not value.strip():
+            raise typer.BadParameter(f"--seat: expected SOURCE=N, got {item!r}")
+        try:
+            used = int(value)
+        except ValueError as exc:
+            raise typer.BadParameter(f"--seat: {item!r} has a non-integer count") from exc
+        if used < 0:
+            raise typer.BadParameter(f"--seat: {source}={value} must be >= 0")
+        if source in parsed:
+            raise typer.BadParameter(f"--seat: {source} given twice")
+        parsed[source] = used
+    return parsed
+
+
+def _entitlement_book(file: Optional[Path]):
+    from .data.entitlements import EntitlementError, load_entitlements
+
+    try:
+        if file is not None:
+            from .data.entitlements import EntitlementBook
+
+            return EntitlementBook.from_file(file)
+        return load_entitlements(load_settings())
+    except EntitlementError as exc:
+        typer.echo(f"error [entitlement]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+
+@license_app.command("entitlements")
+def license_entitlements(
+    file: Optional[Path] = typer.Option(
+        None, "--file", help="Contract register JSON; defaults to data.entitlements"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp; there is no default"
+    ),
+    source: list[str] = typer.Option(
+        None, "--source", help="Only show these sources; repeatable"
+    ),
+    seat: list[str] = typer.Option(
+        None, "--seat", help="SOURCE=N seats in use; repeatable"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show every contract's window, seats, SLA and state at ``--as-of``.
+
+    A read-only report. It does not place an order, fetch a vendor page or
+    change a legal posture; an outbound export is gated separately when a
+    register is configured.
+    """
+
+    from .data.entitlements import EntitlementError
+
+    stamp = _as_of_option(as_of)
+    book = _entitlement_book(file)
+    if book is None:
+        typer.echo(
+            "error [entitlement]: no register configured; pass --file or set "
+            "data.entitlements",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    try:
+        rows = book.status(stamp, seats_by_source=_seat_options(seat or []))
+    except EntitlementError as exc:
+        typer.echo(f"error [entitlement]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    wanted = {item.strip() for item in (source or []) if item.strip()}
+    if wanted:
+        rows = tuple(row for row in rows if row["source"] in wanted)
+        missing = wanted - {row["source"] for row in rows}
+        if missing:
+            typer.echo(
+                "error [entitlement]: no contract for " + ", ".join(sorted(missing)),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+    payload = {
+        "as_of": stamp.isoformat(),
+        "digest": book.digest,
+        "contracts": [row for row in rows],
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    if not rows:
+        typer.echo("no entitlement contracts")
+        return
+    for row in rows:
+        seats = "seats=none" if row["seats"] is None else f"seats={row['seats']}"
+        if row["seats_used"] is not None:
+            seats += f" used={row['seats_used']}"
+            seats += " ok" if row["seat_ok"] else " over"
+        sla = "sla=none" if row["sla_hours"] is None else f"sla={row['sla_hours']}h"
+        window = (
+            f"{row['valid_from']}..{row['valid_to']}"
+            if row["valid_from"]
+            else "no-window"
+        )
+        typer.echo(
+            f"{row['source']} vendor={row['vendor']!r} state={row['state']} "
+            f"{window} {seats} {sla}"
+        )
+
+
+@license_app.command("entitlement")
+def license_entitlement(
+    source: str = typer.Argument(..., help="Source id, e.g. tiingo"),
+    file: Optional[Path] = typer.Option(
+        None, "--file", help="Contract register JSON; defaults to data.entitlements"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp; there is no default"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show one source's contract, exiting 1 unless it is active at ``--as-of``."""
+
+    stamp = _as_of_option(as_of)
+    book = _entitlement_book(file)
+    if book is None:
+        typer.echo(
+            "error [entitlement]: no register configured; pass --file or set "
+            "data.entitlements",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    row = next(
+        (item for item in book.status(stamp) if item["source"] == source),
+        None,
+    )
+    if row is None:
+        typer.echo(
+            f"error [entitlement]: no contract names source {source!r}", err=True
+        )
+        raise typer.Exit(code=1)
+    payload = {"as_of": stamp.isoformat(), "digest": book.digest, **row}
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(
+            f"{row['source']} vendor={row['vendor']!r} state={row['state']} "
+            f"valid_from={row['valid_from']} valid_to={row['valid_to']} "
+            f"seats={row['seats']} sla_hours={row['sla_hours']}"
+        )
+    if row["state"] != "active":
+        raise typer.Exit(code=1)
+
+
 app.add_typer(license_app, name="license")
+
+
+@retrieve_app.command("build")
+def retrieve_build(
+    input_path: Path = typer.Option(
+        ..., "--input", help="JSONL file: one document object per line"
+    ),
+    out: Path = typer.Option(..., "--out", help="Destination index JSON file"),
+    chunk_chars: int = typer.Option(
+        900, "--chunk-chars", help="Maximum characters per citation chunk"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Build a deterministic point-in-time document index from JSONL.
+
+    Each line carries ``doc_id``, ``entity_id``, ``source``, ``published_at``
+    and ``text``; ``observed_at``, ``title``, ``url`` and ``metadata`` are
+    optional. ``observed_at`` is when Janus first saw the document, so a
+    backfilled filing is invisible at a cut before that read even when its
+    publication date is earlier.
+    """
+
+    from .retrieval.index import DocumentError, RetrievalIndex
+
+    try:
+        index = RetrievalIndex.from_jsonl(input_path, chunk_chars=chunk_chars)
+        digest = index.save(out)
+    except (DocumentError, OSError, ValueError) as exc:
+        typer.echo(f"retrieval build refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    payload = {
+        "status": "built",
+        "documents": len(index.documents),
+        "chunks": len(index.chunks),
+        "digest": digest,
+        "out": str(out),
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        typer.echo(
+            f"index built: {payload['documents']} documents, {payload['chunks']} "
+            f"chunks, digest {digest[:12]} -> {out}"
+        )
+
+
+@retrieve_app.command("search")
+def retrieve_search(
+    query: str = typer.Argument(..., help="Lexical query"),
+    index_path: Path = typer.Option(..., "--index", help="Index JSON file"),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp; documents available after it are invisible"
+    ),
+    entity: Optional[str] = typer.Option(None, "--entity", help="Filter to one entity"),
+    source: Optional[str] = typer.Option(None, "--source", help="Filter to one source"),
+    limit: int = typer.Option(10, "--limit", help="Maximum hits"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Search documents that were available at ``--as-of``."""
+
+    from .retrieval.index import DocumentError, IndexFormatError, RetrievalIndex
+
+    stamp = _stamp_option(as_of)
+    try:
+        index = RetrievalIndex.load(index_path)
+        hits = index.search(
+            query,
+            as_of=stamp,
+            limit=limit,
+            entity_id=entity,
+            source=source,
+        )
+    except (DocumentError, IndexFormatError) as exc:
+        typer.echo(f"retrieval search refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {"as_of": _utc_stamp(stamp), "hits": [hit.to_dict() for hit in hits]},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return
+    if not hits:
+        typer.echo("no hits")
+        return
+    for hit in hits:
+        typer.echo(
+            f"{hit.chunk.chunk_id} {hit.score:.4f} {hit.document.source} "
+            f"{hit.document.published_at.date()} {hit.chunk.text[:100]}"
+        )
+
+
+@retrieve_app.command("cite")
+def retrieve_cite(
+    chunk_id: str = typer.Argument(..., help="Chunk id printed by search"),
+    index_path: Path = typer.Option(..., "--index", help="Index JSON file"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the exact citation span for one chunk."""
+
+    from .retrieval.index import DocumentError, IndexFormatError, RetrievalIndex
+
+    try:
+        citation = RetrievalIndex.load(index_path).citation(chunk_id)
+    except (DocumentError, IndexFormatError) as exc:
+        typer.echo(f"retrieval cite refused: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        typer.echo(json.dumps(citation.to_dict(), indent=2, sort_keys=True))
+        return
+    typer.echo(
+        f"{citation.doc_id} [{citation.start}:{citation.end}] "
+        f"{citation.source} {citation.published_at.isoformat()}"
+    )
+    typer.echo(citation.excerpt)
+
+
+regime_app = typer.Typer(
+    help="Regime probabilities, model cards, calibration evaluation and drift."
+)
+app.add_typer(regime_app, name="regime")
+
+
+@regime_app.command("card")
+def regime_card(
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Print the static model card: features, window, version and failure modes."""
+
+    from .analysis.regime_model import model_card
+
+    card = model_card()
+    if as_json:
+        _emit_json(card)
+        return
+    window = card["training_window"]
+    typer.echo(
+        f"{card['model']} {card['model_version']} "
+        f"features={','.join(card['features'])} "
+        f"window={window['default_rows']} min={window['minimum_rows']}"
+    )
+    typer.echo(f"status: {card['evaluation']['status']}")
+    for mode in card["known_failure_modes"]:
+        typer.echo(f"failure: {mode}")
+
+
+@regime_app.command("evaluate")
+def regime_evaluate(
+    prices: Path = typer.Option(
+        ..., "--prices", help="CSV with date,close[,breadth]"
+    ),
+    forecasts: Optional[Path] = typer.Option(
+        None, "--forecasts", help="CSV of settled forecasts (default: the store)"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Evaluate only information available at this instant"
+    ),
+    window: Optional[int] = typer.Option(
+        None, "--window", help="Trailing rows per HMM fit (default: model default)"
+    ),
+    seed: int = typer.Option(7, "--seed", help="Deterministic HMM and bootstrap seed"),
+    n_states: int = typer.Option(2, "--states", help="HMM states"),
+    max_folds: int = typer.Option(
+        120, "--max-folds", help="Maximum walk-forward refits"
+    ),
+    min_bin: int = typer.Option(
+        5, "--min-bin", help="Earlier outcomes needed before a label is scored"
+    ),
+    bootstrap: int = typer.Option(
+        1000, "--bootstrap", help="Bootstrap resamples for the paired interval"
+    ),
+    require_improvement: bool = typer.Option(
+        False,
+        "--require-improvement",
+        help="Exit 1 unless the HMM slice wins with an interval above zero",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compare HMM and rule-based regime slices out of sample.
+
+    The score is temporal: a label's base rate is estimated only from outcomes
+    realised before the forecast's own ``as_of``. A negative result is printed
+    and exits zero; only ``--require-improvement`` turns it into a gate.
+    """
+
+    from .analysis.regime_eval import (
+        RegimeEvaluationError,
+        evaluate_regime_slices,
+        read_forecast_csv,
+        read_price_csv,
+        store_forecasts,
+    )
+    from .analysis.regime_model import (
+        DEFAULT_WINDOW,
+        InsufficientRegimeHistory,
+        NonFiniteRegimeFeature,
+        RegimeModelError,
+    )
+
+    if bootstrap < 0:
+        raise typer.BadParameter("--bootstrap must be non-negative")
+    if min_bin < 1:
+        raise typer.BadParameter("--min-bin must be at least 1")
+    if max_folds < 1:
+        raise typer.BadParameter("--max-folds must be at least 1")
+    if n_states < 2:
+        raise typer.BadParameter("--states must be at least 2")
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    try:
+        frame = read_price_csv(prices)
+        if forecasts is not None:
+            samples = read_forecast_csv(forecasts)
+        else:
+            store = _open_store(db)
+            try:
+                samples = store_forecasts(store, as_of=stamp)
+            finally:
+                store.close()
+        report = evaluate_regime_slices(
+            samples,
+            frame,
+            as_of=stamp,
+            window=(
+                DEFAULT_WINDOW if window is None else int(window)
+            ),
+            seed=seed,
+            n_states=n_states,
+            max_folds=max_folds,
+            min_bin=min_bin,
+            bootstrap=bootstrap,
+        )
+    except (
+        OSError,
+        RegimeEvaluationError,
+        RegimeModelError,
+        InsufficientRegimeHistory,
+        NonFiniteRegimeFeature,
+    ) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    if as_json:
+        _emit_json(report)
+    else:
+        score = report["score"]
+        low = score["ci_low"]
+        high = score["ci_high"]
+        interval = (
+            "unavailable"
+            if low is None or high is None
+            else f"[{low:+.4f}, {high:+.4f}]"
+        )
+        typer.echo(
+            f"samples={report['samples']} scored={score['scored_pairs']} "
+            f"folds_fitted={report['folds_fitted']} "
+            f"eligible_instants={report['eligible_instants']}"
+        )
+        typer.echo(
+            f"hmm_brier={score['hmm_brier']} rule_brier={score['rule_brier']} "
+            f"delta={score['delta']} ci95={interval}"
+        )
+        typer.echo(f"verdict={score['verdict']} (default remains rule-based)")
+        if score["verdict"] != "hmm_better":
+            typer.echo(
+                "negative or inconclusive result: the rule-based label remains "
+                "the dashboard default",
+                err=True,
+            )
+    if require_improvement and report["score"]["verdict"] != "hmm_better":
+        raise typer.Exit(code=1)
+
+
+@regime_app.command("drift")
+def regime_drift(
+    prices: Path = typer.Option(
+        ..., "--prices", help="CSV with date,close[,breadth]"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Cut settled outcomes at this instant"
+    ),
+    window: Optional[int] = typer.Option(
+        None, "--window", help="Trailing rows per HMM fit (default: model default)"
+    ),
+    seed: int = typer.Option(7, "--seed", help="Deterministic HMM seed"),
+    n_states: int = typer.Option(2, "--states", help="HMM states"),
+    window_days: int = typer.Option(
+        30, "--window-days", help="Recent cohort window in days"
+    ),
+    baseline_days: int = typer.Option(
+        90, "--baseline-days", help="Preceding baseline window in days"
+    ),
+    min_samples: int = typer.Option(
+        20, "--min-samples", help="Settled forecasts needed per window"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Build a regime-sliced drift report labelled by the HMM.
+
+    The report names ``regime_source`` and ``regime_version`` so a reader can
+    tell an HMM slice from a caller-supplied rule slice.
+    """
+
+    from .analysis.regime_eval import (
+        RegimeEvaluationError,
+        assign_regime_labels,
+        read_price_csv,
+        store_forecasts,
+    )
+    from .analysis.regime_model import (
+        DEFAULT_WINDOW,
+        MODEL_FAMILY,
+        MODEL_VERSION,
+        RegimeModelError,
+    )
+    from .forecast.drift import DriftError, SettledPoint, build_drift_report
+
+    if min_samples < 1:
+        raise typer.BadParameter("--min-samples must be at least 1")
+    stamp = _as_of_option(as_of) if as_of is not None else None
+    store = _open_store(db)
+    try:
+        samples = store_forecasts(store, as_of=stamp)
+    finally:
+        store.close()
+    if len(samples) < min_samples:
+        raise typer.BadParameter(
+            f"only {len(samples)} settled binary forecasts; "
+            f"--min-samples is {min_samples}"
+        )
+    if stamp is None:
+        stamp = max(sample.realized_at for sample in samples)
+    try:
+        frame = read_price_csv(prices)
+        labels = assign_regime_labels(
+            frame,
+            [sample.as_of for sample in samples],
+            window=DEFAULT_WINDOW if window is None else int(window),
+            seed=seed,
+            n_states=n_states,
+        )
+    except (OSError, RegimeEvaluationError, RegimeModelError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    by_stamp = {label.as_of: label for label in labels}
+    points = [
+        SettledPoint(
+            prediction_id=sample.prediction_id,
+            # The ledger keeps one settled outcome per prediction, so under this
+            # pipeline the outcome id *is* the prediction id. The drift report
+            # reads ``outcome_id`` only into its payload: it never groups or
+            # de-duplicates on it, so two rows cannot silently merge (#765 N3).
+            outcome_id=sample.prediction_id,
+            probability=sample.probability,
+            outcome=float(sample.outcome),
+            realized_at=sample.realized_at,
+            source="ledger",
+            horizon=sample.horizon,
+            regime=by_stamp[sample.as_of].hmm,
+        )
+        for sample in samples
+        if sample.as_of in by_stamp
+    ]
+    try:
+        report = build_drift_report(
+            points,
+            as_of=stamp,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            regime_source=MODEL_FAMILY,
+            regime_version=MODEL_VERSION,
+        )
+    except (DriftError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    payload = report.to_dict()
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"status={payload['status']} regime_source={payload['regime_source']} "
+        f"regime_version={payload['regime_version']} slices={len(payload['slices'])}"
+    )
+    for item in payload["slices"]:
+        if item["kind"] != "regime":
+            continue
+        typer.echo(
+            f"regime {item['label']}: status={item['status']} "
+            f"recent={item['n_recent']} baseline={item['n_baseline']}"
+        )
+
+
+if __name__ == "__main__":
+    main()

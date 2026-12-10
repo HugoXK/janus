@@ -198,6 +198,33 @@ There is no audit of an external model's training data — that cannot be observ
 from this repository — and the absence is a stated limitation, not a clean bill
 of health. The manifest proves comparability, not correctness.
 
+### Signed leaderboards
+
+A deterministic file still does not prove who published it. `--sign-key` writes
+a detached Ed25519 signature over the exact Markdown bytes and leaves the
+Markdown unchanged:
+
+```sh
+janus eval leaderboard --pack PACK --manifest MANIFEST \
+  --out leaderboard.md --sign-key ~/.janus/identity/ed25519.pem
+janus eval verify-leaderboard --leaderboard leaderboard.md \
+  --signature leaderboard.md.sig.json --public-key "$JANUS_PUBLISHER_KEY"
+```
+
+The signature file (`leaderboard.md.sig.json`) carries `version`,
+`algorithm: ed25519`, `key_id` (the same short fingerprint the share identity
+uses), `markdown_sha256`, and the base64 signature. Verification needs only the
+two files and the publisher's raw 32-byte public key in base64 — no pack,
+manifest, rerun or network. The key is supplied by the reader, not read from the
+signature file: a signature that carries its own key proves only internal
+consistency. A wrong key, a mismatched `key_id`, an edited Markdown byte, or a
+swapped signature exits `1`.
+
+This proves the bytes and the key, not the identity behind the key. Publishing a
+fingerprint out of band, key rotation and revocation are operator policy; the
+tool does not claim a score is true, only that a holder of the private key
+signed these bytes. Signing is optional and off by default.
+
 ## InvestorBench
 
 InvestorBench runs under the same policy: the **first 50 items** in released
@@ -358,6 +385,46 @@ different statistic from the one the caller asked for.
 A p-value family that is larger than the set actually tested over-controls;
 one that is smaller under-controls. The caller owns that choice, and
 `trial_count` exists so the search space can be stated instead of guessed.
+
+## Trace-level evaluation and judge calibration
+
+A final answer can look cited while its trace used a document from after the
+cut. `janus eval trace` scores the trace itself. Input is JSONL, one step per
+line:
+
+```json
+{"step":1,"tool":"janus_as_of_query","as_of":"2026-06-01T00:00:00+00:00",
+ "arguments":{"entity":"ACME"},"claim":"margins guided higher",
+ "citations":[{"observation_id":"obs-1","start":0,"end":18,
+               "published_at":"2026-05-20T00:00:00+00:00"}],
+ "judge_supported":true,"gold_supported":true}
+```
+
+`step` must strictly increase; `tool` and `as_of` are required and the stamp
+must be timezone-aware. A citation's `published_at` is optional; when present
+and later than the step's `as_of`, the step counts as a **lookahead** and the
+command exits `1`, whether or not the step carries a `claim` — deleting a
+`claim` must not hide a leak. Citation offsets must satisfy `0 <= start < end`.
+
+The report includes:
+
+- `claims`, `cited_claims`, `uncited_claims` and `citation_coverage`;
+- `lookahead_claims`, the number of steps citing a document published after
+  their `as_of` (claim-bearing or not), so a temporal leak is a number;
+- `write_steps` for known mutating tools and `repeated_calls` for consecutive
+  identical `(tool, arguments)` pairs;
+- `tools`, the step count and `budget_ok` against `--max-steps`;
+- judge calibration over steps that carry both `judge_supported` and
+  `gold_supported`: a confusion matrix, raw agreement and Cohen's kappa. Kappa
+  is `null` when only one class is present, because agreement alone would look
+  perfect for a judge that always says supported.
+
+`janus eval trace --trace FILE [--max-steps N] [--json]` prints a `trace_hash`
+over every aggregate field except itself plus a digest of the ordered step
+content, so the same file and budget produce the same digest and two different
+traces cannot collide on equal counts. The evaluator is a pure read: no store, no network, no clock, no
+randomness. It measures traceability and calibration, not whether a claim is
+true, and it is not investment advice.
 
 ## Published numbers
 

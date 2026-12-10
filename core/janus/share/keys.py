@@ -46,31 +46,44 @@ class Identity:
         return cls(Ed25519PrivateKey.from_private_bytes(bytes(seed)))
 
     @classmethod
+    def load(cls, path: str | Path) -> "Identity":
+        """Load an existing identity and never create one.
+
+        ``load_or_create`` is the right call for a first run; an approval path
+        must not mint a new signing key just because a filename was mistyped.
+        """
+
+        target = Path(path).expanduser()
+        if not os.path.lexists(target):
+            raise ValueError(
+                f"{target} does not exist; refusing to create an identity for a signature"
+            )
+        _require_private_directory(target.parent)
+        info = target.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            if not target.exists():
+                raise ValueError(
+                    f"{target} is a broken symlink; refusing to load an identity through it"
+                )
+            raise ValueError(
+                f"{target} is a symlink; refusing to load an identity through it"
+            )
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(
+                f"{target} is not a regular file; refusing to load an identity from it"
+            )
+        _reject_loose_permissions(target, info)
+        data = _read_key_bytes(target, info)
+        key = serialization.load_pem_private_key(data, password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError(f"{target} does not hold an Ed25519 private key")
+        return cls(key)
+
+    @classmethod
     def load_or_create(cls, path: str | Path | None = None) -> "Identity":
         target = Path(path).expanduser() if path else DEFAULT_IDENTITY_PATH.expanduser()
         if os.path.lexists(target):
-            _require_private_directory(target.parent)
-            info = target.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                # ``lstat`` first: a symlink is refused before ``stat``/``read``
-                # can follow it into another account's key file (F1).
-                if not target.exists():
-                    raise ValueError(
-                        f"{target} is a broken symlink; refusing to create an identity there"
-                    )
-                raise ValueError(
-                    f"{target} is a symlink; refusing to load an identity through it"
-                )
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError(
-                    f"{target} is not a regular file; refusing to load an identity from it"
-                )
-            _reject_loose_permissions(target, info)
-            data = _read_key_bytes(target, info)
-            key = serialization.load_pem_private_key(data, password=None)
-            if not isinstance(key, Ed25519PrivateKey):
-                raise ValueError(f"{target} does not hold an Ed25519 private key")
-            return cls(key)
+            return cls.load(target)
         # ``mkdir`` is masked by the process umask, which can only clear bits, so
         # 0o700 is the ceiling: a freshly created directory is private already.
         # A directory that already exists is checked, never narrowed — it may be

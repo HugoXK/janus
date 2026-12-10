@@ -156,10 +156,14 @@ def build_dashboard_drift(
     min_samples: int = DEFAULT_MIN_SAMPLES,
     thresholds: Optional[Mapping[str, float]] = None,
     skipped_non_probabilistic: int = 0,
+    regime_source: str = "caller-supplied",
+    regime_version: str = "unversioned",
 ) -> dict[str, object]:
     """Reshape one drift report into the dashboard's per-horizon/regime block."""
 
     stamp = _aware(as_of, "as_of")
+    source = str(regime_source).strip() or "caller-supplied"
+    version = str(regime_version).strip() or "unversioned"
     configured = _knobs(
         window_days=window_days,
         baseline_days=baseline_days,
@@ -189,6 +193,8 @@ def build_dashboard_drift(
             "recent_samples": counts.recent,
             "baseline_samples": counts.baseline,
             "skipped_non_probabilistic": skipped_non_probabilistic,
+            "regime_source": source,
+            "regime_version": version,
             "by_horizon": {},
             "by_regime": {},
             "digest": "",
@@ -207,6 +213,8 @@ def build_dashboard_drift(
         min_samples=min_samples,
         thresholds=configured,
         skipped_non_probabilistic=skipped_non_probabilistic,
+        regime_source=source,
+        regime_version=version,
     )
     by_horizon: dict[str, dict[str, object]] = {}
     by_regime: dict[str, dict[str, object]] = {}
@@ -233,6 +241,8 @@ def build_dashboard_drift(
         "recent_samples": counts.recent,
         "baseline_samples": counts.baseline,
         "skipped_non_probabilistic": report.skipped_non_probabilistic,
+        "regime_source": report.regime_source,
+        "regime_version": report.regime_version,
         "by_horizon": by_horizon,
         "by_regime": by_regime,
         "digest": report.digest,

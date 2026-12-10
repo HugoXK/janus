@@ -6,7 +6,7 @@
 COVERAGE_MIN ?= 50
 
 install:
-	uv sync --extra dev
+	uv sync --locked --extra dev
 	@if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
 		./scripts/install-hooks.sh; \
 	else \

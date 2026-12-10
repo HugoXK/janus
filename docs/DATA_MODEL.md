@@ -488,16 +488,55 @@ than silently keeping its rows forever.
 
 `core/janus/memory/maintenance.py` wraps `PRAGMA integrity_check`,
 `PRAGMA foreign_key_check`, the SQLite backup API, `VACUUM`, and per-table row
-counts. The CLI exposes `janus db check|backup|vacuum|stats`; backups are written
-through SQLite's online backup API so the copy is consistent.
+counts. The CLI exposes `janus db check|backup|verify|restore|vacuum|stats`;
+backups are written through SQLite's online backup API so the copy is consistent.
 
 A backup writes to a sibling `<target>.tmp` and `os.replace`s it onto the target
 only after the SQLite backup commits and closes. The target path is never opened
 or truncated before completion, so an interrupted backup leaves either the
 previous complete file (with `--force`) or no target at all — never a readable
-partial database at the restore path. If the process is killed mid-backup,
-delete the leftover `.tmp` before retrying; never restore from a `.bak` whose
-backup step did not report success.
+partial database at the restore path. The live store is refused as its own
+target, because replacing it would discard the connection the copy is reading
+from. The temporary is floored to `0600` before the rename, and a replace that
+fails removes it along with any `-wal`/`-shm` it left, so a reported failure
+does not leave a world-readable copy of the whole store behind. If the process
+is killed mid-backup, delete the leftover `.tmp` before retrying.
+
+### Verify and restore
+
+A backup is only a backup once it has been restored. `janus db verify <backup>
+[--json]` opens the file **read-only**, runs the integrity and foreign-key
+checks, and reports `ok`, `integrity`, `foreign_key_errors`, the backup's
+`schema_version`, the running code's `code_schema_version`, `future_schema` and
+`bytes`. It never applies a migration: an older schema is still a valid backup,
+while a backup newer than this build is reported with `future_schema: true`.
+A missing or truncated file is the same named, `ok: false` report rather than a
+traceback, and the command exits 1.
+
+`janus db restore <backup> --to <path> [--force]` refuses unless the source
+verifies, refuses a source whose schema is newer than this build, refuses when
+the source and destination are the same file, and refuses a non-empty
+destination without `--force`. It copies through a sibling
+`<path>.restore.tmp`, verifies that copy, and only then `os.replace`s it onto the
+destination, so a corrupt source or an interrupted copy leaves an existing
+destination byte-identical. The report names both paths, the byte count and the
+schema version.
+
+Both replace paths move stale `<path>-wal` and `<path>-shm` siblings aside to
+`<path><suffix>.replace.held` before the rename, and put them back if the
+rename fails. A WAL is replayed by page number, not by database identity, so
+leaving an old sidecar next to a new main file would apply the old frames to
+the restored pages; the destination is being discarded anyway, so a *successful*
+replace drops the held copy with its uncommitted tail. A failed one restores
+it, because that held file is the only copy of the destination's committed
+tail. A held name left behind by an interrupted replace is refused rather than
+overwritten — move it aside by hand before retrying; a replace that reads it
+can never be the one that deletes it.
+
+The restore replaces the file on disk; it does not coordinate with a process
+that still has the old inode open. Close any `janus serve`, scheduled brief, or
+long-running CLI writer before restoring, then reopen the store so it applies
+any pending migrations.
 
 ## Transcripts
 

@@ -28,6 +28,7 @@ from typing import Any, Optional, Sequence
 
 from ..memory.models import Observation, ObservationKind
 from ..memory.store import JanusStore
+from .bars import require_daily_bar
 from .event_templates import EVENT_TYPES, TemplateInsufficient
 
 #: A mean needs a little history to mean anything. Ten sessions is the floor the
@@ -246,6 +247,12 @@ def _session_returns(
 
     latest: dict[date, tuple[datetime, str, float]] = {}
     for observation in store.query_observations_as_of(entity_id, as_of, ObservationKind.price):
+        try:
+            require_daily_bar(
+                observation.value, entity_id=entity_id, source=observation.source
+            )
+        except ValueError as exc:
+            raise EventStudyDataError(str(exc)) from exc
         close = _finite_number(observation.value.get("close"))
         if close is None or close <= 0.0:
             continue
