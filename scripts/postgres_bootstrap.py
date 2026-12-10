@@ -4,10 +4,8 @@
 ``--emit`` prints the DDL with no driver or network. ``--apply`` needs
 ``psycopg`` and runs every statement in one transaction. Only ``MIGRATIONS[0]``
 is portable: v2+ uses SQLite-only ``AUTOINCREMENT``, pragmas and triggers. The
-script never prints the DSN, not even when the driver rejects it.
+script never prints the DSN or its password, not even when the driver rejects it.
 """
-
-from __future__ import annotations
 
 import argparse
 import re
@@ -41,9 +39,10 @@ _URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
 
 
 def _redacted(message: str) -> str:
-    """Drop URI-shaped tokens: driver errors quote the DSN, password included."""
+    """Mask quoted and URI-shaped tokens: driver errors quote the DSN or secret."""
 
-    return " ".join(_URI.sub("<redacted-uri>", message).split()) or "no detail"
+    text = re.sub(r'"[^"\n]*"', "<redacted>", message)
+    return " ".join(_URI.sub("<redacted-uri>", text).split()) or "no detail"
 
 
 def _apply(dsn: str) -> int:
@@ -72,7 +71,7 @@ def _apply(dsn: str) -> int:
                 for statement in batch:
                     cursor.execute(statement)
     except Exception as exc:  # psycopg's error hierarchy is driver-specific
-        # Never echo the driver's message raw: it quotes the DSN on parse errors.
+        # Never echo the driver's message raw: it quotes the DSN or the password.
         print(f"error: postgres apply failed: {_redacted(str(exc))}", file=sys.stderr)
         return 2
     print(f"applied {len(batch)} statements")

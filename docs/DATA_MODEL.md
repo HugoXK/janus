@@ -31,11 +31,11 @@ python scripts/postgres_bootstrap.py --dsn postgresql://user:pass@localhost/janu
 ```
 
 `--emit` needs no driver or network and writes the statements to stdout.
-`--apply` imports `psycopg` on demand, runs every statement in one transaction,
-and prints `applied N statements`; a missing driver is a named exit `2` with an
-install hint, never a traceback. The script never prints the DSN. SQLite remains
-the only registered backend, so `postgresql://` is still refused by
-`resolve_backend` until the engine work lands.
+`--apply` imports `psycopg` on demand and runs every statement in one
+transaction; a missing driver is exit `2` with an install hint, never a
+traceback. A failed apply masks quoted and URI-shaped driver text, so the DSN
+and password stay out of output. SQLite remains the only registered backend, so
+`postgresql://` is still refused by `resolve_backend` until the engine work lands.
 
 ## Tables
 

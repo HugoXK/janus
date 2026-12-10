@@ -1,13 +1,12 @@
 """The Postgres v1 bootstrap: static DDL and an optional live smoke test."""
 
-from __future__ import annotations
-
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from scripts.postgres_bootstrap import _redacted
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "postgres_bootstrap.py"
@@ -42,9 +41,18 @@ def test_apply_refuses_a_non_postgres_dsn(dsn: str) -> None:
 
 
 def test_apply_never_echoes_a_malformed_postgres_dsn() -> None:
+    pytest.importorskip("psycopg", reason="psycopg is not installed")
     result = _run("--apply", "--dsn", "postgresql://user:s3cr3t@[bad/db")
     assert result.returncode == 2
     assert "s3cr3t" not in result.stderr and "postgresql://" not in result.stderr
+
+
+@pytest.mark.parametrize("message", [
+    'invalid URI: "postgresql://user:s3cr3t@[bad/db"',
+    'unexpected spaces found in "my s3cr3t"',
+])
+def test_redacted_masks_the_dsn_and_a_quoted_password(message: str) -> None:
+    assert "s3cr3t" not in _redacted(message) and "postgresql://" not in _redacted(message)
 
 
 def test_usage_errors() -> None:
