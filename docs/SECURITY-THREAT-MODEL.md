@@ -43,11 +43,15 @@ in the service layer, so calling the service directly is denied as well.
 
 - MCP authentication and authorization now exist for the local stdio transport
   (per-caller tokens, scopes, approvals, audit). They are not a hosted identity
-  system: there is no OAuth/OIDC, no transport encryption, and no multi-tenant
-  isolation. A caller holding both `write` and `admin` can self-approve only
-  with `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` (default requires a second caller).
-- The ledger now has hash-chain evidence (`docs/AUDIT-CHAIN.md`), but it is
-  not a signature: a same-user actor can drop the append-only triggers and
+  system: there is no OAuth/OIDC on the stdio transport, no transport
+  encryption, and no multi-tenant isolation. The HTTP panel's `--team-tokens`
+  file does accept an RS256 OIDC block with a local JWKS
+  (`docs/MCP.md`). A caller holding both `write` and `admin` can self-approve
+  only with `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` (default requires a second
+  caller).
+- The ledger now has hash-chain evidence (`docs/AUDIT-CHAIN.md`), but the chain
+  itself is not a signature: a same-user actor can drop the append-only triggers
+  and
   rewrite the whole chain. Export checkpoints to a separate location when
   truncation or a rewrite must be detectable.
 - The MCP audit trail is append-only at the database level but not hash-chained
@@ -239,10 +243,11 @@ command performs it.
 | Control | Where | Status | Note |
 | --- | --- | --- | --- |
 | Secret scanning | `gitleaks`, `.github/workflows/security.yml:15-25` | implemented | Blocking; runs on push to `main` and on pull requests |
-| Dependency audit | `pip-audit`, `.github/workflows/security.yml:27-39` | partial | Blocking inside the `Security` workflow: the job exports the dependency set the project resolves (`uv export`) and audits it with a pinned scanner, so a finding fails the run. It does not block a merge, because `dependency audit` is not a required context (`#488`) |
-| Component inventory | `scripts/generate_sbom.py`, advisory `sbom` job | partial | CycloneDX 1.5 subset; Python entries are declared constraints, not resolved versions, because there is no lockfile |
+| Dependency audit | `pip-audit`, `.github/workflows/security.yml:27-47` | partial | Blocking inside the `Security` workflow: the job exports the locked dependency set (`uv export --locked`) and audits it with a pinned scanner, so a finding fails the run. `uv.lock` is committed and every job installs with `uv sync --locked`. It does not block a merge, because `dependency audit` is not a required context (`#488`) |
+| Component inventory | `scripts/generate_sbom.py`, advisory `sbom` job | partial | CycloneDX 1.5 subset; Python entries are declared constraints, not resolved versions, because the generator reads `pyproject.toml` and not `uv.lock` |
 | Dependency updates | `.github/dependabot.yml` | implemented | Weekly for pip, npm and GitHub Actions; `open-pull-requests-limit: 5` per ecosystem is a ceiling, not the current count |
 | Static analysis / fuzzing | `ruff check --select S` over `core/janus` and `scripts`: `make sast` and the blocking `static-analysis` job | implemented (SAST) | A bandit-shaped pattern pack, not taint analysis: it cannot follow a value across functions, so it does not replace review. Every suppression carries a written per-line reason, and `tests/test_sast_gate.py` keeps the job and the make target on one pinned command. The job is red-on-failure and visible, but not a required context in branch protection yet (`#461`). Fuzzing is still not implemented. |
-| Reproducible builds | — | not implemented | No lockfile for Python and no build attestation |
+| Reproducible builds | `uv.lock`, `SOURCE_DATE_EPOCH`, the two-build step in `.github/workflows/ci.yml` | implemented (Python) | The lockfile pins the resolved set, and the `build` job builds twice from the same tree and refuses differing digests. The documented exception is a different runner, Python, or build backend: the check is same-environment reproducibility, and there is no remote build attestation |
+| Release artifact forgery | `janus release sign-asym` / `verify --sig-asym`, `core/janus/release_asym.py` | implemented | RSASSA-PKCS1-v1_5 / SHA-256 over the manifest file bytes, standard library only; the public key is published and the private key is never committed. The HMAC envelope remains the local baseline. No key directory or automatic rotation: a compromised key is revoked by publishing a new key and re-signing the tag |
 
 The dependency policy behind this table is in `SECURITY.md`.

@@ -47,6 +47,73 @@ DEFAULT_TOLERANCE = 1e-7
 VARIANCE_FLOOR = 1e-3
 TRANSITION_SMOOTHING = 1e-6
 
+#: The static model card is part of the research contract, not a dashboard
+#: field: it names the features, the window, the pinned version and the known
+#: ways the fit can mislead. ``model_card`` copies it so a caller can annotate
+#: one evaluation without mutating the next.
+REGIME_MODEL_CARD: dict[str, Any] = {
+    "model": MODEL_FAMILY,
+    "model_version": MODEL_VERSION,
+    "version_pinning": (
+        "every report carries model_version and a digest over its fitted "
+        "window, seed and posterior; consumers must reject an unknown version"
+    ),
+    "family": "Gaussian hidden Markov model fitted with Baum-Welch EM",
+    "features": list(FEATURE_COLUMNS),
+    "feature_source": "janus.analysis.regime.regime_features",
+    "training_window": {
+        "default_rows": DEFAULT_WINDOW,
+        "minimum_rows": DEFAULT_MIN_OBSERVATIONS,
+        "selection": "trailing rows at or before the report's as_of",
+    },
+    "states": {
+        "default": DEFAULT_STATES,
+        "names": ["calm", "stressed"],
+        "ordering": "ascending fitted mean volatility",
+    },
+    "output": (
+        "filtered posterior for the newest visible row; no future bar enters "
+        "the feature frame or the forward pass"
+    ),
+    "known_failure_modes": [
+        "a window containing one active regime splits it arbitrarily",
+        "well-separated states push posteriors to 0 or 1 and hide uncertainty",
+        "state meaning is relative to the fitted window, not a fixed taxonomy",
+        "a short or non-stationary window can make the transition matrix unstable",
+        "Gaussian emissions are an approximation to fat-tailed market returns",
+        "EM can converge to a local optimum; the seed makes it reproducible, not correct",
+    ],
+    "assumptions": [
+        "regimes persist and the fitted transition matrix describes that persistence",
+        "the trailing window is representative of the state the newest row belongs to",
+        "the three features carry the regime information relevant to calibration",
+        "calibration slices are exchangeable within a label until the market changes",
+    ],
+    "evaluation": {
+        "protocol": (
+            "walk-forward refit at each prediction as_of; compare regime-sliced "
+            "temporal base-rate Brier against the rule-based slice with a paired "
+            "bootstrap interval (janus regime evaluate)"
+        ),
+        "status": "research-only; classify_regime remains the dashboard default",
+        "promotion_criteria": (
+            "a reviewed run whose 95% interval for the paired difference is "
+            "entirely above zero, plus a separate dashboard-contract change"
+        ),
+    },
+    "limitations": [
+        "no macro, options or cross-asset feature",
+        "no BIC or state-count selection in the default path",
+        "batch-only: no online or streaming update",
+    ],
+}
+
+
+def model_card() -> dict[str, Any]:
+    """Return a deep copy of :data:`REGIME_MODEL_CARD`."""
+
+    return json.loads(json.dumps(REGIME_MODEL_CARD))
+
 
 class RegimeModelError(ValueError):
     """Base class for a regime model that cannot run on the given input."""

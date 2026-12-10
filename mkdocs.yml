@@ -33,8 +33,10 @@ nav:
       - "Ingestion": INGESTION.md
       - "Data sources and terms": DATA_SOURCES.md
       - "Trading calendars": CALENDARS.md
+      - "FX rates": FX.md
       - "Reproducible research bundles": BUNDLE.md
       - "Earnings-call transcripts": TRANSCRIPTS.md
+      - "Point-in-time retrieval and citations": RETRIEVAL.md
       - "Research case files": CASEFILE.md
   - Reasoning:
       - "Forecasting": FORECASTING.md
@@ -45,6 +47,7 @@ nav:
       - "Event impact templates": EVENT_TEMPLATES.md
       - "Analysis": ANALYSIS.md
       - "BeliefBench": BELIEFBENCH.md
+      - "Scenario packs and leaderboards": PACKS.md
       - "Evaluation: external QA benchmarks": EVAL.md
   - Brief and portfolio:
       - "The daily brief": BRIEF.md
@@ -64,8 +67,13 @@ nav:
       - "Review checklist": REVIEW-CHECKLIST.md
       - "Janus backlog — 50 issues": BACKLOG.md
       - "Brand: Janus": BRAND.md
+  - Reference:
+      - "Markets": reference/markets.md
   - MCP:
       - "MCP surface": MCP.md
+      - "Team collaboration: named callers and per-caller stores": COLLABORATION.md
+  - Agent:
+      - "Bounded research plans": AGENT.md
   - Decisions:
       - "0001 — Name: Janus (雅努斯)": adr/0001-name.md
       - "ADR 0002: DSH shell, Python core, MCP contract": adr/0002-architecture.md
@@ -82,10 +90,18 @@ nav:
       - "JAN-905": backlog/JAN-905.md
       - "JAN-906": backlog/JAN-906.md
       - "JAN-907": backlog/JAN-907.md
+      - "JAN-909": backlog/JAN-909.md
       - "JAN-910": backlog/JAN-910.md
+      - "JAN-912": backlog/JAN-912.md
       - "JAN-915": backlog/JAN-915.md
       - "JAN-916": backlog/JAN-916.md
       - "JAN-921": backlog/JAN-921.md
+      - "JAN-922": backlog/JAN-922.md
+      - "JAN-923": backlog/JAN-923.md
+      - "JAN-924": backlog/JAN-924.md
+      - "JAN-925": backlog/JAN-925.md
+      - "JAN-926": backlog/JAN-926.md
+      - "JAN-927": backlog/JAN-927.md
   - Competitive:
       - "2026-12-01 — Market-agent memo: point-in-time memory is the capability, not the analysis": competitive/2026-12-01-market-agent-memory.md
       - "2026-12-07 — Research-console UI: what to borrow, what to refuse": competitive/2026-12-07-research-console-ui.md

@@ -5,6 +5,15 @@
   "actions list": {
     "as_of": "--as-of"
   },
+  "agent plan approve": {
+    "time_free": "Sign one plan's hash with an existing Ed25519 identity \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
+  "agent plan replay": {
+    "time_free": "Print the canonical read-only calls a runtime would replay \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
+  "agent plan verify": {
+    "time_free": "Validate a plan and, when given, its detached operator approval \u2014 a plan carries its own per-step cut; approving one signs metadata, not a store view"
+  },
   "archive export": {
     "as_of": "--as-of"
   },
@@ -110,11 +119,17 @@
   "db check": {
     "time_free": "Run SQLite integrity and foreign-key checks on a possibly corrupt file \u2014 it maintains the database files themselves"
   },
+  "db restore": {
+    "time_free": "Restore a verified backup; close any store using the destination first \u2014 it maintains the database files themselves"
+  },
   "db stats": {
     "time_free": "Show row counts, file size, and schema version \u2014 it maintains the database files themselves"
   },
   "db vacuum": {
     "time_free": "Reclaim unused SQLite space \u2014 it maintains the database files themselves"
+  },
+  "db verify": {
+    "time_free": "Verify a backup read-only: integrity, foreign keys and schema version \u2014 it maintains the database files themselves"
   },
   "dead-letter drill": {
     "time_free": "Exercise seed -> scrub -> restore on a scratch store, never a real one \u2014 the dead-letter queue is present-state work, not a time-sliced view"
@@ -137,6 +152,9 @@
   "eval beliefbench": {
     "time_free": "Run the baseline arms over a scenario pack and report its coverage \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
+  "eval beliefbench-build": {
+    "time_free": "Build a real-data, walk-forward pack from an operator price panel \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "eval financebench": {
     "time_free": "Score an operator-supplied FinanceBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
@@ -152,8 +170,20 @@
   "eval leakage": {
     "as_of": "--as-of"
   },
+  "eval packs leaderboard": {
+    "time_free": "Write one leaderboard section per pack, grouped by kind and never mixed \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval packs verify": {
+    "time_free": "Load every registered pack and verify its identity, split and manifest \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
   "eval stockbench": {
     "time_free": "Score an operator-supplied StockBench file over the documented subset \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval trace": {
+    "time_free": "Score a research-agent trace: citations, leaks, budget and judge \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
+  },
+  "eval verify-leaderboard": {
+    "time_free": "Verify a detached leaderboard signature offline \u2014 evaluation reads the dataset it is handed; the cut belongs to the caller"
   },
   "events apply": {
     "time_free": "Read one template cell; a missing or thin cell exits 3 instead of guessing \u2014 it resolves supplied identifiers against stored records rather than selecting a view"
@@ -215,6 +245,15 @@
   "fundamentals quality": {
     "as_of": "--as-of"
   },
+  "fx add": {
+    "as_of": "--as-of"
+  },
+  "fx history": {
+    "time_free": "List stored observations for one pair, newest first \u2014 it records or resolves a published rate at the caller's instant rather than selecting a view"
+  },
+  "fx rate": {
+    "as_of": "--as-of"
+  },
   "ingest": {
     "time_free": "Fetch observations from a shipped adapter and write them to the store \u2014 it fetches an explicit window from a source and writes it; it selects no stored view"
   },
@@ -238,6 +277,12 @@
   },
   "license check": {
     "time_free": "Fail when a shipped adapter has no posture or an override is invalid \u2014 it reports package metadata rather than store rows"
+  },
+  "license entitlement": {
+    "as_of": "--as-of"
+  },
+  "license entitlements": {
+    "as_of": "--as-of"
   },
   "license list": {
     "time_free": "List every source posture in stable source order \u2014 it reports package metadata rather than store rows"
@@ -272,6 +317,9 @@
   "mcp deny": {
     "time_free": "Deny one pending MCP write request (requires an admin token) \u2014 the MCP approval queue is present-state work, not a time-sliced view"
   },
+  "metrics": {
+    "time_free": "Print this process's counters; nothing is exported \u2014 it prints this process's counters and reads no store"
+  },
   "migrate": {
     "time_free": "Apply pending schema migrations \u2014 it migrates the database files themselves"
   },
@@ -280,6 +328,9 @@
   },
   "model show": {
     "time_free": "Show one stored model artifact \u2014 the model registry is current registrations with no as-of column"
+  },
+  "narrate": {
+    "as_of": "--as-of"
   },
   "options implied": {
     "as_of": "--as-of"
@@ -305,7 +356,13 @@
   "portfolio mark": {
     "as_of": "--as-of"
   },
+  "portfolio optimize": {
+    "as_of": "--as-of"
+  },
   "portfolio rebalance": {
+    "as_of": "--as-of"
+  },
+  "portfolio risk": {
     "as_of": "--as-of"
   },
   "portfolio show": {
@@ -320,8 +377,23 @@
   "quality": {
     "as_of": "--as-of"
   },
+  "quickstart": {
+    "time_free": "Initialise a local store and print the shortest path to the console \u2014 it initialises the store and reports current row counts, with no point-in-time view selected"
+  },
+  "regime card": {
+    "time_free": "Print the static model card: features, window, version and failure modes \u2014 it prints a static model card or evaluates supplied prices and forecasts; evaluate and drift accept an explicit --as-of cut"
+  },
+  "regime drift": {
+    "as_of": "--as-of"
+  },
+  "regime evaluate": {
+    "as_of": "--as-of"
+  },
   "release manifest": {
     "time_free": "Write a deterministic manifest for the artifacts in --dist \u2014 it signs, packs, or verifies release artifacts and reads no market store"
+  },
+  "release sign-asym": {
+    "time_free": "Sign the manifest with an RSA private key and publish the envelope \u2014 it signs, packs, or verifies release artifacts and reads no market store"
   },
   "release verify": {
     "time_free": "Verify --dist against its manifest; one changed byte fails \u2014 it signs, packs, or verifies release artifacts and reads no market store"
@@ -336,6 +408,15 @@
     "as_of": "--as-of"
   },
   "retention run": {
+    "as_of": "--as-of"
+  },
+  "retrieve build": {
+    "time_free": "Build a deterministic point-in-time document index from JSONL \u2014 it indexes a supplied corpus or cites a stored chunk; the only cut is the explicit --as-of on search"
+  },
+  "retrieve cite": {
+    "time_free": "Print the exact citation span for one chunk \u2014 it indexes a supplied corpus or cites a stored chunk; the only cut is the explicit --as-of on search"
+  },
+  "retrieve search": {
     "as_of": "--as-of"
   },
   "review audit": {
@@ -415,6 +496,18 @@
   },
   "spans list": {
     "time_free": "List exact source spans for one observation \u2014 span bookkeeping reads the ledger whole, not at one instant"
+  },
+  "team add-caller": {
+    "time_free": "Register a caller and name ``<home>/callers/<id>/janus.db``; never share a store \u2014 the workspace layout and caller stores are current state, not a time series"
+  },
+  "team init": {
+    "time_free": "Create the workspace marker without creating an account or a service \u2014 the workspace layout and caller stores are current state, not a time series"
+  },
+  "team list": {
+    "time_free": "List callers and the store each one owns \u2014 the workspace layout and caller stores are current state, not a time series"
+  },
+  "team verify": {
+    "time_free": "Check that every caller resolves to its own store, not the shared one \u2014 the workspace layout and caller stores are current state, not a time series"
   },
   "thesis list": {
     "as_of": "--as-of"

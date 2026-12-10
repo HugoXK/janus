@@ -15,7 +15,10 @@ Release v0.2.0
   exits 5 and fails the job, because the step has no `|| true` and no
   `continue-on-error`. Per-PR cost is unchanged: `ci.yml` still selects no
   benchmark test.
-
+- CI: `release.yml`'s gate refuses a tag unless `tests-ok` is green on the tag
+  commit (#689). A missing run, an unfinished run and a completed non-success
+  run are three distinct refusals, each naming the state it saw; the gate reads
+  the existing check run once instead of running the suite again.
 - Data pipeline: `janus ingest` runs a shipped adapter through the existing
   scheduler (retries, dead letters, licence gate) and writes observations, so
   the six adapters are reachable from the CLI instead of tests only.

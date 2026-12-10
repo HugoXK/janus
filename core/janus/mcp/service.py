@@ -1325,6 +1325,8 @@ class JanusService:
         min_samples: int = 20,
         thresholds: Optional[dict[str, float]] = None,
         regime_resolver: Optional[Callable[[Any], Optional[str]]] = None,
+        regime_source: str = "caller-supplied",
+        regime_version: str = "unversioned",
     ) -> dict[str, Any]:
         """The dashboard's per-horizon and per-regime calibration-drift block.
 
@@ -1347,6 +1349,8 @@ class JanusService:
                 min_samples=min_samples,
                 thresholds=thresholds,
                 skipped_non_probabilistic=skipped,
+                regime_source=regime_source,
+                regime_version=regime_version,
             ),
             "computed",
         )

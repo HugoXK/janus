@@ -24,6 +24,7 @@ import pandas as pd
 
 from ..memory.models import ObservationKind
 from ..memory.store import JanusStore
+from .bars import require_daily_bar
 from .breadth import percent_above_ma
 from .feature_store import FeatureStore
 from .features import compute_features
@@ -80,7 +81,10 @@ def price_frame(store: JanusStore, entity_id: str, as_of: datetime) -> pd.DataFr
 
     Rows with no usable close are skipped. When two sources publish the same
     trading date, the later ``published_at`` wins; the query's stable order
-    makes that deterministic for a fixed store.
+    makes that deterministic for a fixed store. A row that names a non-daily
+    interval is refused with :class:`~janus.analysis.bars.IntradayGrainError`
+    rather than collapsed into the day, because a daily frame over minute bars
+    would silently keep one bar of the day.
     """
 
     observations = store.query_observations_as_of(
@@ -89,6 +93,9 @@ def price_frame(store: JanusStore, entity_id: str, as_of: datetime) -> pd.DataFr
     records: dict[pd.Timestamp, dict[str, float]] = {}
     for observation in observations:
         value = observation.value or {}
+        require_daily_bar(
+            value, entity_id=entity_id, source=observation.source
+        )
         close = _number(value.get("close"))
         if close is None:
             continue

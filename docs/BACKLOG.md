@@ -19,25 +19,39 @@ when it drifts and `make backlog-render` rewrites it, so do not edit it by
 hand. Rows are ordered by numeric id (`JAN-9` before `JAN-10`), and two files
 claiming the same id are refused rather than silently collapsed.
 
-The three rows below are the sample fragments that ship with the tool, not
-backlog commitments; converting the historical JAN-001..JAN-061 entries into
+The table below lists plan entries only. The sample fragments that ship with
+the tool are rendered in their own labelled section after it, so they cannot be
+read as commitments; converting the historical JAN-001..JAN-061 entries into
 fragments is a separate change. Until that migration lands the hand-edited
 summary further down stays as history.
 
 <!-- backlog:begin -->
 | Id | Area | Priority | Status | Title |
 | --- | --- | --- | --- | --- |
-| JAN-901 | dx | P2 | example | One backlog entry lives in one fragment file |
-| JAN-902 | docs | P2 | example | A fragment body is free Markdown |
-| JAN-903 | core | P1 | example | Ids sort numerically, JAN-9 before JAN-10 |
 | JAN-904 | interface | P2 | shipped | Panel resources take as_of; a % label is refused by name |
 | JAN-905 | data | P2 | shipped | Calendar samples declare themselves; RSS honours Retry-After |
 | JAN-906 | security | P1 | shipped | The merge gate evaluates the security row on the required check, and a row re-runs it |
 | JAN-907 | interface | P2 | shipped | Every MCP tool declares its temporal contract; a read tool without as_of fails a build |
+| JAN-909 | ci | P2 | shipped | The 500-example fuzz run happens on a schedule, not on memory |
 | JAN-910 | dx | P2 | shipped | `make lint` runs CI's own mypy invocation instead of swallowing the failure |
+| JAN-912 | interface | P2 | shipped | Every console `t()` pair is checked for two non-empty readings |
 | JAN-915 | ci | P2 | shipped | The nightly job runs the benchmark selection and fails when it collects nothing |
 | JAN-916 | ci | P2 | shipped | The plugin job verifies the committed lockfile with npm ci |
 | JAN-921 | ci | P2 | shipped | The docs job feeds tests-ok, so a broken mkdocs build blocks a merge |
+| JAN-922 | ci | P2 | shipped | A tag is refused unless tests-ok is green on its commit |
+| JAN-923 | ci | P2 | shipped | One `setup-uv` pin across every workflow, enforced by a text test |
+| JAN-924 | ci | P2 | shipped | The merge wrapper reads mergeStateStatus, the field gh actually exposes |
+| JAN-925 | data | P2 | shipped | Market sessions resolve to UTC open and close through the registry |
+| JAN-926 | security | P2 | shipped | seat publication check cannot be disabled by one unattributed claim |
+| JAN-927 | core | P2 | shipped | verify a backup and restore it without risking the live store |
+
+### Sample fragments (fixtures, not commitments)
+
+| Id | Area | Priority | Status | Title |
+| --- | --- | --- | --- | --- |
+| JAN-901 | dx | P2 | example | One backlog entry lives in one fragment file |
+| JAN-902 | docs | P2 | example | A fragment body is free Markdown |
+| JAN-903 | core | P1 | example | Ids sort numerically, JAN-9 before JAN-10 |
 <!-- backlog:end -->
 
 ## How to read this

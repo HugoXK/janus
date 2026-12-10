@@ -172,7 +172,8 @@ as-of 查询只看 `published_at` 和有效期。未来的数据可以已经在�
 需要 Python 3.11+ 和 [uv](https://docs.astral.sh/uv/)。
 
 ```bash
-uv sync --extra dev
+uv sync --locked --extra dev
+uv run janus quickstart
 uv run janus demo
 uv run pytest
 ```

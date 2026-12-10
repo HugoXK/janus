@@ -10,11 +10,26 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). From the repository
 root:
 
 ```text
-uv sync --extra dev
+uv sync --locked --extra dev
 ```
 
 `uv run` puts the `janus` entry point on `PATH` for the rest of the page. From
 `core/`, `PYTHONPATH=core python3 -m janus` is the same command line.
+
+## 0. Check the store
+
+```bash
+janus quickstart
+```
+
+This creates the SQLite store if it does not exist, prints the version, schema,
+database path and row counts, and ends with the next commands to run. Running
+it twice is safe: it never overwrites an existing store. Add `--serve` to start
+the local API straight after setup.
+
+Sample watchlists for US, Hong Kong and A-share ids live in
+`examples/watchlists/`. Only the US list is ingestible today; the HK and
+A-share lists are the fixtures the adapters in #729 will target.
 
 ## 1. The offline demo
 

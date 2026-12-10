@@ -155,6 +155,22 @@ def verdict_failures(
             f"verdict too short ({len(body)} chars < {MIN_VERDICT_CHARS})"
         )
 
+    # Every APPROVED verdict binds through seat_token.verify(), tier or not
+    # (#709). The tier only decides how many distinct seats are required; an
+    # untiered PR used to reach the count block with `required == 0` and skip
+    # verification entirely, so a PASS line with no claim was mergeable.
+    newest_seat, newest_detail = seat_token.verify(
+        claim_comments(comments),
+        body,
+        head,
+        verdict_at=newest.get("submitted_at"),
+    )
+    if newest_seat is None:
+        failures.append(
+            newest_detail
+            or f"the verdict at {head[:12]} is not bound to a claimed seat"
+        )
+
     required = seats_required(labels)
     if required:
         results = seat_verdicts(mine, comments, head)

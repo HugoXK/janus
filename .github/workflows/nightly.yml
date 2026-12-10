@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - run: uv run pytest -q
       - run: uv run janus demo
 
@@ -27,8 +27,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       # `pyproject.toml` excludes the `benchmark` marker from the default run, so
       # this job selects it explicitly. pytest exits 5 when the selection matches
       # nothing; that non-zero rc fails the step, so an empty run is never green.
       - run: uv run pytest -m benchmark -q
+
+  fuzz:
+    name: nightly property sweep (500 examples)
+    runs-on: ubuntu-latest
+    # Measured at 3m37s with `make fuzz` on the delivery machine; 20 minutes
+    # leaves room for a slower runner without turning the job advisory (#672).
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv sync --extra dev
+      - run: make fuzz

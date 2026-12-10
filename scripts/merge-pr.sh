@@ -33,8 +33,10 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --size-exception)
       SIZE_EXCEPTION="${2:?--size-exception needs the Lead sentence}"
-      # AC10 (#702): the body copies this verbatim, so a newline could forge a
-      # second `security row:`/`gated head:`; collapse control chars to spaces.
+      # AC10 (#702), kept as accepted behaviour in #708: the body copies the
+      # exception verbatim, so a newline could forge a second `security row:` or
+      # `gated head:` line. Collapsing control characters to one line is the
+      # deliberate fix; do not turn this into a rejection.
       SIZE_EXCEPTION="$(printf '%s' "$SIZE_EXCEPTION" \
         | tr -s '\r\n\t' ' ' | tr -d '\000-\010\013\014\016-\037\177')"
       [ -n "$SIZE_EXCEPTION" ] \
@@ -46,6 +48,9 @@ done
 REPO="${REPO:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DRY_RUN="${MERGE_PR_DRY_RUN:-0}"
+# `mergeable_state=unstable` is accepted only for the exact non-required
+# contexts listed here; a read failure is a refusal, never an empty list (#708).
+ADVISORY_ALLOWLIST="$ROOT/scripts/merge-pr-advisory-checks.txt"
 
 die() {
   printf 'merge-pr: %s\n' "$*" >&2
@@ -67,7 +72,7 @@ require_full_sha() {
 require_security_row_binding() {
   local security_head
   [ -n "$SECURITY_BINDING" ] || return 0
-  security_head="${SECURITY_BINDING##* at }"
+  security_head="$SECURITY_BINDING"
   require_full_sha "security-row head" "$security_head"
   [ "$security_head" = "$HEAD" ] \
     || die "refusing the merge record: the security row binds '$security_head', not the pinned gated head '$HEAD'; nothing was posted"
@@ -270,8 +275,26 @@ SECURITY_OUTPUT="$(env -u PYTHONPATH GH_REPO="$REPO" python3 -s "$GATE/merge_gat
 }
 printf '%s\n' "$SECURITY_OUTPUT"
 SECURITY_ROW="$(printf '%s\n' "$SECURITY_OUTPUT" | grep -m1 '^security row:' || true)"
-SECURITY_BINDING="$(printf '%s\n' "$SECURITY_ROW" \
-  | grep -E -m1 '^security row: comment [0-9]+ at [0-9a-f]{40}$' || true)"
+SECURITY_BINDING=""
+SECURITY_COMMENT_ID=""
+# The record may carry exactly two shapes: the `not required` sentinel, or a
+# `comment <id> at <40-hex>` row with an optional ` — reason` suffix. A silent
+# gate is a broken gate, not a pass, and an unrecognised tail is refused rather
+# than skipped (#708). This one parser is both the shape check and the binding.
+case "$SECURITY_ROW" in
+  "security row: not required") ;;
+  "security row: comment "*)
+    if [[ "$SECURITY_ROW" =~ ^security\ row:\ comment\ ([0-9]+)\ at\ ([0-9a-f]{40})(\ —\ .*)?$ ]]; then
+      SECURITY_COMMENT_ID="${BASH_REMATCH[1]}"
+      SECURITY_BINDING="${BASH_REMATCH[2]}"
+    else
+      die "refusing the merge record: the security row '$SECURITY_ROW' does not name 'comment <id> at <40-hex>' or 'not required'; nothing was posted"
+    fi ;;
+  "") die "refusing the merge: the security veto gate printed no 'security row:' line for #$PR at $HEAD; a silent gate is not a pass and nothing was posted" ;;
+  *) die "refusing the merge record: the security row '$SECURITY_ROW' does not name 'comment <id> at <40-hex>' or 'not required'; nothing was posted" ;;
+esac
+[ -z "$SECURITY_BINDING" ] || [ -n "$SECURITY_COMMENT_ID" ] \
+  || die "refusing the merge record: the security row binds a head but no comment id; nothing was posted"
 require_security_row_binding
 
 # The verdict must name this head, be long enough, and carry the seats the
@@ -337,7 +360,7 @@ write_merge_record() {
   if [ -n "$SIZE_EXCEPTION" ]; then
     body+="lead size exception: $SIZE_EXCEPTION"$'\n'
   fi
-  body+=$'\n'"${SECURITY_ROW:-security row: the gate printed none}"$'\n\n'
+  body+=$'\n'"${SECURITY_ROW}"$'\n\n'
   for gate_line in "${GATE_LINES[@]}"; do
     body+="${gate_line}"$'\n'
   done
@@ -396,11 +419,42 @@ require_gated_head_ancestor() {
 require_mergeable() {
   local mergeable state
   if ! IFS=$'\t' read -r mergeable state <<<"$(gh pr view "$PR" -R "$REPO" \
-    --json mergeable,mergeableState -q '[.mergeable, .mergeableState] | @tsv')"; then
+    --json mergeable,mergeStateStatus -q '[.mergeable, (.mergeStateStatus // "unknown" | ascii_downcase)] | @tsv')"; then
     die "cannot read the merge endpoint's verdict for #$PR at $HEAD; refusing to merge and no record was written"
   fi
   case "$state" in
-    clean|unstable) ;;
+    clean) ;;
+    unstable)
+      # `unstable` is what GitHub reports when a *non-required* check failed.
+      # Enumerate the same head's check runs and accept only the exact context
+      # names in the repository allowlist; a missing or unreadable file refuses
+      # (#708). `clean` never reads the file and needs no extra API call.
+      local failing uncovered context
+      failing="$(printf '%s' "$checks_payload" | jq -r --arg head "$HEAD" '
+        .check_runs[]?
+        | select((.head_sha // "") == $head)
+        | select(.conclusion as $c | ["failure", "timed_out", "cancelled", "action_required"] | index($c))
+        | .name' | sort -u)"
+      if [ -z "$failing" ]; then
+        die "merge endpoint says #$PR at $HEAD is unstable, but no failing check run at this head can be named; refusing to merge and no record was written"
+      fi
+      [ -r "$ADVISORY_ALLOWLIST" ] \
+        || die "merge endpoint says #$PR at $HEAD is unstable, but the advisory allowlist '$ADVISORY_ALLOWLIST' cannot be read; refusing to merge and no record was written"
+      uncovered=""
+      while IFS= read -r context; do
+        [ -n "$context" ] || continue
+        case "$context" in
+          "secret scan"|"static analysis (SAST)"|"dependency audit")
+            die "merge endpoint says #$PR at $HEAD is unstable; failing context '$context' is a security context that may never be advisory; refusing to merge and no record was written" ;;
+        esac
+        if ! grep -Fxq -- "$context" "$ADVISORY_ALLOWLIST"; then
+          uncovered+="${uncovered:+, }$context"
+        fi
+      done <<<"$failing"
+      if [ -n "$uncovered" ]; then
+        die "merge endpoint says #$PR at $HEAD is unstable; failing check(s): $(printf '%s' "$failing" | paste -sd, -); not in the advisory allowlist '$ADVISORY_ALLOWLIST': $uncovered; refusing to merge and no record was written"
+      fi
+      ;;
     *)
       die "merge endpoint says #$PR at $HEAD is not mergeable (mergeable=${mergeable:-unknown}, mergeable_state=${state:-unknown}); re-run the failing check suites and retry — no record was written"
       ;;
@@ -423,8 +477,11 @@ verdict_row="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" \
 IFS=$'\t' read -r VERDICT_REVIEW_ID VERDICT_COMMIT_ID <<<"$verdict_row"
 [ -n "$VERDICT_REVIEW_ID" ] && [ "$VERDICT_COMMIT_ID" = "$HEAD" ] \
   || die "cannot read the APPROVED verdict review and its commit_id for #$PR at $HEAD; refusing to merge (the record could not name it)"
+# Newest status wins, ordered by (created_at, id). The statuses endpoint returns
+# newest first, but the API's page order is not a contract: a re-sign must be the
+# one the record names regardless of how the page is ordered (#708).
 CMA_STATUS_ID="$(gh api --paginate "repos/$REPO/commits/$HEAD/statuses?per_page=100" \
-  | jq -s -r '[.[][] | select(.context == "chief-merge-authorization")] | last | .id // empty' || true)"
+  | jq -s -r '[.[][] | select(.context == "chief-merge-authorization")] | sort_by((.created_at // ""), (.id // 0)) | last | .id // empty' || true)"
 [ -n "$CMA_STATUS_ID" ] \
   || die "cannot read the chief-merge-authorization status for #$PR at $HEAD; refusing to merge (the record could not name it)"
 

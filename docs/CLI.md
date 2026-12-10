@@ -54,6 +54,10 @@ same instant over the same rows is idempotent; a different vector at an
 existing instant is a `conflict` (exit `1`) until `--allow-revision` is given.
 `--features FILE` remains the path for a vector computed elsewhere.
 
+`janus asof ENTITY WHEN` prints the observations visible at `WHEN`; `--json`
+emits `{as_of, mode, snapshot, limit, offset, rows}` with each row's `id`,
+`entity_id`, `kind`, `source`, `published_at`, `observed_at` and `value`.
+
 ## `--as-of`, and what "now" means
 
 In these groups, every command that selects a point-in-time view takes
@@ -131,6 +135,19 @@ The key sets of the two list commands live in `tests/golden/`
 (`thesis_list.json`, `forecast_list.json`) and are asserted by
 `tests/test_cli_commands.py`; adding or renaming a key is an API change and has
 to update the golden file in the same pull request.
+
+## First run
+
+`janus quickstart` initialises the store, prints the version, schema and
+database path, and shows the shortest path to the console. It is idempotent: it
+never overwrites an existing store, so it is safe to run again.
+
+```bash
+janus quickstart
+janus quickstart --serve          # the same setup, then the local API
+```
+
+The same command is the first step in [docs/quickstart.md](quickstart.md).
 
 ## A full loop
 
@@ -211,6 +228,57 @@ must be re-issued; `accept` never adopts one silently.
 `janus version --json` emits a stable object with `version` and
 `schema_version`, so packaging and deployment checks do not parse the text
 form. The text form (`janus 0.2.0 (schema 6)`) is unchanged.
+
+## Team workspaces
+
+`janus team` manages the file half of a shared workspace: one caller directory
+per person and a read-only `verify`. It creates no account and contacts no
+service.
+
+```bash
+janus team init --home ~/janus-team --name research
+janus team add-caller alice --home ~/janus-team
+janus team list --home ~/janus-team [--json]
+janus team verify --home ~/janus-team [--json]
+```
+
+`init`, `add-caller`, `list` and `verify` are current-state commands with no
+point-in-time cut. `add-caller` records the caller and names its store path;
+the `janus.db` is created when the store is opened. `verify` refuses a caller
+whose store is the shared `<home>/janus.db` or another caller's file, comparing
+existing stores by device/inode so a hardlink is caught too. See
+[Team collaboration](COLLABORATION.md) for the token registry and the per-caller
+store layout.
+## Regime labels, evaluation and drift
+
+`janus regime` exposes the probabilistic regime model as research tooling. The
+rule-based `regime` label remains the dashboard default.
+
+```bash
+janus regime card [--json]
+janus regime evaluate --prices prices.csv [--forecasts settled.csv] \
+  [--as-of 2026-02-01T00:00:00Z] [--bootstrap 1000] [--min-bin 5] [--json]
+janus regime evaluate --prices prices.csv --db JANUS_DB --require-improvement
+janus regime drift --prices prices.csv --db JANUS_DB [--as-of ...] [--json]
+```
+
+- `card` is time-free: it prints the static model card (features, window,
+  version pinning, failure modes, promotion criteria).
+- `evaluate` compares the HMM label with the rule-based label as a temporal
+  calibration slice. A label's base rate is estimated only from outcomes
+  realised before the forecast's own `as_of`; the paired difference carries a
+  bootstrap interval. A negative or inconclusive result exits zero and is
+  printed as a result; `--require-improvement` makes it a gate.
+- `drift` builds the regime-sliced drift report from settled forecasts and
+  names `regime_source=gaussian-hmm` and `regime_version=regime-hmm-v1`. A
+  report built elsewhere keeps `caller-supplied` / `unversioned` unless the
+  caller names its labeller.
+
+`--prices` is a CSV with `date,close[,breadth]`; `--forecasts` is
+`prediction_id,as_of,probability,outcome,realized_at[,horizon]`. Without
+`--forecasts`, settled binary forecasts are read from the store. See
+[Analysis](ANALYSIS.md#out-of-sample-evaluation) for the protocol and its
+exchangeability limit.
 
 ## Related
 

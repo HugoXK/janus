@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - run: uv run ruff check .
 
   # #682: the five scripts that gate a merge were read by no static analysis —
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev --python ${{ matrix.python-version }}
+      - run: uv sync --locked --extra dev --python ${{ matrix.python-version }}
       - run: uv run pytest -q
 
   coverage:
@@ -60,8 +60,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev --python 3.12
-      - run: uv run pytest --cov=janus --cov-report=term-missing --cov-fail-under=50
+      - run: uv sync --locked --extra dev --python 3.12
+      - run: make coverage
 
   schema:
     name: schema and demo
@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - run: python3 scripts/release.py --root .
       - run: uv run janus schema check
       - run: uv run janus demo
@@ -82,9 +82,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      # The site builder is an extra: the same checkout that `uv sync --extra
+      # The site builder is an extra: the same checkout that `uv sync --locked --extra
       # dev` installs stays small, and this job is the only place mkdocs exists.
-      - run: uv sync --extra docs
+      - run: uv sync --locked --extra docs
       - run: uv run mkdocs build --strict
 
   build:
@@ -94,8 +94,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - run: uv build
+      - name: Two clean builds of the same tree are byte-identical
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          # Build outside the checkout: a dist directory inside the tree is
+          # itself picked up by the next sdist, so the second archive would
+          # contain the first one and never match.
+          out=$(mktemp -d)
+          rm -rf build
+          uv build --out-dir "$out/a"
+          rm -rf build
+          uv build --out-dir "$out/b"
+          diff <(cd "$out/a" && sha256sum *) <(cd "$out/b" && sha256sum *)
       - name: Install the wheel in a clean venv and run the demo
         run: |
           python -m venv .venv-smoke
@@ -111,7 +123,7 @@ jobs:
         working-directory: dsh-plugin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
         with:
           node-version: 22
       # #681: the non-`ci` install form may rewrite `package-lock.json` in the
@@ -183,7 +195,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev --extra mcp
+      - run: uv sync --locked --extra dev --extra mcp
       - run: |
           uv run python -c "from janus.mcp.server import build_server; from janus.memory.store import JanusStore; build_server(JanusStore(':memory:')); print('mcp ok')"
       # #559 item 6: a skip is not green. The default suite has no mcp extra,
@@ -197,6 +209,7 @@ jobs:
             tests/test_mcp_paging.py \
             tests/test_mcp_resources.py \
             tests/test_mcp_compat.py \
+            tests/test_mcp_unauthenticated.py \
             -o addopts='' -q -rs | tee "$RUNNER_TEMP/mcp-pytest.log"
           uv run python scripts/mcp_skip_baseline.py "$RUNNER_TEMP/mcp-pytest.log" --baseline 5
 
@@ -207,7 +220,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev --extra mcp
+      - run: uv sync --locked --extra dev --extra mcp
       - run: uv pip install "mcp<2"
       - run: |
           uv run python -c "from janus.mcp.server import build_server; from janus.memory.store import JanusStore; build_server(JanusStore(':memory:')); print('mcp-v1 ok')"
@@ -224,7 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - run: uv run mypy core/janus --ignore-missing-imports
 
   backlog:

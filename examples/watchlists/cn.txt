@@ -1,0 +1,4 @@
+# A-shares. Symbol mapping lands with the China adapter tracked in #729.
+600519.SH
+000001.SZ
+300750.SZ

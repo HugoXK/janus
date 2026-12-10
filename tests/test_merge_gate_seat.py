@@ -61,6 +61,7 @@ def _claim(
             f"Seat-token-sha256: {token_hash}\n"
         ),
         "created_at": "2026-12-04T00:00:00Z",
+        "updated_at": "2026-12-04T00:00:00Z",
     }
 
 
@@ -276,6 +277,69 @@ def test_a_mismatched_claim_shows_both_digests(monkeypatch) -> None:
     assert OTHER_HASH in detail
 
 
+# --- #703: an unattributed claim must not open the publication fence -----
+
+
+def test_one_unattributed_claim_does_not_exempt_the_head() -> None:
+    """A single author-less row must not disable publication for the head.
+
+    The operator's local file is the only author-less path, and it passes bare
+    bodies. Mixing one with an attributed claim is not that path, so the digest
+    still needs a publication from the review account. Before the fix the
+    ``any(author is None)`` exemption returned success for this list even
+    though no one had published ``SEAT_HASH``.
+    """
+
+    bare = _claim()["body"]
+    seat, detail = seat_token.verify(
+        [bare, _claim()],
+        _pass(),
+        HEAD,
+        verdict_at="2026-12-04T01:00:00Z",
+    )
+
+    assert seat is None
+    assert HEAD in detail
+    assert SEAT_HASH in detail
+    assert "has no publication from the review account" in detail
+
+
+def test_an_unattributed_row_does_not_refuse_a_published_digest() -> None:
+    """The same fence is not over-tightened: a real publication still binds."""
+
+    seat, detail = seat_token.verify(
+        [_claim()["body"], _claim(), _published()],
+        _pass(),
+        HEAD,
+        verdict_at="2026-12-04T01:00:00Z",
+    )
+
+    assert seat == "Janus Reviewer 1", detail
+
+
+def test_the_operator_bare_body_path_is_exempt_without_publication() -> None:
+    """AC4: the all-bare local-file shape keeps binding with no publication."""
+
+    seat, detail = seat_token.verify(
+        [_claim()["body"]], _pass(), HEAD, verdict_at="2026-12-04T01:00:00Z"
+    )
+
+    assert seat == "Janus Reviewer 1", detail
+
+
+def test_a_ghost_api_row_is_not_a_claim_at_all() -> None:
+    """A deleted account's API row has no login, so it never enters ``at_head``."""
+
+    ghost = {"body": _claim()["body"], "created_at": "2026-12-04T00:00:00Z"}
+    seat, detail = seat_token.verify(
+        [_claim(), ghost], _pass(), HEAD, verdict_at="2026-12-04T01:00:00Z"
+    )
+
+    assert seat is None
+    assert SEAT_HASH in detail
+    assert "has no publication from the review account" in detail
+
+
 # --- fenced copies are examples, never evidence ---------------------------
 
 
@@ -313,6 +377,7 @@ def _legacy_claim(*, login: str = DISPATCHER, seat: str = "Janus Reviewer 1") ->
         "user": {"login": login},
         "body": f"claim: {seat} at {HEAD}\n",
         "created_at": "2026-12-04T00:00:00Z",
+        "updated_at": "2026-12-04T00:00:00Z",
     }
 
 

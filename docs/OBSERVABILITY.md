@@ -80,7 +80,15 @@ names the instant.
 `\`, `,`, `=`, `{` and `}` backslash-escaped and a newline or carriage return
 rendered as the two characters `\n` / `\r`, so one key is always one line — and
 `reset()` clears them. Labels are masked by the logging redactor before they are
-stored. There is no `janus metrics` CLI yet. Nothing is pushed anywhere.
+stored.
+
+`janus metrics` is the shell read path for that same snapshot: one
+`name{label=value,...}` key per line followed by its value, or `--json` for a
+sorted object with the same keys. Reading never resets the counters, and an
+empty snapshot is exit `0` with no lines (`{}` under `--json`). The latency
+quantile and SLO helpers remain in-process for now: `metrics.percentile()` and
+`metrics.slo()` take arguments the CLI cannot infer from a snapshot, so a
+`--percentile`/`--slo` surface is a separate card. Nothing is pushed anywhere.
 
 The full loader surface, including `JANUS_LOG_LEVEL` and
 `JANUS_TIMEZONE`, is in the
@@ -111,6 +119,46 @@ Both refuse absence instead of inventing a number: `p` outside `(0, 1)`, a
 negative or non-numeric duration, a quantile over an empty sample set (naming the
 stage when one was given), a zero `total`, `errors > total`, and a `target`
 outside `(0, 1]` all raise `ValueError`.
+
+## Health and freshness SLOs
+
+`GET /health` is liveness plus a data view. It returns the version, the schema
+version, and a `freshness` block built from the same `ingestion_run` rows the
+`sources health` command reads:
+
+```json
+{
+  "status": "ok",
+  "freshness": {
+    "as_of": "2026-12-08T00:00:00+00:00",
+    "status": "degraded",
+    "sources": [
+      {"source": "rss", "state": "missed", "target_hours": 24.0,
+       "last_success_age_hours": 31.2},
+      {"source": "tiingo", "state": "met", "target_hours": 72.0,
+       "last_success_age_hours": 31.2}
+    ]
+  }
+}
+```
+
+`state` is one of `met`, `missed`, or `insufficient`. A source with no completed
+successful run is `insufficient`, never green and never red: a missing job and a
+late feed are different failures. The aggregate is `degraded` if any source
+missed, `unknown` if no source has enough history, and `ok` otherwise. The
+targets are per source in `core/janus/data/health.py` (`FRESHNESS_SLO_HOURS`):
+24 hours for `rss` and `gdelt`, 72 hours for daily price and filing sources. The
+health score and the freshness SLO are deliberately separate: the score says
+how the source has behaved, the SLO says whether its newest good row is current.
+
+If the store cannot be read, `/health` stays live and reports
+`freshness.status: "unknown"` with `error: "freshness_unavailable"` — a database
+problem never becomes a fabricated green or a 500 on liveness.
+
+`GET /metrics` also reports request latency (`latency_ms.p50`, `latency_ms.p95`,
+and the retained sample count, capped at 2,000). The budget itself lives in
+`docs/PERFORMANCE.md` and the benchmark parses that page, so the runtime figure
+and the regression gate name the same threshold.
 
 ## Failure path
 

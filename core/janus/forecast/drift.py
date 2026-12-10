@@ -214,6 +214,8 @@ class DriftReport:
     excluded_before_baseline: int
     missing_regime: int
     skipped_non_probabilistic: int = 0
+    regime_source: str = "caller-supplied"
+    regime_version: str = "unversioned"
     version: str = DRIFT_VERSION
     digest: str = ""
 
@@ -239,6 +241,8 @@ class DriftReport:
             "min_samples": self.min_samples,
             "thresholds": dict(sorted(self.thresholds.items())),
             "status": self.status,
+            "regime_source": self.regime_source,
+            "regime_version": self.regime_version,
             "alerts": [item.to_dict() for item in self.alerts],
             "slices": [item.to_dict() for item in self.slices],
             "insufficient": [
@@ -262,6 +266,9 @@ class DriftReport:
                 "a stable slice is not a guarantee of future reliability",
                 "regime labels are caller-supplied because the ledger does not "
                 "store a regime on each prediction",
+                f"regime source {self.regime_source!r} version "
+                f"{self.regime_version!r} defines the slices; a relabel changes "
+                "which cohort each forecast belongs to",
                 "research monitoring only; no execution path",
             ],
         }
@@ -322,10 +329,14 @@ def build_drift_report(
     min_samples: int = DEFAULT_MIN_SAMPLES,
     thresholds: Optional[Mapping[str, float]] = None,
     skipped_non_probabilistic: int = 0,
+    regime_source: str = "caller-supplied",
+    regime_version: str = "unversioned",
 ) -> DriftReport:
     """Compare the recent window with the preceding baseline at ``as_of``."""
 
     stamp = _aware(as_of, "as_of")
+    source = str(regime_source).strip() or "caller-supplied"
+    version = str(regime_version).strip() or "unversioned"
     for label, value in (("window_days", window_days), ("baseline_days", baseline_days)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise DriftError(f"{label} must be a positive integer")
@@ -449,6 +460,8 @@ def build_drift_report(
         "excluded_after_as_of": excluded_after,
         "excluded_before_baseline": excluded_before,
         "skipped_non_probabilistic": skipped_non_probabilistic,
+        "regime_source": source,
+        "regime_version": version,
     }
     digest = hashlib.sha256(_canonical(content)).hexdigest()
     return DriftReport(
@@ -466,5 +479,7 @@ def build_drift_report(
         excluded_before_baseline=excluded_before,
         missing_regime=sum(1 for item in recent + baseline if item.regime is None),
         skipped_non_probabilistic=skipped_non_probabilistic,
+        regime_source=source,
+        regime_version=version,
         digest=digest,
     )

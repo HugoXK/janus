@@ -604,21 +604,54 @@ def security_row(pr_number: str) -> tuple[bool, str]:
     return False, f"security row at {token}, head is {head}: stale clearance{reason_text}"
 
 
-def _tests_ok(head: str) -> bool:
+TESTS_OK = "tests-ok"
+
+
+def tests_ok_state(head: str) -> tuple[str, str]:
+    """The state of ``tests-ok`` on ``head``, in one API call (#689).
+
+    Four states, because the release gate has to tell them apart: a run that
+    does not exist is not the same as one still queued, and neither is a suite
+    that finished red. The detail names the state it saw and the head it saw it
+    on, so the refusal printed by the caller says which of the three it was.
+    """
+
     checks = _api(f"/commits/{head}/check-runs?per_page=100")
-    runs = [
-        run for run in checks.get("check_runs", []) if run.get("name") == "tests-ok"
-    ]
-    latest = max(
-        runs,
-        key=lambda run: str(run.get("completed_at") or run.get("started_at") or ""),
-        default=None,
-    )
-    return bool(
-        latest is not None
-        and latest.get("status") == "completed"
-        and latest.get("conclusion") == "success"
-    )
+    runs = [run for run in checks.get("check_runs", []) if run.get("name") == TESTS_OK]
+    if not runs:
+        return "missing", (
+            f"tests-ok: missing on {head} — no check run named {TESTS_OK} exists; "
+            "a release needs one green run on the tag commit"
+        )
+    # A re-run appends a newer check run to the same commit and the newest
+    # attempt decides. Rank by the start stamp (completion as a fallback), and
+    # put a run with no stamp at all last in ascending order but *first* under
+    # ``max``: a queued re-run has neither stamp, and it must outrank the older
+    # green run rather than be ignored. An empty list never reaches this line —
+    # it returned `missing` above, which is why this ``max`` needs no default.
+    def _order(run: dict[str, Any]) -> tuple[bool, str]:
+        stamp = run.get("started_at") or run.get("completed_at")
+        return stamp is None, str(stamp or "")
+
+    latest = max(runs, key=_order)
+    status = latest.get("status")
+    conclusion = latest.get("conclusion")
+    if status != "completed":
+        return "pending", (
+            f"tests-ok: pending on {head} — the run is {status} "
+            f"(conclusion {conclusion}), not completed; a release waits for a "
+            "finished run"
+        )
+    if conclusion != "success":
+        return "failure", (
+            f"tests-ok: failure on {head} — the run completed with conclusion "
+            f"{conclusion}; a release refuses a suite that is not green"
+        )
+    return "success", f"tests-ok: success on {head}"
+
+
+def _tests_ok(head: str) -> bool:
+    return tests_ok_state(head)[0] == "success"
 
 
 def _post(path: str) -> Any:
@@ -731,6 +764,17 @@ def main() -> None:
     if "--rerun-from-comment" in argv:
         rerun_from_comment()
         return
+    # `release.yml` calls this before it publishes a tag: one read of the tag
+    # commit's check runs, exited green only on `conclusion == "success"`. The
+    # state names which of the three refusals fired.
+    if "--tests-ok" in argv:
+        index = argv.index("--tests-ok")
+        if index + 1 >= len(argv):
+            print("usage: merge_gate.py --tests-ok <sha>", file=sys.stderr)
+            sys.exit(2)
+        state, detail = tests_ok_state(argv[index + 1])
+        print(detail)
+        sys.exit(0 if state == "success" else 1)
     veto_pr = _veto_only_pr(argv)
     # The no-argument path *is* the required check, so the clearance row is not
     # optional there: a `risk:T2` PR with no row must go red on the check, not

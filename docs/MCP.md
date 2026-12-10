@@ -5,7 +5,7 @@ independent (`core/janus/mcp/service.py`); the FastMCP wrapper is in
 `core/janus/mcp/server.py`.
 
 ```bash
-uv sync --extra dev --extra mcp
+uv sync --locked --extra dev --extra mcp
 uv run python -m janus.mcp.server
 ```
 
@@ -119,7 +119,7 @@ rather than for a truthiness value. `JANUS_MCP_DEFAULT_LIMIT` moves the bound
 
 | Resource | Materialized entity id | Required features |
 | --- | --- | --- |
-| `janus://market` | `panel:market` | `regime`, `breadth`, `volatility`, `indices`; optional `regime_probabilities`, `regime_stability`, `regime_model`, `drift` |
+| `janus://market` | `panel:market` | `regime`, `breadth`, `volatility`, `indices`; optional `regime_probabilities`, `regime_stability`, `regime_model`, `drift` (the drift block names `regime_source` and `regime_version`) |
 | `janus://sector`, `janus://sector/{name}` | `panel:sector` | `benchmark`, `sectors` (one object per sector with `sector`, `relative_return_63d`, `rs_ratio`, `rs_momentum`, `quadrant`, `breadth`) |
 | `janus://stock/{entity}` | the entity id itself | whatever the stock dashboard carries, e.g. `close` |
 
@@ -649,6 +649,48 @@ the newest 1000 lines, the file rotates to `<name>.1` once appending would pass
 1 MiB, and the file is owner-only (`0600`). An empty or malformed token table
 refuses to start instead of falling back to open access, and two token ids may
 not share one secret.
+
+### OIDC/SSO
+
+An organisation that already runs an identity provider can add an `oidc` block
+to the same `--team-tokens` file. The server then accepts an RS256 JWT as a
+bearer token beside the static table (or with no static table at all):
+
+```json
+{
+  "oidc": {
+    "issuer": "https://idp.example",
+    "audience": "janus",
+    "jwks_file": "/etc/janus/idp-jwks.json",
+    "role_claim": "roles",
+    "clock_skew_seconds": 60,
+    "role_map": {
+      "janus-viewer":     ["read"],
+      "janus-researcher": ["read", "write"],
+      "janus-admin":      ["admin"]
+    }
+  }
+}
+```
+
+The verifier checks `alg == RS256`, the JWKS `kid`, the signature, `iss`,
+`aud`, `exp`, `nbf` and `iat`. `alg: none` and every HMAC-family algorithm are
+refused by name: the caller never chooses the verification key. The role claim
+may be a string or a list; the union of the mapped scopes is the caller's
+scope. A token whose roles map to no scope is a `403 insufficient_role`, not an
+empty principal.
+
+Only public key material is read. `jwks` may be an inline object instead of
+`jwks_file`; a test or an air-gapped install therefore never reaches the
+network. The verifier does not fetch discovery documents and is not an
+authorisation server. Each OIDC subject gets its own sliding window at the
+default rate limit, keyed by `sub` rather than the token, so a reissued JWT
+shares the caller's budget.
+
+Every refused JWT is audited with a specific reason (`jwt_expired`,
+`jwt_signature_invalid`, `jwt_audience_mismatch`, `insufficient_role`, …), while
+the HTTP reply stays the same `401` body as an unknown static token. A missing
+or malformed OIDC block refuses to start.
 
 On a team-mode authorization the response carries `X-Janus-Principal: <token_id>`
 next to `X-Request-ID`, so a caller can see which principal answered. CORS is

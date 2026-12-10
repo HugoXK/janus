@@ -56,6 +56,23 @@ claim minted before any seat published the digest can never be satisfied
 line; it exits `0` only when the review account published that exact digest at
 this head, and then its two lines are verbatim the claim the gate reads.
 
+### Claims are immutable
+
+A claim authorises a verdict through the body text the gate reads. If that text
+can be edited in place, an account that signs verdicts can rewrite the digest
+line of a dispatcher claim and then sign a PASS checked against its own edit
+(#749). The gate therefore compares a claim's `created_at` with its `updated_at`
+and, when the API supplies it, asserts `editor: null`. A difference greater than
+two seconds, a non-null `editor`, a missing `updated_at`, or an unreadable
+timestamp refuses the claim by name — author, editor when known, and both
+timestamps — rather than downgrading it to a legacy claim. The rule is
+fail-closed for the author too: an author's own edit invalidates the claim.
+
+The remedy is to delete the edited comment and post a fresh claim at the same
+head. Another untouched claim at that head still binds, so an edited comment
+does not poison the PR. Team rule adopted 2026-12-08: **never edit another
+account's comment in place** — post a correction as a new comment.
+
 A publication is a comment by the **review account** (`HugoXK-bot`), not a claim.
 It carries **exactly one bare digest line** anywhere in the body — the prose
 around it does not matter — and it names the head it is for. A `claim:` line is

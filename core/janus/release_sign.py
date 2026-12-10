@@ -182,6 +182,8 @@ def verify_dist(
     expect_tag: str | None = None,
     signature_path: Path | None = None,
     key: bytes | None = None,
+    asymmetric_signature_path: Path | None = None,
+    public_key_path: Path | None = None,
 ) -> dict[str, Any]:
     """Compare ``dist/`` against a manifest and report every disagreement.
 
@@ -310,6 +312,17 @@ def verify_dist(
 
     if signature_path is not None:
         errors.extend(_verify_signature(manifest_path, raw, Path(signature_path), key))
+    if asymmetric_signature_path is not None:
+        if public_key_path is None:
+            raise ReleaseError(
+                "--sig-asym needs --public-key; an asymmetric signature is checked "
+                "against a published key, not the manifest"
+            )
+        errors.extend(
+            _verify_asymmetric_signature(
+                raw, Path(asymmetric_signature_path), Path(public_key_path)
+            )
+        )
 
     return {
         "ok": not errors,
@@ -363,4 +376,26 @@ def _verify_signature(
     expected = hmac.new(key, manifest, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, digest):
         return [f"signature invalid: {signature_path.name} does not sign {manifest_path.name}"]
+    return []
+
+
+def _verify_asymmetric_signature(
+    manifest: bytes, signature_path: Path, public_key_path: Path
+) -> list[str]:
+    """Check the RSA envelope; structural problems are bad input, mismatches are verdicts."""
+
+    from .release_asym import AsymmetricSignatureError, verify_manifest_bytes
+
+    try:
+        signature_raw = signature_path.read_bytes()
+    except FileNotFoundError as exc:
+        raise ReleaseError(f"missing: {signature_path}") from exc
+    except OSError as exc:
+        raise ReleaseError(f"could not read {signature_path}: {exc}") from exc
+    try:
+        verify_manifest_bytes(manifest, signature_raw, public_key_path)
+    except AsymmetricSignatureError as exc:
+        if str(exc).startswith("signature invalid"):
+            return [f"asymmetric {exc}"]
+        raise ReleaseError(str(exc)) from exc
     return []

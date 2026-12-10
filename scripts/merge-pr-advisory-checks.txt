@@ -1,0 +1,5 @@
+# Non-required check contexts whose failure may be advisory when the merge
+# endpoint reports `unstable`. One exact context per line; `#` starts a comment.
+# No globs, prefixes or substring matching. Security contexts are refused even
+# if someone adds them here (#708).
+sbom (CycloneDX, advisory)

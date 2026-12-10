@@ -11,6 +11,23 @@ The manifest is **clock-free**: no `timestamp` is written, paths are sorted, and
 keys are sorted on dump. Two runs over the same `dist/` are byte-identical, so a
 manifest diff means the artifacts really changed.
 
+## Reproducible builds
+
+`uv.lock` is committed, so every job installs the same resolved set with
+`uv sync --locked --extra ...`; a stale lock is a failed build rather than a
+silent resolution. The build is pinned to `SOURCE_DATE_EPOCH`, which the build
+backend writes into the archive instead of the wall clock:
+
+```sh
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) uv build
+```
+
+The CI `build` job builds twice into separate directories and refuses a release
+when the digests differ. It is same-environment, not proof across runners: the
+lockfile, the Python version and the build backend are inputs, and a change to
+any of them is a new build identity. Wheel/sdist are pure Python; the
+`dsh-plugin` tarball uses its own committed npm lockfile.
+
 ## Build the manifest
 
 ```sh
@@ -51,6 +68,44 @@ that variable is absent or empty the command exits `2` with
 `JANUS_RELEASE_KEY is not set` and writes neither the manifest nor the signature:
 a release without a key is a release that was not signed, and the workflow treats
 it as a failed build.
+
+## Sign with an asymmetric key
+
+The HMAC envelope proves that the verifier and the signer share a secret. A
+public release should also prove **who** signed it, so the repository ships an
+RSASSA-PKCS1-v1_5 / SHA-256 envelope over the same manifest bytes: the private key
+stays with the release job, the public key is published, and an installer never
+needs a signing secret.
+
+Generate a 3072-bit key once with `openssl genpkey -algorithm RSA`, keep the
+private half in a KMS or a mode-`0600` file that is never committed, and publish
+the SPKI public half with the release. Sign and verify:
+
+```sh
+uv run janus release sign-asym --manifest dist/MANIFEST.json \
+  --key release-private.pem --out dist/MANIFEST.sig.rsa
+
+uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
+  --sig-asym dist/MANIFEST.sig.rsa --public-key release-public.pem \
+  --expect-tag v0.2.0
+```
+
+The envelope is `{algorithm: "rsa-sha256", key_id, signature}`: `signature` is
+base64 over the RSA signature of the manifest **file bytes**, and `key_id`
+defaults to the SHA-256 fingerprint of the SubjectPublicKeyInfo, so a verifier
+can name the key without a key directory. The signer accepts PKCS#8 or PKCS#1
+PEM/DER and the verifier an SPKI or PKCS#1 public key. A non-RSA key, truncated
+DER, an unknown algorithm, or a signature whose length does not match the modulus
+is bad input (exit `2`); a well-formed signature that does not match the manifest
+is a verdict (`asymmetric signature invalid: …`, exit `1`) and keeps `ok` false
+even when every artifact byte still matches. Both signatures can be checked in one
+run with `--sig` and `--sig-asym`; `--sig-asym` requires `--public-key`, since a
+signature checked against the manifest itself would prove nothing.
+
+**Custody and rotation.** Keep the private key out of build images and CI logs. To
+rotate, publish the new public key next to the old one and keep verifying old tags
+with their old key; a compromised key is revoked by removing its public key and
+re-signing the affected tags, never by editing a signature.
 
 ## Verify before installing
 
@@ -122,7 +177,18 @@ order is the failure containment:
    pass, and the same command with the deliberately wrong tag
    `0.0.0-not-a-release` must fail. Nothing is pushed before this job is green,
    so a mismatched tag cannot produce a partial release. The refusing run is a
-   dry-run proof kept in the workflow log, not a second release path.
+   dry-run proof kept in the workflow log, not a second release path. The job
+   also reads the tag commit's `tests-ok` check run once
+   (`merge_gate.py --tests-ok "$GITHUB_SHA"`, the same read the merge gate uses)
+   and refuses a run that is missing, not yet completed, or completed with a
+   conclusion other than `success`: a tag must not publish while its suite is
+   red or queued. A tag push does **not** start `ci.yml` (`.github/workflows/
+   ci.yml` runs on `main`, pull requests and dispatch), so the check run is the
+   one the commit's `main` run left behind: a tag on a commit tested green on
+   `main` finds it, a tag pushed while that `main` run is still queued is
+   refused as `pending` and the release is re-dispatched after the run
+   finishes, and a tag on a commit that never ran on `main` is `missing` until
+   the commit is tested there. The suite is not run a second time here.
 2. **`release`** — build the artifacts and the SBOM, install them in clean
    containers (`python:3.12-slim` for the wheel, `node:22-slim` for the plugin
    tarball), stage the wheel and sdist into `dist/python/`, and only then write
@@ -199,7 +265,10 @@ repository-level secret any workflow can read.
 
 1. The version agrees in `pyproject.toml`, `core/janus/__init__.py`,
    `dsh-plugin/package.json` and `dsh-plugin/package-lock.json` — the `gate` job
-   refuses a tag that disagrees with any of them.
+   refuses a tag that disagrees with any of them — and `tests-ok` on the tag
+   commit is green: the gate reads the check run left by that commit's `main`
+   CI and refuses a missing, unfinished or red run, so tag a commit whose `main`
+   CI has finished green.
 2. `JANUS_RELEASE_KEY` exists in the `release` environment (the `sign` job exits
    `2` without it, before anything is uploaded).
 3. Push the annotated tag `v<version>` (or dispatch the workflow with
@@ -221,6 +290,7 @@ repository-level secret any workflow can read.
 | --- | --- | --- |
 | tag matches every version file | `gate` job | any of the four files disagrees |
 | the wrong tag is refused | `gate` job (dry run) | `release.py` accepts `0.0.0-not-a-release` |
+| `tests-ok` is green on the tag commit | `gate` job | the run is missing, not completed, or its conclusion is not `success` |
 | manifest and signature verify | `sign` job | one byte changed, or no key |
 | wheel installs and prints its version | `release` job, clean `python:3.12-slim` | import or console-script breakage |
 | plugin tarball installs | `release` job, clean `node:22-slim` | missing files in the npm tarball |
