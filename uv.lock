@@ -35,6 +35,19 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "agentdescent"
+version = "0.11.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/63/21/b3654037ccf7397e07263280119264f4834b8a8a74d11e968e54ba1eb408/agentdescent-0.11.0.tar.gz", hash = "sha256:04ff7487d868a6113e615e91c5496ec5f0f3b0bfbdf173a20d4082ebc49e2f5d", size = 2498888, upload-time = "2026-11-20T08:24:10.139Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/87/2d/05829f34ca8d6c692f9b82f8501449dd174ff335eb2bb8de676e7ceb0b5e/agentdescent-0.11.0-py3-none-any.whl", hash = "sha256:feadeb29510571e3ab1dff6b6f4ca6a57e00923119b85988a844ee4f0e2e8e5f", size = 1459299, upload-time = "2026-11-20T08:24:08.382Z" },
+]
+
+[[package]]
 name = "annotated-doc"
 version = "0.0.7"
 source = { registry = "https://pypi.org/simple" }
@@ -927,6 +940,9 @@ docs = [
     { name = "mkdocs" },
     { name = "mkdocs-material" },
 ]
+evolution = [
+    { name = "agentdescent" },
+]
 mcp = [
     { name = "mcp" },
 ]
@@ -936,6 +952,7 @@ otel = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agentdescent", marker = "extra == 'evolution'", specifier = ">=0.11" },
     { name = "cryptography", specifier = ">=42" },
     { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "httpx", specifier = ">=0.27" },
@@ -957,7 +974,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.12" },
     { name = "yfinance", marker = "extra == 'data'", specifier = ">=0.2" },
 ]
-provides-extras = ["dev", "mcp", "data", "docs", "otel"]
+provides-extras = ["dev", "mcp", "data", "docs", "otel", "evolution"]
 
 [[package]]
 name = "jinja2"
