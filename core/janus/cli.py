@@ -4772,6 +4772,11 @@ def eval_leaderboard(
     out: Path = typer.Option(
         ..., "--out", "-o", help="Markdown file to write the artefact to"
     ),
+    sign_key: Optional[Path] = typer.Option(
+        None,
+        "--sign-key",
+        help="Ed25519 private key (PEM) to sign the artefact; writes <out>.sig.json",
+    ),
 ) -> None:
     """Write a static, deterministic leaderboard for one scenario pack.
 
@@ -4779,15 +4784,23 @@ def eval_leaderboard(
     it reproducible is the defect this family of cards exists to prevent. The
     artefact carries the pack sha256, the scenario count, the subset rule, the
     four structural caveats and an explicit not-advice line.
+
+    With ``--sign-key`` the exact Markdown bytes are signed and a detached
+    ``<out>.sig.json`` is written; the Markdown itself is unchanged.
     """
 
     from .eval.beliefbench import BeliefBenchPackError, load_pack
     from .eval.leaderboard import LeaderboardError, load_manifest, write_leaderboard
+    from .eval.leaderboard_sign import (
+        LeaderboardSignatureError,
+        sign_leaderboard,
+        write_signature,
+    )
 
     try:
         bench = load_pack(pack)
         recorded = load_manifest(manifest)
-        write_leaderboard(
+        written = write_leaderboard(
             out,
             bench,
             recorded,
@@ -4798,9 +4811,62 @@ def eval_leaderboard(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
 
+    signature_path = None
+    if sign_key is not None:
+        from .share.keys import Identity
+
+        try:
+            identity = Identity.load_or_create(sign_key)
+            envelope = sign_leaderboard(written.read_bytes(), identity)
+            signature_path = write_signature(f"{written}.sig.json", envelope)
+        except (LeaderboardSignatureError, OSError, ValueError) as exc:
+            typer.echo(f"leaderboard signature: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
     typer.echo(
         f"leaderboard {out} pack={bench.pack_id} scenarios={len(bench)} "
         f"pack_sha256={recorded['pack_sha256']}"
+    )
+    if signature_path is not None:
+        typer.echo(f"signature {signature_path}")
+
+
+@eval_app.command("verify-leaderboard")
+def eval_verify_leaderboard(
+    leaderboard: Path = typer.Option(
+        ..., "--leaderboard", help="Signed Markdown artefact"
+    ),
+    signature: Path = typer.Option(
+        ..., "--signature", help="Detached <out>.sig.json"
+    ),
+    public_key: str = typer.Option(
+        ...,
+        "--public-key",
+        help="Publisher's raw 32-byte Ed25519 public key, base64",
+    ),
+) -> None:
+    """Verify a detached leaderboard signature offline.
+
+    The public key is supplied by the reader, never read from the signature
+    file: a signature that carries its own key only proves internal consistency.
+    Exits 0 on success and 1 on any mismatch.
+    """
+
+    from .eval.leaderboard_sign import (
+        LeaderboardSignatureError,
+        load_signature,
+        verify_leaderboard,
+    )
+
+    try:
+        envelope = load_signature(signature)
+        verify_leaderboard(leaderboard.read_bytes(), envelope, public_key)
+    except (LeaderboardSignatureError, OSError) as exc:
+        typer.echo(f"leaderboard signature: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"verified {leaderboard} key_id={envelope['key_id']} "
+        f"sha256={envelope['markdown_sha256']}"
     )
 
 
@@ -7784,6 +7850,162 @@ def license_audit(
             f"{item['seq']} {item['recorded_at']} {item['kind']} {item['ref_id']} "
             f"{json.dumps(item['payload'], sort_keys=True)}"
         )
+
+
+def _seat_options(items: list[str]) -> dict[str, int]:
+    """Parse repeated ``--seat SOURCE=N`` options, naming the bad one."""
+
+    parsed: dict[str, int] = {}
+    for item in items:
+        source, _, value = item.partition("=")
+        source = source.strip()
+        if not source or not value.strip():
+            raise typer.BadParameter(f"--seat: expected SOURCE=N, got {item!r}")
+        try:
+            used = int(value)
+        except ValueError as exc:
+            raise typer.BadParameter(f"--seat: {item!r} has a non-integer count") from exc
+        if used < 0:
+            raise typer.BadParameter(f"--seat: {source}={value} must be >= 0")
+        if source in parsed:
+            raise typer.BadParameter(f"--seat: {source} given twice")
+        parsed[source] = used
+    return parsed
+
+
+def _entitlement_book(file: Optional[Path]):
+    from .data.entitlements import EntitlementError, load_entitlements
+
+    try:
+        if file is not None:
+            from .data.entitlements import EntitlementBook
+
+            return EntitlementBook.from_file(file)
+        return load_entitlements(load_settings())
+    except EntitlementError as exc:
+        typer.echo(f"error [entitlement]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+
+@license_app.command("entitlements")
+def license_entitlements(
+    file: Optional[Path] = typer.Option(
+        None, "--file", help="Contract register JSON; defaults to data.entitlements"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp; there is no default"
+    ),
+    source: list[str] = typer.Option(
+        None, "--source", help="Only show these sources; repeatable"
+    ),
+    seat: list[str] = typer.Option(
+        None, "--seat", help="SOURCE=N seats in use; repeatable"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show every contract's window, seats, SLA and state at ``--as-of``.
+
+    A read-only report. It does not place an order, fetch a vendor page or
+    change a legal posture; an outbound export is gated separately when a
+    register is configured.
+    """
+
+    from .data.entitlements import EntitlementError
+
+    stamp = _as_of_option(as_of)
+    book = _entitlement_book(file)
+    if book is None:
+        typer.echo(
+            "error [entitlement]: no register configured; pass --file or set "
+            "data.entitlements",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    try:
+        rows = book.status(stamp, seats_by_source=_seat_options(seat or []))
+    except EntitlementError as exc:
+        typer.echo(f"error [entitlement]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    wanted = {item.strip() for item in (source or []) if item.strip()}
+    if wanted:
+        rows = tuple(row for row in rows if row["source"] in wanted)
+        missing = wanted - {row["source"] for row in rows}
+        if missing:
+            typer.echo(
+                "error [entitlement]: no contract for " + ", ".join(sorted(missing)),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+    payload = {
+        "as_of": stamp.isoformat(),
+        "digest": book.digest,
+        "contracts": [row for row in rows],
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    if not rows:
+        typer.echo("no entitlement contracts")
+        return
+    for row in rows:
+        seats = "seats=none" if row["seats"] is None else f"seats={row['seats']}"
+        if row["seats_used"] is not None:
+            seats += f" used={row['seats_used']}"
+            seats += " ok" if row["seat_ok"] else " over"
+        sla = "sla=none" if row["sla_hours"] is None else f"sla={row['sla_hours']}h"
+        window = (
+            f"{row['valid_from']}..{row['valid_to']}"
+            if row["valid_from"]
+            else "no-window"
+        )
+        typer.echo(
+            f"{row['source']} vendor={row['vendor']!r} state={row['state']} "
+            f"{window} {seats} {sla}"
+        )
+
+
+@license_app.command("entitlement")
+def license_entitlement(
+    source: str = typer.Argument(..., help="Source id, e.g. tiingo"),
+    file: Optional[Path] = typer.Option(
+        None, "--file", help="Contract register JSON; defaults to data.entitlements"
+    ),
+    as_of: str = typer.Option(
+        ..., "--as-of", help="Point-in-time timestamp; there is no default"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Show one source's contract, exiting 1 unless it is active at ``--as-of``."""
+
+    stamp = _as_of_option(as_of)
+    book = _entitlement_book(file)
+    if book is None:
+        typer.echo(
+            "error [entitlement]: no register configured; pass --file or set "
+            "data.entitlements",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    row = next(
+        (item for item in book.status(stamp) if item["source"] == source),
+        None,
+    )
+    if row is None:
+        typer.echo(
+            f"error [entitlement]: no contract names source {source!r}", err=True
+        )
+        raise typer.Exit(code=1)
+    payload = {"as_of": stamp.isoformat(), "digest": book.digest, **row}
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(
+            f"{row['source']} vendor={row['vendor']!r} state={row['state']} "
+            f"valid_from={row['valid_from']} valid_to={row['valid_to']} "
+            f"seats={row['seats']} sla_hours={row['sla_hours']}"
+        )
+    if row["state"] != "active":
+        raise typer.Exit(code=1)
 
 
 app.add_typer(license_app, name="license")
