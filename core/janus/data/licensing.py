@@ -41,6 +41,7 @@ REFUSAL_STORAGE_DENIED = "license_storage_denied"
 DENIED_CODE = "license_export_denied"
 REASON_DENIED_SOURCE = "denied_source"
 REASON_UNKNOWN_PROVENANCE = "unknown_provenance"
+REASON_ENTITLEMENT_INACTIVE = "entitlement_inactive"
 
 POSTURE_FIELDS = ("attribution", "export", "retention_days", "share", "storage")
 DECISION_FIELDS = ("storage", "export", "share")
@@ -98,6 +99,12 @@ class LicenseExportDenied(RuntimeError):
             message = (
                 f"{REASON_UNKNOWN_PROVENANCE}: no source is attached to {path!r}; "
                 f"refusing to {action} data Janus cannot attribute"
+            )
+        elif reason == REASON_ENTITLEMENT_INACTIVE:
+            action = "export" if capability == "export" else "share"
+            message = (
+                f"{REASON_ENTITLEMENT_INACTIVE}: sources {', '.join(self.sources)} "
+                f"have no active entitlement; refusing to {action} through {path!r}"
             )
         else:
             verb = "exported" if capability == "export" else "shared"
@@ -545,6 +552,37 @@ def guard_outbound(
         elif getattr(posture, capability) is not LicenseDecision.ALLOWED:
             denied.append(source)
     if not denied:
+        from .entitlements import load_entitlements
+
+        book = load_entitlements(settings)
+        if book is not None:
+            stamp = recorded_at or utcnow()
+            inactive = tuple(
+                sorted({source for source in declared if book.contract_for(source, stamp) is None})
+            )
+            if inactive:
+                payload = {
+                    "capability": capability,
+                    "path": path,
+                    "sources": list(inactive),
+                    "unknown": [],
+                    "reason": REASON_ENTITLEMENT_INACTIVE,
+                    "as_of": stamp.isoformat(),
+                    "attempt": uuid4().hex,
+                }
+                chain.append(
+                    AUDIT_KIND_EXPORT_DENIED,
+                    inactive[0],
+                    payload,
+                    recorded_at=stamp,
+                )
+                raise LicenseExportDenied(
+                    inactive[0],
+                    capability=capability,
+                    path=path,
+                    sources=inactive,
+                    reason=REASON_ENTITLEMENT_INACTIVE,
+                )
         return
 
     ordered = tuple(sorted(set(denied)))

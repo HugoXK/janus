@@ -419,7 +419,7 @@ require_gated_head_ancestor() {
 require_mergeable() {
   local mergeable state
   if ! IFS=$'\t' read -r mergeable state <<<"$(gh pr view "$PR" -R "$REPO" \
-    --json mergeable,mergeableState -q '[.mergeable, .mergeableState] | @tsv')"; then
+    --json mergeable,mergeStateStatus -q '[.mergeable, (.mergeStateStatus // "unknown" | ascii_downcase)] | @tsv')"; then
     die "cannot read the merge endpoint's verdict for #$PR at $HEAD; refusing to merge and no record was written"
   fi
   case "$state" in

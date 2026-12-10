@@ -106,6 +106,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio show ACCOUNT --as-of T [--json]` | replay the book |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
 | `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE] [--json]` | spend one drawdown budget across the book |
+| `janus portfolio risk --prices FILE --weights FILE --as-of T [--equity E --confidence C --horizon N --window W --min-observations K --factors FILE --stress FILE] [--json]` | VaR/CVaR, component risk, factor betas and stress for an explicit book |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--json]` | plan trades to target weights |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
@@ -226,13 +227,15 @@ Four limitations, stated because they change what the number means:
    fill simulation, and no execution path; `fill` records what the caller says
    happened. This is why the module can never claim a realized return.
 2. **Long-only, no margin.** The ledger is long-only: no shorts, no financing,
-   no FX, single currency per account, cash does not earn interest.
+   single currency per account, cash does not earn interest. A point-in-time FX
+   store exists (`janus fx`), but portfolio NAV does not yet convert between
+   currencies.
 3. **Valuation only from explicit marks.** A position without a mark event is
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.
 
 Not in scope: robust (non-shrinkage) covariance estimation, sector risk
-decomposition, portfolio attribution, and NAV time-series export.
+decomposition, return attribution, and NAV time-series export.
 `janus portfolio optimize` adds gross sector caps only, not a sector risk model.
 The covariance used by `## Risk budget` is the sample estimator shrunk toward a
 constant-correlation target, and the doc says so above.
@@ -296,10 +299,73 @@ takes the panel as **CSV text** rather than a path, because an MCP caller has no
 filesystem and a path argument would turn a read tool into a file reader; the
 arithmetic is the same `risk_budget` call, not a copy.
 
+## Risk attribution: VaR/CVaR, components, factors and stress
+
+`janus portfolio budget` answers *how big may the book be*. `janus portfolio
+risk` answers *where does the risk sit, and what breaks it*. It reads a close
+panel and an explicit weight vector; it does not size, optimise, recommend or
+execute.
+
+```bash
+janus portfolio risk \
+  --prices prices.csv --weights weights.json \
+  --as-of 2026-03-02T00:00:00+00:00 \
+  --confidence 0.95 --horizon 20 \
+  --factors factors.csv --stress scenarios.json --json
+```
+
+`weights.json` is a symbol → target-weight object. Weights must be finite,
+non-negative and sum to at most `1.0`; the remainder is reported as
+`cash_weight`. A symbol absent from the panel, a weight above the budget, or a
+naive `--as-of` exits `2`. Too little aligned history exits `3`.
+
+### What the numbers mean
+
+- **Parametric VaR/CVaR** use the sample covariance of aligned daily returns,
+  the normal quantile at `--confidence`, and `sqrt(--horizon)` scaling. CVaR is
+  the closed-form normal tail mean, not a historical average.
+- **Historical VaR/CVaR** compound the weighted daily series and take the loss
+  quantile of overlapping `--horizon`-session returns. The two can disagree;
+  both are published so a fat tail is visible rather than averaged away.
+- **Component VaR** is each name's additive share, `w_i (Σw)_i / σ_p² · VaR`.
+  The components sum exactly to the parametric VaR, and `share` sums to `1`
+  (or to `0` when the book has no variance).
+- **Factor betas** come from one OLS regression of the portfolio's weighted
+  daily return on an operator-supplied wide factor-return CSV
+  (`date,factor1,...`). The report includes R²; a factor panel needs no prices
+  and is never fetched.
+- **Stress scenarios** apply explicit shocks to the book. A `"*"` shock covers
+  every held name; a shock naming a symbol outside the book is refused rather
+  than ignored. `worst_historical_day` is always reported as a named scenario,
+  with its date, so the worst observed session cannot be lost in an aggregate.
+
+### Point-in-time and determinism
+
+Bars after `--as-of` are dropped before any return is computed; a future bar
+cannot move a past report. Names are sorted, ties are stable, and the payload
+carries a `risk_hash` over every field except itself:
+
+```bash
+janus portfolio risk ... --json | python -c 'import hashlib,json,sys; d=json.load(sys.stdin); h=d.pop("risk_hash"); print(h == hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",",":")).encode()).hexdigest())'
+```
+
+The same panel, weights and parameters produce the same digest on any machine.
+`zero_volatility` is a status, not an error: a flat book reports zero VaR and
+zero components rather than dividing by zero.
+
+### Limits
+
+The estimator is still the sample covariance over one trailing window; there is
+no regime weighting, robust estimator, EVT or Monte Carlo simulation. Betas are
+univariate OLS, not a multi-factor risk model with idiosyncratic covariance.
+Stress scenarios are caller-authored, not historical replays with factor
+propagation. The output is research: it places no order and has no broker or
+execution path.
+
 ## Tests
 
 `tests/test_portfolio_sizing.py`, `tests/test_portfolio_ledger.py`,
 `tests/test_portfolio_rebalance.py`, `tests/test_portfolio_limits.py`,
-`tests/test_portfolio_cli.py`, `tests/test_risk_budget.py`,
+`tests/test_portfolio_cli.py`, `tests/test_portfolio_risk.py`, `tests/test_risk_budget.py`,
 `tests/test_mcp_portfolio_budget.py`, `tests/test_risk_budget_ledger.py`, and the
 `version=17` cases in `tests/test_migrations.py`.
