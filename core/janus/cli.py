@@ -4346,9 +4346,6 @@ def main() -> None:
     app()
 
 
-if __name__ == "__main__":
-    main()
-
 archive_app = typer.Typer(help="Export, import, and verify as-of snapshot archives.")
 app.add_typer(archive_app, name="archive")
 
@@ -9003,6 +9000,10 @@ def regime_drift(
     points = [
         SettledPoint(
             prediction_id=sample.prediction_id,
+            # The ledger keeps one settled outcome per prediction, so under this
+            # pipeline the outcome id *is* the prediction id. The drift report
+            # reads ``outcome_id`` only into its payload: it never groups or
+            # de-duplicates on it, so two rows cannot silently merge (#765 N3).
             outcome_id=sample.prediction_id,
             probability=sample.probability,
             outcome=float(sample.outcome),
@@ -9041,3 +9042,7 @@ def regime_drift(
             f"regime {item['label']}: status={item['status']} "
             f"recent={item['n_recent']} baseline={item['n_baseline']}"
         )
+
+
+if __name__ == "__main__":
+    main()
