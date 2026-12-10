@@ -621,3 +621,86 @@ def test_db_cli_backup_refuses_the_live_store_as_its_own_target(
     assert saved.exit_code == 1
     assert "live store" in saved.output
     assert JanusStore(path).get_observation("news") is not None
+
+
+def test_verify_backup_refuses_an_empty_file(tmp_path) -> None:
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+
+    report = verify_backup(empty)
+
+    assert report.ok is False
+    assert report.bytes == 0
+    assert "empty" in " ".join(report.integrity)
+    result = runner.invoke(app, ["db", "verify", str(empty), "--json"])
+    assert result.exit_code == 1
+
+
+def test_verify_backup_refuses_a_schema_less_database(tmp_path) -> None:
+    path = tmp_path / "blank.db"
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE loose (x)")
+    connection.commit()
+    connection.close()
+
+    report = verify_backup(path)
+
+    assert report.schema_version == 0
+    assert report.ok is False
+    assert "no Janus schema" in " ".join(report.integrity)
+
+
+def test_restore_refuses_an_empty_backup_and_keeps_the_destination(tmp_path) -> None:
+    live = tmp_path / "live.db"
+    seeded = _seed(live)
+    seeded.close()
+    before = live.read_bytes()
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+
+    with pytest.raises(RestoreError) as excinfo:
+        restore(empty, live, force=True)
+
+    assert "empty" in str(excinfo.value)
+    assert live.read_bytes() == before
+    assert JanusStore(live).get_observation("news") is not None
+
+
+def test_foreign_key_violations_are_reported_not_a_traceback(tmp_path) -> None:
+    path = tmp_path / "fk.db"
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY);"
+        "CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id));"
+        "INSERT INTO child VALUES (1, 99);"
+    )
+    connection.commit()
+    connection.close()
+
+    report = integrity_check(path)
+
+    assert report.ok is False
+    assert len(report.foreign_key_errors) == 1
+    assert report.foreign_key_errors[0]["table"] == "child"
+    assert report.foreign_key_errors[0]["parent"] == "parent"
+
+
+def test_a_failed_sidecar_park_restores_the_ones_already_held(tmp_path) -> None:
+    store = _seed(tmp_path / "janus.db")
+    target = tmp_path / "backup.db"
+    target.write_bytes(b"old database")
+    wal = target.with_name(target.name + "-wal")
+    shm = target.with_name(target.name + "-shm")
+    wal.write_bytes(b"committed tail")
+    shm.write_bytes(b"stale shm")
+    # A directory at the parked -shm path makes the second rename fail after
+    # the -wal has already been moved aside.
+    target.with_name(target.name + "-shm" + ".replace.held").mkdir()
+
+    with pytest.raises(OSError):
+        backup(store, target, force=True)
+
+    assert target.read_bytes() == b"old database"
+    assert wal.read_bytes() == b"committed tail"
+    assert not target.with_name(target.name + "-wal" + ".replace.held").exists()
+    assert shm.read_bytes() == b"stale shm"

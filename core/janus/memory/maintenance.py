@@ -101,8 +101,12 @@ def integrity_check(target: StoreOrPath) -> IntegrityReport:
 
 def _run_pragmas(connection: Any) -> IntegrityReport:
     integrity = [str(row[0]) for row in connection.execute("PRAGMA integrity_check").fetchall()]
+    # A raw connection yields tuples, so the column names come from the cursor;
+    # `dict(row)` raised TypeError and made foreign_key_errors unreachable.
+    cursor = connection.execute("PRAGMA foreign_key_check")
+    columns = [column[0] for column in cursor.description or ()]
     foreign_key_errors = [
-        dict(row) for row in connection.execute("PRAGMA foreign_key_check").fetchall()
+        dict(zip(columns, row)) for row in cursor.fetchall()
     ]
     return IntegrityReport(
         ok=integrity == ["ok"] and not foreign_key_errors,
@@ -129,7 +133,16 @@ def _park_sidecars(path: Path) -> list[tuple[Path, Path]]:
         sidecar = path.with_name(path.name + suffix)
         if sidecar.exists():
             held = path.with_name(path.name + suffix + PARKED_SUFFIX)
-            os.replace(sidecar, held)
+            try:
+                os.replace(sidecar, held)
+            except BaseException:
+                # A later sidecar failed to move: the earlier ones are already
+                # held, so put them back before reporting the failed replace.
+                try:
+                    _unpark_sidecars(parked)
+                except OSError:
+                    pass
+                raise
             parked.append((sidecar, held))
     return parked
 
@@ -241,15 +254,24 @@ def verify_backup(target: StoreOrPath) -> BackupReport:
         )
     report = integrity_check(path)
     schema_version = _schema_version(path)
+    size = path.stat().st_size
+    integrity = list(report.integrity)
+    if size == 0:
+        integrity.append("backup file is empty")
+    elif schema_version == 0:
+        integrity.append("backup has no Janus schema: no migration recorded")
+    # SQLite treats a 0-byte file as a valid empty database, and a schema-less
+    # file has nothing to restore, so integrity alone is not "complete".
+    complete = size > 0 and schema_version > 0
     return BackupReport(
         path=str(path),
-        bytes=path.stat().st_size,
+        bytes=size,
         schema_version=schema_version,
         code_schema_version=LATEST_VERSION,
         future_schema=schema_version > LATEST_VERSION,
-        integrity=report.integrity,
+        integrity=tuple(integrity),
         foreign_key_errors=report.foreign_key_errors,
-        ok=report.ok,
+        ok=report.ok and complete,
     )
 
 
