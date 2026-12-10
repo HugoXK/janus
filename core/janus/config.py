@@ -21,6 +21,7 @@ PROVIDER_ENV = {
     "newsapi_api_key": "NEWSAPI_API_KEY",
     "marketaux_api_key": "MARKETAUX_API_KEY",
     "sec_user_agent": "SEC_USER_AGENT",
+    "tushare_token": "TUSHARE_TOKEN",
 }
 
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
