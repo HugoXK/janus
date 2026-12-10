@@ -386,6 +386,46 @@ A p-value family that is larger than the set actually tested over-controls;
 one that is smaller under-controls. The caller owns that choice, and
 `trial_count` exists so the search space can be stated instead of guessed.
 
+## Trace-level evaluation and judge calibration
+
+A final answer can look cited while its trace used a document from after the
+cut. `janus eval trace` scores the trace itself. Input is JSONL, one step per
+line:
+
+```json
+{"step":1,"tool":"janus_as_of_query","as_of":"2026-06-01T00:00:00+00:00",
+ "arguments":{"entity":"ACME"},"claim":"margins guided higher",
+ "citations":[{"observation_id":"obs-1","start":0,"end":18,
+               "published_at":"2026-05-20T00:00:00+00:00"}],
+ "judge_supported":true,"gold_supported":true}
+```
+
+`step` must strictly increase; `tool` and `as_of` are required and the stamp
+must be timezone-aware. A citation's `published_at` is optional; when present
+and later than the step's `as_of`, the step counts as a **lookahead** and the
+command exits `1`, whether or not the step carries a `claim` — deleting a
+`claim` must not hide a leak. Citation offsets must satisfy `0 <= start < end`.
+
+The report includes:
+
+- `claims`, `cited_claims`, `uncited_claims` and `citation_coverage`;
+- `lookahead_claims`, the number of steps citing a document published after
+  their `as_of` (claim-bearing or not), so a temporal leak is a number;
+- `write_steps` for known mutating tools and `repeated_calls` for consecutive
+  identical `(tool, arguments)` pairs;
+- `tools`, the step count and `budget_ok` against `--max-steps`;
+- judge calibration over steps that carry both `judge_supported` and
+  `gold_supported`: a confusion matrix, raw agreement and Cohen's kappa. Kappa
+  is `null` when only one class is present, because agreement alone would look
+  perfect for a judge that always says supported.
+
+`janus eval trace --trace FILE [--max-steps N] [--json]` prints a `trace_hash`
+over every aggregate field except itself plus a digest of the ordered step
+content, so the same file and budget produce the same digest and two different
+traces cannot collide on equal counts. The evaluator is a pure read: no store, no network, no clock, no
+randomness. It measures traceability and calibration, not whether a claim is
+true, and it is not investment advice.
+
 ## Published numbers
 
 The report with the reproducible baseline and calibration numbers, and the

@@ -44,7 +44,7 @@ and docs agree.
 | Security and release | 4.0 | No lockfile, reproducible build, asymmetric signing, or required dependency audit |
 | Documentation | 3.0 | Large surface, but release claims had drifted from the code before this pass |
 | Agent/LLM layer | 1.5 | No runtime LLM integration; this is deliberate for determinism, but it is a UX gap |
-| Multi-market/China | 2.1 | Market registry and calendars exist, with UTC session bounds exposed to Python; data adapters and entity mapping do not |
+| Multi-market/China | 2.1 | Market registry and calendars exist, with UTC session bounds and point-in-time FX exposed to Python; data adapters and entity mapping do not |
 | Collaboration | 2.0 | Signed sharing and team auth exist; no sync, hosted identity, or shared workspace |
 
 **Reading the score:** about 4.0/5 as auditable research infrastructure, about
@@ -118,7 +118,7 @@ non-goal). The gap between the first two numbers is the 0.3.0 work.
 | Workstream | Scope | Acceptance |
 | --- | --- | --- |
 | Portfolio optimizer | Risk parity and constrained mean-variance; turnover, costs, tax lots; still paper-only | Reproducible weights; constraint tests; comparison against the current Kelly budget |
-| Multi-market end-to-end | HK/A-share prices, fundamentals, actions, FX, and calendars | A cross-market book replays at `as_of`; entity mapping tests |
+| Multi-market end-to-end | HK/A-share prices, fundamentals, actions and calendars; point-in-time FX is shipped (`janus fx`) | A cross-market book replays at `as_of`; entity mapping tests |
 | Collaboration | Team tenancy, approval UI, signed share bundles | Two callers with separate approval; audit trail survives export |
 | Observability | OpenTelemetry, `/metrics`, freshness SLOs, scheduler dashboard | p95 latency and staleness alerts are visible |
 | Release engineering | `uv.lock`, reproducible builds, cosign/Sigstore, SBOM, required dependency audit | Rebuild verifies; signature verifies; audit blocks a merge |

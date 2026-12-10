@@ -755,6 +755,30 @@ MIGRATIONS: list[Migration] = [
         DROP INDEX IF EXISTS idx_observation_entity_published;
         """,
     ),
+    Migration(
+        version=24,
+        name="fx_rates",
+        sql="""
+        -- A published FX rate is a stored fact with an instant, not a
+        -- forecast. The primary key makes re-importing the same publication
+        -- idempotent and refuses two different rates for one pair and instant
+        -- at the table level; the service turns that refusal into a typed
+        -- error naming the pair instead of letting SQLite raise.
+        CREATE TABLE IF NOT EXISTS fx_rate (
+            base        TEXT NOT NULL,
+            quote       TEXT NOT NULL,
+            as_of       TEXT NOT NULL,
+            rate        REAL NOT NULL,
+            source      TEXT NOT NULL,
+            raw_hash    TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            PRIMARY KEY (base, quote, as_of)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_fx_rate_pair_asof
+            ON fx_rate(base, quote, as_of);
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)

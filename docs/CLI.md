@@ -229,6 +229,57 @@ must be re-issued; `accept` never adopts one silently.
 `schema_version`, so packaging and deployment checks do not parse the text
 form. The text form (`janus 0.2.0 (schema 6)`) is unchanged.
 
+## Team workspaces
+
+`janus team` manages the file half of a shared workspace: one caller directory
+per person and a read-only `verify`. It creates no account and contacts no
+service.
+
+```bash
+janus team init --home ~/janus-team --name research
+janus team add-caller alice --home ~/janus-team
+janus team list --home ~/janus-team [--json]
+janus team verify --home ~/janus-team [--json]
+```
+
+`init`, `add-caller`, `list` and `verify` are current-state commands with no
+point-in-time cut. `add-caller` records the caller and names its store path;
+the `janus.db` is created when the store is opened. `verify` refuses a caller
+whose store is the shared `<home>/janus.db` or another caller's file, comparing
+existing stores by device/inode so a hardlink is caught too. See
+[Team collaboration](COLLABORATION.md) for the token registry and the per-caller
+store layout.
+## Regime labels, evaluation and drift
+
+`janus regime` exposes the probabilistic regime model as research tooling. The
+rule-based `regime` label remains the dashboard default.
+
+```bash
+janus regime card [--json]
+janus regime evaluate --prices prices.csv [--forecasts settled.csv] \
+  [--as-of 2026-02-01T00:00:00Z] [--bootstrap 1000] [--min-bin 5] [--json]
+janus regime evaluate --prices prices.csv --db JANUS_DB --require-improvement
+janus regime drift --prices prices.csv --db JANUS_DB [--as-of ...] [--json]
+```
+
+- `card` is time-free: it prints the static model card (features, window,
+  version pinning, failure modes, promotion criteria).
+- `evaluate` compares the HMM label with the rule-based label as a temporal
+  calibration slice. A label's base rate is estimated only from outcomes
+  realised before the forecast's own `as_of`; the paired difference carries a
+  bootstrap interval. A negative or inconclusive result exits zero and is
+  printed as a result; `--require-improvement` makes it a gate.
+- `drift` builds the regime-sliced drift report from settled forecasts and
+  names `regime_source=gaussian-hmm` and `regime_version=regime-hmm-v1`. A
+  report built elsewhere keeps `caller-supplied` / `unversioned` unless the
+  caller names its labeller.
+
+`--prices` is a CSV with `date,close[,breadth]`; `--forecasts` is
+`prediction_id,as_of,probability,outcome,realized_at[,horizon]`. Without
+`--forecasts`, settled binary forecasts are read from the store. See
+[Analysis](ANALYSIS.md#out-of-sample-evaluation) for the protocol and its
+exchangeability limit.
+
 ## Related
 
 - `docs/DATA_MODEL.md` — point-in-time columns, the audit bundle format, the
