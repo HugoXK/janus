@@ -77,6 +77,33 @@ def test_health(base_url) -> None:
     ]
 
 
+def test_diagnosis_reports_the_cut_and_keeps_the_store_path_private(base_url) -> None:
+    payload = _get(
+        f"{base_url}/api/diagnosis?as_of=2026-01-02T00%3A00%3A00%2B00%3A00"
+    )
+
+    assert payload["version"]
+    assert payload["schema_version"] >= 1
+    assert payload["as_of"] == "2026-01-02T00:00:00+00:00"
+    assert payload["observations"] == 1
+    assert payload["visible_observations"] == 1
+    assert payload["entities"] == 1
+    assert payload["latest_observation"] == "2026-01-02T00:00:00+00:00"
+    assert payload["panels"]["panel:market"] is None
+    assert payload["freshness"]["status"] == "unknown"
+    # The browser needs counts, not the filesystem or a credential.
+    assert "database" not in payload
+    text = json.dumps(payload).lower()
+    assert "authorization" not in text
+    assert "bearer" not in text
+
+
+def test_diagnosis_refuses_a_naive_cut(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(f"{base_url}/api/diagnosis?as_of=2026-01-02T00:00:00")
+    assert excinfo.value.code == 400
+
+
 def test_as_of_query(base_url) -> None:
     rows = _get(
         f"{base_url}/api/as_of?entity_id=ACME&as_of=2026-01-03T00:00:00%2B00:00"
@@ -295,6 +322,9 @@ def _assert_token_contract(token: str) -> None:
         assert _get(f"{url}/health")["status"] == "ok"
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             _get(f"{url}/api/theses")
+        assert excinfo.value.code == 401
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/diagnosis")
         assert excinfo.value.code == 401
         assert _get(f"{url}/api/theses", token=token) == []
     finally:

@@ -1807,12 +1807,25 @@ function asOfParam(asOf) {
 }
 
 async function readPanelAt(id, asOf, signal) {
-  const live = await api(`/api/panels/${id}?${asOfParam(asOf)}`, { signal });
-  if (live && live.status !== "not_materialized") {
-    return { payload: live, sample: false };
+  try {
+    const live = await api(`/api/panels/${id}?${asOfParam(asOf)}`, { signal });
+    if (live && live.status !== "not_materialized") {
+      return { payload: live, sample: false };
+    }
+    const sample = await api(`/api/panels/${id}?fixture=1&${asOfParam(asOf)}`, { signal });
+    return { payload: sample, sample: true };
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    // One unreadable panel must not blank the rest of the desk. The status is
+    // kept as an error, never rewritten into "not materialized", so the card
+    // can name the failed read instead of suggesting a write that will not fix
+    // it.
+    return {
+      payload: { status: "error", panel: id, message: error.message },
+      sample: false,
+      error,
+    };
   }
-  const sample = await api(`/api/panels/${id}?fixture=1&${asOfParam(asOf)}`, { signal });
-  return { payload: sample, sample: true };
 }
 
 async function loadOverview({ force = false } = {}) {
@@ -1832,13 +1845,14 @@ async function loadOverview({ force = false } = {}) {
   setStatus(() => t(`Reading the desk at ${displayStamp(asOf)}…`, `正在读取研究台 · 时点 ${displayStamp(asOf)}…`));
 
   try {
-    const [market, sector, calibration, theses, forecasts, entities] = await Promise.all([
+    const [market, sector, calibration, theses, forecasts, entities, diagnosis] = await Promise.all([
       readPanelAt("market", asOf, controller.signal),
       readPanelAt("sector", asOf, controller.signal),
       api(`/api/calibrate?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
       api(`/api/theses?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
       api(`/api/forecasts?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
       api(`/api/entities?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
+      api(`/api/diagnosis?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
     ]);
 
     const briefs = await Promise.all(
@@ -1862,6 +1876,7 @@ async function loadOverview({ force = false } = {}) {
       theses: Array.isArray(theses) ? theses : [],
       forecasts: Array.isArray(forecasts) ? forecasts : [],
       entities: entities && Array.isArray(entities.entities) ? entities.entities : null,
+      diagnosis,
       briefs,
       readAt: new Date().toISOString(),
     };
@@ -1969,6 +1984,95 @@ function meter(label, value, detail, tone = "teal") {
   return wrap;
 }
 
+function overviewHealth(data) {
+  const diagnosis = data && data.diagnosis;
+  if (!diagnosis) return null;
+  const observations = Number(
+    diagnosis.visible_observations ?? diagnosis.observations,
+  ) || 0;
+  const entities = Number(diagnosis.entities) || 0;
+  const panels = diagnosis.panels || {};
+  const missing = Object.keys(panels).filter((panel) => !panels[panel]);
+  const line = el("p", { class: "desk-health", role: "note" });
+  line.append(el("span", { class: "kicker", text: t("Data health", "数据状态") }));
+  if (observations === 0) {
+    line.append(
+      el("span", { text: t("empty store at this cut", "此时点库为空") }),
+      el("code", { text: "janus quickstart --real" }),
+    );
+  } else {
+    line.append(
+      el("span", {
+        text: t(
+          `${observations} observations · ${entities} entities`,
+          `${observations} 条观察 · ${entities} 个实体`,
+        ),
+      }),
+      el("span", {
+        text: diagnosis.latest_observation
+          ? t(
+              `latest row ${displayStamp(diagnosis.latest_observation)}`,
+              `最新行 ${displayStamp(diagnosis.latest_observation)}`,
+            )
+          : t("no visible row", "无可见行"),
+      }),
+    );
+    if (missing.length) {
+      line.append(
+        el("span", {
+          class: "health-warn",
+          text: t(`missing ${missing.join(", ")}`, `缺少 ${missing.join(", ")}`),
+        }),
+      );
+    } else {
+      const ready = Object.entries(panels).filter(([, status]) => status);
+      const cuts = new Set(ready.map(([, status]) => status.as_of));
+      const text =
+        cuts.size === 1
+          ? t(
+              `panels materialized at ${displayStamp(ready[0][1].as_of)}`,
+              `面板物化于 ${displayStamp(ready[0][1].as_of)}`,
+            )
+          : ready
+              .map(
+                ([id, status]) =>
+                  `${panelLabel(id.replace("panel:", ""))} @ ${displayStamp(status.as_of)}`,
+              )
+              .join(" · ");
+      line.append(el("span", { text }));
+    }
+  }
+  if (data.marketSample || data.sectorSample) {
+    line.append(
+      el("span", {
+        class: "health-sample",
+        text: t(
+          "sample preview above — not stored data",
+          "上方为示例预览，不是已存储数据",
+        ),
+      }),
+    );
+  }
+  const freshness = diagnosis.freshness && diagnosis.freshness.status;
+  if (freshness) {
+    const label =
+      freshness === "ok"
+        ? t("sources fresh", "数据源新鲜")
+        : freshness === "degraded"
+          ? t("sources stale", "数据源滞后")
+          : freshness === "unknown"
+            ? t("source freshness unknown", "数据源新鲜度未知")
+            : t(`sources ${freshness}`, `数据源 ${freshness}`);
+    line.append(
+      el("span", {
+        class: freshness === "degraded" ? "health-warn" : "",
+        text: label,
+      }),
+    );
+  }
+  return line;
+}
+
 function renderOverview() {
   const data = state.overview;
   if (!data) return;
@@ -1976,6 +2080,7 @@ function renderOverview() {
   const market = data.market || {};
   const sector = data.sector || {};
   const sample = data.marketSample || data.sectorSample;
+  const marketError = market.status === "error";
 
   const settledForecasts = data.forecasts.filter((forecast) => forecast.settled_at).length;
   const openForecasts = Math.max(0, data.forecasts.length - settledForecasts);
@@ -2014,6 +2119,8 @@ function renderOverview() {
     horizon,
   );
   body.append(head);
+  const health = overviewHealth(data);
+  if (health) body.append(health);
 
   if (sample) {
     const parts = [];
@@ -2083,9 +2190,11 @@ function renderOverview() {
     deskKpi(
       t("regime", "状态"),
       String(market.regime || "—"),
-      market.regime_stability === null || market.regime_stability === undefined
-        ? t("rule-based label", "规则标签")
-        : t(`stability ${num(market.regime_stability, 2)}`, `稳定性 ${num(market.regime_stability, 2)}`),
+      marketError
+        ? t(`read failed: ${market.message}`, `读取失败：${market.message}`)
+        : market.regime_stability === null || market.regime_stability === undefined
+          ? t("rule-based label", "规则标签")
+          : t(`stability ${num(market.regime_stability, 2)}`, `稳定性 ${num(market.regime_stability, 2)}`),
       "amber",
       openMarket,
     ),
@@ -2132,7 +2241,10 @@ function renderOverview() {
     kicker: t("Market state", "市场状态"),
     title: t("Situation", "态势"),
     className: "span-2",
-    note: t("Index levels are the materialization's own values, not a live quote.", "指数点位来自物化结果本身，不是实时报价。"),
+    note:
+      marketError && !sample
+        ? t(`The market read failed: ${market.message}`, `大盘读取失败：${market.message}`)
+        : t("Index levels are the materialization's own values, not a live quote.", "指数点位来自物化结果本身，不是实时报价。"),
   });
   const indices = market.indices || {};
   const indexRow = el("div", { class: "index-row" });
