@@ -389,3 +389,80 @@ def test_a_prediction_recorded_after_the_cut_is_not_in_the_alert(
         if line.get("values", {}).get("thesis_id") == "thesis-acme-1"
     )
     assert "probabilities" not in values
+
+
+def _seed_spy_thesis(store: JanusStore) -> None:
+    store.insert_thesis(
+        Thesis(
+            id="thesis-spy-1",
+            entity_id="SPY",
+            horizon="3m",
+            statement="Index breadth keeps widening",
+            created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            as_of=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        )
+    )
+
+
+def test_thesis_alerts_are_scoped_to_the_watchlist(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+    _seed_spy_thesis(store)
+
+    result = _run(db, "--json")
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+
+    text = " ".join(line["text"] for line in lines)
+    assert "thesis-acme-1" in text
+    # SPY is not on the brief's watchlist, so its belief is not an alert here.
+    assert "thesis-spy-1" not in text
+
+
+def test_brief_without_a_watchlist_still_alerts_store_wide(tmp_path: Path) -> None:
+    from janus.brief.render import render_market_brief
+
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+    _seed_spy_thesis(store)
+
+    payload = render_market_brief(
+        store, datetime(2026, 11, 28, tzinfo=timezone.utc), watchlist=()
+    )
+
+    text = " ".join(
+        line["text"]
+        for section in payload["sections"]
+        if section["name"] == "thesis alerts"
+        for line in section["lines"]
+    )
+    assert "thesis-acme-1" in text
+    assert "thesis-spy-1" in text
+
+
+def test_an_entity_brief_with_no_belief_names_the_watchlist_scope(tmp_path: Path) -> None:
+    from janus.brief.render import render_market_brief
+
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+    _seed_spy_thesis(store)
+
+    payload = render_market_brief(
+        store, datetime(2026, 11, 28, tzinfo=timezone.utc), watchlist=["BETA"]
+    )
+
+    line = next(
+        line
+        for section in payload["sections"]
+        if section["name"] == "thesis alerts"
+        for line in section["lines"]
+    )
+    assert "for the watchlist" in line["text"]
+    assert line["values"]["recorded"] == 0
