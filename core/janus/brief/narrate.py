@@ -143,6 +143,7 @@ def facts_from_brief(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
             text = line.get("text")
             if not isinstance(text, str) or not text.strip():
                 raise NarrateError(f"brief section {name!r} line {index} has no text")
+            values = line.get("values")
             facts.append(
                 {
                     "id": f"{name}#{index}",
@@ -150,6 +151,10 @@ def facts_from_brief(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "text": text,
                     "sources": _sources(line),
                     "as_of": line.get("as_of") or as_of,
+                    # Structured fields are optional: the brief's text is the
+                    # contract, and an unknown or malformed block simply
+                    # narrates as prose.
+                    "values": dict(values) if isinstance(values, Mapping) else {},
                 }
             )
     if not facts:
@@ -171,13 +176,14 @@ def template_narration(payload: Mapping[str, Any]) -> dict[str, Any]:
         text = fact["text"].strip()
         if text.startswith(INSUFFICIENT_PREFIX):
             text = "Data is insufficient: " + text[len(INSUFFICIENT_PREFIX) :]
-        sentences.append(
-            {
-                "section": fact["section"],
-                "text": redact(text),
-                "citations": _citation_for(fact),
-            }
-        )
+        sentence = {
+            "section": fact["section"],
+            "text": redact(text),
+            "citations": _citation_for(fact),
+        }
+        if fact.get("values"):
+            sentence["values"] = fact["values"]
+        sentences.append(sentence)
     return {
         "as_of": payload["as_of"],
         "provider": "template",

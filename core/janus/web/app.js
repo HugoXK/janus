@@ -797,6 +797,154 @@ function forecastTable(forecasts) {
   return el("div", { class: "table-scroll" }, table);
 }
 
+const READOUT_SECTIONS = {
+  regime: ["Regime", "市场状态"],
+  breadth: ["Breadth", "广度"],
+  "watchlist changes": ["Watchlist changes", "关注变化"],
+  "thesis alerts": ["Thesis alerts", "信念提醒"],
+};
+
+function readoutSectionLabel(section) {
+  const labels = READOUT_SECTIONS[String(section || "").toLowerCase()];
+  return labels ? t(labels[0], labels[1]) : section;
+}
+
+function readoutMetric(label, value, note) {
+  return el("div", {},
+    el("dt", { text: label }),
+    el("dd", { text: value }),
+    note ? el("small", { text: note }) : null,
+  );
+}
+
+/* The brief's text is the contract; these blocks are a reading of the same
+ * values. Each renderer only uses fields the server already put on the fact,
+ * and any unknown shape falls back to the cited sentence. */
+function readoutRegime(values) {
+  const block = el("div", { class: "readout-regime", dataset: { regime: String(values.regime || "") } });
+  const trendWindow = values.trend_window ?? 200;
+  const volatilityWindow = values.volatility_window ?? 20;
+  block.append(
+    el("div", { class: "readout-regime-head" },
+      el("span", { class: "kicker", text: t("rule-based label", "规则标签") }),
+      el("strong", { class: "regime-badge", text: String(values.regime || "—") }),
+    ),
+    el("dl", { class: "readout-metrics" },
+      readoutMetric(
+        t("volatility", "波动率"),
+        num(values.volatility, 3),
+        t(`${volatilityWindow}-day realized`, `${volatilityWindow} 日已实现`),
+      ),
+      readoutMetric(
+        t("trend", "趋势"),
+        num(values.trend, 3),
+        t(`${trendWindow}-day`, `${trendWindow} 日`),
+      ),
+      readoutMetric(
+        t("breadth", "广度"),
+        pct(values.breadth),
+        t("above long MA", "高于长期均线"),
+      ),
+      readoutMetric(
+        t("benchmark", "基准"),
+        String(values.benchmark || "—"),
+        t("price history", "价格历史"),
+      ),
+    ),
+  );
+  return block;
+}
+
+function readoutBreadth(values) {
+  const covered = Number(values.covered) || 0;
+  const above = Number(values.above) || 0;
+  const missing = Number(values.missing) || 0;
+  const window = values.window ?? 200;
+  const value = typeof values.value === "number"
+    ? values.value
+    : covered
+      ? above / covered
+      : null;
+  const detail = t(
+    `${above} of ${covered} watchlist entities above their ${window}-day MA${missing ? ` · ${missing} without enough closes` : ""}`,
+    `${covered} 个关注实体中 ${above} 个高于 ${window} 日均线${missing ? ` · ${missing} 个收盘不足` : ""}`,
+  );
+  return el("div", { class: "readout-breadth" },
+    el("div", { class: "readout-meter" },
+      el("progress", {
+        max: "100",
+        value: (Math.max(0, value ?? 0) * 100).toFixed(1),
+        "aria-label": detail,
+      }),
+      el("strong", { text: value === null ? "—" : pct(value) }),
+    ),
+    el("p", { class: "chart-caption", text: detail }),
+  );
+}
+
+function readoutChange(values) {
+  const entity = String(values.entity_id || "");
+  const days = Number(values.days) || 7;
+  const count = Number(values.count) || 0;
+  const block = el("div", { class: "readout-change" },
+    el("div", { class: "readout-change-head" },
+      entity
+        ? el("a", { class: "readout-entity", href: `#/entity/${encodeURIComponent(entity)}`, text: entity })
+        : el("span", { class: "readout-entity", text: "—" }),
+      el("span", {
+        class: "readout-change-meta",
+        text: t(`${count} observations in the last ${days} days`, `近 ${days} 天 ${count} 条观察`),
+      }),
+    ),
+  );
+  const facts = el("div", { class: "readout-change-facts" });
+  const kinds = values.kinds && typeof values.kinds === "object" ? Object.entries(values.kinds) : [];
+  for (const [kind, amount] of kinds) {
+    facts.append(el("span", { class: "readout-chip", text: `${kind} ${amount}` }));
+  }
+  if (typeof values.close === "number") {
+    facts.append(el("span", { class: "readout-chip", text: t(`close ${valueText(values.close)}`, `收盘 ${valueText(values.close)}`) }));
+  }
+  if (typeof values.change_pct === "number") {
+    facts.append(
+      el("span", {
+        class: "readout-chip",
+        dataset: { direction: values.change_pct >= 0 ? "up" : "down" },
+        text: `${values.change_pct >= 0 ? "+" : ""}${values.change_pct.toFixed(2)}% ${days}d`,
+      }),
+    );
+  }
+  if (facts.childElementCount > 0) block.append(facts);
+  return block;
+}
+
+function readoutThesis(values) {
+  const statement = String(values.statement || "");
+  return el("div", { class: "readout-thesis" },
+    el("p", { class: "readout-thesis-statement" },
+      values.thesis_id
+        ? el("a", { href: `#/thesis/${encodeURIComponent(values.thesis_id)}`, text: statement })
+        : statement,
+    ),
+    el("div", { class: "readout-change-facts" },
+      values.entity_id ? el("span", { class: "readout-chip", text: values.entity_id }) : null,
+      values.horizon ? el("span", { class: "readout-chip", text: values.horizon }) : null,
+      values.status
+        ? el("span", { class: "tag", dataset: { status: values.status }, text: statusLabel(values.status) })
+        : null,
+    ),
+  );
+}
+
+function readoutBlock(values) {
+  if (!values || typeof values !== "object") return null;
+  if (values.kind === "regime") return readoutRegime(values);
+  if (values.kind === "breadth") return readoutBreadth(values);
+  if (values.kind === "entity_change") return readoutChange(values);
+  if (values.kind === "thesis") return readoutThesis(values);
+  return null;
+}
+
 function entityNarrationCard(narration) {
   const sentences = Array.isArray(narration?.sentences) ? narration.sentences : [];
   if (sentences.length === 0) return null;
@@ -816,13 +964,14 @@ function entityNarrationCard(narration) {
     groups.get(key).push(sentence);
   }
   for (const [section, items] of groups) {
-    if (section) sheet.append(el("p", { class: "kicker", text: section }));
+    if (section) sheet.append(el("p", { class: "kicker", text: readoutSectionLabel(section) }));
     const list = el("ul", { class: "narration-list" });
     for (const item of items) {
       const citations = Array.isArray(item.citations) ? item.citations : [];
+      const view = readoutBlock(item.values);
       list.append(
         el("li", {},
-          el("p", { class: "narration-text", text: prose(item.text) }),
+          view || el("p", { class: "narration-text", text: prose(item.text) }),
           el("p", { class: "narration-cites" },
             ...citations.map((citation) => el("code", { text: String(citation) })),
           ),

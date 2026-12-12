@@ -41,6 +41,12 @@ Every fact line ends with `[source=<stored id> as_of=<ISO>]`; aggregates list th
 observation ids they were computed from. The same store and the same `as_of`
 produce byte-identical text, and `--json` parses to the same value each time.
 
+A known fact also carries an optional `values` object with the same numbers in
+machine-readable form — for example `kind=regime`, `volatility`, `trend`,
+`breadth`, `benchmark`. It is additive: `text` and `source` remain the contract,
+an `insufficient data` line carries no values, and a consumer that does not
+recognise a shape ignores it.
+
 There is deliberately **no render timestamp** in the output. The header prints
 `render_time=omitted` and explains why: a wall clock would make two runs of the
 same question differ, which the determinism requirement forbids. `as_of` is the

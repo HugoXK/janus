@@ -8,6 +8,12 @@ Release v0.2.0
 
 ### Added
 
+- Console: the entity read-out renders the cited brief instead of its raw
+  `key=value` text. Known facts carry a structured `values` block, and the page
+  draws a regime badge with volatility/trend/breadth/benchmark metrics, a
+  breadth meter with its above/covered counts, a watchlist-change row and a
+  thesis row. Unknown or provider prose falls back to the cited sentence, and
+  every block keeps its citation chips (#855).
 - Console: the entity page labels and windows a truncated history. When
   `/api/snapshot` hits the read ceiling, the price change and the window say
   "newest N of M", the price card and the timeline say how many earlier

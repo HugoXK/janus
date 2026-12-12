@@ -148,3 +148,61 @@ def test_as_of_before_earliest_covered_date_exits_nonzero(tmp_path: Path) -> Non
     assert result.exit_code != 0
     assert "earliest" in result.output.lower()
     assert "## regime" not in result.output
+
+
+def test_known_facts_carry_structured_values_matching_the_text(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    _seed(JanusStore(str(db)))
+
+    result = _run(db, "--json")
+
+    assert result.exit_code == 0, result.output
+    sections = {section["name"]: section for section in json.loads(result.output)["sections"]}
+
+    regime = sections["regime"]["lines"][0]
+    values = regime["values"]
+    assert values["kind"] == "regime"
+    assert f"regime={values['regime']}" in regime["text"]
+    assert f"volatility={values['volatility']:.2f}" in regime["text"]
+    assert f"trend={values['trend']:.2f}" in regime["text"]
+    assert f"breadth={values['breadth']:.3f}" in regime["text"]
+    assert f"benchmark={values['benchmark']}" in regime["text"]
+    assert values["benchmark"] == "ACME"
+    assert values["trend_window"] == 200
+    assert values["volatility_window"] == 20
+
+    breadth = sections["breadth"]["lines"][0]
+    values = breadth["values"]
+    assert values["kind"] == "breadth"
+    assert values["covered"] >= 1
+    assert f"breadth={values['value']:.3f}" in breadth["text"]
+    assert values["window"] == 200
+
+    change = sections["watchlist changes"]["lines"][0]
+    values = change["values"]
+    assert values["kind"] == "entity_change"
+    assert values["entity_id"] == "ACME"
+    assert values["days"] == 7
+    assert f"{values['count']} observations" in change["text"]
+    assert isinstance(values["kinds"], dict) and values["kinds"]["price"] >= 1
+    assert isinstance(values["close"], float)
+
+    alert = sections["thesis alerts"]["lines"][0]
+    values = alert["values"]
+    assert values["kind"] == "thesis"
+    assert values["thesis_id"] == "thesis-acme-1"
+    assert values["status"] == "active"
+    assert values["statement"] in alert["text"]
+
+
+def test_insufficient_facts_do_not_carry_fabricated_values(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["brief", "--as-of", AS_OF, "--db", str(tmp_path / "empty.db"), "--json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    for section in json.loads(result.output)["sections"]:
+        for line in section["lines"]:
+            assert line["text"].startswith("insufficient data — ")
+            assert "values" not in line
