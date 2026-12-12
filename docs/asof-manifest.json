@@ -140,6 +140,9 @@
   "demo": {
     "time_free": "Run the offline end-to-end demonstration \u2014 it runs on a fixture store it creates and discards"
   },
+  "doctor": {
+    "as_of": "--as-of"
+  },
   "entity list": {
     "time_free": "List entities in the graph \u2014 the entity registry is current state rather than a time series"
   },
@@ -393,7 +396,7 @@
     "as_of": "--as-of"
   },
   "quickstart": {
-    "time_free": "Initialise a local store and print the shortest path to the console \u2014 it initialises the store and reports current row counts, with no point-in-time view selected"
+    "as_of": "--as-of"
   },
   "regime card": {
     "time_free": "Print the static model card: features, window, version and failure modes \u2014 it prints a static model card or evaluates supplied prices and forecasts; evaluate and drift accept an explicit --as-of cut"

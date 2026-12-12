@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import math
 import os
 import secrets
 import sqlite3
 import tempfile
+import webbrowser
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -405,6 +408,27 @@ def demo() -> None:
     run_demo()
 
 
+def _parse_entities(raw: str) -> list[str]:
+    """Validate a comma-separated entity list without opening a store."""
+
+    from .memory.entities import EntityIdError, check_entity_id
+
+    wanted: list[str] = []
+    for value in raw.split(","):
+        text = value.strip()
+        if not text:
+            continue
+        try:
+            entity = check_entity_id(text)
+        except EntityIdError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        if entity not in wanted:
+            wanted.append(entity)
+    if not wanted:
+        raise typer.BadParameter("--entities needs at least one entity id")
+    return wanted
+
+
 def _quickstart_counts(store: JanusStore) -> dict[str, int]:
     """Row counts for the three surfaces a first-time reader looks for."""
 
@@ -420,6 +444,409 @@ def _quickstart_counts(store: JanusStore) -> dict[str, int]:
     return counts
 
 
+def _latest_price_as_of(
+    store: JanusStore,
+    entities: Sequence[str],
+    fallback: datetime,
+    *,
+    ceiling: Optional[datetime] = None,
+) -> datetime:
+    """The newest price instant visible for the quickstart entities.
+
+    Materializing at the newest input row rather than at the wall clock keeps a
+    re-run idempotent: the same rows produce the same ``as_of`` and the same
+    source digest, so the second run is a no-op instead of a revision. A daily
+    bar is stamped at the end of its UTC day, so ``ceiling`` keeps a same-day
+    run from materializing at an instant later than the clock: that vector would
+    be invisible to the console's default ``as_of=now`` read.
+    """
+
+    if not entities:
+        return fallback
+    placeholders = ", ".join("?" for _ in entities)
+    sql = (
+        f"SELECT MAX(published_at) FROM observation "  # noqa: S608  # placeholders are ? markers; ids travel as bound parameters
+        f"WHERE kind = 'price' AND entity_id IN ({placeholders})"
+    )
+    params: list[str] = list(entities)
+    if ceiling is not None:
+        sql += " AND published_at <= ?"
+        params.append(ceiling.astimezone(timezone.utc).isoformat())
+    row = store.connection.execute(sql, tuple(params)).fetchone()
+    if row is None or row[0] is None:
+        return fallback
+    # The row was written by the store, so it is aware; routing it through the
+    # one timestamp parser keeps every instant in this module on the same path.
+    return _stamp_option(str(row[0])).astimezone(timezone.utc)
+
+
+def _materialize_panel(
+    store: JanusStore,
+    entity_id: str,
+    stamp: datetime,
+    *,
+    benchmark: Optional[str],
+    universe: Optional[Sequence[str]] = None,
+    indices: Optional[Sequence[tuple[str, str]]] = None,
+    sectors: Optional[Sequence[tuple[str, str]]] = None,
+) -> str:
+    from .analysis.feature_store import FeatureStore
+    from .analysis.panel_features import build_features, materialize_build
+
+    build = build_features(
+        store,
+        entity_id,
+        stamp,
+        benchmark=benchmark,
+        universe=universe,
+        indices=indices,
+        sectors=sectors,
+    )
+    return materialize_build(FeatureStore(store), entity_id, stamp, build)
+
+
+def _dead_letter_entities(store: JanusStore, run_id: str) -> list[str]:
+    """The entity ids one ingest run left in the dead-letter queue."""
+
+    rows = store.connection.execute(
+        "SELECT DISTINCT entity_id FROM ingestion_dead_letter WHERE run_id = ? "
+        "ORDER BY entity_id",
+        (run_id,),
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _ingest_once(
+    adapter: Any,
+    *,
+    store: JanusStore,
+    entities: Sequence[str],
+    first: datetime,
+    last: datetime,
+    retries: int,
+    concurrency: int,
+    settings: Any,
+) -> Any:
+    """Run one scheduler pass and always close the adapter."""
+
+    from .data.scheduler import IngestionScheduler
+
+    scheduler = IngestionScheduler(
+        store,
+        retries=retries,
+        max_concurrency=concurrency,
+        settings=settings,
+    )
+    try:
+        return scheduler.run(adapter, list(entities), first, last)
+    finally:
+        close = getattr(adapter, "close", None)
+        if callable(close):
+            close()
+
+
+def _quickstart_real(
+    *,
+    db: Optional[str],
+    source: str,
+    entities: Optional[str],
+    start: Optional[str],
+    end: Optional[str],
+    benchmark: str,
+    as_of: Optional[datetime],
+    skip_ingest: bool,
+    stocks: bool,
+) -> None:
+    """Ingest the default US universe and materialize the console panels.
+
+    The command exists because the console reads feature vectors, not raw
+    observations. A fresh ``janus serve`` therefore has nothing to draw, and the
+    previous first-run path asked the reader to discover two undocumented
+    commands. This path is deliberately explicit about every input: the source,
+    the window, the entities, and the instant the vectors are computed at.
+    """
+
+    from .analysis.panel_features import (
+        MARKET_PANEL_ENTITY,
+        SECTOR_ETFS,
+        SECTOR_PANEL_ENTITY,
+    )
+    from .data.licensing import LicenseRefusal
+    from .data.registry import SourceUnavailable, build_source
+    from .data.scheduler import IngestionResult
+
+    settings = load_settings()
+    now = datetime.now(timezone.utc)
+    last = _window_option(end, "--end", end_of_day=True) if end else now
+    first = (
+        _window_option(start, "--start")
+        if start
+        else last - timedelta(days=365 * 3)
+    )
+    if first > last:
+        raise typer.BadParameter("--start must not be after --end")
+
+    if entities:
+        wanted = _parse_entities(entities)
+    else:
+        wanted = ["SPY", "QQQ", "IWM", *(symbol for symbol, _ in SECTOR_ETFS)]
+    if benchmark not in wanted:
+        wanted.append(benchmark)
+        typer.echo(f"note:          added benchmark {benchmark} to --entities")
+
+    typer.echo("Janus quickstart --real")
+    typer.echo(f"source:        {source}")
+    typer.echo(
+        f"window:        {first.date().isoformat()} -> {last.date().isoformat()}"
+    )
+    typer.echo(f"entities:      {', '.join(wanted)}")
+
+    stored = failed = store_failed = 0
+    failed_entities: list[str] = []
+    if skip_ingest:
+        typer.echo("ingest:        skipped (--skip-ingest)")
+    else:
+        try:
+            adapter = build_source(source, settings)
+        except SourceUnavailable as exc:
+            if source.strip().lower() == "yfinance":
+                typer.echo(f"error [data-extra]: {exc}", err=True)
+                typer.echo(
+                    "install the optional data extra: uv sync --extra data "
+                    "(or pip install 'janus-market[data]')",
+                    err=True,
+                )
+            else:
+                typer.echo(f"error [source]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        store = _open_store(db or settings.database)
+        try:
+            result = _ingest_once(
+                adapter,
+                store=store,
+                entities=wanted,
+                first=first,
+                last=last,
+                retries=3,
+                concurrency=1,
+                settings=settings,
+            )
+            if isinstance(result, IngestionResult):
+                stored, failed = result.stored, result.failed
+                store_failed = result.store_failed
+                if failed:
+                    failed_entities = _dead_letter_entities(store, result.run_id)
+        finally:
+            store.close()
+        if isinstance(result, LicenseRefusal):
+            typer.echo(
+                f"error [license]: source {result.source!r} refused "
+                f"code={result.code} run={result.run_id}",
+                err=True,
+            )
+            raise typer.Exit(code=3)
+        if failed and not store_failed:
+            # One bounded retry over just the failed entities. A flaky source
+            # must not cost the reader the whole first run, and a retry on a
+            # fresh connection is the cheapest way to survive a transient
+            # store/network refusal before drawing the desk from the rows that
+            # were stored.
+            names = ", ".join(failed_entities) if failed_entities else "the failed entities"
+            typer.echo(f"retry:         {names}", err=True)
+            try:
+                retry_adapter = build_source(source, settings)
+            except SourceUnavailable:
+                retry_adapter = None
+            if retry_adapter is not None:
+                store = _open_store(db or settings.database)
+                try:
+                    retried = _ingest_once(
+                        retry_adapter,
+                        store=store,
+                        entities=failed_entities or wanted,
+                        first=first,
+                        last=last,
+                        retries=3,
+                        concurrency=1,
+                        settings=settings,
+                    )
+                    if isinstance(retried, IngestionResult):
+                        stored += retried.stored
+                        failed = retried.failed
+                        store_failed = retried.store_failed
+                        failed_entities = (
+                            _dead_letter_entities(store, retried.run_id)
+                            if failed
+                            else []
+                        )
+                finally:
+                    store.close()
+        if store_failed:
+            typer.echo(
+                f"error [store]: {store_failed} entity(s) could not be written; "
+                "the run stopped and no partial history was kept",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        typer.echo(f"ingested:      {stored} stored, {failed} failed")
+        if failed and stored == 0:
+            # A second run over an already-populated store can fail every fetch
+            # and still have a drawable desk. Only abort when there is nothing
+            # to draw, not merely because this pass stored no new row.
+            store = _open_store(db or settings.database)
+            try:
+                existing = bool(
+                    set(wanted) & set(store.entities_with_observations_as_of(now))
+                )
+            finally:
+                store.close()
+            if not existing:
+                typer.echo(
+                    "error [ingest]: no row was stored; fix the source and rerun",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
+            typer.echo(
+                "note:          source stored nothing new; continuing with the "
+                "rows already in the store"
+            )
+        if failed:
+            typer.echo(
+                f"warning:       {failed} entity(s) are still in the dead-letter "
+                f"queue; the stored rows are kept and the panels are built from "
+                f"what is visible",
+                err=True,
+            )
+            names = ",".join(failed_entities) if failed_entities else "<failed entities>"
+            retry = (
+                f"janus ingest --source {source} --entities {names} "
+                f"--start {first.isoformat()} --end {last.isoformat()}"
+            )
+            if db:
+                retry += f" --db {db}"
+            typer.echo(f"retry later:   {retry}", err=True)
+
+    store = _open_store(db or settings.database)
+    try:
+        stamp = (
+            as_of
+            if as_of is not None
+            else _latest_price_as_of(store, wanted, now, ceiling=now)
+        )
+        typer.echo(f"as_of:         {stamp.isoformat()}")
+
+        # Materialize only from entities the store can actually see at the cut.
+        # A partial ingest must not make the whole panel fail on a symbol whose
+        # rows never landed; the surviving cross-section is named in the report.
+        available = {
+            symbol
+            for symbol in store.entities_with_observations_as_of(stamp)
+            if symbol in wanted
+        }
+        missing = [symbol for symbol in wanted if symbol not in available]
+        if missing:
+            typer.echo(f"missing:       {', '.join(missing)} (no visible rows)")
+        universe = [
+            symbol
+            for symbol in ("SPY", "QQQ", "IWM")
+            if symbol in available and symbol != benchmark
+        ]
+        indices: list[tuple[str, str]] = [
+            (symbol, symbol) for symbol in ("SPY", "QQQ", "IWM") if symbol in available
+        ]
+        if not indices:
+            indices = [(benchmark, benchmark)]
+        sectors = [
+            (symbol, name) for symbol, name in SECTOR_ETFS if symbol in available
+        ]
+
+        try:
+            market_digest = _materialize_panel(
+                store,
+                MARKET_PANEL_ENTITY,
+                stamp,
+                benchmark=benchmark,
+                universe=universe,
+                indices=indices,
+            )
+        except ValueError as exc:
+            typer.echo(f"error [panel:market]: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        typer.echo(f"panel:market   {market_digest}")
+
+        if sectors:
+            # A sector whose history is too short is dropped from this run, not
+            # promoted into a failed command. The market panel above already
+            # drew the desk from what is visible, so a single thin symbol must
+            # not take that desk away; the next ingest can fill it in.
+            from .analysis.panel_features import (
+                MIN_SECTOR_OBSERVATIONS,
+                price_frame,
+            )
+
+            usable: list[tuple[str, str]] = []
+            dropped: list[str] = []
+            for symbol, name in sectors:
+                rows = len(price_frame(store, symbol, stamp))
+                if rows >= MIN_SECTOR_OBSERVATIONS:
+                    usable.append((symbol, name))
+                else:
+                    dropped.append(f"{symbol} ({rows} of {MIN_SECTOR_OBSERVATIONS})")
+            if dropped:
+                typer.echo(
+                    "panel:sector   dropped: "
+                    + ", ".join(dropped)
+                    + " visible closes; the rest of the desk is unchanged"
+                )
+            if not usable:
+                typer.echo(
+                    "panel:sector   skipped: no sector ETF has "
+                    f"{MIN_SECTOR_OBSERVATIONS} visible closes at this cut"
+                )
+            else:
+                try:
+                    sector_digest = _materialize_panel(
+                        store,
+                        SECTOR_PANEL_ENTITY,
+                        stamp,
+                        benchmark=benchmark,
+                        sectors=usable,
+                    )
+                except ValueError as exc:
+                    # The market panel was written. Refusing here would exit 2
+                    # after the command printed that the desk was drawn, so a
+                    # sector-only failure is named and skipped instead (#837).
+                    typer.echo(f"panel:sector   skipped: {exc}", err=True)
+                else:
+                    typer.echo(f"panel:sector   {sector_digest}")
+        else:
+            requested = any(symbol in wanted for symbol, _ in SECTOR_ETFS)
+            reason = (
+                "no sector ETF with visible rows"
+                if requested
+                else "no sector ETF in --entities"
+            )
+            typer.echo(f"panel:sector   skipped: {reason}")
+
+        if stocks:
+            materialized = 0
+            for symbol in [name for name in wanted if name in available]:
+                try:
+                    _materialize_panel(
+                        store,
+                        symbol,
+                        stamp,
+                        benchmark=None if symbol == benchmark else benchmark,
+                    )
+                except ValueError as exc:
+                    typer.echo(f"  skipped stock {symbol}: {exc}", err=True)
+                else:
+                    materialized += 1
+            typer.echo(f"stocks:        {materialized} materialized")
+    finally:
+        store.close()
+
+
 @app.command()
 def quickstart(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
@@ -428,8 +855,64 @@ def quickstart(
     ),
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
     port: int = typer.Option(8766, "--port", help="Bind port"),
+    real: bool = typer.Option(
+        False,
+        "--real",
+        help="Ingest the default US universe and materialize the console panels",
+    ),
+    source: str = typer.Option(
+        "yfinance", "--source", help="Source used by --real"
+    ),
+    entities: Optional[str] = typer.Option(
+        None, "--entities", help="Comma-separated entity ids used by --real"
+    ),
+    start: Optional[str] = typer.Option(
+        None, "--start", help="First instant used by --real (default: three years back)"
+    ),
+    end: Optional[str] = typer.Option(
+        None, "--end", help="Last instant used by --real (default: now)"
+    ),
+    benchmark: str = typer.Option(
+        "SPY", "--benchmark", help="Benchmark symbol used by --real"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Materialization instant used by --real (default: newest price row visible now)",
+    ),
+    skip_ingest: bool = typer.Option(
+        False, "--skip-ingest", help="Only materialize rows already in the store"
+    ),
+    stocks: bool = typer.Option(
+        True, "--stocks/--no-stocks", help="Also materialize one vector per entity"
+    ),
+    open_browser: bool = typer.Option(
+        False, "--open", help="Open the console in the default browser"
+    ),
 ) -> None:
-    """Initialise a local store and print the shortest path to the console."""
+    """Initialise a local store and print the shortest path, or run --real.
+
+    With ``--real`` the command checks the optional data adapter, ingests the
+    default US universe, materializes the console panels and one vector per
+    entity, and can continue straight into ``janus serve``. Without it the
+    command only opens or creates the store and reports the current counts.
+    """
+
+    cut = _as_of_option(as_of) if as_of else None
+    if cut is not None and not real:
+        typer.echo("note: --as-of only selects the --real materialization instant")
+    if real:
+        _quickstart_real(
+            db=db,
+            source=source,
+            entities=entities,
+            start=start,
+            end=end,
+            benchmark=benchmark,
+            as_of=cut,
+            skip_ingest=skip_ingest,
+            stocks=stocks,
+        )
 
     settings = load_settings()
     store = _open_store(db)
@@ -449,13 +932,182 @@ def quickstart(
     if counts["observations"] == 0:
         typer.echo("The store is empty. Ingest a source to write the first rows.")
     typer.echo("Next:")
-    typer.echo(
-        "  janus ingest --source yfinance --entities AAPL "
-        "--start 2024-01-01 --end 2024-12-31"
-    )
+    if real:
+        typer.echo("  janus doctor          # verify the panels at the current cut")
+    else:
+        typer.echo(
+            "  janus ingest --source yfinance --entities AAPL "
+            "--start 2024-01-01 --end 2024-12-31"
+        )
+        typer.echo("  janus quickstart --serve --real   # or the whole real-data path")
     typer.echo(f"  janus serve --db {path}")
+    if open_browser and not serve_api:
+        typer.echo("note: --open starts the local API too (like --serve).")
+        serve_api = True
+    if open_browser or (real and serve_api):
+        typer.echo(f"console:      http://{host}:{port}/")
+        webbrowser.open(f"http://{host}:{port}/")
     if serve_api:
         serve(host=host, port=port, db=db, team_tokens=None, audit_log=None)
+
+
+@app.command()
+def doctor(
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_of: Optional[str] = typer.Option(
+        None, "--as-of", help="Point in time to diagnose (default: now)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Diagnose the store, the data extra, and what the console can draw.
+
+    The console reads materialized feature vectors, so a non-empty observation
+    table is not enough. This command names the two state machines separately:
+    what is stored, and which panels are materialized at the selected instant.
+    It also says why a fresh console shows an empty desk instead of a sample.
+    """
+
+    stamp = _as_of_option(as_of) if as_of else datetime.now(timezone.utc)
+    settings = load_settings()
+    store = _open_store(db or settings.database)
+    try:
+        counts = _quickstart_counts(store)
+        entities = store.entities_with_observations_as_of(stamp)
+        row = store.connection.execute(
+            "SELECT MAX(published_at) FROM observation WHERE published_at <= ?",
+            (stamp.astimezone(timezone.utc).isoformat(),),
+        ).fetchone()
+        latest = row[0] if row is not None else None
+        price_row = store.connection.execute(
+            "SELECT MAX(published_at) FROM observation "
+            "WHERE kind = 'price' AND published_at <= ?",
+            (stamp.astimezone(timezone.utc).isoformat(),),
+        ).fetchone()
+        latest_price = price_row[0] if price_row is not None else None
+        materialize_at = latest_price or stamp.isoformat()
+
+        from .analysis.feature_store import FeatureStore
+
+        feature_store = FeatureStore(store)
+        panels: dict[str, Optional[dict[str, str]]] = {}
+        for panel in ("panel:market", "panel:sector"):
+            snapshot = feature_store.snapshot(panel, stamp)
+            panels[panel] = (
+                None
+                if snapshot is None
+                else {
+                    "as_of": str(snapshot["as_of"]),
+                    "features_hash": str(snapshot["features_hash"]),
+                }
+            )
+    finally:
+        store.close()
+
+    spec = importlib.util.find_spec("yfinance")
+    version: Optional[str] = None
+    if spec is not None:
+        try:
+            version = importlib.metadata.version("yfinance")
+        except importlib.metadata.PackageNotFoundError:
+            version = None
+    data_extra = {
+        "name": "yfinance",
+        "installed": spec is not None,
+        "version": version,
+    }
+    checks = settings.doctor()
+    config_failures = [
+        check.name for check in checks if check.critical and not check.ok
+    ]
+    payload: dict[str, Any] = {
+        "version": __version__,
+        "schema_version": SCHEMA_VERSION,
+        "database": db or settings.database,
+        "as_of": stamp.isoformat(),
+        "observations": counts["observations"],
+        "entities": len(entities),
+        "latest_observation": latest,
+        "theses": counts["theses"],
+        "forecasts": counts["forecasts"],
+        "data_extra": data_extra,
+        "providers": {
+            "tiingo_api_key": bool(settings.providers.get("tiingo_api_key")),
+        },
+        "serve_auth": "env" if os.environ.get(SERVE_AUTH_ENV) else "generated",
+        "config_failures": config_failures,
+        "panels": panels,
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+
+    typer.echo("janus doctor")
+    typer.echo(f"version:       {__version__} (schema {SCHEMA_VERSION})")
+    typer.echo(f"database:      {payload['database']}")
+    typer.echo(f"as_of:         {payload['as_of']}")
+    typer.echo(f"observations:  {counts['observations']}")
+    typer.echo(f"entities:      {len(entities)}")
+    typer.echo(f"latest_row:    {latest or 'none'}")
+    typer.echo(f"theses:        {counts['theses']}")
+    typer.echo(f"forecasts:     {counts['forecasts']}")
+    if data_extra["installed"]:
+        suffix = f" {data_extra['version']}" if data_extra["version"] else ""
+        typer.echo(f"data extra:    yfinance{suffix}")
+    else:
+        typer.echo(
+            "data extra:    yfinance missing (install: uv sync --extra data)"
+        )
+    typer.echo(
+        "tiingo key:    "
+        + ("configured" if payload["providers"]["tiingo_api_key"] else "missing")
+    )
+    typer.echo(
+        "api auth:      "
+        + (
+            f"{SERVE_AUTH_ENV} is set"
+            if payload["serve_auth"] == "env"
+            else "token generated at janus serve start, printed once"
+        )
+    )
+    typer.echo(
+        "config:        "
+        + (
+            "ok"
+            if not config_failures
+            else f"{', '.join(config_failures)} need attention (run janus config doctor)"
+        )
+    )
+    for panel, status in panels.items():
+        if status is None:
+            typer.echo(f"{panel}: not materialized")
+        else:
+            typer.echo(
+                f"{panel}: materialized as_of={status['as_of']} "
+                f"features_hash={status['features_hash']}"
+            )
+    if panels.get("panel:market") is None or panels.get("panel:sector") is None:
+        typer.echo("")
+        typer.echo("To write the panels from stored observations:")
+        typer.echo(
+            "  janus features materialize --from-store --entity-id panel:market "
+            f"--as-of {materialize_at} --benchmark SPY "
+            "--universe SPY,QQQ,IWM --index SPY=SPY --index QQQ=QQQ --index IWM=IWM"
+        )
+        typer.echo(
+            "  janus features materialize --from-store --entity-id panel:sector "
+            f"--as-of {materialize_at} --benchmark SPY"
+        )
+        typer.echo(
+            "  or run the whole path: janus quickstart --serve --real"
+        )
+        typer.echo(
+            "console:       an empty desk until the missing panel is materialized; "
+            "sample fixtures are opt-in and labelled."
+        )
+    else:
+        typer.echo(
+            "console:       ready at this cut; sample fixtures are opt-in and labelled."
+        )
 
 
 @app.command()
@@ -1247,8 +1899,6 @@ def ingest(
 
     from .data.licensing import LicenseRefusal
     from .data.registry import SourceUnavailable, build_source
-    from .data.scheduler import IngestionScheduler
-    from .memory.entities import EntityIdError, check_entity_id
 
     first = _window_option(start, "--start")
     last = _window_option(end, "--end", end_of_day=True)
@@ -1259,19 +1909,7 @@ def ingest(
     if retries < 0:
         raise typer.BadParameter("--retries must not be negative")
 
-    wanted: list[str] = []
-    for raw in entities.split(","):
-        value = raw.strip()
-        if not value:
-            continue
-        try:
-            entity = check_entity_id(value)
-        except EntityIdError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        if entity not in wanted:
-            wanted.append(entity)
-    if not wanted:
-        raise typer.BadParameter("--entities needs at least one entity id")
+    wanted = _parse_entities(entities)
 
     settings = load_settings(config_path=config)
     try:
@@ -1284,18 +1922,19 @@ def ingest(
         raise typer.BadParameter(f"cannot prepare the source cache: {exc}") from exc
 
     store = _open_store(db or settings.database)
-    scheduler = IngestionScheduler(
-        store,
-        retries=retries,
-        max_concurrency=concurrency,
-        settings=settings,
-    )
     try:
-        result = scheduler.run(adapter, wanted, first, last)
+        result = _ingest_once(
+            adapter,
+            store=store,
+            entities=wanted,
+            first=first,
+            last=last,
+            retries=retries,
+            concurrency=concurrency,
+            settings=settings,
+        )
     finally:
-        close = getattr(adapter, "close", None)
-        if callable(close):
-            close()
+        store.close()
 
     if isinstance(result, LicenseRefusal):
         typer.echo(

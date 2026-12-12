@@ -39,7 +39,7 @@ and docs agree.
 | Data ingestion | 3.0 | No China/HK adapters; options/sentiment/transcripts/consensus are import-only |
 | Review and persona | 4.0 | Offline evolution has a held-out gate and versioned artifacts; the AgentDescent numeric proposer is a follow-up and debrief is metric-first, not narrative |
 | Portfolio | 3.5 | No optimizer, costs, or tax lots; paper only by design |
-| Interface | 3.5 | Console exists but first-run path is still CLI-first; no hosted/multi-user UI |
+| Interface | 4.0 | Console is read-only; one-command real first run (`janus quickstart --serve --real`) with an honest empty state and `janus doctor`; no hosted/multi-user UI |
 | Evaluation | 3.0 | No public real-data result; holdout is a committed synthetic pack |
 | Security and release | 4.0 | No lockfile, reproducible build, asymmetric signing, or required dependency audit |
 | Documentation | 3.0 | Large surface, but release claims had drifted from the code before this pass |
