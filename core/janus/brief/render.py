@@ -45,7 +45,7 @@ def _fact(
     as_of: str,
     values: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    fact = {"text": text, "source": source, "as_of": as_of}
+    fact: dict[str, Any] = {"text": text, "source": source, "as_of": as_of}
     if values is not None:
         fact["values"] = values
     return fact
@@ -357,7 +357,7 @@ def _thesis_section(
             f"horizon={thesis.horizon}: {thesis.statement} "
             f"[source={source} as_of={_stamp(thesis.as_of)}]"
         )
-        values = {
+        values: dict[str, Any] = {
             "kind": "thesis",
             "entity_id": thesis.entity_id,
             "thesis_id": thesis.id,
