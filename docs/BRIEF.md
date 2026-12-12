@@ -50,8 +50,10 @@ parameters behind it (`window`, `checked`, `observations`, `days`). A
 `no_open_thesis` line also carries `recorded`, the number of beliefs visible at
 the cut that are not in an alerting state; zero and a positive count are
 different facts, and the console says so. A `thesis` value carries its
-`created_at`, and its first `falsifier` with `falsifier_count`, so the reader
-can see what would retire it without opening the ledger. An insufficient line
+`created_at`, its first `falsifier` with `falsifier_count`, so the reader can
+see what would retire it without opening the ledger, and the predictions
+recorded against it at the same cut as `probabilities` (up to four, with
+`probabilities_total`). An insufficient line
 never carries a market value, so a reader cannot mistake an empty section for a
 reading. The shape is additive: `text` and `source` remain the contract, and a
 consumer that does not recognise a shape ignores it.

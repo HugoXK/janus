@@ -115,3 +115,7 @@ def test_thesis_rows_are_drawn_as_a_belief_not_plain_text() -> None:
     assert "readout-falsifier" in thesis  # the belief says what would change it
     assert "values.falsifier" in thesis
     assert "displayDate(values.created_at)" in thesis
+    assert "readout-probs" in thesis  # the recorded probabilities travel with it
+    assert "values.probabilities" in thesis
+    assert "values.probabilities_total" in thesis
+    assert "toFixed(2)" in thesis

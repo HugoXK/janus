@@ -15,7 +15,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from janus.cli import app
-from janus.memory.models import Observation, ObservationKind, Thesis
+from janus.memory.models import Observation, ObservationKind, Prediction, Thesis
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
@@ -312,3 +312,80 @@ def test_a_closed_belief_is_counted_but_not_alerted(tmp_path: Path) -> None:
     assert "1 recorded, none open" in line["text"]
     assert line["values"]["reason"] == "no_open_thesis"
     assert line["values"]["recorded"] == 1
+
+
+def test_a_thesis_fact_carries_the_probabilities_recorded_against_it(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+    store.insert_prediction(
+        Prediction(
+            id="prediction-acme-1",
+            thesis_id="thesis-acme-1",
+            target="ACME",
+            horizon="6m",
+            probability=0.62,
+            model_version="test",
+            features_hash="0" * 64,
+            created_at=datetime(2026, 10, 2, tzinfo=timezone.utc),
+            as_of=datetime(2026, 10, 2, tzinfo=timezone.utc),
+        )
+    )
+
+    result = runner.invoke(
+        app, ["brief", "--as-of", AS_OF, "--watchlist", "ACME", "--db", str(db), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    values = next(
+        line["values"]
+        for line in lines
+        if line.get("values", {}).get("thesis_id") == "thesis-acme-1"
+    )
+    assert values["probabilities_total"] == 1
+    assert values["probabilities"] == [
+        {"target": "ACME", "horizon": "6m", "probability": 0.62}
+    ]
+
+
+def test_a_prediction_recorded_after_the_cut_is_not_in_the_alert(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+    store.insert_prediction(
+        Prediction(
+            id="prediction-lookahead",
+            thesis_id="thesis-acme-1",
+            target="ACME",
+            horizon="6m",
+            probability=0.9,
+            model_version="test",
+            features_hash="0" * 64,
+            created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            as_of=datetime(2026, 10, 2, tzinfo=timezone.utc),
+        )
+    )
+
+    result = runner.invoke(
+        app, ["brief", "--as-of", AS_OF, "--watchlist", "ACME", "--db", str(db), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    values = next(
+        line["values"]
+        for line in lines
+        if line.get("values", {}).get("thesis_id") == "thesis-acme-1"
+    )
+    assert "probabilities" not in values

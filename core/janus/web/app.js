@@ -1007,6 +1007,20 @@ function readoutThesis(values) {
         : null,
     ),
   );
+  if (Array.isArray(values.probabilities) && values.probabilities.length) {
+    const total = Number(values.probabilities_total) || values.probabilities.length;
+    const probs = el("div", { class: "readout-change-facts readout-probs" },
+      el("span", { class: "kicker", text: t("recorded probabilities", "记录的概率") }),
+      ...values.probabilities.map((prediction) => el("span", {
+        class: "readout-chip",
+        text: `${prediction.target} ${prediction.probability === null || prediction.probability === undefined ? "—" : Number(prediction.probability).toFixed(2)} · ${prediction.horizon}`,
+      })),
+      total > values.probabilities.length
+        ? el("span", { class: "readout-chip", text: t(`+${total - values.probabilities.length} more`, `另 ${total - values.probabilities.length} 个`) })
+        : null,
+    );
+    block.append(probs);
+  }
   if (values.falsifier) {
     const count = Number(values.falsifier_count) || 1;
     block.append(
