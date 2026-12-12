@@ -2428,7 +2428,7 @@ function beliefRow(thesis, forecasts, withFalsifier = false) {
             el("span", { class: "kicker", text: t("retired if ", "反证条件 ") }),
             thesis.falsifiers[0],
             thesis.falsifiers.length > 1
-              ? el("span", { class: "readout-chip", text: t(`+${thesis.falsifiers.length - 1} more`, `另 ${thesis.falsifiers.length - 1} 条`) })
+              ? el("span", { class: "belief-falsifier-more", text: t(`+${thesis.falsifiers.length - 1} more`, `另 ${thesis.falsifiers.length - 1} 条`) })
               : null,
           )
         : null,

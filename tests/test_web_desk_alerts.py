@@ -64,4 +64,7 @@ def test_an_alert_row_names_what_would_retire_the_belief() -> None:
     assert "thesis.falsifiers[0]" in row
     assert 't("retired if ", "反证条件 ")' in row
     assert "belief-falsifier" in row
-    assert ".belief-falsifier" in APP_CSS.read_text(encoding="utf-8")
+    assert "belief-falsifier-more" in row
+    css = APP_CSS.read_text(encoding="utf-8")
+    assert ".belief-falsifier {" in css
+    assert ".belief-falsifier-more {" in css

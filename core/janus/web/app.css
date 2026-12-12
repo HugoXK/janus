@@ -1056,6 +1056,12 @@ progress::-moz-progress-bar { background: var(--teal); }
   color: var(--ink-soft);
 }
 .belief-falsifier .kicker { margin-right: 5px; }
+.belief-falsifier-more {
+  margin-left: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-soft);
+}
 .belief-statement {
   margin: 0 0 5px;
   font-family: var(--display);
