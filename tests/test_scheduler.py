@@ -110,6 +110,9 @@ class _ExplodingStore:
     def insert_observation(self, observation: Observation) -> None:
         raise RuntimeError(f"disk full Authorization: Bearer {_BEARER}")
 
+    def insert_observations(self, observations: object) -> None:
+        raise RuntimeError(f"disk full Authorization: Bearer {_BEARER}")
+
 
 def test_dead_letter_row_masks_secret_from_source_failure() -> None:
     """Sequential path: what is stored at rest must not carry the api_key value."""
@@ -145,6 +148,29 @@ def test_dead_letter_row_masks_secret_from_store_failure_on_pooled_path() -> Non
     assert _BEARER not in error
     assert "Authorization: Bearer" in error
     assert "RuntimeError: disk full" in error
+
+
+def test_store_failure_is_separate_and_leaves_no_partial_batch() -> None:
+    """A broken store is not a flaky source, and it must not leave half a batch."""
+
+    inner = JanusStore(":memory:")
+    start, end = _window()
+    store = _ExplodingStore(inner)
+
+    result = IngestionScheduler(store, retries=0).run(
+        FakeSource(), ["ACME", "BETA"], start, end
+    )
+
+    assert result.failed == 0
+    assert result.store_failed == 2
+    assert result.fetched == 2
+    assert result.stored == 0
+    assert inner.count_observations_as_of("ACME", end) == 0
+    assert inner.count_observations_as_of("BETA", end) == 0
+    run = inner.connection.execute(
+        "SELECT status FROM ingestion_run ORDER BY started_at DESC LIMIT 1"
+    ).fetchone()
+    assert run["status"] == "failed"
 
 
 def test_exhausted_retries_create_a_dead_letter_and_replay() -> None:
@@ -506,6 +532,10 @@ class RecordingStore(JanusStore):
         self._record()
         super().insert_observation(observation)
 
+    def insert_observations(self, observations: object) -> None:
+        self._record()
+        super().insert_observations(observations)  # type: ignore[arg-type]
+
 
 class LaterEntityFinishesFirstSource(DataSource):
     """A returns only after B has finished, so completion order is B then A."""
@@ -753,6 +783,7 @@ def test_run_row_always_finishes_with_its_counts() -> None:
             "stored": result.stored,
             "failed": result.failed,
             "dead_letters": result.dead_letters,
+            "store_failed": result.store_failed,
         }
 
     store = JanusStore(":memory:")
@@ -771,6 +802,7 @@ def test_run_row_always_finishes_with_its_counts() -> None:
         "stored": result.stored,
         "failed": result.failed,
         "dead_letters": result.dead_letters,
+        "store_failed": result.store_failed,
     }
 
 
@@ -795,20 +827,21 @@ def test_store_failure_becomes_a_dead_letter(monkeypatch) -> None:
     start, end = _window()
     scheduler = IngestionScheduler(store, retries=0)
 
-    def boom(observation):
+    def boom(observations):
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(store, "insert_observation", boom)
+    monkeypatch.setattr(store, "insert_observations", boom)
     result = scheduler.run(FakeSource(), ["ACME"], start, end)
 
     assert result.fetched == 1
     assert result.stored == 0
-    assert result.failed == 1
+    assert result.failed == 0
+    assert result.store_failed == 1
     assert result.dead_letters == 1
     row = store.connection.execute(
         "SELECT status, counts FROM ingestion_run WHERE id = ?", (result.run_id,)
     ).fetchone()
-    assert row["status"] == "partial"
+    assert row["status"] == "failed"
     assert "disk full" in store.connection.execute(
         "SELECT error FROM ingestion_dead_letter"
     ).fetchone()["error"]
@@ -819,15 +852,16 @@ def test_store_failure_is_contained_in_pooled_mode(monkeypatch) -> None:
     start, end = _window()
     scheduler = IngestionScheduler(store, retries=0, max_concurrency=2)
 
-    def boom(observation):
+    def boom(observations):
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(store, "insert_observation", boom)
+    monkeypatch.setattr(store, "insert_observations", boom)
     result = scheduler.run(FakeSource(), ["A", "B"], start, end)
 
-    assert (result.fetched, result.stored, result.failed, result.dead_letters) == (
-        2,
-        0,
-        2,
-        2,
-    )
+    assert (
+        result.fetched,
+        result.stored,
+        result.failed,
+        result.store_failed,
+        result.dead_letters,
+    ) == (2, 0, 0, 2, 2)

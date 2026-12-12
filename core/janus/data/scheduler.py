@@ -26,6 +26,7 @@ class IngestionResult:
     stored: int
     failed: int
     dead_letters: int
+    store_failed: int = 0
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,13 @@ class IngestionScheduler:
         else:
             counts = self._run_pooled(run_id, source, entities, start, end)
 
-        status = "completed" if counts["failed"] == 0 else "partial"
+        status = (
+            "failed"
+            if counts.get("store_failed")
+            else "completed"
+            if counts["failed"] == 0
+            else "partial"
+        )
         self.store.connection.execute(
             """
             UPDATE ingestion_run
@@ -180,6 +187,7 @@ class IngestionScheduler:
             stored=counts["stored"],
             failed=counts["failed"],
             dead_letters=counts["dead_letters"],
+            store_failed=counts.get("store_failed", 0),
         )
 
     def _run_sequential(
@@ -192,7 +200,7 @@ class IngestionScheduler:
     ) -> dict[str, int]:
         """The pre-existing path: fetch, persist, then move to the next entity."""
 
-        fetched = stored = failed = dead_letters = 0
+        fetched = stored = failed = dead_letters = store_failed = 0
         for entity_id in entities:
             outcome = self._fetch_with_retries(source, entity_id, start, end)
             if outcome.error is not None:
@@ -211,10 +219,13 @@ class IngestionScheduler:
                 continue
             fetched += len(outcome.observations)
             try:
-                for observation in outcome.observations:
-                    self.store.insert_observation(observation)
+                self.store.insert_observations(outcome.observations)
             except Exception as exc:  # noqa: BLE001 - store boundary
-                failed += 1
+                # A store failure is not a source refusal: count it separately
+                # so the caller can name it, and keep the dead letter for the
+                # audit trail. The batch above is one transaction, so the
+                # entity has no partial history (#837).
+                store_failed += 1
                 dead_letters += 1
                 self._record_dead_letter(
                     run_id,
@@ -229,6 +240,7 @@ class IngestionScheduler:
             "stored": stored,
             "failed": failed,
             "dead_letters": dead_letters,
+            "store_failed": store_failed,
         }
 
     def _run_pooled(
@@ -258,7 +270,7 @@ class IngestionScheduler:
             ]
             outcomes = [future.result() for future in futures]
 
-        fetched = stored = failed = dead_letters = 0
+        fetched = stored = failed = dead_letters = store_failed = 0
         for entity_id, outcome in zip(entities, outcomes):
             if outcome.error is not None:
                 failed += 1
@@ -276,10 +288,9 @@ class IngestionScheduler:
                 continue
             fetched += len(outcome.observations)
             try:
-                for observation in outcome.observations:
-                    self.store.insert_observation(observation)
+                self.store.insert_observations(outcome.observations)
             except Exception as exc:  # noqa: BLE001 - store boundary
-                failed += 1
+                store_failed += 1
                 dead_letters += 1
                 self._record_dead_letter(
                     run_id,
@@ -294,6 +305,7 @@ class IngestionScheduler:
             "stored": stored,
             "failed": failed,
             "dead_letters": dead_letters,
+            "store_failed": store_failed,
         }
 
     def _fetch_with_retries(
@@ -376,8 +388,7 @@ class IngestionScheduler:
                 failed += 1
                 continue
             try:
-                for observation in observations:
-                    self.store.insert_observation(observation)
+                self.store.insert_observations(observations)
             except Exception:
                 failed += 1
                 continue
