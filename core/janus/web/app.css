@@ -1492,6 +1492,19 @@ progress::-moz-progress-bar { background: var(--teal); }
 .rail-link:hover { color: var(--teal); text-decoration: underline; text-underline-offset: 3px; }
 .rail-note { margin: 5px 0 0; font-size: 11.5px; color: var(--muted); }
 
+.lifecycle-facts { margin-top: 10px; }
+.lifecycle-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.lifecycle-item { padding: 10px 0; border-top: 1px solid var(--rule); }
+.lifecycle-item:first-child { border-top: 0; padding-top: 0; }
+.lifecycle-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lifecycle-head time { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.lifecycle-arrow { color: var(--muted); font-size: 11px; }
+.lifecycle-reason { margin: 6px 0 0; font-size: 12.5px; line-height: 1.45; }
+.lifecycle-evidence { margin: 5px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.lifecycle-evidence code { font-family: var(--mono); font-size: 10px; padding: 1px 4px; border: 1px solid var(--rule); background: var(--paper-deep); overflow-wrap: anywhere; }
+.lifecycle-evidence .kicker { margin-right: 1px; }
+.lifecycle-digest { margin: 8px 0 0; }
+.lifecycle-digest code { font-family: var(--mono); font-size: 10.5px; }
 .provenance { margin: 10px 0 0; }
 .provenance div { display: flex; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--rule); padding: 6px 0; }
 .provenance dt {

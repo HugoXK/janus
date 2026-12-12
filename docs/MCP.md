@@ -629,6 +629,7 @@ plugin. It is read-only:
 | `GET /metrics` | Request counters, error count, per-path counts, uptime |
 | `GET /api/as_of` | Observations published at or before `as_of` |
 | `GET /api/theses` | Theses and falsifiers, cut at `?as_of=` |
+| `GET /api/thesis-status` | One belief's lifecycle status, `since`, cited transitions and chain digest, cut at `?as_of=` |
 | `GET /api/forecasts` | Forecast ledger, cut at `?as_of=` |
 | `GET /api/calibrate` | Calibration report, cut at `?as_of=` |
 | `GET /api/brief` | Brief for one entity |
@@ -637,6 +638,13 @@ plugin. It is read-only:
 | `GET /api/panels/market` | MarketDashboard or `not_materialized` |
 | `GET /api/panels/sector` | SectorDashboard or `not_materialized` |
 | `GET /api/panels/stock` | StockDashboard or `not_materialized` |
+
+`GET /api/thesis-status` reads the append-only transition log under
+`$JANUS_HOME/lifecycle`, not only the thesis row's `status` cache: each entry
+carries `from_status`, `status`, `reason`, the cited observation ids and the
+digest that binds it to the previous entry. A transition with an `as_of` after
+the request's cut is hidden, and a belief with no log reports the row's status
+with an empty `history` rather than inventing one.
 
 When `JANUS_API_TOKEN` is set for `janus serve`, every `/api/*` route requires
 `Authorization: Bearer <token>`; `/health` remains open for readiness checks.

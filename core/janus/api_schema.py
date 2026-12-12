@@ -40,6 +40,17 @@ def openapi_document() -> dict[str, Any]:
                 "responses": json_response,
             }
         },
+        "/api/thesis-status": {
+            "get": {
+                "summary": "Lifecycle status and cited transitions for one belief",
+                "security": security,
+                "parameters": [
+                    {"name": "thesis_id", "in": "query", "required": True, "schema": {"type": "string"}},
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
+        },
         "/api/forecasts": {
             "get": {
                 "summary": "Forecast ledger",

@@ -1194,12 +1194,16 @@ async function loadThesis({ force = false } = {}) {
   state.thesisAbort = controller;
   try {
     const cut = state.asOf ? `?as_of=${encodeURIComponent(toApiValue(state.asOf))}` : "";
-    const [theses, forecasts] = await Promise.all([
+    const statusCut = `?thesis_id=${encodeURIComponent(state.thesisId)}${state.asOf ? `&as_of=${encodeURIComponent(toApiValue(state.asOf))}` : ""}`;
+    const [theses, forecasts, lifecycle] = await Promise.all([
       api(`/api/theses${cut}`, { signal: controller.signal }),
       api(`/api/forecasts${cut}`, { signal: controller.signal }),
+      // The page stays readable when the log is absent or unreadable; the
+      // status tag still comes from the stored thesis row.
+      api(`/api/thesis-status${statusCut}`, { signal: controller.signal }).catch(() => null),
     ]);
     state.ledger = { theses, forecasts };
-    renderThesis(theses, forecasts);
+    renderThesis(theses, forecasts, lifecycle);
   } catch (error) {
     if (error.name === "AbortError") return;
     clear(body).append(
@@ -1224,7 +1228,72 @@ function thesisSection(title, items, emptyText) {
   return section;
 }
 
-function renderThesis(theses, forecasts) {
+/* A status tag without its transition is an assertion without a reason. The
+ * lifecycle log already records one entry per change, with the observation ids
+ * that caused it; this card reads that log at the same masthead cut. */
+function lifecycleCard(report, thesis) {
+  const history = report && Array.isArray(report.history) ? report.history : [];
+  const since = report?.since || thesis.as_of;
+  const sheet = card(
+    t("Status history", "状态沿革"),
+    t("Why the tag changed", "标签为何变化"),
+  );
+  sheet.append(
+    el("dl", { class: "provenance lifecycle-facts" },
+      el("div", {},
+        el("dt", { text: t("status", "状态") }),
+        el("dd", {}, el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) })),
+      ),
+      el("div", {}, el("dt", { text: t("since", "自") }), el("dd", { text: displayStamp(since) })),
+      el("div", {}, el("dt", { text: t("transitions", "变更次数") }), el("dd", { text: String(history.length) })),
+    ),
+  );
+  if (!report) {
+    sheet.append(
+      el("p", { class: "page-note", text: t("The lifecycle log could not be read at this cut. The status above still comes from the stored thesis row.", "此时点无法读取状态沿革日志。上方状态仍来自已存储的信念行。") }),
+    );
+  } else if (history.length === 0) {
+    sheet.append(
+      el("p", { class: "page-note", text: t("No transition is recorded. This is the status the belief was written with; a later change would appear here with its reason and evidence.", "没有记录过变更。这是信念写入时的状态；之后的变更会连同原因与证据出现在这里。") }),
+    );
+  } else {
+    const list = el("ol", { class: "lifecycle-list" });
+    for (const item of [...history].reverse()) {
+      list.append(
+        el("li", { class: "lifecycle-item" },
+          el("div", { class: "lifecycle-head" },
+            el("span", { class: "tag", dataset: { status: item.from_status }, text: statusLabel(item.from_status) }),
+            el("span", { class: "lifecycle-arrow", "aria-hidden": "true", text: "→" }),
+            el("span", { class: "tag", dataset: { status: item.status }, text: statusLabel(item.status) }),
+            el("time", { datetime: item.as_of, text: displayStamp(item.as_of) }),
+          ),
+          el("p", { class: "lifecycle-reason", text: item.reason }),
+          el("p", { class: "lifecycle-evidence" },
+            el("span", { class: "kicker", text: t("evidence ", "证据 ") }),
+            ...(Array.isArray(item.evidence) ? item.evidence : []).map((ref) =>
+              el("code", { text: ref.observation_id }),
+            ),
+          ),
+        ),
+      );
+    }
+    sheet.append(list);
+    if (report.head_digest) {
+      sheet.append(
+        el("p", { class: "lifecycle-digest" },
+          el("span", { class: "kicker", text: t("chain head ", "链头 ") }),
+          el("code", { title: report.head_digest, text: report.head_digest.slice(0, 16) }),
+        ),
+      );
+    }
+    sheet.append(
+      el("p", { class: "page-note", text: t("Each transition is append-only and cites stored observations; its digest binds it to the entry before it.", "每次变更仅可追加，并引用已存储观察；其摘要与前一条记录相绑定。") }),
+    );
+  }
+  return sheet;
+}
+
+function renderThesis(theses, forecasts, lifecycle = null) {
   const body = clear($("#thesis-body"));
   const thesis = theses.find((item) => item.id === state.thesisId);
   if (!thesis) {
@@ -1307,6 +1376,8 @@ function renderThesis(theses, forecasts) {
   const record = card(t("Recorded probabilities", "记录的概率"), t(`${settled} settled`, `${settled} 条已结算`));
   record.append(forecastTable(related));
   rail.append(record);
+
+  rail.append(lifecycleCard(lifecycle, thesis));
 
   const provenance = card(t("Provenance", "来源"), t("Immutable record", "不可变记录"));
   provenance.append(
