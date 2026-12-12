@@ -559,6 +559,16 @@ class JanusHandler(BaseHTTPRequestHandler):
                     ],
                 )
                 return
+            if parsed.path == "/api/thesis-status":
+                thesis_id = params.get("thesis_id", "")
+                if not thesis_id:
+                    raise ValueError("thesis_id is required for a status report")
+                # The lifecycle log is the governance record; the thesis row's
+                # ``status`` is only a cache. Read the report at the same cut as
+                # the page so a transition written later cannot leak backwards.
+                stamp = _strict_as_of(params) or datetime.now(timezone.utc)
+                self._json(200, self.service.thesis_status(thesis_id, stamp))
+                return
             if parsed.path == "/api/forecasts":
                 cut = _strict_as_of(params)
                 rows = [
