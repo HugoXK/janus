@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from typer.testing import CliRunner
 
@@ -12,7 +16,12 @@ from janus.cli import app
 from janus.mcp.auth import AuditLedger
 from janus.memory.store import open_store
 from janus.team import add_caller, init_workspace
-from janus.team_export import AUDIT_SPEC_VERSION, NO_AUDIT_TABLE, export_audit
+from janus.team_export import (
+    AUDIT_SPEC_VERSION,
+    NO_AUDIT_TABLE,
+    STORE_UNREADABLE,
+    export_audit,
+)
 
 NOW = datetime(2026, 2, 2, 12, 0, tzinfo=timezone.utc)
 ROW_KEYS = {
@@ -221,3 +230,71 @@ def test_a_missing_workspace_is_refused(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "workspace.json does not exist" in result.output
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def _healthy(manifest: dict, caller_id: str) -> list[dict]:
+    return [row for row in manifest["rows"] if row["caller_id"] == caller_id]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="chmod 000 only denies reads to a non-root POSIX user",
+)
+def test_an_unreadable_caller_store_is_named_and_healthy_rows_survive(
+    tmp_path: Path,
+) -> None:
+    """#842: one unreadable store must not drop every other caller's rows."""
+
+    init_workspace(tmp_path, now=NOW)
+    _seed(tmp_path, "alice", ["allowed", "approved"])
+    bob = _seed(tmp_path, "bob", ["denied"])
+    store = Path(bob["store"])
+    readable = export_audit(tmp_path)
+    original = _mode(store)
+    out = tmp_path / "audit.json"
+    try:
+        os.chmod(store, 0)
+        result = _export(tmp_path, "--out", str(out))
+    finally:
+        os.chmod(store, original)
+
+    assert _mode(store) == original
+    assert result.exit_code == 0, result.output
+    assert "Traceback" not in result.output
+    manifest = json.loads(out.read_text())
+    named = {entry["caller_id"]: entry for entry in manifest["stores"]}
+    assert named["bob"]["status"] == STORE_UNREADABLE
+    assert named["bob"]["rows"] == 0
+    assert manifest["unreadable_stores"] == 1
+    assert manifest["missing_stores"] == 0
+    assert manifest["incomplete"] is True
+    # The healthy caller's rows are byte-identical; the unreadable one is
+    # named, not silently shortened.
+    assert _healthy(manifest, "alice") == _healthy(readable, "alice")
+    assert [e for e in manifest["stores"] if e["caller_id"] == "alice"] == [
+        e for e in readable["stores"] if e["caller_id"] == "alice"
+    ]
+    assert "incomplete: pruned=0 missing=0 unreadable=1" in result.output
+
+
+def test_a_store_that_is_not_sqlite_is_named_unreadable(tmp_path: Path) -> None:
+    """#842: connect succeeds on arbitrary bytes; the first read does not."""
+
+    init_workspace(tmp_path, now=NOW)
+    _seed(tmp_path, "alice", ["allowed"])
+    bob = add_caller(tmp_path, "bob", now=NOW)
+    Path(bob["store"]).write_bytes(b"this is not a sqlite database")
+
+    manifest = export_audit(tmp_path)
+
+    named = {entry["caller_id"]: entry for entry in manifest["stores"]}
+    assert named["bob"]["status"] == STORE_UNREADABLE
+    assert named["bob"]["rows"] == 0
+    assert manifest["unreadable_stores"] == 1
+    assert manifest["missing_stores"] == 0
+    assert manifest["incomplete"] is True
+    assert [row["caller_id"] for row in manifest["rows"]] == ["alice"]
