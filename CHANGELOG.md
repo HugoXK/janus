@@ -15,6 +15,15 @@ Release v0.2.0
   reader of the same store. The line names a missing panel, prefers the visible
   cut over the file total, and labels a sample preview as not stored data
   (#840).
+- First run: `janus quickstart --real` checks the source, ingests the default
+  US universe with the optional data adapter, materializes `panel:market`,
+  `panel:sector` and one vector per entity at the newest stored price row
+  visible at the clock, then serves and opens the console. A partial ingest
+  retries the failed entities once and still draws the desk from the stored
+  rows, keeping the failed count and the exact retry command in the summary.
+  `janus doctor` prints the store counts, the adapter, the API token mode, and
+  which panels exist at a cut, in text or `--json`; `janus doctor --as-of`
+  answers the same question at a chosen instant (#836).
 - Persona evolution: `janus persona evolve` runs the offline held-out gate over
   a scenario fixture and writes one versioned persona only on a strict
   improvement. The report carries both cuts, the train/holdout/ignored counts,
@@ -153,6 +162,11 @@ Release v0.2.0
   cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
   store's visibility predicates, and `observations` keeps its file total beside
   the cut count `visible_observations` (#840).
+- Web console: a fresh or unmaterialized store no longer auto-renders the
+  contract fixture. The desk shows an honest empty state with copyable ingest
+  and materialize commands, and the sample payload loads only after an explicit
+  "Preview sample payload" click, keeping its banner. The fixture stays a UI
+  and contract-test tool, never the default first screen (#836).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
