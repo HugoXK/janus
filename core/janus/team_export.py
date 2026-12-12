@@ -18,10 +18,16 @@ from urllib.parse import quote
 
 from .team import TeamError, list_callers, load_workspace, write_json
 
-__all__ = ["AUDIT_SPEC_VERSION", "NO_AUDIT_TABLE", "export_audit"]
+__all__ = [
+    "AUDIT_SPEC_VERSION",
+    "NO_AUDIT_TABLE",
+    "STORE_UNREADABLE",
+    "export_audit",
+]
 
 AUDIT_SPEC_VERSION = "janus-team-audit/1"
 NO_AUDIT_TABLE = "no_audit_table"
+STORE_UNREADABLE = "store_unreadable"
 
 
 def _iso(stamp: Optional[datetime]) -> Optional[str]:
@@ -51,7 +57,13 @@ def _project(
     if not store.exists():
         return [], 0, NO_AUDIT_TABLE
     uri = f"file:{quote(str(store), safe='/')}?mode=ro"
-    connection = sqlite3.connect(uri, uri=True)
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+    except sqlite3.DatabaseError:
+        # A caller store the export cannot open is a trail it cannot read. It
+        # must be named like an absent one, not abort every other caller's
+        # rows (#842).
+        return [], 0, STORE_UNREADABLE
     connection.row_factory = sqlite3.Row
     try:
         if (
@@ -72,6 +84,10 @@ def _project(
             "SELECT seq, recorded_at, caller_id, tool, argument_hash, "
             "approval_id, decision FROM mcp_audit ORDER BY recorded_at, seq"
         ).fetchall()
+    except sqlite3.DatabaseError:
+        # A permission refusal shows up at connect; a file that is not SQLite
+        # opens and fails at the first read. Both are the same fact.
+        return [], 0, STORE_UNREADABLE
     finally:
         connection.close()
     rows = [
@@ -114,9 +130,10 @@ def export_audit(
     """Project every caller store's ``mcp_audit`` into one deterministic document.
 
     ``incomplete`` is true when a caller's store or ``mcp_audit`` table is
-    absent *or* when any store reports pruned rows. A missing caller is not a
-    smaller trail, it is a trail that is not on disk, so it must never read as
-    complete (#818 review B1). ``pruned_total`` is the store's current counter,
+    absent, when a store cannot be read, *or* when any store reports pruned
+    rows. A missing caller is not a smaller trail, it is a trail that is not on
+    disk, so it must never read as complete (#818 review B1); an unreadable
+    store is the same class of fact (#842). ``pruned_total`` is the store's current counter,
     not a value reconstructed at ``as_of``; an ``--as-of`` export therefore
     over-reports pruning rather than under-reports it (#818 review B2).
     """
@@ -127,13 +144,16 @@ def export_audit(
     stores: list[dict[str, Any]] = []
     pruned_total = 0
     missing_stores = 0
+    unreadable_stores = 0
     for caller in list_callers(home):
         store = Path(caller["store"])
         label = _label(directory, store)
         projected, pruned, status = _project(store, as_of, label)
         pruned_total += pruned
-        if status != "ok":
+        if status == NO_AUDIT_TABLE:
             missing_stores += 1
+        elif status == STORE_UNREADABLE:
+            unreadable_stores += 1
         rows.extend(projected)
         stores.append(
             {
@@ -156,8 +176,11 @@ def export_audit(
         "spec_version": AUDIT_SPEC_VERSION,
         "workspace_id": workspace["workspace_id"],
         "as_of": _iso(as_of),
-        "incomplete": pruned_total > 0 or missing_stores > 0,
+        "incomplete": pruned_total > 0
+        or missing_stores > 0
+        or unreadable_stores > 0,
         "missing_stores": missing_stores,
+        "unreadable_stores": unreadable_stores,
         "pruned_total": pruned_total,
         "stores": stores,
         "rows": rows,

@@ -1845,7 +1845,11 @@ def team_audit_export(
     if out is None or as_json:
         _emit_json(manifest)
     if manifest["incomplete"]:
-        typer.echo(f"incomplete: pruned={manifest['pruned_total']}")
+        typer.echo(
+            f"incomplete: pruned={manifest['pruned_total']} "
+            f"missing={manifest['missing_stores']} "
+            f"unreadable={manifest['unreadable_stores']}"
+        )
 
 
 def _stamp_option(

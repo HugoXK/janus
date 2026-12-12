@@ -115,15 +115,20 @@ the path inside the workspace (`callers/alice/janus.db`), never an absolute path
 so sharing an export does not publish the operator's filesystem layout.
 
 The manifest is honest about its own limits. `incomplete` is true when any store
-reports pruned rows **or** when any caller's store or `mcp_audit` table is
-absent — a trail that is not on disk is not a shorter trail. `missing_stores`
-counts the latter, each named `no_audit_table`, and `pruned_total` sums the
-former. `pruned_total` is the store's current counter, not a value reconstructed
-at `--as-of`, so an as-of export can over-report pruning but never under-report
-it; that direction is the safe one and the manifest says so rather than implying
-precision it does not have. The command prints `incomplete: pruned=<n>` when the
-window pruned rows. The read path is `mode=ro` and never calls `open_store`, so
-it cannot create a database, migrate a schema, or remove an audit row.
+reports pruned rows, when any caller's store or `mcp_audit` table is absent, or
+when a caller's store cannot be read — a trail that is not on disk is not a
+shorter trail, and neither is one that is on disk but unreadable. `missing_stores`
+counts the absent ones, each named `no_audit_table`; `unreadable_stores` counts
+the ones named `store_unreadable` (a permission refusal or a file that is not a
+SQLite database); and `pruned_total` sums the pruned rows. An unreadable caller
+contributes zero rows, so a healthy caller's rows are byte-identical to an
+all-readable run. `pruned_total` is the store's current counter, not a value
+reconstructed at `--as-of`, so an as-of export can over-report pruning but never
+under-report it; that direction is the safe one and the manifest says so rather
+than implying precision it does not have. The command prints
+`incomplete: pruned=<n> missing=<n> unreadable=<n>` when the export is
+incomplete. The read path is `mode=ro` and never calls `open_store`, so it cannot
+create a database, migrate a schema, or remove an audit row.
 
 ## What this is not
 
