@@ -1866,11 +1866,18 @@ async function loadOverview({ force = false } = {}) {
       readAt: new Date().toISOString(),
     };
     renderOverview();
+    // The masthead status is the most-read line on the page. A fixture regime
+    // must not appear there as this store's state, so it is marked like the
+    // KPI it repeats.
+    const regime = market.payload.regime || t("no regime", "无状态");
+    const regimeText = market.sample
+      ? `${t("sample", "示例")} · ${regime}`
+      : regime;
     setStatus(
       () =>
         t(
-          `${market.payload.regime || "no regime"} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
-          `${market.payload.regime || "无状态"} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
+          `${regimeText} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
+          `${regimeText} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
         ),
     );
   } catch (error) {

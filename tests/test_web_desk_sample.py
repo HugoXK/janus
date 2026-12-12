@@ -76,3 +76,12 @@ def test_desk_cards_mark_their_fixture_and_drop_the_materialization_claim() -> N
 
     rotation = card_for('t("Sector map", "行业地图")')
     assert "sample: data.sectorSample" in rotation
+
+
+def test_the_masthead_status_marks_a_fixture_regime() -> None:
+    overview = _function("loadOverview")
+    assert "market.sample" in overview
+    assert "regimeText" in overview
+    # The chip text and the status prefix are the same literal reading.
+    assert 't("sample", "示例")' in overview
+    assert "`${t(\"sample\", \"示例\")} · ${regime}`" in overview
