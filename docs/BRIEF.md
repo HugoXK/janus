@@ -46,8 +46,13 @@ machine-readable form — for example `kind=regime`, `volatility`, `trend`,
 `breadth`, `benchmark`. An `insufficient data` line carries
 `kind: "insufficient"` with the section (`subject`), a stable `reason`
 (`no_open_thesis`, `no_watchlist`, `history_short`, `no_recent`) and the factual
-parameters behind it (`window`, `checked`, `observations`, `days`). It never
-carries a market value, so a reader cannot mistake an empty section for a
+parameters behind it (`window`, `checked`, `observations`, `days`). A
+`no_open_thesis` line also carries `recorded`, the number of beliefs visible at
+the cut that are not in an alerting state; zero and a positive count are
+different facts, and the console says so. A `thesis` value carries its
+`created_at`, and its first `falsifier` with `falsifier_count`, so the reader
+can see what would retire it without opening the ledger. An insufficient line
+never carries a market value, so a reader cannot mistake an empty section for a
 reading. The shape is additive: `text` and `source` remain the contract, and a
 consumer that does not recognise a shape ignores it.
 
