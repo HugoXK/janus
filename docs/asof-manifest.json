@@ -515,8 +515,14 @@
   "team add-caller": {
     "time_free": "Register a caller and name ``<home>/callers/<id>/janus.db``; never share a store \u2014 the workspace layout and caller stores are current state, not a time series"
   },
+  "team approvals": {
+    "as_of": "--as-of"
+  },
   "team audit export": {
     "as_of": "--as-of"
+  },
+  "team decide": {
+    "time_free": "Decide one pending approval in the store that owns it \u2014 the workspace layout and caller stores are current state, not a time series"
   },
   "team init": {
     "time_free": "Create the workspace marker without creating an account or a service \u2014 the workspace layout and caller stores are current state, not a time series"

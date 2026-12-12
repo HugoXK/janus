@@ -69,6 +69,34 @@ be the caller that approves it. `JANUS_MCP_REQUIRE_SEPARATE_APPROVER=0` is the
 documented downgrade and logs that it is in effect; leave it unset otherwise.
 Writes stay disabled unless `JANUS_MCP_WRITE_APPROVALS=1`.
 
+## One place to see and decide every caller's pending writes
+
+`janus mcp approvals` sees only the store the current token points at. In a
+shared workspace the pending requests are spread across every caller's store,
+so the workspace view reads all of them and writes decisions back where they
+belong:
+
+```bash
+janus team approvals --home ~/team
+janus team approvals --home ~/team --as-of 2026-02-02T12:00:00+00:00 --json
+janus team decide apv-... --approve --by bob --home ~/team
+```
+
+The list is read-only (`mode=ro`): it never creates a caller's database and
+never migrates one; a caller with no store is named `store_missing` on stderr
+instead of being silently skipped, and a file that cannot be read as a Janus
+store is named `store_unreadable`. Each row carries exactly `id`,
+`caller_id`, `tool`, `argument_hash`, `expires_at`, and `store` (a path inside
+the workspace, not an absolute one). `--as-of` reads an approval whose decision
+came later as still `pending`, the same truncation `janus mcp approvals` uses.
+
+`decide` writes the decision into the store that owns the approval and appends
+an audit row there whose `detail` reads `decided by <caller>`. Deciding your own
+request exits 2 with `self_approval_refused` and leaves the row pending;
+`--allow-self-approval` is the documented downgrade and records
+`self_approval_override` in the audit detail, so the exception is visible in the
+trail rather than inferred.
+
 ## One export for every caller's audit trail
 
 Each caller owns a store, so "who approved what" is spread across files. The
