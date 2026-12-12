@@ -104,6 +104,31 @@ def test_diagnosis_refuses_a_naive_cut(base_url) -> None:
     assert excinfo.value.code == 400
 
 
+def test_narrate_returns_cited_template_sentences(base_url) -> None:
+    payload = _get(
+        f"{base_url}/api/narrate?entity_id=ACME&as_of=2026-01-02T00%3A00%3A00%2B00%3A00"
+    )
+
+    assert payload["entity_id"] == "ACME"
+    assert payload["provider"] == "template"
+    assert payload["coverage"] == 1.0
+    assert payload["refused"] == []
+    assert payload["sentences"]
+    assert all(sentence["citations"] for sentence in payload["sentences"])
+    # The route narrates the brief; it does not return the brief or a path.
+    assert "sections" not in payload
+    assert "database" not in json.dumps(payload).lower()
+
+
+def test_narrate_requires_an_entity_and_an_aware_cut(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as missing:
+        _get(f"{base_url}/api/narrate")
+    assert missing.value.code == 400
+    with pytest.raises(urllib.error.HTTPError) as naive:
+        _get(f"{base_url}/api/narrate?entity_id=ACME&as_of=2026-01-02T00:00:00")
+    assert naive.value.code == 400
+
+
 def test_as_of_query(base_url) -> None:
     rows = _get(
         f"{base_url}/api/as_of?entity_id=ACME&as_of=2026-01-03T00:00:00%2B00:00"
@@ -325,6 +350,9 @@ def _assert_token_contract(token: str) -> None:
         assert excinfo.value.code == 401
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             _get(f"{url}/api/diagnosis")
+        assert excinfo.value.code == 401
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/narrate?entity_id=ACME")
         assert excinfo.value.code == 401
         assert _get(f"{url}/api/theses", token=token) == []
     finally:

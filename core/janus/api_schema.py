@@ -81,6 +81,18 @@ def openapi_document() -> dict[str, Any]:
                 "responses": json_response,
             }
         },
+        "/api/narrate": {
+            "get": {
+                "summary": "Offline template narration of a cited entity brief",
+                "security": security,
+                "parameters": [
+                    {"name": "entity_id", "in": "query", "required": True, "schema": {"type": "string"}},
+                    {"name": "benchmark", "in": "query", "schema": {"type": "string"}},
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
+        },
         "/api/snapshot": {
             "get": {
                 "summary": "Hash-addressed as-of observation snapshot",

@@ -712,11 +712,15 @@ async function loadEntity({ force = false } = {}) {
 
   const cut = state.asOf ? `&as_of=${encodeURIComponent(toApiValue(state.asOf))}` : "";
   try {
-    const [snapshot, brief] = await Promise.all([
+    const [snapshot, brief, narration] = await Promise.all([
       api(`/api/snapshot?entity_id=${encodeURIComponent(state.entity)}${cut}`, { signal: controller.signal }),
       api(`/api/brief?entity_id=${encodeURIComponent(state.entity)}${cut}&limit=20`, { signal: controller.signal }),
+      api(
+        `/api/narrate?entity_id=${encodeURIComponent(state.entity)}&benchmark=SPY${cut}`,
+        { signal: controller.signal },
+      ).catch(() => null),
     ]);
-    state.entityData = { snapshot, brief };
+    state.entityData = { snapshot, brief, narration };
     state.entityKey = key;
     renderEntity();
     const visibleTheses = (brief.theses || []).filter((item) => item.entity_id === state.entity).length;
@@ -786,6 +790,56 @@ function forecastTable(forecasts) {
   }
   table.append(tbody);
   return el("div", { class: "table-scroll" }, table);
+}
+
+function entityNarrationCard(narration) {
+  const sentences = Array.isArray(narration?.sentences) ? narration.sentences : [];
+  if (sentences.length === 0) return null;
+  // The template copies the fact with its provenance bracket. The chips below
+  // already name those citations, so the duplicate bracket is removed from the
+  // prose; the sentence still carries every citation.
+  const prose = (text) =>
+    String(text || "").replace(/\s*\[source=[^\]]*\]\s*$/, "").trim();
+  const sheet = card(
+    t("Read-out", "叙述"),
+    t("Offline template · every sentence cites a stored fact", "离线模板 · 每句都引用已存储事实"),
+  );
+  const groups = new Map();
+  for (const sentence of sentences) {
+    const key = sentence.section || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(sentence);
+  }
+  for (const [section, items] of groups) {
+    if (section) sheet.append(el("p", { class: "kicker", text: section }));
+    const list = el("ul", { class: "narration-list" });
+    for (const item of items) {
+      const citations = Array.isArray(item.citations) ? item.citations : [];
+      list.append(
+        el("li", {},
+          el("p", { class: "narration-text", text: prose(item.text) }),
+          el("p", { class: "narration-cites" },
+            ...citations.map((citation) => el("code", { text: String(citation) })),
+          ),
+        ),
+      );
+    }
+    sheet.append(list);
+  }
+  const coverage = Number(narration.coverage);
+  sheet.append(
+    el("p", { class: "chart-caption" },
+      el("span", {
+        text: t(
+          `coverage ${Number.isFinite(coverage) ? coverage.toFixed(2) : "—"}`,
+          `覆盖率 ${Number.isFinite(coverage) ? coverage.toFixed(2) : "—"}`,
+        ),
+      }),
+      el("span", { text: t(`provider ${narration.provider || "template"}`, `provider ${narration.provider || "template"}`) }),
+      el("span", { text: t("read-only", "只读") }),
+    ),
+  );
+  return sheet;
 }
 
 function renderEntity() {
@@ -868,6 +922,9 @@ function renderEntity() {
 
   const grid = el("div", { class: "entity-grid" });
   const main = el("div", { class: "entity-main" });
+
+  const readout = entityNarrationCard(data.narration);
+  if (readout) main.append(readout);
 
   if (priceRows.length >= 2) {
     const spark = priceSparkline(priceRows.map((row) => ({ at: row.published_at, value: row.value.close })));
