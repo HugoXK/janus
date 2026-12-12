@@ -216,6 +216,13 @@ Release v0.2.0
   wins over layout `display`, so an empty state no longer leaves stale columns
   visible. `/api/brief` accepts `?limit=`, and `/api/forecasts` adds
   `settled_at` only when the settlement is inside the cut.
+- Web console: the desk has a **Belief alerts** card. `/api/theses` already
+  returned every visible belief with its status, but the desk drew only the
+  five newest, so a `weakened` belief written last month was buried under four
+  `active` ones written yesterday. The card lists only `strengthened` and
+  `weakened` beliefs (weakened first, then newest), names the first falsifier,
+  counts alerts against the visible beliefs, and distinguishes "no belief is
+  stored" from "beliefs are stored, none alerting" (#867).
 - Web console: language and theme are first-class preferences. Every chrome
   string ships both readings (`data-en`/`data-zh`); choosing 中文 relabels
   navigation, filters, buttons, empty states, placeholders, aria text, chart
