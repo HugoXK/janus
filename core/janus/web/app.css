@@ -1593,6 +1593,8 @@ progress::-moz-progress-bar { background: var(--teal); }
   line-height: 1.5;
 }
 .readout-thesis-statement a { color: var(--ink); }
+.readout-probs { margin-top: 6px; }
+.readout-probs .kicker { flex-basis: 100%; margin-bottom: 1px; }
 .readout-falsifier {
   margin: 8px 0 0;
   padding-left: 11px;

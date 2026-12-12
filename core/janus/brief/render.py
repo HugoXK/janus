@@ -16,7 +16,7 @@ from typing import Any, Sequence
 import pandas as pd
 
 from ..analysis.regime import classify_regime, realized_volatility, trend_strength
-from ..memory.models import ObservationKind, Thesis, ThesisStatus
+from ..memory.models import ObservationKind, Prediction, Thesis, ThesisStatus
 from ..memory.store import JanusStore
 
 SECTIONS = ("regime", "breadth", "watchlist changes", "thesis alerts")
@@ -302,7 +302,11 @@ def _changes_section(
     return {"name": "watchlist changes", "lines": lines}
 
 
-def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]:
+def _thesis_section(
+    theses: Sequence[Thesis],
+    as_of: datetime,
+    predictions: Sequence[Prediction] = (),
+) -> dict[str, Any]:
     stamp = _stamp(as_of)
     # ``created_at`` is when the system came to believe it: a thesis written
     # after ``as_of`` about an earlier date is still lookahead.
@@ -315,6 +319,13 @@ def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]
         (thesis for thesis in visible if thesis.status in ALERT_STATUSES),
         key=lambda thesis: (thesis.entity_id, thesis.id),
     )
+    # A belief alert is more useful with the probabilities recorded against
+    # it. Only predictions visible at the same cut count, and the same
+    # lookahead rule applies to their ``created_at``.
+    recorded: dict[str, list[Prediction]] = {}
+    for prediction in predictions:
+        if prediction.as_of <= as_of and prediction.created_at <= as_of:
+            recorded.setdefault(prediction.thesis_id, []).append(prediction)
     if not alerts:
         # A closed record is not an alert, but it is still evidence. Saying
         # "no belief" would erase it; the count lets the reader point at the
@@ -359,6 +370,20 @@ def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]
         if thesis.falsifiers:
             values["falsifier"] = thesis.falsifiers[0]
             values["falsifier_count"] = len(thesis.falsifiers)
+        related = sorted(
+            recorded.get(thesis.id, []),
+            key=lambda prediction: (prediction.horizon, prediction.target, prediction.id),
+        )
+        if related:
+            values["probabilities"] = [
+                {
+                    "target": prediction.target,
+                    "horizon": prediction.horizon,
+                    "probability": prediction.probability,
+                }
+                for prediction in related[:4]
+            ]
+            values["probabilities_total"] = len(related)
         lines.append(_fact(text, source, stamp, values))
     return {"name": "thesis alerts", "lines": lines}
 
@@ -387,7 +412,9 @@ def render_market_brief(
             _regime_section(store, as_of, benchmark, breadth["value"]),
             _breadth_section(breadth, as_of),
             _changes_section(store, as_of, entities),
-            _thesis_section(store.list_theses(), as_of),
+            _thesis_section(
+                store.list_theses(), as_of, store.list_predictions(as_of=as_of)
+            ),
         ],
     }
 

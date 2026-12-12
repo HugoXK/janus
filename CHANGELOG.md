@@ -12,7 +12,8 @@ Release v0.2.0
   `key=value` text. Known facts carry a structured `values` block, and the page
   draws a regime badge with volatility/trend/breadth/benchmark metrics, a
   breadth meter with its above/covered counts, a watchlist-change row and a
-  thesis row. An empty section draws a localized block that names what is
+  thesis row, including the predictions recorded against the belief. An empty
+  section draws a localized block that names what is
   missing at that cut — no belief, no watchlist, too little history, nothing
   in the window — and a belief empty state links to the ledger. Unknown or
   provider prose falls back to the cited sentence, and every block keeps its
