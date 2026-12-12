@@ -797,16 +797,13 @@ function forecastTable(forecasts) {
   return el("div", { class: "table-scroll" }, table);
 }
 
-const READOUT_SECTIONS = {
-  regime: ["Regime", "市场状态"],
-  breadth: ["Breadth", "广度"],
-  "watchlist changes": ["Watchlist changes", "关注变化"],
-  "thesis alerts": ["Thesis alerts", "信念提醒"],
-};
-
 function readoutSectionLabel(section) {
-  const labels = READOUT_SECTIONS[String(section || "").toLowerCase()];
-  return labels ? t(labels[0], labels[1]) : section;
+  const key = String(section || "").toLowerCase();
+  if (key === "regime") return t("Regime", "市场状态");
+  if (key === "breadth") return t("Breadth", "广度");
+  if (key === "watchlist changes") return t("Watchlist changes", "关注变化");
+  if (key === "thesis alerts") return t("Thesis alerts", "信念提醒");
+  return section;
 }
 
 function readoutMetric(label, value, note) {
