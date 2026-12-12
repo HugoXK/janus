@@ -39,8 +39,16 @@ def _num(value: float, places: int = 2) -> str:
     return f"{value:.{places}f}"
 
 
-def _fact(text: str, source: str | None, as_of: str) -> dict[str, Any]:
-    return {"text": text, "source": source, "as_of": as_of}
+def _fact(
+    text: str,
+    source: str | None,
+    as_of: str,
+    values: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    fact = {"text": text, "source": source, "as_of": as_of}
+    if values is not None:
+        fact["values"] = values
+    return fact
 
 
 def _insufficient(what: str, as_of: str) -> dict[str, Any]:
@@ -126,7 +134,15 @@ def _breadth_section(reading: dict[str, Any], as_of: datetime) -> dict[str, Any]
         detail += f"; {len(reading['missing'])} without {TREND_WINDOW} daily closes"
     source = ",".join(reading["ids"])
     text = f"breadth={_num(reading['value'], 3)} ({detail}) [source={source} as_of={stamp}]"
-    return {"name": "breadth", "lines": [_fact(text, source, stamp)]}
+    values = {
+        "kind": "breadth",
+        "value": reading["value"],
+        "above": len(reading["above"]),
+        "covered": reading["covered"],
+        "missing": len(reading["missing"]),
+        "window": TREND_WINDOW,
+    }
+    return {"name": "breadth", "lines": [_fact(text, source, stamp, values)]}
 
 
 def _regime_section(
@@ -150,16 +166,27 @@ def _regime_section(
     volatility = float(realized_volatility(close, VOLATILITY_WINDOW).dropna().iloc[-1])
     trend = float(trend_strength(close).dropna().iloc[-1])
     # 0.5 is classify_regime's own "no breadth evidence" default.
+    breadth_value = 0.5 if breadth is None else breadth
     label = classify_regime(
-        volatility=volatility, trend=trend, breadth=0.5 if breadth is None else breadth
+        volatility=volatility, trend=trend, breadth=breadth_value
     )
     source = points[-1][2]
     text = (
         f"regime={label} volatility={_num(volatility)} trend={_num(trend)} "
-        f"breadth={_num(0.5 if breadth is None else breadth, 3)} benchmark={benchmark} "
+        f"breadth={_num(breadth_value, 3)} benchmark={benchmark} "
         f"[source={source} as_of={stamp}]"
     )
-    return {"name": "regime", "lines": [_fact(text, source, stamp)]}
+    values = {
+        "kind": "regime",
+        "regime": label,
+        "volatility": volatility,
+        "trend": trend,
+        "breadth": breadth_value,
+        "benchmark": benchmark,
+        "trend_window": TREND_WINDOW,
+        "volatility_window": VOLATILITY_WINDOW,
+    }
+    return {"name": "regime", "lines": [_fact(text, source, stamp, values)]}
 
 
 def _changes_section(
@@ -186,11 +213,18 @@ def _changes_section(
             if row.kind is ObservationKind.price and "close" in row.value
         )
         change = ""
+        close_value: float | None = None
+        change_pct: float | None = None
         if len(prices) >= 2 and prices[0][1]:
-            percent = (prices[-1][1] / prices[0][1] - 1.0) * 100.0
-            change = f"; close {_num(prices[-1][1])} change_7d={_num(percent)}%"
+            change_pct = (prices[-1][1] / prices[0][1] - 1.0) * 100.0
+            close_value = prices[-1][1]
+            change = (
+                f"; close {_num(close_value)} change_{CHANGE_DAYS}d="
+                f"{_num(change_pct)}%"
+            )
         elif prices:
-            change = f"; close {_num(prices[-1][1])}"
+            close_value = prices[-1][1]
+            change = f"; close {_num(close_value)}"
         source = (
             ",".join(dict.fromkeys([prices[0][2], prices[-1][2]]))
             if prices
@@ -200,7 +234,16 @@ def _changes_section(
             f"{entity_id}: {len(rows)} observations in the {CHANGE_DAYS} days to {stamp} "
             f"({kinds}){change} [source={source} as_of={stamp}]"
         )
-        lines.append(_fact(text, source, stamp))
+        values = {
+            "kind": "entity_change",
+            "entity_id": entity_id,
+            "count": len(rows),
+            "days": CHANGE_DAYS,
+            "kinds": dict(counts),
+            "close": close_value,
+            "change_pct": change_pct,
+        }
+        lines.append(_fact(text, source, stamp, values))
 
     if not lines:
         what = (
@@ -240,7 +283,15 @@ def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]
             f"horizon={thesis.horizon}: {thesis.statement} "
             f"[source={source} as_of={_stamp(thesis.as_of)}]"
         )
-        lines.append(_fact(text, source, stamp))
+        values = {
+            "kind": "thesis",
+            "entity_id": thesis.entity_id,
+            "thesis_id": thesis.id,
+            "status": thesis.status.value,
+            "horizon": thesis.horizon,
+            "statement": thesis.statement,
+        }
+        lines.append(_fact(text, source, stamp, values))
     return {"name": "thesis alerts", "lines": lines}
 
 

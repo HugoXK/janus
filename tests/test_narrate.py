@@ -400,3 +400,32 @@ def test_the_provider_key_is_not_a_command_line_option(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert "sk-test" not in result.output
+
+
+def test_template_narration_passes_structured_values_through() -> None:
+    payload = _payload()
+    payload["sections"][0]["lines"][0]["values"] = {
+        "kind": "regime",
+        "regime": "risk-on",
+        "volatility": 0.12,
+        "trend": 0.71,
+        "breadth": 0.625,
+        "benchmark": "SPY",
+    }
+
+    result = template_narration(payload)
+
+    assert result["sentences"][0]["values"]["kind"] == "regime"
+    assert result["sentences"][0]["values"]["regime"] == "risk-on"
+    # A section without structured values still narrates as prose only.
+    assert "values" not in result["sentences"][1]
+    assert result["sentences"][0]["citations"] == ["obs-1"]
+
+
+def test_template_narration_ignores_a_non_object_values_block() -> None:
+    payload = _payload()
+    payload["sections"][0]["lines"][0]["values"] = ["not", "a", "mapping"]
+
+    result = template_narration(payload)
+
+    assert "values" not in result["sentences"][0]
