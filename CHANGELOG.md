@@ -169,6 +169,12 @@ Release v0.2.0
   a chosen entity, so the missing-`entity_id` 400 and its useless Retry button
   are gone; a chosen entity survives view changes and a missing vector still
   reads as `not_materialized` (#845).
+- Brief: `thesis alerts` follows the watchlist. The section read every open
+  thesis in the store, so a brief for one entity listed beliefs about other
+  names — on the entity page's read-out, 60 unrelated beliefs against none for
+  the entity. A non-empty watchlist now scopes the section; an unscoped brief
+  (no `--watchlist`, no `[data] watchlist`) still reads the whole store, and
+  the empty-section line says which of the two it is (#863).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the

@@ -305,9 +305,15 @@ def _changes_section(
 def _thesis_section(
     theses: Sequence[Thesis],
     as_of: datetime,
+    entities: Sequence[str] = (),
     predictions: Sequence[Prediction] = (),
 ) -> dict[str, Any]:
     stamp = _stamp(as_of)
+    # A brief is about its watchlist. An alert about an entity the brief does
+    # not cover buries the ones it does — on the entity page it listed every
+    # open belief in the store. An empty watchlist keeps the store-wide read.
+    scope = set(entities)
+    theses = [thesis for thesis in theses if not scope or thesis.entity_id in scope]
     # ``created_at`` is when the system came to believe it: a thesis written
     # after ``as_of`` about an earlier date is still lookahead.
     visible = [
@@ -330,11 +336,11 @@ def _thesis_section(
         # A closed record is not an alert, but it is still evidence. Saying
         # "no belief" would erase it; the count lets the reader point at the
         # beliefs that exist.
+        where = f"for the watchlist at or before {stamp}" if scope else f"stored at or before {stamp}"
         what = (
-            f"no open thesis stored at or before {stamp} "
-            f"({len(visible)} recorded, none open)"
+            f"no open thesis {where} ({len(visible)} recorded, none open)"
             if visible
-            else f"no open thesis stored at or before {stamp}"
+            else f"no open thesis {where}"
         )
         return {
             "name": "thesis alerts",
@@ -413,7 +419,10 @@ def render_market_brief(
             _breadth_section(breadth, as_of),
             _changes_section(store, as_of, entities),
             _thesis_section(
-                store.list_theses(), as_of, store.list_predictions(as_of=as_of)
+                store.list_theses(),
+                as_of,
+                entities,
+                store.list_predictions(as_of=as_of),
             ),
         ],
     }
