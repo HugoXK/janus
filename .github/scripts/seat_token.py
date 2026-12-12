@@ -105,11 +105,13 @@ HASH_HEX_LEN = 64
 # one of them is the #393 failure mode: an account is not a seat.
 ACCOUNT_LOGINS = frozenset({"hugoxk", "hugoxk-bot"})
 
-# The reviewer seats this repo recognises (#557 AC9). One in-repo list, imported
-# by both callers; the merge path never reads a tree-external roster, so a seat
-# that exists only in a chat note has no authority here. The two names are the
-# ones production claims have used (`#491`'s T3 pair, `#506`).
-REVIEWER_SEATS = ("Janus Reviewer 1", "Janus Reviewer 2")
+# The reviewer seats this repo recognises (#557 AC9, #843). One in-repo list,
+# imported by both callers; the merge path never reads a tree-external roster,
+# so a seat that exists only in a chat note has no authority here. The names are
+# the ones production claims have used (`#491`'s T3 pair, `#506`, and the third
+# seat summarised in #843). Keep this a literal tuple: a gate that derives the
+# roster from a mutable file would let the file mint a seat.
+REVIEWER_SEATS = ("Janus Reviewer 1", "Janus Reviewer 2", "Janus Reviewer 3")
 
 # Who may publish a seat claim: the main account the Lead already posts handoff
 # comments from. It must stay disjoint from the account that signs verdicts
