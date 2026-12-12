@@ -30,10 +30,13 @@ single-entity view described in `docs/BRIEF_SCHEDULE.md`.
 | `regime` | benchmark daily closes | `classify_regime` from 20-day volatility, 50/200 trend, and the breadth value |
 | `breadth` | each watchlist entity's closes | share of covered entities above their 200-day moving average |
 | `watchlist changes` | every observation kind in the trailing 7 days | count per kind, plus the 7-day close change when prices exist |
-| `thesis alerts` | stored theses | open theses (`active`, `strengthened`, `weakened`) with entity, id, horizon, statement |
+| `thesis alerts` | open theses about a watchlist entity | open theses (`active`, `strengthened`, `weakened`) with entity, id, horizon, statement |
 
 A thesis counts only when both `as_of` and `created_at` are at or before the
 brief's `as_of`: a belief written later about an earlier date is lookahead.
+`thesis alerts` follows the watchlist: a belief about an entity the brief does
+not cover is not an alert for it. With no watchlist (no `--watchlist` and no
+`[data] watchlist`) the section reads the whole store.
 
 ## Sources and determinism
 
