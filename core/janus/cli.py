@@ -681,15 +681,31 @@ def _quickstart_real(
                     store.close()
         typer.echo(f"ingested:      {stored} stored, {failed} failed")
         if failed and stored == 0:
+            # A second run over an already-populated store can fail every fetch
+            # and still have a drawable desk. Only abort when there is nothing
+            # to draw, not merely because this pass stored no new row.
+            store = _open_store(db or settings.database)
+            try:
+                existing = bool(
+                    set(wanted) & set(store.entities_with_observations_as_of(now))
+                )
+            finally:
+                store.close()
+            if not existing:
+                typer.echo(
+                    "error [ingest]: no row was stored; fix the source and rerun",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
             typer.echo(
-                "error [ingest]: no row was stored; fix the source and rerun",
-                err=True,
+                "note:          source stored nothing new; continuing with the "
+                "rows already in the store"
             )
-            raise typer.Exit(code=1)
         if failed:
             typer.echo(
                 f"warning:       {failed} entity(s) are still in the dead-letter "
-                f"queue; the desk is drawn from the {stored} stored rows",
+                f"queue; the stored rows are kept and the panels are built from "
+                f"what is visible",
                 err=True,
             )
             names = ",".join(failed_entities) if failed_entities else "<failed entities>"
@@ -750,18 +766,50 @@ def _quickstart_real(
         typer.echo(f"panel:market   {market_digest}")
 
         if sectors:
-            try:
-                sector_digest = _materialize_panel(
-                    store,
-                    SECTOR_PANEL_ENTITY,
-                    stamp,
-                    benchmark=benchmark,
-                    sectors=sectors,
+            # A sector whose history is too short is dropped from this run, not
+            # promoted into a failed command. The market panel above already
+            # drew the desk from what is visible, so a single thin symbol must
+            # not take that desk away; the next ingest can fill it in.
+            from .analysis.panel_features import (
+                MIN_SECTOR_OBSERVATIONS,
+                price_frame,
+            )
+
+            usable: list[tuple[str, str]] = []
+            dropped: list[str] = []
+            for symbol, name in sectors:
+                rows = len(price_frame(store, symbol, stamp))
+                if rows >= MIN_SECTOR_OBSERVATIONS:
+                    usable.append((symbol, name))
+                else:
+                    dropped.append(f"{symbol} ({rows} of {MIN_SECTOR_OBSERVATIONS})")
+            if dropped:
+                typer.echo(
+                    "panel:sector   dropped: "
+                    + ", ".join(dropped)
+                    + " visible closes; the rest of the desk is unchanged"
                 )
-            except ValueError as exc:
-                typer.echo(f"error [panel:sector]: {exc}", err=True)
-                raise typer.Exit(code=2) from exc
-            typer.echo(f"panel:sector   {sector_digest}")
+            if not usable:
+                typer.echo(
+                    "panel:sector   skipped: no sector ETF has "
+                    f"{MIN_SECTOR_OBSERVATIONS} visible closes at this cut"
+                )
+            else:
+                try:
+                    sector_digest = _materialize_panel(
+                        store,
+                        SECTOR_PANEL_ENTITY,
+                        stamp,
+                        benchmark=benchmark,
+                        sectors=usable,
+                    )
+                except ValueError as exc:
+                    # The market panel was written. Refusing here would exit 2
+                    # after the command printed that the desk was drawn, so a
+                    # sector-only failure is named and skipped instead (#837).
+                    typer.echo(f"panel:sector   skipped: {exc}", err=True)
+                else:
+                    typer.echo(f"panel:sector   {sector_digest}")
         else:
             requested = any(symbol in wanted for symbol, _ in SECTOR_ETFS)
             reason = (

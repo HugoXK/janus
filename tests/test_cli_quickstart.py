@@ -421,4 +421,109 @@ def test_quickstart_real_still_draws_the_desk_after_a_partial_ingest(
     finally:
         store.close()
     assert sector is not None
-    assert "XLV" not in sector["features"]["sectors"]
+    names = {row["sector"] for row in sector["features"]["sectors"]}
+    assert "Health Care" not in names
+    assert "Consumer Discretionary" not in names
+    assert "Technology" in names
+
+
+def test_quickstart_real_drops_a_thin_sector_instead_of_failing(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    refused: set[str] = set()
+    first_pass = {"XLB", "XLC", "XLRE", "XLV", "XLY"}
+
+    class _ThinRetry(_FakePrices):
+        """Five symbols 429 once; the retry restores all but a thin one."""
+
+        def fetch(self, entity_id, start, end):  # type: ignore[no-untyped-def]
+            if entity_id in first_pass and entity_id not in refused:
+                refused.add(entity_id)
+                raise RuntimeError("rate limited")
+            if entity_id == "XLRE":
+                # The retry succeeded, but only 33 daily rows came back. That is
+                # below the 84-close rotation window, so the sector is dropped
+                # by name while the other ten still draw.
+                self.sessions = 33
+            return super().fetch(entity_id, start, end)
+
+    monkeypatch.setattr(
+        "janus.data.registry.build_source", lambda *args, **kwargs: _ThinRetry()
+    )
+    path = tmp_path / "janus.db"
+
+    result = runner.invoke(
+        app,
+        [
+            "quickstart",
+            "--real",
+            "--db",
+            str(path),
+            "--start",
+            "2025-01-01",
+            "--end",
+            "2026-01-02",
+            "--no-stocks",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "error [panel:sector]" not in result.output
+    assert "panel:sector   dropped: XLRE (33 of 84)" in result.output
+    assert "panel:market   " in result.output
+    assert "panel:sector   " in result.output
+
+    store = JanusStore(path)
+    try:
+        sector = FeatureStore(store).snapshot(
+            "panel:sector", datetime(2026, 1, 3, tzinfo=timezone.utc)
+        )
+    finally:
+        store.close()
+    assert sector is not None
+    names = {row["sector"] for row in sector["features"]["sectors"]}
+    assert "Real Estate" not in names
+    assert "Technology" in names
+
+
+def test_quickstart_real_second_run_survives_a_total_fetch_failure(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    mode = {"fail": False}
+
+    class _MaybeFails(_FakePrices):
+        def fetch(self, entity_id, start, end):  # type: ignore[no-untyped-def]
+            if mode["fail"]:
+                raise RuntimeError("rate limited")
+            return super().fetch(entity_id, start, end)
+
+    monkeypatch.setattr(
+        "janus.data.registry.build_source", lambda *args, **kwargs: _MaybeFails()
+    )
+    path = tmp_path / "janus.db"
+    argv = [
+        "quickstart",
+        "--real",
+        "--db",
+        str(path),
+        "--start",
+        "2025-01-01",
+        "--end",
+        "2026-01-02",
+        "--no-stocks",
+    ]
+
+    first = runner.invoke(app, argv)
+    assert first.exit_code == 0, first.output
+
+    # A second run whose every fetch fails still has a drawable desk: the hard
+    # abort is for an empty store, not for a pass that stored no new row.
+    mode["fail"] = True
+    second = runner.invoke(app, argv)
+
+    assert second.exit_code == 0, second.output
+    assert "note:          source stored nothing new" in second.output
+    assert "continuing with the rows already in the store" in second.output
+    assert "panel:market   " in second.output
