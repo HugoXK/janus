@@ -22,6 +22,9 @@ dist/
 # Janus local data
 .janus/
 /data/
+# Local seat-token preimages (`.artifacts/seat-tokens/`) are minted per machine
+# and must never reach a commit; nothing under `.artifacts/` is tracked (#828).
+.artifacts/
 *.db
 *.sqlite
 *.sqlite3
