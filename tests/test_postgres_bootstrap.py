@@ -1,5 +1,7 @@
 """The Postgres v1 bootstrap: static DDL and an optional live smoke test."""
 
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -12,9 +14,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "postgres_bootstrap.py"
 
 
-def _run(*args: str) -> subprocess.CompletedProcess[str]:
+def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     cmd = [sys.executable, str(SCRIPT), *args]
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return subprocess.run(cmd, capture_output=True, text=True, check=False,
+                          env={**os.environ, **(env or {})})
 
 
 def test_emit_prints_the_v1_tables_without_sqlite_only_syntax() -> None:
@@ -79,3 +82,79 @@ def test_apply_is_idempotent_on_a_live_database() -> None:
         assert cursor.fetchone()[0] == 1
         cursor.execute("SELECT to_regclass('public.observation') IS NOT NULL")
         assert cursor.fetchone()[0] is True
+
+
+def _manifest() -> dict:
+    result = _run("--emit", "--manifest")
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _emitted_statements() -> list[str]:
+    return [part.strip() for part in _run("--emit").stdout.split(";") if part.strip()]
+
+
+def test_emit_manifest_is_one_json_object_without_sql() -> None:
+    result = _run("--emit", "--manifest")
+    assert result.returncode == 0, result.stderr
+    document = json.loads(result.stdout)
+    assert set(document) == {"schema_version", "statements", "manifest_sha256"}
+    assert document["schema_version"] == 1
+    assert result.stdout.count("\n") == 1 and ";" not in result.stdout
+    assert len(document["statements"]) == len(_emitted_statements())
+    for index, entry in enumerate(document["statements"]):
+        assert entry["index"] == index
+        assert set(entry) == {"index", "sha256", "head"}
+        assert len(entry["sha256"]) == 64
+        int(entry["sha256"], 16)
+        assert len(entry["head"]) <= 60 and "\n" not in entry["head"]
+
+
+def test_manifest_digests_cover_the_statement_text_and_canonical_body() -> None:
+    document = _manifest()
+    for entry, text in zip(document["statements"], _emitted_statements(), strict=True):
+        assert entry["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+        assert entry["head"] == text.replace("\n", " ")[:60]
+    body = {"schema_version": document["schema_version"], "statements": document["statements"]}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    assert document["manifest_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def test_manifest_is_stable_across_runs_and_environments() -> None:
+    first = _run("--emit", "--manifest", env={"PYTHONHASHSEED": "0", "LC_ALL": "C"})
+    second = _run("--emit", "--manifest", env={"PYTHONHASHSEED": "12345", "LC_ALL": "C.UTF-8"})
+    assert first.stdout == second.stdout
+
+
+def test_verify_accepts_the_checked_in_manifest() -> None:
+    result = _run("--verify")
+    assert result.returncode == 0, result.stderr
+    assert "15 statements match" in result.stdout
+
+
+def test_verify_names_the_first_drifted_statement(tmp_path: Path) -> None:
+    document = _manifest()
+    document["statements"][5]["sha256"] = "0" * 64
+    target = tmp_path / "manifest.json"
+    target.write_text(json.dumps(document))
+    result = _run("--verify", str(target))
+    assert result.returncode == 1
+    assert "statement 5 drifted" in result.stderr
+    assert document["statements"][5]["head"][:20] in result.stderr
+
+
+def test_verify_names_a_statement_missing_from_the_manifest(tmp_path: Path) -> None:
+    document = _manifest()
+    dropped = document["statements"].pop()
+    target = tmp_path / "manifest.json"
+    target.write_text(json.dumps(document))
+    result = _run("--verify", str(target))
+    assert result.returncode == 1
+    assert f"statement {dropped['index']} is missing" in result.stderr
+    assert dropped["head"][:20] in result.stderr
+
+
+def test_verify_refuses_an_unreadable_manifest(tmp_path: Path) -> None:
+    result = _run("--verify", str(tmp_path / "missing.json"))
+    assert result.returncode == 2
+    assert "cannot read" in result.stderr
