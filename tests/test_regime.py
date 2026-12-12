@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from janus.analysis.regime import (
     classify_regime,
@@ -10,6 +11,11 @@ from janus.analysis.regime import (
     regime_features,
     trend_strength,
     volatility_percentile,
+)
+from janus.analysis.regime_source import (
+    RULE_BASED_SOURCE,
+    UnknownRegimeSource,
+    resolve_regime_source,
 )
 
 
@@ -33,6 +39,20 @@ def test_realized_volatility_and_trend_strength() -> None:
 
     assert float(volatility.dropna().iloc[-1]) >= 0.0
     assert float(trend.dropna().iloc[-1]) > 0.0
+
+
+def test_rule_based_is_the_default_regime_source() -> None:
+    close = _uptrend()
+    breadth = pd.Series(0.8, index=close.index)
+
+    assert resolve_regime_source() is RULE_BASED_SOURCE
+    assert RULE_BASED_SOURCE.qualified == "rule_based@1.0.0"
+
+    latest = latest_regime(close, breadth)
+    assert latest["regime_source"] == "rule_based"
+    assert latest["regime_version"] == "1.0.0"
+    with pytest.raises(UnknownRegimeSource):
+        resolve_regime_source("change-point-v9")
 
 
 def test_regime_features_and_latest_regime() -> None:

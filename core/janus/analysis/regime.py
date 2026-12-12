@@ -6,6 +6,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .regime_source import resolve_regime_source
+
 
 def realized_volatility(
     close: pd.Series, window: int = 20, annualization: int = 252
@@ -77,13 +79,26 @@ def volatility_percentile(close: pd.Series, window: int = 20, lookback: int = 25
 
 
 def latest_regime(
-    close: pd.Series, breadth: Optional[pd.Series] = None
+    close: pd.Series,
+    breadth: Optional[pd.Series] = None,
+    *,
+    regime_model: Optional[str] = None,
 ) -> dict[str, float | str]:
+    """Latest label and features, plus the labeller's name and version.
+
+    ``regime_model`` is the opt-in switch behind the existing dashboard field:
+    omitted (the default) means the rule-based labeller; a registered name or
+    ``name@version`` selects that labeller instead.
+    """
+
     frame = regime_features(close, breadth)
+    source = resolve_regime_source(regime_model)
     latest = frame.dropna(subset=["volatility", "trend"]).tail(1)
     if latest.empty:
         return {
             "regime": "unknown",
+            "regime_source": source.name,
+            "regime_version": source.version,
             "volatility": float("nan"),
             "trend": float("nan"),
             "breadth": 0.5,
@@ -92,6 +107,8 @@ def latest_regime(
     row = latest.iloc[0]
     return {
         "regime": str(row["regime"]),
+        "regime_source": source.name,
+        "regime_version": source.version,
         "volatility": float(row["volatility"]),
         "trend": float(row["trend"]),
         "breadth": float(row["breadth"]),
