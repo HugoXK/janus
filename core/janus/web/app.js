@@ -2408,6 +2408,91 @@ function renderOverview() {
   deskRail.append(watch, coverage);
   grid.append(deskRail);
 
+/* A first read, not a scroll. The ledger is the full list. */
+const ALERT_LIMIT = 8;
+
+function beliefRow(thesis, forecasts, withFalsifier = false) {
+  const related = forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
+  const item = el("li", {});
+  item.append(
+    el("time", { datetime: thesis.created_at, text: displayDate(thesis.created_at) }),
+    el("div", { class: "belief-body" },
+      el("p", { class: "belief-statement" },
+        el("a", { href: `#/thesis/${encodeURIComponent(thesis.id)}`, text: thesis.statement }),
+      ),
+      el("div", { class: "entry-meta" },
+        el("a", { href: `#/entity/${encodeURIComponent(thesis.entity_id)}`, text: thesis.entity_id || "—" }),
+        el("span", { text: thesis.horizon || t("no horizon", "无期限") }),
+        el("span", { text: t(`${related.length} probs`, `${related.length} 概率`) }),
+        el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
+      ),
+      withFalsifier && thesis.falsifiers && thesis.falsifiers.length
+        ? el("p", { class: "belief-falsifier" },
+            el("span", { class: "kicker", text: t("retired if ", "反证条件 ") }),
+            thesis.falsifiers[0],
+            thesis.falsifiers.length > 1
+              ? el("span", { class: "belief-falsifier-more", text: t(`+${thesis.falsifiers.length - 1} more`, `另 ${thesis.falsifiers.length - 1} 条`) })
+              : null,
+          )
+        : null,
+    ),
+  );
+  return item;
+}
+
+  // A belief alert is a status the ledger recorded, not a price move. The
+  // latest-five card below shows recency, so a weakened belief written last
+  // month was buried under four active ones written yesterday. This card is
+  // the only desk surface that names the beliefs asking for attention.
+  const alerts = deskCard({
+    kicker: t("Attention", "需要关注"),
+    title: t("Belief alerts", "信念提醒"),
+    className: "full",
+    note: t("A belief is alerting when its recorded status is strengthened or weakened at this cut. The list is read from the same ledger; it is not a notification service.", "当信念记录的状态为增强或减弱时，它处于提醒状态。此列表读取同一账本，不是通知服务。"),
+  });
+  const alerting = [...data.theses]
+    .filter((thesis) => thesis.status === "weakened" || thesis.status === "strengthened")
+    .sort((a, b) => {
+      const rank = (status) => (status === "weakened" ? 0 : 1);
+      const byRank = rank(a.status) - rank(b.status);
+      return byRank !== 0 ? byRank : String(b.created_at).localeCompare(String(a.created_at));
+    });
+  if (data.theses.length === 0) {
+    alerts.append(
+      el("p", { class: "page-note", text: t("No belief is visible at this cut. The desk does not invent one to fill the alert list.", "此时点没有可见信念。研究台不会为了填满提醒列表而虚构一条。") }),
+    );
+  } else if (alerting.length === 0) {
+    alerts.append(
+      el("p", { class: "page-note", text: t(`${data.theses.length} ${data.theses.length === 1 ? "belief is" : "beliefs are"} stored at this cut, but none is strengthened or weakened. A belief enters this list only when the ledger records a status change.`, `此时点存有 ${data.theses.length} 条信念，但没有一条处于增强或减弱状态。只有当账本记录状态变化时，信念才会进入此列表。`) }),
+    );
+  } else {
+    // A desk card is a first read, not a scroll: cap it and say which slice
+    // of the list is drawn. The ledger keeps the rest.
+    const shown = alerting.slice(0, ALERT_LIMIT);
+    alerts.append(
+      el("p", {
+        class: "desk-note",
+        text: alerting.length > shown.length
+          ? t(`${alerting.length} alerting of ${data.theses.length} visible ${data.theses.length === 1 ? "belief" : "beliefs"} · showing 1–${shown.length} · weakened first`, `${data.theses.length} 条可见信念中有 ${alerting.length} 条提醒 · 显示第 1–${shown.length} 条 · 减弱优先`)
+          : t(`${alerting.length} alerting of ${data.theses.length} visible ${data.theses.length === 1 ? "belief" : "beliefs"} · weakened first`, `${data.theses.length} 条可见信念中有 ${alerting.length} 条提醒 · 减弱优先`),
+      }),
+    );
+    const list = el("ol", { class: "belief-list" });
+    for (const thesis of shown) {
+      list.append(beliefRow(thesis, data.forecasts, true));
+    }
+    alerts.append(list);
+  }
+  alerts.append(
+    el("button", {
+      type: "button",
+      class: "text-link",
+      text: t("Open the ledger →", "打开账本 →"),
+      onclick: () => showView("ledger"),
+    }),
+  );
+  grid.append(alerts);
+
   const recent = deskCard({
     kicker: t("The ledger", "账本"),
     title: t("Latest beliefs", "最新信念"),
@@ -2423,23 +2508,7 @@ function renderOverview() {
   } else {
     const list = el("ol", { class: "belief-list" });
     for (const thesis of sorted) {
-      const related = data.forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
-      const item = el("li", {});
-      item.append(
-        el("time", { datetime: thesis.created_at, text: displayDate(thesis.created_at) }),
-        el("div", { class: "belief-body" },
-          el("p", { class: "belief-statement" },
-            el("a", { href: `#/thesis/${encodeURIComponent(thesis.id)}`, text: thesis.statement }),
-          ),
-          el("div", { class: "entry-meta" },
-            el("a", { href: `#/entity/${encodeURIComponent(thesis.entity_id)}`, text: thesis.entity_id || "—" }),
-            el("span", { text: thesis.horizon || t("no horizon", "无期限") }),
-            el("span", { text: t(`${related.length} probs`, `${related.length} 概率`) }),
-            el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
-          ),
-        ),
-      );
-      list.append(item);
+      list.append(beliefRow(thesis, data.forecasts));
     }
     recent.append(list);
   }
