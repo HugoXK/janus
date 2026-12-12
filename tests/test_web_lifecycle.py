@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from janus.memory.models import Observation, ObservationKind, Thesis
 from janus.memory.store import JanusStore
@@ -128,6 +131,47 @@ def test_the_route_hides_a_transition_after_the_cut(tmp_path: Path, monkeypatch)
     assert early["status"] == "active"
     assert early["history"] == []
     assert early["since"] == THESIS_AS_OF.isoformat()
+
+
+def test_a_belief_without_a_log_reports_the_row_status(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    store = JanusStore(":memory:")
+    _seed(store)
+    server, thread, base = _serve(store)
+    try:
+        payload = _get(
+            f"{base}/api/thesis-status?thesis_id=thesis-acme-1"
+            f"&as_of={urllib.parse.quote(TRANSITION_AS_OF.isoformat())}"
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert payload["status"] == "active"
+    assert payload["history"] == []
+    assert payload["head_digest"] == ""
+    # The row's creation instant, not a fabricated change date.
+    assert payload["since"] == THESIS_AS_OF.isoformat()
+
+
+def test_a_naive_cut_is_refused(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    store = JanusStore(":memory:")
+    _seed(store)
+    server, thread, base = _serve(store)
+    try:
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            _get(
+                f"{base}/api/thesis-status?thesis_id=thesis-acme-1"
+                "&as_of=2026-01-10T00:00:00"
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    # A naive stamp would silently answer a different question (#593 AC4).
+    assert caught.value.code == 400
 
 
 def _function(name: str) -> str:
