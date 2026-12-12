@@ -16,6 +16,13 @@ uv sync --locked --extra dev
 `uv run` puts the `janus` entry point on `PATH` for the rest of the page. From
 `core/`, `PYTHONPATH=core python3 -m janus` is the same command line.
 
+The offline demo needs only the dev extra. The real-data path also needs the
+optional adapter:
+
+```text
+uv sync --locked --extra dev --extra data
+```
+
 ## 0. Check the store
 
 ```bash
@@ -26,6 +33,36 @@ This creates the SQLite store if it does not exist, prints the version, schema,
 database path and row counts, and ends with the next commands to run. Running
 it twice is safe: it never overwrites an existing store. Add `--serve` to start
 the local API straight after setup.
+
+### Real data first run
+
+The console reads materialized feature vectors, not raw observations. One
+command runs the whole bridge and then serves the console:
+
+```text
+janus quickstart --serve --real
+```
+
+It checks the source before writing anything, ingests `SPY,QQQ,IWM` plus the 11
+SPDR sector ETFs, materializes `panel:market`, `panel:sector` and one stock
+vector per entity, starts the API, and opens the console in the default
+browser. The materialization instant is the newest stored price row that is
+already visible at the clock, so a second run over the same rows is idempotent
+and the console's default `as_of=now` read still sees the vector.
+
+A flaky source does not cost the whole first run. If some entities exhaust their
+retries, the command retries just those entities once, then materializes the
+panels from the rows that were stored. The summary keeps the failed count, the
+dead-letter entities and the exact `janus ingest` retry command, and the panel
+only includes symbols the store can see at the cut.
+
+Use `--skip-ingest` to materialize rows that are already in the store, or
+`--entities`, `--start`, `--end`, `--source` and `--benchmark` to choose the
+inputs. `janus doctor` prints the store counts, the optional adapter, and which
+panels exist at a cut; it is the first command to run when the desk looks
+empty. The contract fixture is never the default: the desk shows an empty state
+with the command that writes the missing vector, and the fixture loads only
+after an explicit "Preview sample" click.
 
 Sample watchlists for US, Hong Kong and A-share ids live in
 `examples/watchlists/`. Only the US list is ingestible today; the HK and

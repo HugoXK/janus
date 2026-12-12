@@ -186,7 +186,9 @@ while the rest of the batch is still stored. Add `--json` for the
 machine-readable summary.
 
 `janus ingest` stores observations; it does not compute dashboards. The second
-step materialises the vectors the console reads from *those* rows:
+step materialises the vectors the console reads from *those* rows. For the
+default US universe, `janus quickstart --serve --real` runs both steps and
+starts the console; the commands below are the explicit form.
 
 ```bash
 # The market panel: regime, breadth over --universe, volatility, index levels.

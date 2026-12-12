@@ -208,6 +208,17 @@ uv run janus demo
 uv run pytest
 ```
 
+要让控制台读取真实存储数据，加上可选数据适配器并运行一条命令：
+
+```bash
+uv sync --locked --extra dev --extra data
+uv run janus quickstart --serve --real
+```
+
+`--real` 会先检查数据源再写入，摄入默认美股宇宙，用刚写入的行物化
+`panel:market`、`panel:sector` 和每个实体一个向量，然后启动服务并打开控制台。
+`--skip-ingest` 只物化已有行；`janus doctor` 打印存储计数和某个时点已物化的面板。
+
 或者：
 
 ```bash
@@ -277,8 +288,8 @@ uv run janus serve --port 8801
 
 ### 真实数据
 
-控制台自己不发请求。两个命令把仓库里的适配器和读模型接起来，且都遵守
-point-in-time 规则：
+控制台自己不发请求。最快路径是 `janus quickstart --serve --real`；下面两个
+命令是同一流程，适合你自己选择数据源、窗口和代码：
 
 ```bash
 # 1. 写入观察。Tiingo 需要 TIINGO_API_KEY；FRED 可加 --vintage。
@@ -301,7 +312,7 @@ janus features materialize --from-store --entity-id ACME \
 会明确拒绝，而不是画成 0：大盘向量至少需要 200 条可见收盘价，行业每个代码
 至少 84 条。不传 `--sector` 时按 11 只 SPDR 行业 ETF 计算。`--index
 SYMBOL=LABEL` 会把另一个已摄入代码的点位以你给的名字加入大盘。没有物化向量时，
-研究台继续显示带标注的契约示例。
+研究台显示带写入命令的空状态；契约示例只在显式点击“预览示例”后加载，并始终带标注。
 
 ## Demo 输出
 

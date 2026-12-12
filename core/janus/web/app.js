@@ -115,6 +115,7 @@ const state = {
   view: "overview",
   overview: null,
   overviewAbort: null,
+  overviewSample: false,
   entityData: null,
   entityKey: null,
   entityFilter: "all",
@@ -575,6 +576,7 @@ function readURL() {
   state.thesisId = route.view === "thesis" ? route.thesisId : null;
   state.panelId = route.panelId || state.panelId;
   state.asOf = route.asOf || null;
+  state.overviewSample = false;
   $("#asof").value = toInputValue(state.asOf);
   setTabsNote();
 }
@@ -1797,8 +1799,9 @@ function renderPointEvidence(node, payload, pointKey) {
 
 /* The desk is the landing read: one instant, the market state, the sector
  * rotation, the ledger that was visible then, and the track record. A panel
- * that is not materialized falls back to its contract fixture, but the
- * fallback is never silent: the banner below survives every render. */
+ * that is not materialized is shown as an honest empty state with the command
+ * that writes it; the contract fixture is loaded only after the reader asks
+ * for it, and the banner below survives every render. */
 
 const OVERVIEW_WATCH_LIMIT = 6;
 
@@ -1806,13 +1809,13 @@ function asOfParam(asOf) {
   return asOf ? `as_of=${encodeURIComponent(asOf)}` : "";
 }
 
-async function readPanelAt(id, asOf, signal) {
-  const live = await api(`/api/panels/${id}?${asOfParam(asOf)}`, { signal });
-  if (live && live.status !== "not_materialized") {
-    return { payload: live, sample: false };
+async function readPanelAt(id, asOf, signal, { sample = false } = {}) {
+  if (sample) {
+    const fixture = await api(`/api/panels/${id}?fixture=1&${asOfParam(asOf)}`, { signal });
+    return { payload: fixture, sample: true };
   }
-  const sample = await api(`/api/panels/${id}?fixture=1&${asOfParam(asOf)}`, { signal });
-  return { payload: sample, sample: true };
+  const live = await api(`/api/panels/${id}?${asOfParam(asOf)}`, { signal });
+  return { payload: live, sample: false };
 }
 
 async function loadOverview({ force = false } = {}) {
@@ -1833,8 +1836,8 @@ async function loadOverview({ force = false } = {}) {
 
   try {
     const [market, sector, calibration, theses, forecasts, entities] = await Promise.all([
-      readPanelAt("market", asOf, controller.signal),
-      readPanelAt("sector", asOf, controller.signal),
+      readPanelAt("market", asOf, controller.signal, { sample: state.overviewSample }),
+      readPanelAt("sector", asOf, controller.signal, { sample: state.overviewSample }),
       api(`/api/calibrate?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
       api(`/api/theses?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
       api(`/api/forecasts?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
@@ -1866,12 +1869,20 @@ async function loadOverview({ force = false } = {}) {
       readAt: new Date().toISOString(),
     };
     renderOverview();
+    const missing =
+      market.payload.status === "not_materialized" ||
+      sector.payload.status === "not_materialized";
     setStatus(
       () =>
-        t(
-          `${market.payload.regime || "no regime"} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
-          `${market.payload.regime || "无状态"} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
-        ),
+        missing && !state.overviewSample
+          ? t(
+              `No stored panel at ${displayStamp(asOf)}. The desk shows the command that writes it.`,
+              `时点 ${displayStamp(asOf)} 没有已存储面板。研究台会给出写入命令。`,
+            )
+          : t(
+              `${market.payload.regime || "no regime"} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
+              `${market.payload.regime || "无状态"} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
+            ),
     );
   } catch (error) {
     if (error.name === "AbortError") return;
@@ -1969,6 +1980,100 @@ function meter(label, value, detail, tone = "teal") {
   return wrap;
 }
 
+function overviewSetupCard(
+  data,
+  { marketMissing, sectorMissing, observationCount, entityCount, entityRows },
+) {
+  const card = el("section", { class: "empty-card", role: "note" });
+  const missing = [];
+  if (marketMissing) missing.push(t("market panel", "大盘面板"));
+  if (sectorMissing) missing.push(t("sector map", "行业地图"));
+  const joined = missing.join(t(" and ", "与"));
+  const countsKnown = entityCount !== null;
+  const emptyStore = countsKnown && observationCount === 0;
+  // Point the command at the newest row the selected cut can actually see.
+  // Materializing at a cut before the stored history is what produces the
+  // "insufficient history" refusal, and repeating that cut in the suggested
+  // command would hide the fix behind the same error.
+  const newestVisible = entityRows.reduce((newest, row) => {
+    const stamp = row.last_published_at;
+    if (!stamp) return newest;
+    return !newest || stamp > newest ? stamp : newest;
+  }, null);
+  const materializeAt = newestVisible || data.asOf;
+  card.append(
+    el("h3", {
+      text: emptyStore
+        ? t("No stored data for this read", "此刻没有已存储数据")
+        : t("No materialized panel for this read", "此时点没有已物化面板"),
+    }),
+    el("p", {
+      text: !countsKnown
+        ? t(
+            `The coverage index could not be read at ${displayStamp(data.asOf)}, so the ${joined} cannot be drawn. The console reads only stored data.`,
+            `无法读取 ${displayStamp(data.asOf)} 的覆盖索引，因此无法绘制${joined}。控制台只读取已存储数据。`,
+          )
+        : emptyStore
+          ? t(
+              `The store has no observations visible at ${displayStamp(data.asOf)}. The console reads only what is stored, so there is nothing to draw yet.`,
+              `${displayStamp(data.asOf)} 的可见窗口内没有任何 observation。控制台只读取已存储数据，因此现在没有可画的真实面板。`,
+            )
+          : t(
+              `The store has ${observationCount} observations across ${entityCount} entities at ${displayStamp(data.asOf)}, but the ${joined} has no materialized feature vector.`,
+              `时点 ${displayStamp(data.asOf)} 有 ${observationCount} 条 observation、${entityCount} 个实体，但${joined}没有已物化特征向量。`,
+            ),
+    }),
+  );
+  if (emptyStore) {
+    card.append(
+      el("p", {
+        class: "page-note",
+        text: t(
+          "Write prices first. With yfinance, install the optional data extra: uv sync --extra data.",
+          "先写入行情。使用 yfinance 时先安装可选数据依赖：uv sync --extra data。",
+        ),
+      }),
+    );
+  }
+  const commands = [];
+  if (emptyStore) {
+    const end = String(data.asOf).slice(0, 10);
+    const startDate = new Date(data.asOf);
+    startDate.setUTCFullYear(startDate.getUTCFullYear() - 3);
+    const start = startDate.toISOString().slice(0, 10);
+    commands.push(
+      `janus ingest --source yfinance --entities SPY,QQQ,IWM,XLK,XLF,XLV,XLY,XLI,XLP,XLE,XLU,XLB,XLRE,XLC --start ${start} --end ${end}`,
+    );
+  }
+  commands.push(
+    `janus features materialize --from-store --entity-id panel:market --as-of ${materializeAt} --benchmark SPY --universe SPY,QQQ,IWM --index SPY=SPY --index QQQ=QQQ --index IWM=IWM`,
+    `janus features materialize --from-store --entity-id panel:sector --as-of ${materializeAt} --benchmark SPY`,
+  );
+  for (const command of commands) card.append(el("pre", { class: "raw", text: command }));
+  card.append(
+    el("p", {
+      class: "page-note",
+      text: t(
+        "Reload this page after the commands finish. janus doctor prints the store and panel state.",
+        "命令完成后刷新本页。janus doctor 会打印存储与面板状态。",
+      ),
+    }),
+  );
+  const actions = el("div", { class: "panel-actions" });
+  actions.append(
+    el("button", {
+      type: "button",
+      text: t("Preview sample payload", "预览示例载荷"),
+      onclick: () => {
+        state.overviewSample = true;
+        loadOverview({ force: true });
+      },
+    }),
+  );
+  card.append(actions);
+  return card;
+}
+
 function renderOverview() {
   const data = state.overview;
   if (!data) return;
@@ -1976,6 +2081,14 @@ function renderOverview() {
   const market = data.market || {};
   const sector = data.sector || {};
   const sample = data.marketSample || data.sectorSample;
+  const marketMissing = market.status === "not_materialized";
+  const sectorMissing = sector.status === "not_materialized";
+  const entityRows = data.entities || [];
+  const entityCount = data.entities === null ? null : entityRows.length;
+  const observationCount = entityRows.reduce(
+    (sum, row) => sum + (Number(row.observations) || 0),
+    0,
+  );
 
   const settledForecasts = data.forecasts.filter((forecast) => forecast.settled_at).length;
   const openForecasts = Math.max(0, data.forecasts.length - settledForecasts);
@@ -2047,6 +2160,28 @@ function renderOverview() {
     });
     banner.append(document.createTextNode(t(" to read stored panels.", " 读取已存储的面板。")));
     body.append(banner);
+    const sampleActions = el("div", { class: "panel-actions" });
+    sampleActions.append(
+      el("button", {
+        type: "button",
+        text: t("Hide sample preview", "隐藏示例预览"),
+        onclick: () => {
+          state.overviewSample = false;
+          loadOverview({ force: true });
+        },
+      }),
+    );
+    body.append(sampleActions);
+  } else if (marketMissing || sectorMissing) {
+    body.append(
+      overviewSetupCard(data, {
+        marketMissing,
+        sectorMissing,
+        observationCount,
+        entityCount,
+        entityRows,
+      }),
+    );
   }
 
   const calibration = data.calibration;
@@ -2077,15 +2212,15 @@ function renderOverview() {
     state.panelId = "market";
     showView("panels");
   };
-  const entityRows = data.entities || [];
-  const entityCount = data.entities === null ? null : entityRows.length;
   kpis.append(
     deskKpi(
       t("regime", "状态"),
       String(market.regime || "—"),
-      market.regime_stability === null || market.regime_stability === undefined
-        ? t("rule-based label", "规则标签")
-        : t(`stability ${num(market.regime_stability, 2)}`, `稳定性 ${num(market.regime_stability, 2)}`),
+      marketMissing
+        ? t("not materialized at this instant", "此时点未物化")
+        : market.regime_stability === null || market.regime_stability === undefined
+          ? t("rule-based label", "规则标签")
+          : t(`stability ${num(market.regime_stability, 2)}`, `稳定性 ${num(market.regime_stability, 2)}`),
       "amber",
       openMarket,
     ),
@@ -2132,7 +2267,10 @@ function renderOverview() {
     kicker: t("Market state", "市场状态"),
     title: t("Situation", "态势"),
     className: "span-2",
-    note: t("Index levels are the materialization's own values, not a live quote.", "指数点位来自物化结果本身，不是实时报价。"),
+    note:
+      marketMissing && !sample
+        ? t("No market vector is materialized at this instant. The setup card above shows the command that writes it.", "此时点没有已物化的大盘向量。上方设置卡给出了写入命令。")
+        : t("Index levels are the materialization's own values, not a live quote.", "指数点位来自物化结果本身，不是实时报价。"),
   });
   const indices = market.indices || {};
   const indexRow = el("div", { class: "index-row" });
@@ -2898,6 +3036,9 @@ for (const button of document.querySelectorAll(".tabs button[data-view]")) {
 
 function clearCuts() {
   state.overview = null;
+  // A preview belongs to the instant it was requested at. Moving the cut back
+  // to live reads must never keep drawing the sample over newer real rows.
+  state.overviewSample = false;
   state.entityData = null;
   state.entityKey = null;
   state.entities = null;
