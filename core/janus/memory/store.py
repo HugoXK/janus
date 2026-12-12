@@ -48,6 +48,10 @@ class _LockedConnection:
         with self._lock:
             self._connection.commit()
 
+    def rollback(self) -> None:
+        with self._lock:
+            self._connection.rollback()
+
     def close(self) -> None:
         with self._lock:
             self._connection.close()
