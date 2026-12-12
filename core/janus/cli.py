@@ -1724,6 +1724,95 @@ def team_verify(
         raise typer.Exit(code=1)
 
 
+@team_app.command("approvals")
+def team_approvals(
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List pending write approvals across every caller store, read-only.
+
+    ``janus mcp approvals`` sees only the store the current token points at. A
+    shared workspace has one store per caller, so this reads all of them
+    ``mode=ro``: no database is created and no schema is migrated. A caller
+    whose store is absent is named ``store_missing`` on stderr and skipped;
+    a file that cannot be read as a Janus store is named ``store_unreadable``.
+    """
+
+    from .team import TeamError
+    from .team_approvals import list_pending
+
+    stamp = _stamp_option(as_of) if as_of else None
+    target = home or load_settings().home
+    try:
+        rows, notes = list_pending(target, as_of=stamp)
+    except TeamError as exc:
+        typer.echo(f"team approvals: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    for note in notes:
+        typer.echo(note, err=True)
+    if as_json:
+        _emit_json(rows)
+        return
+    if not rows:
+        typer.echo("no pending approvals")
+        return
+    for row in rows:
+        typer.echo(
+            f"{row['id']}  {row['caller_id']}  {row['tool']}  "
+            f"expires={row['expires_at']}  store={row['store']}"
+        )
+
+
+@team_app.command("decide")
+def team_decide(
+    approval_id: str = typer.Argument(..., help="Approval id, e.g. apv-..."),
+    approve: bool = typer.Option(False, "--approve", help="Approve the pending write"),
+    deny: bool = typer.Option(False, "--deny", help="Deny the pending write"),
+    by: str = typer.Option(..., "--by", help="Caller id recording the decision"),
+    allow_self_approval: bool = typer.Option(
+        False,
+        "--allow-self-approval",
+        help="Documented downgrade: let the requesting caller decide its own write",
+    ),
+    home: Optional[Path] = typer.Option(None, "--home", help="Workspace directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Decide one pending approval in the store that owns it.
+
+    The decision is written back into the owning caller's store and recorded in
+    that store's audit trail. ``--by`` equal to the requesting caller is refused
+    with exit 2 unless ``--allow-self-approval`` is given; the override is named
+    in the audit detail because a documented downgrade still has to leave a
+    trace (#735 AC2).
+    """
+
+    from .team import TeamError
+    from .team_approvals import TeamApprovalError, decide
+
+    if approve == deny:
+        raise typer.BadParameter("choose exactly one of --approve and --deny")
+    target = home or load_settings().home
+    try:
+        row = decide(
+            target,
+            approval_id,
+            "approved" if approve else "denied",
+            by,
+            allow_self_approval=allow_self_approval,
+        )
+    except TeamApprovalError as exc:
+        typer.echo(f"error [{exc.code}]: {exc.detail}", err=True)
+        raise typer.Exit(code=2 if exc.code == "self_approval_refused" else 1) from exc
+    except TeamError as exc:
+        typer.echo(f"team decide: {exc.detail}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(row)
+        return
+    typer.echo(f"{row['decision']} {row['id']} ({row['tool']}) by {row['decided_by']}")
+
+
 @team_audit_app.command("export")
 def team_audit_export(
     out: Optional[Path] = typer.Option(
