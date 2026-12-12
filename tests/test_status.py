@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from janus.analysis.feature_store import FeatureStore
-from janus.memory.models import Observation, ObservationKind
+from janus.memory.models import Observation, ObservationKind, Prediction, Thesis
 from janus.memory.store import JanusStore
 from janus.status import store_status
 
@@ -42,6 +42,24 @@ def _price(store: JanusStore, published_at: datetime, close: float = 10.0) -> No
     )
 
 
+def _thesis(store: JanusStore, recorded: datetime, thesis_id: str = "thesis-1") -> None:
+    store.insert_thesis(
+        Thesis(
+            id=thesis_id, entity_id="ACME", horizon="1m", statement="demand holds",
+            created_at=recorded, as_of=recorded,
+        )
+    )
+
+
+def _prediction(store: JanusStore, recorded: datetime) -> None:
+    store.insert_prediction(
+        Prediction(
+            id="pred-1", thesis_id="thesis-1", target="ACME", horizon="1m",
+            model_version="test", features_hash="hash", created_at=recorded, as_of=recorded,
+        )
+    )
+
+
 def test_empty_store_reports_no_rows_and_no_panels() -> None:
     store = JanusStore(":memory:")
     try:
@@ -68,13 +86,33 @@ def test_a_future_row_is_not_visible_at_the_cut() -> None:
     finally:
         store.close()
 
-    # The totals name the file; the visible fields name the cut. Materializing
-    # at the future row would make the console's default read miss the vector.
+    # ``observations`` is the one count that stays a file total, next to the cut
+    # count ``visible_observations``: the desk needs "nothing stored" and
+    # "nothing at this cut" told apart. Materializing at the future row would
+    # make the console's default read miss the vector.
     assert status["observations"] == 2
     assert status["visible_observations"] == 1
     assert status["latest_observation"] == "2026-01-01T00:00:00+00:00"
     assert status["latest_price"] == "2026-01-01T00:00:00+00:00"
     assert status["materialize_at"] == "2026-01-01T00:00:00+00:00"
+
+
+def test_a_future_belief_is_not_counted_at_the_cut() -> None:
+    store = JanusStore(":memory:")
+    try:
+        _thesis(store, datetime(2027, 6, 1, tzinfo=timezone.utc))
+        _prediction(store, datetime(2027, 6, 1, tzinfo=timezone.utc))
+        cut = store_status(store, CUT)
+        later = store_status(store, datetime(2027, 7, 1, tzinfo=timezone.utc))
+    finally:
+        store.close()
+
+    # A belief recorded after the cut is not part of what that cut can see;
+    # counting it would make a file total answer to a cut's name.
+    assert cut["theses"] == 0
+    assert cut["forecasts"] == 0
+    assert later["theses"] == 1
+    assert later["forecasts"] == 1
 
 
 def test_one_materialized_panel_keeps_the_other_missing() -> None:

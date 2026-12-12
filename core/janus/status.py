@@ -5,8 +5,11 @@ desk can draw" are two different state machines. ``GET /api/diagnosis`` serves
 this object, so the desk and any other reader cannot drift into different
 accounts of the same store.
 
-Every read is cut at ``as_of``: a row published after the cut is not counted,
-and a panel materialized after it is not reported. The module never writes.
+Every read is cut at ``as_of``: a belief or forecast recorded after the cut is
+not counted, a row published after it is not the latest, and a panel
+materialized after it is not reported. ``observations`` is the exception: it
+reports the file total beside the cut count ``visible_observations``, so a
+reader can tell "nothing stored" from "nothing at this cut". Never writes.
 """
 
 from __future__ import annotations
@@ -20,15 +23,25 @@ from .memory.store import JanusStore
 PANELS: tuple[str, ...] = ("panel:market", "panel:sector")
 
 
-def _counts(store: JanusStore) -> dict[str, int]:
-    queries = {
-        "observations": "SELECT COUNT(*) FROM observation",
-        "theses": "SELECT COUNT(*) FROM thesis",
-        "forecasts": "SELECT COUNT(*) FROM prediction",
+def _counts(store: JanusStore, stamp: str) -> dict[str, int]:
+    """Count the rows this cut can see, using the store's own visibility rules.
+
+    ``theses``/``forecasts`` use the same predicates as ``list_theses`` and
+    ``list_predictions``, so a count cannot report a row its endpoint hides;
+    ``observations`` stays the file total beside ``visible_observations``.
+    """
+
+    queries: dict[str, tuple[str, tuple[str, ...]]] = {
+        "observations": ("SELECT COUNT(*) FROM observation", ()),
+        "theses": (
+            "SELECT COUNT(*) FROM thesis WHERE as_of <= ? AND created_at <= ?",
+            (stamp, stamp),
+        ),
+        "forecasts": ("SELECT COUNT(*) FROM prediction WHERE as_of <= ?", (stamp,)),
     }
     counts: dict[str, int] = {}
-    for name, sql in queries.items():
-        row = store.connection.execute(sql).fetchone()
+    for name, (sql, params) in queries.items():
+        row = store.connection.execute(sql, params).fetchone()
         counts[name] = int(row[0]) if row is not None else 0
     return counts
 
@@ -67,7 +80,7 @@ def store_status(store: JanusStore, as_of: datetime) -> dict[str, Any]:
 
     cut = as_of.astimezone(timezone.utc)
     stamp = cut.isoformat()
-    counts = _counts(store)
+    counts = _counts(store, stamp)
     entities = store.entities_with_observations_as_of(cut)
     latest = _latest(store, stamp)
     latest_price = _latest(store, stamp, kind="price")

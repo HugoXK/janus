@@ -139,6 +139,11 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
+  (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
+  cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
+  store's visibility predicates, and `observations` keeps its file total beside
+  the cut count `visible_observations` (#840).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
