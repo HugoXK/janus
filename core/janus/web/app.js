@@ -1866,11 +1866,18 @@ async function loadOverview({ force = false } = {}) {
       readAt: new Date().toISOString(),
     };
     renderOverview();
+    // The masthead status is the most-read line on the page. A fixture regime
+    // must not appear there as this store's state, so it is marked like the
+    // KPI it repeats.
+    const regime = market.payload.regime || t("no regime", "无状态");
+    const regimeText = market.sample
+      ? `${t("sample", "示例")} · ${regime}`
+      : regime;
     setStatus(
       () =>
         t(
-          `${market.payload.regime || "no regime"} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
-          `${market.payload.regime || "无状态"} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
+          `${regimeText} · ${state.overview.theses.length} theses · ${state.overview.forecasts.length} recorded probabilities at ${displayStamp(asOf)}`,
+          `${regimeText} · ${state.overview.theses.length} 条信念 · ${state.overview.forecasts.length} 个记录概率 · 时点 ${displayStamp(asOf)}`,
         ),
     );
   } catch (error) {
@@ -1880,13 +1887,18 @@ async function loadOverview({ force = false } = {}) {
   }
 }
 
-function deskCard({ kicker, title, className = "", note = null }) {
+function deskCard({ kicker, title, className = "", note = null, sample = false }) {
   const section = el("section", { class: `desk-card ${className}`.trim() });
   const head = el("header", { class: "desk-card-head" });
   head.append(
     el("div", {},
       el("p", { class: "kicker", text: kicker }),
-      el("h2", { text: title }),
+      el("h2", {},
+        title,
+        sample
+          ? el("span", { class: "sample-chip", text: t("sample", "示例") })
+          : null,
+      ),
     ),
   );
   section.append(head);
@@ -1932,7 +1944,7 @@ function rotationLegend(view) {
   return el("div", { class: "table-scroll" }, table);
 }
 
-function deskKpi(label, value, note, tone = null, onclick = null) {
+function deskKpi(label, value, note, tone = null, onclick = null, sample = false) {
   const tag = onclick ? "button" : "div";
   const card = el(tag, {
     class: "desk-kpi",
@@ -1940,8 +1952,12 @@ function deskKpi(label, value, note, tone = null, onclick = null) {
     type: onclick ? "button" : null,
     onclick,
   });
+  const name = el("p", { class: "kicker", text: label });
+  // A fixture value must say so where the value is, not only in a banner a
+  // reader can scroll past. Stored KPIs never get this chip.
+  if (sample) name.append(el("span", { class: "sample-chip", text: t("sample", "示例") }));
   card.append(
-    el("p", { class: "kicker", text: label }),
+    name,
     el("strong", { class: "desk-kpi-value", text: value }),
     el("span", { class: "desk-kpi-note", text: note }),
   );
@@ -2088,6 +2104,7 @@ function renderOverview() {
         : t(`stability ${num(market.regime_stability, 2)}`, `稳定性 ${num(market.regime_stability, 2)}`),
       "amber",
       openMarket,
+      data.marketSample,
     ),
     deskKpi(
       t("breadth", "广度"),
@@ -2097,6 +2114,7 @@ function renderOverview() {
         : `McClellan ${num(market.breadth.mcclellan, 1)}`,
       null,
       openMarket,
+      data.marketSample,
     ),
     deskKpi(
       t("volatility", "波动"),
@@ -2104,6 +2122,7 @@ function renderOverview() {
       volatilityCaption,
       volatilityTone,
       openMarket,
+      data.marketSample,
     ),
     deskKpi(
       t("calibration", "校准"),
@@ -2132,7 +2151,10 @@ function renderOverview() {
     kicker: t("Market state", "市场状态"),
     title: t("Situation", "态势"),
     className: "span-2",
-    note: t("Index levels are the materialization's own values, not a live quote.", "指数点位来自物化结果本身，不是实时报价。"),
+    sample: data.marketSample,
+    note: data.marketSample
+      ? t("Contract fixture, not stored data. Ingest prices and materialize panel:market to replace it.", "契约示例，不是已存储数据。写入行情并物化 panel:market 后替换。")
+      : t("Index levels are the materialization's own values, not a live quote.", "指数点位来自物化结果本身，不是实时报价。"),
   });
   const indices = market.indices || {};
   const indexRow = el("div", { class: "index-row" });
@@ -2254,6 +2276,7 @@ function renderOverview() {
     kicker: t("Relative rotation", "相对轮动"),
     title: t("Sector map", "行业地图"),
     className: "span-2",
+    sample: data.sectorSample,
     note: t("RS ratio against RS momentum, both centred on 100. Bubble area grows with breadth. Top-right leads; bottom-left lags.", "相对强弱比对相对动量，两者均以 100 为中心。气泡面积随广度增长。右上领先，左下落后。"),
   });
   const rotationView = rotationChart(Array.isArray(sector.sectors) ? sector.sectors : []);

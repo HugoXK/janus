@@ -132,6 +132,14 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the desk marks a contract fixture where the value is, not only in
+  the banner above the row. When a panel is not materialized the regime,
+  breadth and volatility KPIs, the Situation card and the Sector map carry a
+  `sample` chip, and the Situation caption says "contract fixture, not stored
+  data" instead of claiming the values are the materialization's own. Stored
+  KPIs (calibration, coverage) never carry the chip, so the row shows the
+  provenance split; the masthead status prefixes the fixture regime with
+  `sample` too (#865).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
