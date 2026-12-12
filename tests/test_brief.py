@@ -62,6 +62,7 @@ def _seed(store: JanusStore) -> None:
                 entity_id="ACME",
                 horizon="6m",
                 statement=f"Margins expand ({thesis_id})",
+                falsifiers=["Gross margin falls below 40% for two quarters"],
                 created_at=created,
                 as_of=datetime(2026, 10, 1, tzinfo=timezone.utc),
             )
@@ -195,14 +196,119 @@ def test_known_facts_carry_structured_values_matching_the_text(tmp_path: Path) -
     assert values["statement"] in alert["text"]
 
 
-def test_insufficient_facts_do_not_carry_fabricated_values(tmp_path: Path) -> None:
+def test_insufficient_facts_carry_a_reason_but_no_fabricated_fact(tmp_path: Path) -> None:
     result = runner.invoke(
         app,
         ["brief", "--as-of", AS_OF, "--db", str(tmp_path / "empty.db"), "--json"],
     )
 
     assert result.exit_code == 0, result.output
+    subjects = {"regime": "regime", "breadth": "breadth",
+                "watchlist changes": "changes", "thesis alerts": "thesis"}
     for section in json.loads(result.output)["sections"]:
         for line in section["lines"]:
             assert line["text"].startswith("insufficient data — ")
-            assert "values" not in line
+            values = line["values"]
+            # The empty state names itself and why; it carries no market value
+            # that a UI could mistake for a reading.
+            assert values["kind"] == "insufficient"
+            assert values["subject"] == subjects[section["name"]]
+            assert values["reason"]
+            for fabricated in ("regime", "volatility", "trend", "value", "above"):
+                assert fabricated not in values
+
+
+def test_short_history_names_what_the_section_is_missing(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    for index in range(3):
+        _obs(store, "ACME", END - timedelta(days=40 - index), 100.0 + index)
+
+    result = runner.invoke(
+        app,
+        [
+            "brief", "--as-of", AS_OF, "--watchlist", "ACME",
+            "--benchmark", "ACME", "--db", str(db), "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"][0]
+        for section in json.loads(result.output)["sections"]
+    }
+
+    regime = lines["regime"]["values"]
+    assert regime["subject"] == "regime" and regime["reason"] == "history_short"
+    assert regime["benchmark"] == "ACME" and regime["observations"] == 3
+    assert regime["window"] == 200
+
+    breadth = lines["breadth"]["values"]
+    assert breadth["subject"] == "breadth" and breadth["reason"] == "history_short"
+    assert breadth["checked"] == 1 and breadth["window"] == 200
+
+    changes = lines["watchlist changes"]["values"]
+    assert changes["subject"] == "changes" and changes["reason"] == "no_recent"
+    assert changes["days"] == 7
+
+    thesis = lines["thesis alerts"]["values"]
+    assert thesis["subject"] == "thesis" and thesis["reason"] == "no_open_thesis"
+
+
+def test_a_thesis_fact_carries_its_falsifier(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+
+    result = runner.invoke(
+        app, ["brief", "--as-of", AS_OF, "--watchlist", "ACME", "--db", str(db), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    facts = [line for line in lines if line.get("values", {}).get("kind") == "thesis"]
+    assert facts, lines
+    values = facts[0]["values"]
+    assert values["falsifier"] == "Gross margin falls below 40% for two quarters"
+    assert values["falsifier_count"] == 1
+    assert values["created_at"].startswith("2026-10-01")
+
+
+def test_a_closed_belief_is_counted_but_not_alerted(tmp_path: Path) -> None:
+    from janus.memory.models import ThesisStatus
+
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    for index in range(5):
+        _obs(store, "BETA", END - timedelta(days=4 - index), 50.0 + index)
+    store.insert_thesis(
+        Thesis(
+            id="thesis-beta-closed",
+            entity_id="BETA",
+            horizon="3m",
+            statement="A closed belief",
+            status=ThesisStatus.closed,
+            created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            as_of=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        )
+    )
+
+    result = runner.invoke(
+        app,
+        ["brief", "--as-of", AS_OF, "--watchlist", "BETA", "--db", str(db), "--json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["text"].startswith("insufficient data — ")
+    assert "1 recorded, none open" in line["text"]
+    assert line["values"]["reason"] == "no_open_thesis"
+    assert line["values"]["recorded"] == 1

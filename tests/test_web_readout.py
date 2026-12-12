@@ -25,7 +25,7 @@ def _function(name: str) -> str:
 
 def test_readout_renders_known_values_as_ui_and_falls_back_to_prose() -> None:
     card = _function("entityNarrationCard")
-    assert "readoutBlock(item.values)" in card
+    assert "readoutBlock(item.values, item)" in card
     assert "readoutSectionLabel(section)" in card
     assert "citations.map" in card
 
@@ -55,7 +55,7 @@ def test_readout_renders_known_values_as_ui_and_falls_back_to_prose() -> None:
     assert "values.horizon" in thesis
 
     block = _function("readoutBlock")
-    for kind in ('"regime"', '"breadth"', '"entity_change"', '"thesis"'):
+    for kind in ('"regime"', '"breadth"', '"entity_change"', '"thesis"', '"insufficient"'):
         assert kind in block
     assert "return null" in block
 
@@ -65,3 +65,53 @@ def test_readout_renders_known_values_as_ui_and_falls_back_to_prose() -> None:
     assert "关注变化" in APP and "信念提醒" in APP
     for name in ("readoutRegime", "readoutBreadth", "readoutChange", "readoutThesis"):
         assert 'style="' not in _function(name)
+
+
+def test_every_empty_section_has_a_localized_ui_not_prose() -> None:
+    empty = _function("readoutInsufficient")
+
+    # A stable reason is mapped to a localized block, not the English sentence.
+    for reason in (
+        '"no_open_thesis"',
+        '"no_watchlist"',
+        '"history_short"',
+        '"no_recent"',
+    ):
+        assert reason in empty
+    assert '"readout-empty"' in empty
+    assert "readout-empty-title" in empty and "readout-empty-copy" in empty
+    assert "#/ledger" in empty  # a belief empty state points at the record
+    assert "此时点没有可提醒的信念" in empty
+    assert "打开账本 →" in empty
+    # Parameters the UI interpolates instead of replaying the server sentence.
+    assert "values.observations" in empty
+    assert "values.checked" in empty
+    assert "values.days" in empty
+    assert "values.recorded" in empty  # a closed record is not erased
+    assert "已记录信念，但此时点没有有效的" in empty
+    assert "item?.as_of" in empty
+    assert "as_of:" in empty  # the sentence's cut marker is the fallback
+    # An unknown reason is not guessed: the cited sentence is the fallback.
+    assert "return null" in empty
+    assert 'style="' not in empty
+
+
+def test_insufficient_values_dispatch_and_keep_the_cut() -> None:
+    block = _function("readoutBlock")
+    assert "function readoutBlock(values, item = null)" in block
+    assert 'values.kind === "insufficient"' in block
+    assert "readoutInsufficient(values, item)" in block
+
+    card = _function("entityNarrationCard")
+    assert "readoutBlock(item.values, item)" in card
+
+
+def test_thesis_rows_are_drawn_as_a_belief_not_plain_text() -> None:
+    thesis = _function("readoutThesis")
+    assert "readout-thesis" in thesis
+    assert '"#/thesis/"' not in thesis  # the real href is built with encodeURIComponent
+    assert "#/thesis/${encodeURIComponent(values.thesis_id)}" in thesis
+    assert "statusLabel(values.status)" in thesis
+    assert "readout-falsifier" in thesis  # the belief says what would change it
+    assert "values.falsifier" in thesis
+    assert "displayDate(values.created_at)" in thesis

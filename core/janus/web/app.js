@@ -915,9 +915,82 @@ function readoutChange(values) {
   return block;
 }
 
+/* An empty section is still a reading. Name what is missing, at which cut,
+ * and where the record lives; an unknown reason returns null so the cited
+ * sentence stays the fallback. */
+function readoutInsufficient(values, item) {
+  const subject = String(values.subject || "");
+  const reason = String(values.reason || "");
+  // A sentence carries its cut as an ``as_of:`` marker; the fact carries it as
+  // ``as_of``. Read either, so the empty state never prints a bare em dash.
+  const marker = (Array.isArray(item?.citations) ? item.citations : []).find((citation) =>
+    String(citation).startsWith("as_of:"),
+  );
+  const cut = displayStamp(item?.as_of || (marker ? String(marker).slice("as_of:".length) : ""));
+  let title = "";
+  let body = "";
+  let href = "";
+  let cta = "";
+  if (reason === "no_open_thesis") {
+    const recorded = Number(values.recorded);
+    if (Number.isFinite(recorded) && recorded > 0) {
+      // There is a record, it is just closed. Saying "no belief" would erase
+      // it; the empty state points at the beliefs that do exist.
+      title = t("Beliefs recorded, none open at this cut", "已记录信念，但此时点没有有效的");
+      body = t(
+        `${recorded} ${recorded === 1 ? "belief is" : "beliefs are"} stored for the covered entities at ${cut}, but ${recorded === 1 ? "it is not" : "none are"} in an alerting state. The ledger still keeps ${recorded === 1 ? "it" : "them"}.`,
+        `${cut} 为覆盖实体存有 ${recorded} 条信念，但${recorded === 1 ? "它不处于" : "它们都不处于"}提醒状态。账本仍保留${recorded === 1 ? "这条记录" : "这些记录"}。`,
+      );
+    } else {
+      title = t("No belief to alert at this cut", "此时点没有可提醒的信念");
+      body = t(
+        `A belief is listed only when one is stored for the covered entities and visible at ${cut}. Observations alone are not beliefs.`,
+        `只有当信念已存储、属于本次覆盖的实体、且在 ${cut} 可见时才会列出。观察本身不构成信念。`,
+      );
+    }
+    href = "#/ledger";
+    cta = t("Open the ledger →", "打开账本 →");
+  } else if (reason === "no_watchlist") {
+    title = t("No watchlist at this cut", "此时点没有关注列表");
+    body = t(
+      "Set [data] watchlist or pass --watchlist to read this section.",
+      "在配置中写入 [data] watchlist，或传入 --watchlist 才能读取此节。",
+    );
+  } else if (reason === "history_short" && subject === "regime") {
+    const window = values.window ?? 200;
+    title = t("Not enough price history for the regime", "状态读数缺少足够的价格历史");
+    body = t(
+      `${values.benchmark || "the benchmark"} has ${values.observations ?? 0} stored closes at this cut; the trend needs ${window}.`,
+      `${values.benchmark || "基准"} 在此刻存有 ${values.observations ?? 0} 条收盘，趋势计算需要 ${window} 条。`,
+    );
+  } else if (reason === "history_short" && subject === "breadth") {
+    const window = values.window ?? 200;
+    title = t("Not enough price history for breadth", "广度读数缺少足够的价格历史");
+    body = t(
+      `${values.checked ?? 0} watchlist entities checked at this cut; each needs ${window} daily closes.`,
+      `此时点检查了 ${values.checked ?? 0} 个关注实体；每个都需要 ${window} 个日收盘。`,
+    );
+  } else if (reason === "no_recent") {
+    const days = values.days ?? 7;
+    title = t("No stored observations in the window", "窗口内没有已存储的观察");
+    body = t(
+      `The ${days} days ending at ${cut} have no rows for the watchlist.`,
+      `截至 ${cut} 的前 ${days} 天里，关注列表没有已存储的记录。`,
+    );
+  } else {
+    return null;
+  }
+  const block = el("div", { class: "readout-empty" },
+    el("strong", { class: "readout-empty-title", text: title }),
+    el("p", { class: "readout-empty-copy", text: body }),
+  );
+  if (href) block.append(el("a", { class: "text-link", href, text: cta }));
+  return block;
+}
+
 function readoutThesis(values) {
   const statement = String(values.statement || "");
-  return el("div", { class: "readout-thesis" },
+  const block = el("div", { class: "readout-thesis" },
     el("p", { class: "readout-thesis-statement" },
       values.thesis_id
         ? el("a", { href: `#/thesis/${encodeURIComponent(values.thesis_id)}`, text: statement })
@@ -929,16 +1002,33 @@ function readoutThesis(values) {
       values.status
         ? el("span", { class: "tag", dataset: { status: values.status }, text: statusLabel(values.status) })
         : null,
+      values.created_at
+        ? el("span", { class: "readout-chip", text: t(`written ${displayDate(values.created_at)}`, `写于 ${displayDate(values.created_at)}`) })
+        : null,
     ),
   );
+  if (values.falsifier) {
+    const count = Number(values.falsifier_count) || 1;
+    block.append(
+      el("p", { class: "readout-falsifier" },
+        el("span", { class: "readout-falsifier-label", text: t("what would change my mind", "什么会改变判断") }),
+        values.falsifier,
+        count > 1
+          ? el("span", { class: "readout-chip", text: t(`+${count - 1} more`, `另 ${count - 1} 条`) })
+          : null,
+      ),
+    );
+  }
+  return block;
 }
 
-function readoutBlock(values) {
+function readoutBlock(values, item = null) {
   if (!values || typeof values !== "object") return null;
   if (values.kind === "regime") return readoutRegime(values);
   if (values.kind === "breadth") return readoutBreadth(values);
   if (values.kind === "entity_change") return readoutChange(values);
   if (values.kind === "thesis") return readoutThesis(values);
+  if (values.kind === "insufficient") return readoutInsufficient(values, item);
   return null;
 }
 
@@ -965,7 +1055,7 @@ function entityNarrationCard(narration) {
     const list = el("ul", { class: "narration-list" });
     for (const item of items) {
       const citations = Array.isArray(item.citations) ? item.citations : [];
-      const view = readoutBlock(item.values);
+      const view = readoutBlock(item.values, item);
       list.append(
         el("li", {},
           view || el("p", { class: "narration-text", text: prose(item.text) }),
