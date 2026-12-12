@@ -216,6 +216,8 @@ def test_the_card_names_reason_evidence_and_the_no_log_state() -> None:
     assert "history].reverse()" in card
     assert "item.reason" in card
     assert "ref.observation_id" in card
+    assert "ref.source" in card
+    assert "ref.published_at" in card
     assert "No transition is recorded" in card
     assert "could not be read" in card
     # A chain digest is shown only when the log actually has one.
@@ -227,3 +229,4 @@ def test_the_card_names_reason_evidence_and_the_no_log_state() -> None:
     css = APP_CSS.read_text(encoding="utf-8")
     assert ".lifecycle-list {" in css
     assert ".lifecycle-evidence code {" in css
+    assert ".lifecycle-evidence-meta {" in css

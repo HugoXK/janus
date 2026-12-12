@@ -1501,7 +1501,9 @@ progress::-moz-progress-bar { background: var(--teal); }
 .lifecycle-arrow { color: var(--muted); font-size: 11px; }
 .lifecycle-reason { margin: 6px 0 0; font-size: 12.5px; line-height: 1.45; }
 .lifecycle-evidence { margin: 5px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.lifecycle-evidence-ref { display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; }
 .lifecycle-evidence code { font-family: var(--mono); font-size: 10px; padding: 1px 4px; border: 1px solid var(--rule); background: var(--paper-deep); overflow-wrap: anywhere; }
+.lifecycle-evidence-meta { font-size: 10px; color: var(--muted); }
 .lifecycle-evidence .kicker { margin-right: 1px; }
 .lifecycle-digest { margin: 8px 0 0; }
 .lifecycle-digest code { font-family: var(--mono); font-size: 10.5px; }

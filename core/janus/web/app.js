@@ -1275,7 +1275,15 @@ function lifecycleCard(report, thesis) {
           el("p", { class: "lifecycle-evidence" },
             el("span", { class: "kicker", text: t("evidence ", "证据 ") }),
             ...(Array.isArray(item.evidence) ? item.evidence : []).map((ref) =>
-              el("code", { text: ref.observation_id }),
+              el("span", { class: "lifecycle-evidence-ref" },
+                el("code", { text: ref.observation_id }),
+                ref.source
+                  ? el("span", {
+                      class: "lifecycle-evidence-meta",
+                      text: `${ref.source}${ref.published_at ? ` · ${displayDate(ref.published_at)}` : ""}`,
+                    })
+                  : null,
+              ),
             ),
           ),
         ),
