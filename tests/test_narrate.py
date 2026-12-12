@@ -429,3 +429,21 @@ def test_template_narration_ignores_a_non_object_values_block() -> None:
     result = template_narration(payload)
 
     assert "values" not in result["sentences"][0]
+
+
+def test_template_narration_passes_an_insufficient_reason_through() -> None:
+    payload = _payload()
+    payload["sections"][0]["lines"][0] = {
+        "text": "insufficient data — no open thesis stored at or before 2026-01-01",
+        "source": None,
+        "as_of": "2026-01-01T00:00:00+00:00",
+        "values": {"kind": "insufficient", "subject": "thesis", "reason": "no_open_thesis"},
+    }
+
+    result = template_narration(payload)
+
+    sentence = result["sentences"][0]
+    assert sentence["values"]["kind"] == "insufficient"
+    assert sentence["values"]["reason"] == "no_open_thesis"
+    # No stored source to cite: the only marker is the cut itself.
+    assert sentence["citations"] == ["as_of:2026-01-01T00:00:00+00:00"]

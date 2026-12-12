@@ -51,8 +51,24 @@ def _fact(
     return fact
 
 
-def _insufficient(what: str, as_of: str) -> dict[str, Any]:
-    return _fact(f"{INSUFFICIENT}{what}", None, as_of)
+def _insufficient(
+    what: str,
+    as_of: str,
+    *,
+    subject: str,
+    reason: str,
+    **params: Any,
+) -> dict[str, Any]:
+    """An empty section, with the shape a UI needs to say why in its own words.
+
+    ``text`` stays the CLI contract. ``values`` names the section, a stable
+    reason code and the factual parameters behind it; a reader that does not
+    know the code falls back to the text.
+    """
+
+    values = {"kind": "insufficient", "subject": subject, "reason": reason}
+    values.update(params)
+    return _fact(f"{INSUFFICIENT}{what}", None, as_of, values)
 
 
 def _price_points(
@@ -118,13 +134,31 @@ def _breadth_section(reading: dict[str, Any], as_of: datetime) -> dict[str, Any]
     stamp = _stamp(as_of)
     if not reading["covered"]:
         if not reading["missing"]:
-            what = "no watchlist configured (set [data] watchlist or pass --watchlist)"
-        else:
-            what = (
-                f"no watchlist entity has {TREND_WINDOW} daily closes at or before {stamp} "
-                f"({len(reading['missing'])} checked)"
-            )
-        return {"name": "breadth", "lines": [_insufficient(what, stamp)]}
+            return {
+                "name": "breadth",
+                "lines": [
+                    _insufficient(
+                        "no watchlist configured (set [data] watchlist or pass --watchlist)",
+                        stamp,
+                        subject="breadth",
+                        reason="no_watchlist",
+                    )
+                ],
+            }
+        return {
+            "name": "breadth",
+            "lines": [
+                _insufficient(
+                    f"no watchlist entity has {TREND_WINDOW} daily closes at or before {stamp} "
+                    f"({len(reading['missing'])} checked)",
+                    stamp,
+                    subject="breadth",
+                    reason="history_short",
+                    window=TREND_WINDOW,
+                    checked=len(reading["missing"]),
+                )
+            ],
+        }
 
     detail = (
         f"{len(reading['above'])}/{reading['covered']} watchlist entities above their "
@@ -158,6 +192,11 @@ def _regime_section(
                     f"{len(points)} {benchmark} price observations at or before {stamp}; "
                     f"a 50/200-day trend needs {TREND_WINDOW}",
                     stamp,
+                    subject="regime",
+                    reason="history_short",
+                    benchmark=benchmark,
+                    observations=len(points),
+                    window=TREND_WINDOW,
                 )
             ],
         }
@@ -251,28 +290,52 @@ def _changes_section(
             if not watchlist
             else f"no stored observations for the watchlist in the {CHANGE_DAYS} days to {stamp}"
         )
-        return {"name": "watchlist changes", "lines": [_insufficient(what, stamp)]}
+        if not watchlist:
+            line = _insufficient(
+                what, stamp, subject="changes", reason="no_watchlist"
+            )
+        else:
+            line = _insufficient(
+                what, stamp, subject="changes", reason="no_recent", days=CHANGE_DAYS
+            )
+        return {"name": "watchlist changes", "lines": [line]}
     return {"name": "watchlist changes", "lines": lines}
 
 
 def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]:
     stamp = _stamp(as_of)
+    # ``created_at`` is when the system came to believe it: a thesis written
+    # after ``as_of`` about an earlier date is still lookahead.
+    visible = [
+        thesis
+        for thesis in theses
+        if thesis.as_of <= as_of and thesis.created_at <= as_of
+    ]
     alerts = sorted(
-        (
-            thesis
-            for thesis in theses
-            # ``created_at`` is when the system came to believe it: a thesis
-            # written after ``as_of`` about an earlier date is still lookahead.
-            if thesis.as_of <= as_of
-            and thesis.created_at <= as_of
-            and thesis.status in ALERT_STATUSES
-        ),
+        (thesis for thesis in visible if thesis.status in ALERT_STATUSES),
         key=lambda thesis: (thesis.entity_id, thesis.id),
     )
     if not alerts:
+        # A closed record is not an alert, but it is still evidence. Saying
+        # "no belief" would erase it; the count lets the reader point at the
+        # beliefs that exist.
+        what = (
+            f"no open thesis stored at or before {stamp} "
+            f"({len(visible)} recorded, none open)"
+            if visible
+            else f"no open thesis stored at or before {stamp}"
+        )
         return {
             "name": "thesis alerts",
-            "lines": [_insufficient(f"no open thesis stored at or before {stamp}", stamp)],
+            "lines": [
+                _insufficient(
+                    what,
+                    stamp,
+                    subject="thesis",
+                    reason="no_open_thesis",
+                    recorded=len(visible),
+                )
+            ],
         }
 
     lines: list[dict[str, Any]] = []
@@ -290,7 +353,12 @@ def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]
             "status": thesis.status.value,
             "horizon": thesis.horizon,
             "statement": thesis.statement,
+            "as_of": _stamp(thesis.as_of),
+            "created_at": _stamp(thesis.created_at),
         }
+        if thesis.falsifiers:
+            values["falsifier"] = thesis.falsifiers[0]
+            values["falsifier_count"] = len(thesis.falsifiers)
         lines.append(_fact(text, source, stamp, values))
     return {"name": "thesis alerts", "lines": lines}
 
