@@ -55,6 +55,20 @@ class _ReadOnlyStore:
         self.connection.close()
 
 
+def _open_readonly(path: Path) -> Optional[_ReadOnlyStore]:
+    """A read-only store, or ``None`` when the file cannot be opened at all.
+
+    ``_ReadOnlyStore`` connects in ``__init__``, so a store left mode ``000``
+    raises there — a ``sqlite3.DatabaseError`` outside any query handler. Callers
+    name that store and carry on instead of losing the whole listing to it.
+    """
+
+    try:
+        return _ReadOnlyStore(path)
+    except sqlite3.DatabaseError:
+        return None
+
+
 def _check_instant(as_of: Optional[datetime]) -> Optional[datetime]:
     if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
         raise TeamApprovalError("timestamp_invalid", "as_of must be timezone-aware")
@@ -102,7 +116,10 @@ def list_pending(
         if not caller["exists"]:
             notes.append(f"store_missing {caller['caller_id']} {label}")
             continue
-        store = _ReadOnlyStore(Path(caller["store"]))
+        store = _open_readonly(Path(caller["store"]))
+        if store is None:
+            notes.append(f"store_unreadable {caller['caller_id']} {label}")
+            continue
         try:
             approvals = ApprovalLedger(store).query(stamp)
         except sqlite3.DatabaseError:
@@ -131,7 +148,9 @@ def _owner(home: str | Path, approval_id: str) -> tuple[str, str]:
     for caller in list_callers(home):
         if not caller["exists"]:
             continue
-        store = _ReadOnlyStore(Path(caller["store"]))
+        store = _open_readonly(Path(caller["store"]))
+        if store is None:
+            continue
         try:
             found = ApprovalLedger(store).get(approval_id)
         except sqlite3.DatabaseError:

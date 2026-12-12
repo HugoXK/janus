@@ -10,6 +10,7 @@ visible to the person doing it.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -206,3 +207,30 @@ def test_both_decisions_are_accepted(tmp_path: Path, decision_flag: str) -> None
     )
 
     assert result.exit_code == 0, result.output
+
+
+def test_an_unreadable_store_is_named_and_spares_a_healthy_sibling(
+    tmp_path: Path,
+) -> None:
+    """A store left mode 000 fails in the constructor, before the query's handler.
+
+    Review 6310419588: ``_ReadOnlyStore`` connects in ``__init__``, so
+    ``chmod 000`` raised there and took the whole listing with it — no note, no
+    rows, a traceback. The listing must name that store and still read the
+    sibling that is healthy.
+    """
+
+    home = _workspace(tmp_path)
+    healthy = _approval(home, "bob")
+    broken = _store(home, "alice")
+    _approval(home, "alice")
+    original = broken.stat().st_mode
+    try:
+        os.chmod(broken, 0o000)
+        result = _team("approvals", "--home", str(home), "--json")
+    finally:
+        os.chmod(broken, original)
+
+    assert result.exit_code == 0, result.output
+    assert "store_unreadable alice callers/alice/janus.db" in result.stderr
+    assert [row["id"] for row in _rows(result)] == [healthy]
