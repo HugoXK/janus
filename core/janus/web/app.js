@@ -108,6 +108,8 @@ function dropToken() {
   localStorage.removeItem(STORE.token);
 }
 
+const TIMELINE_PAGE = 40;
+
 const state = {
   watchlist: readJSON(STORE.watchlist, []),
   entity: null,
@@ -118,6 +120,7 @@ const state = {
   entityData: null,
   entityKey: null,
   entityFilter: "all",
+  timelineLimit: TIMELINE_PAGE,
   entityAbort: null,
   entities: null,
   entitiesKey: null,
@@ -664,6 +667,7 @@ function openEntity(entity) {
   state.entityData = null;
   state.entityKey = null;
   state.entityFilter = "all";
+  state.timelineLimit = TIMELINE_PAGE;
   state.view = "entity";
   renderWatchlist();
   syncURL();
@@ -720,6 +724,7 @@ async function loadEntity({ force = false } = {}) {
         { signal: controller.signal },
       ).catch(() => null),
     ]);
+    if (state.entityKey !== key) state.timelineLimit = TIMELINE_PAGE;
     state.entityData = { snapshot, brief, narration };
     state.entityKey = key;
     renderEntity();
@@ -898,6 +903,9 @@ function renderEntity() {
   const change = first && last && first.value.close !== 0
     ? (last.value.close - first.value.close) / Math.abs(first.value.close)
     : null;
+  const readCount = typeof snapshot.count === "number" ? snapshot.count : observations.length;
+  const totalCount = typeof snapshot.total_at_as_of === "number" ? snapshot.total_at_as_of : observations.length;
+  const truncated = Boolean(snapshot.truncated) && totalCount > readCount;
   const settled = forecasts.filter((forecast) => forecast.settled_at).length;
   const sources = [...new Set(observations.map((row) => row.source).filter(Boolean))].sort();
   const kinds = [...new Set(observations.map((row) => row.kind).filter(Boolean))].sort();
@@ -910,13 +918,15 @@ function renderEntity() {
       last ? valueText(last.value.close) : "—",
       change === null
         ? t("no two price rows at this cut", "此时点没有两条价格记录")
-        : t(`${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% over ${priceRows.length} stored rows`, `${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% · 基于 ${priceRows.length} 条存储记录`),
+        : truncated
+          ? t(`${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% over ${priceRows.length} price rows in the newest ${readCount} of ${totalCount} observations`, `${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% · 最近读取的 ${readCount} 条观察中有 ${priceRows.length} 条价格记录（共 ${totalCount} 条）`)
+          : t(`${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% over ${priceRows.length} stored rows`, `${change >= 0 ? "+" : ""}${(change * 100).toFixed(1)}% · 基于 ${priceRows.length} 条存储记录`),
       change === null ? null : change >= 0 ? "teal" : "amber",
     ),
-    metric(t("observations", "观察"), String(snapshot.total_at_as_of ?? observations.length), snapshot.truncated ? t("truncated at the read ceiling", "在读取上限处截断") : t("stored rows visible here", "此处可见的存储行")),
+    metric(t("observations", "观察"), String(totalCount), truncated ? t(`truncated at the read ceiling · ${readCount} read`, `在读取上限处截断 · 已读取 ${readCount} 条`) : t("stored rows visible here", "此处可见的存储行")),
     metric(t("beliefs", "信念"), String(theses.length), t(`${openTheses.length} still open`, `${openTheses.length} 条仍有效`)),
     metric(t("probabilities", "概率"), String(forecasts.length), t(`${settled} settled`, `${settled} 条已结算`)),
-    metric(t("window", "时间窗"), first && last ? displayRange(first.published_at, last.published_at) : "—", t("publication window", "发布窗口")),
+    metric(t("window", "时间窗"), first && last ? displayRange(first.published_at, last.published_at) : "—", truncated ? t(`newest ${readCount} of ${totalCount}`, `最近 ${readCount} 条，共 ${totalCount} 条`) : t("publication window", "发布窗口")),
   );
   body.append(metrics);
 
@@ -940,6 +950,11 @@ function renderEntity() {
           el("span", { text: t(`sources ${sources.join(", ") || "—"}`, `来源 ${sources.join(", ") || "—"}`) }),
         ),
       );
+      if (truncated) {
+        priceCard.append(
+          el("p", { class: "page-note", text: t(`The read ceiling returned the newest ${readCount} of ${totalCount} observations. The earlier ${totalCount - readCount} are not in this chart, so the change and the window describe only this slice.`, `读取上限只返回了最近 ${readCount} 条观察（共 ${totalCount} 条）。更早的 ${totalCount - readCount} 条不在本图中，涨跌幅与时间窗只描述这段切片。`) }),
+        );
+      }
     } else {
       priceCard.append(el("p", { class: "empty", text: spark.message }));
     }
@@ -959,13 +974,23 @@ function renderEntity() {
         "aria-pressed": state.entityFilter === key ? "true" : "false",
         onclick: () => {
           state.entityFilter = key;
+          state.timelineLimit = TIMELINE_PAGE;
           renderEntity();
         },
       }),
     );
   }
 
-  const timeline = card(t("Timeline", "时间线"), t("One record, newest first", "同一档案，最新在前"), filters);
+  const timeline = card(
+    t("Timeline", "时间线"),
+    truncated ? t(`newest ${readCount} of ${totalCount} at this cut`, `此时点最近 ${readCount} 条，共 ${totalCount} 条`) : t("One record, newest first", "同一档案，最新在前"),
+    filters,
+  );
+  if (truncated) {
+    timeline.append(
+      el("p", { class: "page-note", text: t(`The counts cover the returned slice. The earlier ${totalCount - readCount} observations are outside the read ceiling and are not in this response.`, `计数只覆盖返回的切片。更早的 ${totalCount - readCount} 条观察在读取上限之外，不在本次响应中。`) }),
+    );
+  }
   const items = [];
   if (state.entityFilter !== "belief") {
     for (const observation of observations) {
@@ -985,7 +1010,8 @@ function renderEntity() {
     );
   } else {
     const list = el("ol", { class: "timeline" });
-    for (const item of items) {
+    const shown = items.slice(0, state.timelineLimit);
+    for (const item of shown) {
       const node = el("li", { class: "timeline-item", dataset: { kind: item.kind } });
       node.append(el("span", { class: "timeline-mark", "aria-hidden": "true" }));
       const box = el("div", { class: "timeline-body" });
@@ -1040,6 +1066,24 @@ function renderEntity() {
       list.append(node);
     }
     timeline.append(list);
+    if (items.length > shown.length) {
+      const remaining = items.length - shown.length;
+      timeline.append(
+        el("button", {
+          type: "button",
+          class: "button quiet timeline-more",
+          text: t(`Show older (${remaining} more)`, `更早的记录（还有 ${remaining} 条）`),
+          onclick: () => {
+            state.timelineLimit += TIMELINE_PAGE;
+            renderEntity();
+          },
+        }),
+      );
+    } else {
+      timeline.append(
+        el("p", { class: "page-note", text: truncated ? t(`Showing all ${items.length} fetched items.`, `已展示取回的全部 ${items.length} 条。`) : t(`Showing all ${items.length} items.`, `已展示全部 ${items.length} 条。`) }),
+      );
+    }
   }
   main.append(timeline);
   grid.append(main);

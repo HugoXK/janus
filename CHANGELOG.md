@@ -8,6 +8,12 @@ Release v0.2.0
 
 ### Added
 
+- Console: the entity page labels and windows a truncated history. When
+  `/api/snapshot` hits the read ceiling, the price change and the window say
+  "newest N of M", the price card and the timeline say how many earlier
+  observations are outside the response, and the timeline renders the newest
+  40 items with a "Show older" control instead of a 1,000-row list. Switching
+  entity, cut or filter starts the window over (#851).
 - Console: the entity page carries a cited, offline read-out. `GET /api/narrate`
   renders the deterministic brief for one entity and returns the template
   narration, so every sentence on the card is backed by a stored fact and its
