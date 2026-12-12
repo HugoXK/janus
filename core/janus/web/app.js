@@ -1244,8 +1244,12 @@ function lifecycleCard(report, thesis) {
         el("dt", { text: t("status", "状态") }),
         el("dd", {}, el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) })),
       ),
-      el("div", {}, el("dt", { text: t("since", "自") }), el("dd", { text: displayStamp(since) })),
-      el("div", {}, el("dt", { text: t("transitions", "变更次数") }), el("dd", { text: String(history.length) })),
+      // ``since`` is the head transition's instant; with no log it would only
+      // repeat the row's creation date, so it is not shown as a change date.
+      report && history.length
+        ? el("div", {}, el("dt", { text: t("since", "自") }), el("dd", { text: displayStamp(since) }))
+        : null,
+      el("div", {}, el("dt", { text: t("transitions", "变更次数") }), el("dd", { text: report ? String(history.length) : "—" })),
     ),
   );
   if (!report) {
@@ -1254,7 +1258,7 @@ function lifecycleCard(report, thesis) {
     );
   } else if (history.length === 0) {
     sheet.append(
-      el("p", { class: "page-note", text: t("No transition is recorded. This is the status the belief was written with; a later change would appear here with its reason and evidence.", "没有记录过变更。这是信念写入时的状态；之后的变更会连同原因与证据出现在这里。") }),
+      el("p", { class: "page-note", text: t("No transition is recorded. The status above comes from the thesis row; the lifecycle log has no entry explaining it.", "没有记录过变更。上方状态来自信念行，状态沿革日志中没有解释它的条目。") }),
     );
   } else {
     const list = el("ol", { class: "lifecycle-list" });
