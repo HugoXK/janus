@@ -1347,6 +1347,25 @@ progress::-moz-progress-bar { background: var(--teal); }
 .button:hover { border-color: var(--ink); background: var(--paper-deep); }
 .button.quiet { color: var(--ink-soft); }
 .button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.button[disabled] { opacity: .45; cursor: not-allowed; }
+.button[disabled]:hover { border-color: var(--rule-strong); background: transparent; }
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+.pager-status {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: .04em;
+  color: var(--muted);
+}
+.chart-points-more { margin-top: 10px; }
 .heading-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(64px, auto));

@@ -8,6 +8,12 @@ Release v0.2.0
 
 ### Added
 
+- Console: the coverage table, the belief ledger and the panel value list render
+  one page at a time. Coverage shows 50 entities per page and the ledger 25
+  beliefs per page, with `Previous`/`Next` and `x–y of N · page i/j`; a long
+  panel series starts with 60 points and a `Show all N points` control.
+  Filtering, search, a cut change or opening a specific entity resets to the
+  first page, and sorting, filtering and the counts are unchanged (#856).
 - Console: the entity read-out renders the cited brief instead of its raw
   `key=value` text. Known facts carry a structured `values` block, and the page
   draws a regime badge with volatility/trend/breadth/benchmark metrics, a
