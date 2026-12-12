@@ -2116,10 +2116,15 @@ function renderOverview() {
     ),
     deskKpi(
       t("coverage", "覆盖"),
-      entityCount === null ? "—" : t(`${entityCount} ${entityCount === 1 ? "entity" : "entities"}`, `${entityCount} 个实体`),
+      // The number leads, like the other four KPIs: the 25px value column is
+      // only wide enough for "126", and the unit is what overflowed.
+      entityCount === null ? "—" : String(entityCount),
       entityCount === null
         ? t("coverage index unavailable", "覆盖索引不可用")
-        : t(`${data.theses.length} theses · ${data.forecasts.length} probabilities`, `${data.theses.length} 条信念 · ${data.forecasts.length} 个概率`),
+        : t(
+          `${entityCount === 1 ? "entity" : "entities"} · ${data.theses.length} theses · ${data.forecasts.length} probabilities`,
+          `实体 · ${data.theses.length} 条信念 · ${data.forecasts.length} 个概率`,
+        ),
       null,
       () => showView("entities"),
     ),

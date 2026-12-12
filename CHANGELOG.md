@@ -132,6 +132,11 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the desk's coverage KPI leads with the bare count and carries
+  `entities · N theses · M probabilities` in its note. It used to render
+  `126 entities` as one 25px mono string in a 1/5-width column that clips with
+  an ellipsis, so a normal store showed `126 entit…` — the number the card
+  exists to show was the part that overflowed (#859).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
