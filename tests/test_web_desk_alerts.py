@@ -47,6 +47,10 @@ def test_the_card_counts_alerts_against_the_visible_beliefs() -> None:
     assert "alerting of" in overview
     assert "visible" in overview
     assert "weakened first" in overview
+    # A desk card is a first read: it draws a bounded slice and says which.
+    assert "ALERT_LIMIT" in overview
+    assert "alerting.slice(0, ALERT_LIMIT)" in overview
+    assert "showing 1–" in overview
 
 
 def test_the_empty_alert_list_keeps_the_stored_beliefs_visible() -> None:

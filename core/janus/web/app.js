@@ -2408,6 +2408,9 @@ function renderOverview() {
   deskRail.append(watch, coverage);
   grid.append(deskRail);
 
+/* A first read, not a scroll. The ledger is the full list. */
+const ALERT_LIMIT = 8;
+
 function beliefRow(thesis, forecasts, withFalsifier = false) {
   const related = forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
   const item = el("li", {});
@@ -2463,11 +2466,19 @@ function beliefRow(thesis, forecasts, withFalsifier = false) {
       el("p", { class: "page-note", text: t(`${data.theses.length} ${data.theses.length === 1 ? "belief is" : "beliefs are"} stored at this cut, but none is strengthened or weakened. A belief enters this list only when the ledger records a status change.`, `此时点存有 ${data.theses.length} 条信念，但没有一条处于增强或减弱状态。只有当账本记录状态变化时，信念才会进入此列表。`) }),
     );
   } else {
+    // A desk card is a first read, not a scroll: cap it and say which slice
+    // of the list is drawn. The ledger keeps the rest.
+    const shown = alerting.slice(0, ALERT_LIMIT);
     alerts.append(
-      el("p", { class: "desk-note", text: t(`${alerting.length} alerting of ${data.theses.length} visible ${data.theses.length === 1 ? "belief" : "beliefs"} · weakened first`, `${data.theses.length} 条可见信念中有 ${alerting.length} 条提醒 · 减弱优先`) }),
+      el("p", {
+        class: "desk-note",
+        text: alerting.length > shown.length
+          ? t(`${alerting.length} alerting of ${data.theses.length} visible ${data.theses.length === 1 ? "belief" : "beliefs"} · showing 1–${shown.length} · weakened first`, `${data.theses.length} 条可见信念中有 ${alerting.length} 条提醒 · 显示第 1–${shown.length} 条 · 减弱优先`)
+          : t(`${alerting.length} alerting of ${data.theses.length} visible ${data.theses.length === 1 ? "belief" : "beliefs"} · weakened first`, `${data.theses.length} 条可见信念中有 ${alerting.length} 条提醒 · 减弱优先`),
+      }),
     );
     const list = el("ol", { class: "belief-list" });
-    for (const thesis of alerting) {
+    for (const thesis of shown) {
       list.append(beliefRow(thesis, data.forecasts, true));
     }
     alerts.append(list);
