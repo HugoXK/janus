@@ -139,6 +139,14 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Web console: the desk no longer offers tickers the store does not have. An
+  empty watchlist suggests up to three entities that actually have visible rows
+  at the cut (never `ACME`/`NVDA`), and an empty store shows
+  `janus quickstart --real` instead. The Panels `STOCK` tab now has an entity
+  selector sourced from the same visible coverage and refuses to read without
+  a chosen entity, so the missing-`entity_id` 400 and its useless Retry button
+  are gone; a chosen entity survives view changes and a missing vector still
+  reads as `not_materialized` (#845).
 - HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
   (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
   cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
