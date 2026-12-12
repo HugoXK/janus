@@ -132,6 +132,10 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
+  instead of forcing the page to scroll sideways below the ~520px breakpoint.
+  The digest is printed in full (`overflow-wrap: anywhere`); only the layout
+  changes (#861).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
