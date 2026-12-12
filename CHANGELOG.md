@@ -8,6 +8,12 @@ Release v0.2.0
 
 ### Added
 
+- Console: the entity page carries a cited, offline read-out. `GET /api/narrate`
+  renders the deterministic brief for one entity and returns the template
+  narration, so every sentence on the card is backed by a stored fact and its
+  citations; the route is read-only and never calls a provider or reads a
+  provider key. A failed read is dropped, and the rest of the page still
+  renders (#847).
 - Console: the desk carries a Data health line fed by `GET /api/diagnosis`:
   visible observation and entity counts at the cut, the newest visible row, and
   the materialized `as_of`/`features_hash` of each panel. `core/janus/status.py`
