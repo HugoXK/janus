@@ -248,8 +248,12 @@ computation is O(window); provenance storage is not duplicated.
 | trend ≤ -3% and breadth ≤ 45% | `risk-off` |
 | otherwise | `range` |
 
-A learned HMM or change-point model can replace the classifier without changing
-the dashboard contract. The rule-based version is auditable and cheap.
+The label is `rule_based@1.0.0` (`core/janus/analysis/regime_source.py`); an
+omitted `regime_model` selects it and an unregistered name is refused. A
+learned model can replace the classifier one registered name at a time without
+changing the dashboard contract; see the
+[rule-based regime model card](MODEL-CARD-REGIME-RULE-BASED.md) for its
+features, window, failure modes and exchangeability limits.
 
 ## Regime probability model (v1)
 
@@ -390,8 +394,10 @@ walk-forward depth, not the number of labelled instants.
 
 `build_drift_report` and `build_dashboard_drift` accept `regime_source` and
 `regime_version`, and both the JSON and the dashboard block always name them.
-The defaults are `caller-supplied` / `unversioned`; an HMM-labelled report
-passes `gaussian-hmm` / `regime-hmm-v1`. `janus regime drift --prices ... --db
+The defaults stay `caller-supplied` / `unversioned` because the ledger stores no
+regime per prediction; naming a registered labeller fills that labeller's
+version (`rule_based` → `1.0.0`, `gaussian-hmm` → `regime-hmm-v1`).
+`janus regime drift --prices ... --db
 ...` builds that report directly from settled forecasts, so a drift alert can
 be traced to the model that defined the cohorts.
 

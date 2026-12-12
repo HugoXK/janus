@@ -46,6 +46,7 @@ nav:
       - "Evidence graph": EVIDENCE_GRAPH.md
       - "Event impact templates": EVENT_TEMPLATES.md
       - "Analysis": ANALYSIS.md
+      - "Regime model card (rule-based)": MODEL-CARD-REGIME-RULE-BASED.md
       - "BeliefBench": BELIEFBENCH.md
       - "Scenario packs and leaderboards": PACKS.md
       - "Evaluation: external QA benchmarks": EVAL.md

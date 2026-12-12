@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional
 
+from ..analysis.regime_source import pin_regime_provenance
 from .calibration import brier_score, expected_calibration_error, log_loss
 
 DRIFT_VERSION = "calibration-drift-v1"
@@ -335,8 +336,7 @@ def build_drift_report(
     """Compare the recent window with the preceding baseline at ``as_of``."""
 
     stamp = _aware(as_of, "as_of")
-    source = str(regime_source).strip() or "caller-supplied"
-    version = str(regime_version).strip() or "unversioned"
+    source, version = pin_regime_provenance(regime_source, regime_version)
     for label, value in (("window_days", window_days), ("baseline_days", baseline_days)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise DriftError(f"{label} must be a positive integer")

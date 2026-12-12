@@ -297,6 +297,19 @@ def test_drift_report_names_the_regime_source_and_version() -> None:
     assert report["regime_version"] == "regime-hmm-v1"
     assert any("gaussian-hmm" in item for item in report["limitations"])
 
+    pinned = build_drift_report(
+        points,
+        as_of=as_of,
+        window_days=5,
+        baseline_days=10,
+        min_samples=1,
+        regime_source="rule_based",
+    ).to_dict()
+    assert (pinned["regime_source"], pinned["regime_version"]) == (
+        "rule_based",
+        "1.0.0",
+    )
+
     dashboard = build_dashboard_drift(
         points,
         as_of=as_of,

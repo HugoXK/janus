@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Optional
 
+from ..analysis.regime_source import pin_regime_provenance
 from .drift import (
     DEFAULT_BASELINE_DAYS,
     DEFAULT_MIN_SAMPLES,
@@ -162,8 +163,7 @@ def build_dashboard_drift(
     """Reshape one drift report into the dashboard's per-horizon/regime block."""
 
     stamp = _aware(as_of, "as_of")
-    source = str(regime_source).strip() or "caller-supplied"
-    version = str(regime_version).strip() or "unversioned"
+    source, version = pin_regime_provenance(regime_source, regime_version)
     configured = _knobs(
         window_days=window_days,
         baseline_days=baseline_days,
