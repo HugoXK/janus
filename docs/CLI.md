@@ -222,7 +222,9 @@ the 11 SPDR sector ETFs, and materializes `panel:market`, `panel:sector` and one
 vector per entity at the newest stored price row. A partial ingest retries the
 failed entities once and still materializes from the rows that were stored, so
 one flaky symbol does not leave the console empty; the summary keeps the failed
-count, the dead-letter entities and the retry command.
+count, the dead-letter entities and the retry command. A sector below the
+84-close rotation window is dropped by name and the remaining sectors still
+draw; a second run that stores nothing new keeps the existing rows.
 `--skip-ingest` materializes rows already in the store. `janus doctor --json`
 emits the same diagnosis for a script, and `janus doctor --as-of <stamp>` names
 the panels that exist at that instant.
