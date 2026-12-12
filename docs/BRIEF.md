@@ -41,6 +41,23 @@ Every fact line ends with `[source=<stored id> as_of=<ISO>]`; aggregates list th
 observation ids they were computed from. The same store and the same `as_of`
 produce byte-identical text, and `--json` parses to the same value each time.
 
+A known fact also carries an optional `values` object with the same numbers in
+machine-readable form — for example `kind=regime`, `volatility`, `trend`,
+`breadth`, `benchmark`. An `insufficient data` line carries
+`kind: "insufficient"` with the section (`subject`), a stable `reason`
+(`no_open_thesis`, `no_watchlist`, `history_short`, `no_recent`) and the factual
+parameters behind it (`window`, `checked`, `observations`, `days`). A
+`no_open_thesis` line also carries `recorded`, the number of beliefs visible at
+the cut that are not in an alerting state; zero and a positive count are
+different facts, and the console says so. A `thesis` value carries its
+`created_at`, its first `falsifier` with `falsifier_count`, so the reader can
+see what would retire it without opening the ledger, and the predictions
+recorded against it at the same cut as `probabilities` (up to four, with
+`probabilities_total`). An insufficient line
+never carries a market value, so a reader cannot mistake an empty section for a
+reading. The shape is additive: `text` and `source` remain the contract, and a
+consumer that does not recognise a shape ignores it.
+
 There is deliberately **no render timestamp** in the output. The header prints
 `render_time=omitted` and explains why: a wall clock would make two runs of the
 same question differ, which the determinism requirement forbids. `as_of` is the

@@ -16,7 +16,7 @@ from typing import Any, Sequence
 import pandas as pd
 
 from ..analysis.regime import classify_regime, realized_volatility, trend_strength
-from ..memory.models import ObservationKind, Thesis, ThesisStatus
+from ..memory.models import ObservationKind, Prediction, Thesis, ThesisStatus
 from ..memory.store import JanusStore
 
 SECTIONS = ("regime", "breadth", "watchlist changes", "thesis alerts")
@@ -39,12 +39,36 @@ def _num(value: float, places: int = 2) -> str:
     return f"{value:.{places}f}"
 
 
-def _fact(text: str, source: str | None, as_of: str) -> dict[str, Any]:
-    return {"text": text, "source": source, "as_of": as_of}
+def _fact(
+    text: str,
+    source: str | None,
+    as_of: str,
+    values: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    fact = {"text": text, "source": source, "as_of": as_of}
+    if values is not None:
+        fact["values"] = values
+    return fact
 
 
-def _insufficient(what: str, as_of: str) -> dict[str, Any]:
-    return _fact(f"{INSUFFICIENT}{what}", None, as_of)
+def _insufficient(
+    what: str,
+    as_of: str,
+    *,
+    subject: str,
+    reason: str,
+    **params: Any,
+) -> dict[str, Any]:
+    """An empty section, with the shape a UI needs to say why in its own words.
+
+    ``text`` stays the CLI contract. ``values`` names the section, a stable
+    reason code and the factual parameters behind it; a reader that does not
+    know the code falls back to the text.
+    """
+
+    values = {"kind": "insufficient", "subject": subject, "reason": reason}
+    values.update(params)
+    return _fact(f"{INSUFFICIENT}{what}", None, as_of, values)
 
 
 def _price_points(
@@ -110,13 +134,31 @@ def _breadth_section(reading: dict[str, Any], as_of: datetime) -> dict[str, Any]
     stamp = _stamp(as_of)
     if not reading["covered"]:
         if not reading["missing"]:
-            what = "no watchlist configured (set [data] watchlist or pass --watchlist)"
-        else:
-            what = (
-                f"no watchlist entity has {TREND_WINDOW} daily closes at or before {stamp} "
-                f"({len(reading['missing'])} checked)"
-            )
-        return {"name": "breadth", "lines": [_insufficient(what, stamp)]}
+            return {
+                "name": "breadth",
+                "lines": [
+                    _insufficient(
+                        "no watchlist configured (set [data] watchlist or pass --watchlist)",
+                        stamp,
+                        subject="breadth",
+                        reason="no_watchlist",
+                    )
+                ],
+            }
+        return {
+            "name": "breadth",
+            "lines": [
+                _insufficient(
+                    f"no watchlist entity has {TREND_WINDOW} daily closes at or before {stamp} "
+                    f"({len(reading['missing'])} checked)",
+                    stamp,
+                    subject="breadth",
+                    reason="history_short",
+                    window=TREND_WINDOW,
+                    checked=len(reading["missing"]),
+                )
+            ],
+        }
 
     detail = (
         f"{len(reading['above'])}/{reading['covered']} watchlist entities above their "
@@ -126,7 +168,15 @@ def _breadth_section(reading: dict[str, Any], as_of: datetime) -> dict[str, Any]
         detail += f"; {len(reading['missing'])} without {TREND_WINDOW} daily closes"
     source = ",".join(reading["ids"])
     text = f"breadth={_num(reading['value'], 3)} ({detail}) [source={source} as_of={stamp}]"
-    return {"name": "breadth", "lines": [_fact(text, source, stamp)]}
+    values = {
+        "kind": "breadth",
+        "value": reading["value"],
+        "above": len(reading["above"]),
+        "covered": reading["covered"],
+        "missing": len(reading["missing"]),
+        "window": TREND_WINDOW,
+    }
+    return {"name": "breadth", "lines": [_fact(text, source, stamp, values)]}
 
 
 def _regime_section(
@@ -142,6 +192,11 @@ def _regime_section(
                     f"{len(points)} {benchmark} price observations at or before {stamp}; "
                     f"a 50/200-day trend needs {TREND_WINDOW}",
                     stamp,
+                    subject="regime",
+                    reason="history_short",
+                    benchmark=benchmark,
+                    observations=len(points),
+                    window=TREND_WINDOW,
                 )
             ],
         }
@@ -150,16 +205,27 @@ def _regime_section(
     volatility = float(realized_volatility(close, VOLATILITY_WINDOW).dropna().iloc[-1])
     trend = float(trend_strength(close).dropna().iloc[-1])
     # 0.5 is classify_regime's own "no breadth evidence" default.
+    breadth_value = 0.5 if breadth is None else breadth
     label = classify_regime(
-        volatility=volatility, trend=trend, breadth=0.5 if breadth is None else breadth
+        volatility=volatility, trend=trend, breadth=breadth_value
     )
     source = points[-1][2]
     text = (
         f"regime={label} volatility={_num(volatility)} trend={_num(trend)} "
-        f"breadth={_num(0.5 if breadth is None else breadth, 3)} benchmark={benchmark} "
+        f"breadth={_num(breadth_value, 3)} benchmark={benchmark} "
         f"[source={source} as_of={stamp}]"
     )
-    return {"name": "regime", "lines": [_fact(text, source, stamp)]}
+    values = {
+        "kind": "regime",
+        "regime": label,
+        "volatility": volatility,
+        "trend": trend,
+        "breadth": breadth_value,
+        "benchmark": benchmark,
+        "trend_window": TREND_WINDOW,
+        "volatility_window": VOLATILITY_WINDOW,
+    }
+    return {"name": "regime", "lines": [_fact(text, source, stamp, values)]}
 
 
 def _changes_section(
@@ -186,11 +252,18 @@ def _changes_section(
             if row.kind is ObservationKind.price and "close" in row.value
         )
         change = ""
+        close_value: float | None = None
+        change_pct: float | None = None
         if len(prices) >= 2 and prices[0][1]:
-            percent = (prices[-1][1] / prices[0][1] - 1.0) * 100.0
-            change = f"; close {_num(prices[-1][1])} change_7d={_num(percent)}%"
+            change_pct = (prices[-1][1] / prices[0][1] - 1.0) * 100.0
+            close_value = prices[-1][1]
+            change = (
+                f"; close {_num(close_value)} change_{CHANGE_DAYS}d="
+                f"{_num(change_pct)}%"
+            )
         elif prices:
-            change = f"; close {_num(prices[-1][1])}"
+            close_value = prices[-1][1]
+            change = f"; close {_num(close_value)}"
         source = (
             ",".join(dict.fromkeys([prices[0][2], prices[-1][2]]))
             if prices
@@ -200,7 +273,16 @@ def _changes_section(
             f"{entity_id}: {len(rows)} observations in the {CHANGE_DAYS} days to {stamp} "
             f"({kinds}){change} [source={source} as_of={stamp}]"
         )
-        lines.append(_fact(text, source, stamp))
+        values = {
+            "kind": "entity_change",
+            "entity_id": entity_id,
+            "count": len(rows),
+            "days": CHANGE_DAYS,
+            "kinds": dict(counts),
+            "close": close_value,
+            "change_pct": change_pct,
+        }
+        lines.append(_fact(text, source, stamp, values))
 
     if not lines:
         what = (
@@ -208,28 +290,63 @@ def _changes_section(
             if not watchlist
             else f"no stored observations for the watchlist in the {CHANGE_DAYS} days to {stamp}"
         )
-        return {"name": "watchlist changes", "lines": [_insufficient(what, stamp)]}
+        if not watchlist:
+            line = _insufficient(
+                what, stamp, subject="changes", reason="no_watchlist"
+            )
+        else:
+            line = _insufficient(
+                what, stamp, subject="changes", reason="no_recent", days=CHANGE_DAYS
+            )
+        return {"name": "watchlist changes", "lines": [line]}
     return {"name": "watchlist changes", "lines": lines}
 
 
-def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]:
+def _thesis_section(
+    theses: Sequence[Thesis],
+    as_of: datetime,
+    predictions: Sequence[Prediction] = (),
+) -> dict[str, Any]:
     stamp = _stamp(as_of)
+    # ``created_at`` is when the system came to believe it: a thesis written
+    # after ``as_of`` about an earlier date is still lookahead.
+    visible = [
+        thesis
+        for thesis in theses
+        if thesis.as_of <= as_of and thesis.created_at <= as_of
+    ]
     alerts = sorted(
-        (
-            thesis
-            for thesis in theses
-            # ``created_at`` is when the system came to believe it: a thesis
-            # written after ``as_of`` about an earlier date is still lookahead.
-            if thesis.as_of <= as_of
-            and thesis.created_at <= as_of
-            and thesis.status in ALERT_STATUSES
-        ),
+        (thesis for thesis in visible if thesis.status in ALERT_STATUSES),
         key=lambda thesis: (thesis.entity_id, thesis.id),
     )
+    # A belief alert is more useful with the probabilities recorded against
+    # it. Only predictions visible at the same cut count, and the same
+    # lookahead rule applies to their ``created_at``.
+    recorded: dict[str, list[Prediction]] = {}
+    for prediction in predictions:
+        if prediction.as_of <= as_of and prediction.created_at <= as_of:
+            recorded.setdefault(prediction.thesis_id, []).append(prediction)
     if not alerts:
+        # A closed record is not an alert, but it is still evidence. Saying
+        # "no belief" would erase it; the count lets the reader point at the
+        # beliefs that exist.
+        what = (
+            f"no open thesis stored at or before {stamp} "
+            f"({len(visible)} recorded, none open)"
+            if visible
+            else f"no open thesis stored at or before {stamp}"
+        )
         return {
             "name": "thesis alerts",
-            "lines": [_insufficient(f"no open thesis stored at or before {stamp}", stamp)],
+            "lines": [
+                _insufficient(
+                    what,
+                    stamp,
+                    subject="thesis",
+                    reason="no_open_thesis",
+                    recorded=len(visible),
+                )
+            ],
         }
 
     lines: list[dict[str, Any]] = []
@@ -240,7 +357,34 @@ def _thesis_section(theses: Sequence[Thesis], as_of: datetime) -> dict[str, Any]
             f"horizon={thesis.horizon}: {thesis.statement} "
             f"[source={source} as_of={_stamp(thesis.as_of)}]"
         )
-        lines.append(_fact(text, source, stamp))
+        values = {
+            "kind": "thesis",
+            "entity_id": thesis.entity_id,
+            "thesis_id": thesis.id,
+            "status": thesis.status.value,
+            "horizon": thesis.horizon,
+            "statement": thesis.statement,
+            "as_of": _stamp(thesis.as_of),
+            "created_at": _stamp(thesis.created_at),
+        }
+        if thesis.falsifiers:
+            values["falsifier"] = thesis.falsifiers[0]
+            values["falsifier_count"] = len(thesis.falsifiers)
+        related = sorted(
+            recorded.get(thesis.id, []),
+            key=lambda prediction: (prediction.horizon, prediction.target, prediction.id),
+        )
+        if related:
+            values["probabilities"] = [
+                {
+                    "target": prediction.target,
+                    "horizon": prediction.horizon,
+                    "probability": prediction.probability,
+                }
+                for prediction in related[:4]
+            ]
+            values["probabilities_total"] = len(related)
+        lines.append(_fact(text, source, stamp, values))
     return {"name": "thesis alerts", "lines": lines}
 
 
@@ -268,7 +412,9 @@ def render_market_brief(
             _regime_section(store, as_of, benchmark, breadth["value"]),
             _breadth_section(breadth, as_of),
             _changes_section(store, as_of, entities),
-            _thesis_section(store.list_theses(), as_of),
+            _thesis_section(
+                store.list_theses(), as_of, store.list_predictions(as_of=as_of)
+            ),
         ],
     }
 
