@@ -527,3 +527,52 @@ def test_quickstart_real_second_run_survives_a_total_fetch_failure(
     assert "note:          source stored nothing new" in second.output
     assert "continuing with the rows already in the store" in second.output
     assert "panel:market   " in second.output
+
+
+def test_quickstart_real_names_a_store_failure_and_keeps_no_partial_batch(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(
+        "janus.data.registry.build_source", lambda *args, **kwargs: _FakePrices()
+    )
+    real_insert = JanusStore.insert_observations
+
+    def exploding(self, observations):  # type: ignore[no-untyped-def]
+        rows = list(observations)
+        if rows and rows[0].entity_id == "XLB":
+            raise RuntimeError("disk full")
+        return real_insert(self, rows)
+
+    monkeypatch.setattr(JanusStore, "insert_observations", exploding)
+    path = tmp_path / "janus.db"
+
+    result = runner.invoke(
+        app,
+        [
+            "quickstart",
+            "--real",
+            "--db",
+            str(path),
+            "--start",
+            "2025-01-01",
+            "--end",
+            "2026-01-02",
+            "--no-stocks",
+        ],
+    )
+
+    text = result.output + (getattr(result, "stderr", "") or "")
+    # A local write failure is not a source refusal: name it, stop, and do not
+    # draw a desk from half a batch.
+    assert result.exit_code == 1, text
+    assert "error [store]" in text
+    assert "fix the source" not in text
+    assert "panel:market" not in text
+    store = JanusStore(path)
+    try:
+        cut = datetime(2026, 1, 3, tzinfo=timezone.utc)
+        assert store.count_observations_as_of("XLB", cut) == 0
+        assert store.count_observations_as_of("SPY", cut) == 260
+    finally:
+        store.close()

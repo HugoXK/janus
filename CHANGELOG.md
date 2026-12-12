@@ -16,7 +16,10 @@ Release v0.2.0
   rows, keeping the failed count and the exact retry command in the summary.
   A sector ETF with too few visible closes is dropped by name and the rest of
   the rotation still draws; a second run that stores no new row keeps the desk
-  already in the store instead of aborting. `janus doctor` prints the store
+  already in the store instead of aborting. Each entity's bars are written as
+  one transaction and a local write failure is reported as `error [store]`,
+  never as a source refusal, so a failed batch cannot leave a truncated price
+  history behind. `janus doctor` prints the store
   counts, the adapter, the API token mode, and which panels exist at a cut, in
   text or `--json`; `janus doctor --as-of` answers the same question at a
   chosen instant (#836).

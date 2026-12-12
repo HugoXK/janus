@@ -601,7 +601,7 @@ def _quickstart_real(
     )
     typer.echo(f"entities:      {', '.join(wanted)}")
 
-    stored = failed = 0
+    stored = failed = store_failed = 0
     failed_entities: list[str] = []
     if skip_ingest:
         typer.echo("ingest:        skipped (--skip-ingest)")
@@ -633,6 +633,7 @@ def _quickstart_real(
             )
             if isinstance(result, IngestionResult):
                 stored, failed = result.stored, result.failed
+                store_failed = result.store_failed
                 if failed:
                     failed_entities = _dead_letter_entities(store, result.run_id)
         finally:
@@ -644,7 +645,7 @@ def _quickstart_real(
                 err=True,
             )
             raise typer.Exit(code=3)
-        if failed:
+        if failed and not store_failed:
             # One bounded retry over just the failed entities. A flaky source
             # must not cost the reader the whole first run, and a retry on a
             # fresh connection is the cheapest way to survive a transient
@@ -672,6 +673,7 @@ def _quickstart_real(
                     if isinstance(retried, IngestionResult):
                         stored += retried.stored
                         failed = retried.failed
+                        store_failed = retried.store_failed
                         failed_entities = (
                             _dead_letter_entities(store, retried.run_id)
                             if failed
@@ -679,6 +681,13 @@ def _quickstart_real(
                         )
                 finally:
                     store.close()
+        if store_failed:
+            typer.echo(
+                f"error [store]: {store_failed} entity(s) could not be written; "
+                "the run stopped and no partial history was kept",
+                err=True,
+            )
+            raise typer.Exit(code=1)
         typer.echo(f"ingested:      {stored} stored, {failed} failed")
         if failed and stored == 0:
             # A second run over an already-populated store can fail every fetch

@@ -58,7 +58,10 @@ only includes symbols the store can see at the cut. A sector ETF with fewer than
 84 visible closes is dropped by name while the other sectors still draw; if the
 market panel itself cannot be built, the command exits 2 because there is no
 desk to draw. A second run whose fetches all fail keeps the rows already in the
-store and notes that nothing new was stored instead of aborting.
+store and notes that nothing new was stored instead of aborting. A local write
+failure is not counted as a source refusal: each entity's bars are one
+transaction, so a failed batch leaves no partial history, and the command stops
+with `error [store]` instead of blaming the source.
 
 Use `--skip-ingest` to materialize rows that are already in the store, or
 `--entities`, `--start`, `--end`, `--source` and `--benchmark` to choose the

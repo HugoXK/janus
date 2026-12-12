@@ -7,7 +7,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
+from typing import Iterable, Optional, Union
 
 from .backends import resolve_backend
 from .encryption import KeyManager, KeyMissingError, Sealer, field_context, load_master_key
@@ -245,13 +245,19 @@ class JanusStore:
     # Observations
     # ------------------------------------------------------------------
     def insert_observation(self, observation: Observation) -> None:
-        self._conn.execute(
-            """
-            INSERT OR REPLACE INTO observation
-            (id, entity_id, kind, source, published_at, observed_at, valid_from,
-             valid_to, value, unit, confidence, raw_hash, raw_uri, snapshot_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+        self.insert_observations([observation])
+
+    def insert_observations(self, observations: Iterable[Observation]) -> None:
+        """Write a batch as one transaction.
+
+        A source returns one entity's history as a list. Writing it row by row
+        commits after every bar, so a failure halfway leaves a truncated
+        history that later reads cannot distinguish from a complete one. This
+        path keeps the whole batch or none of it: the scheduler can then report
+        a store failure without leaving rows behind (#837).
+        """
+
+        rows = [
             (
                 observation.id,
                 observation.entity_id,
@@ -267,9 +273,25 @@ class JanusStore:
                 observation.raw_hash,
                 observation.raw_uri,
                 observation.snapshot_id,
-            ),
-        )
-        self._conn.commit()
+            )
+            for observation in observations
+        ]
+        if not rows:
+            return
+        try:
+            self._conn.executemany(
+                """
+                INSERT OR REPLACE INTO observation
+                (id, entity_id, kind, source, published_at, observed_at, valid_from,
+                 valid_to, value, unit, confidence, raw_hash, raw_uri, snapshot_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     def _observation_window(
         self,
