@@ -1588,7 +1588,7 @@ function renderPanel(id, payload, asOf) {
   } else {
     const meta = el("div", { class: "entry-meta" },
       el("span", { text: t("as of ", "时点 ") }, el("strong", { text: displayStamp(payload.as_of) })),
-      el("span", { text: t("features ", "特征 ") }, el("strong", { text: String(payload.features_hash || "—") })),
+      el("span", { text: t("features ", "特征 ") }, el("strong", { class: "digest", text: String(payload.features_hash || "—") })),
     );
     sheet.append(meta);
     // A sector panel is a cross-section, not a time series: eleven names in
@@ -1709,7 +1709,7 @@ function renderChartCard(id, view, payload) {
   const caption = el("figcaption", { class: "chart-caption" });
   caption.append(
     el("span", {}, t("as of ", "时点 "), el("b", { text: displayStamp(view.payloadAsOf) })),
-    el("span", {}, t("features ", "特征 "), el("code", { text: String(payload.features_hash || "—") })),
+    el("span", {}, t("features ", "特征 "), el("code", { class: "digest", text: String(payload.features_hash || "—") })),
   );
   if (!view.provenance.sources.length) {
     caption.append(el("span", { text: t("no per-point evidence attached", "没有附带逐点证据") }));
@@ -2285,7 +2285,7 @@ function renderOverview() {
       call,
       el("p", { class: "chart-caption" },
         el("span", { text: t(`as of ${displayStamp(sector.as_of || data.asOf)}`, `时点 ${displayStamp(sector.as_of || data.asOf)}`) }),
-        el("span", { text: t(`features ${String(sector.features_hash || "—")}`, `特征 ${String(sector.features_hash || "—")}`) }),
+        el("span", { class: "digest", text: t(`features ${String(sector.features_hash || "—")}`, `特征 ${String(sector.features_hash || "—")}`) }),
         el("span", { text: t(`benchmark ${String(sector.benchmark || "—")}`, `基准 ${String(sector.benchmark || "—")}`) }),
       ),
       rotationLegend(rotationView),

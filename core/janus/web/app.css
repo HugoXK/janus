@@ -405,6 +405,10 @@ main {
   color: var(--muted);
 }
 .entry-meta strong { font-weight: 500; color: var(--ink-soft); }
+/* A features digest is 64 hex characters with no break opportunity. It is exact
+ * provenance and stays in full, but it must wrap inside a narrow sheet instead
+ * of forcing the whole page to scroll sideways. */
+.digest { overflow-wrap: anywhere; }
 
 .falsifier {
   margin: 10px 0 0;
