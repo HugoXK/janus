@@ -134,6 +134,9 @@ const state = {
   panelAbort: null,
   panelFixture: false,
   panelView: null,
+  panelEntity: null,
+  stockOptions: null,
+  stockOptionsKey: null,
   searchIndex: null,
   searchKey: null,
 };
@@ -1521,6 +1524,87 @@ function renderPanelIndex() {
   }
 }
 
+async function loadStockChooser(host, asOf, chosen) {
+  const key = asOf || "";
+  let rows = null;
+  if (state.stockOptions && state.stockOptionsKey === key) {
+    rows = state.stockOptions;
+  } else {
+    try {
+      const payload = await api(`/api/entities?${asOfParam(asOf)}`);
+      rows = (payload.entities || []).filter(
+        (row) =>
+          row &&
+          row.entity_id &&
+          !String(row.entity_id).startsWith("panel:") &&
+          (Number(row.observations) || 0) > 0,
+      );
+      state.stockOptions = rows;
+      state.stockOptionsKey = key;
+    } catch {
+      rows = null;
+    }
+  }
+  clear(host);
+  if (rows === null) {
+    host.append(
+      el("p", {
+        class: "page-note",
+        text: t(
+          "The entity coverage could not be read. The stock panel still needs an entity.",
+          "无法读取实体覆盖。个股面板仍需要一个实体。",
+        ),
+      }),
+    );
+    return;
+  }
+  if (rows.length === 0) {
+    host.append(
+      el("p", { class: "page-note" },
+        document.createTextNode(
+          t(
+            "No entity has a stored row at this cut. Ingest one first: ",
+            "此时点没有实体存有数据。先写入数据：",
+          ),
+        ),
+        el("code", { text: "janus quickstart --real" }),
+      ),
+    );
+    return;
+  }
+  const ids = rows.map((row) => row.entity_id);
+  if (chosen && !ids.includes(chosen)) ids.unshift(chosen);
+  const select = el("select", {
+    "aria-label": t("Entity for the stock panel", "个股面板实体"),
+  });
+  if (!chosen) {
+    select.append(el("option", { value: "", text: t("Choose an entity", "选择实体") }));
+  }
+  const counts = new Map(rows.map((row) => [row.entity_id, row.observations]));
+  for (const id of ids) {
+    const count = counts.get(id);
+    select.append(
+      el("option", {
+        value: id,
+        text: count === undefined ? id : `${id} · ${count}`,
+      }),
+    );
+  }
+  select.value = chosen || "";
+  const form = el("form", { class: "stock-picker-form" },
+    el("label", { class: "stock-picker-label", text: t("Entity", "实体") }),
+    select,
+    el("button", { type: "submit", class: "button", text: t("Read panel", "读取面板") }),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!select.value) return;
+    state.panelEntity = select.value;
+    openPanel("stock");
+  });
+  host.append(form);
+}
+
 async function openPanel(id, { cache = false } = {}) {
   if (state.panelAbort) state.panelAbort.abort();
   const controller = new AbortController();
@@ -1533,12 +1617,29 @@ async function openPanel(id, { cache = false } = {}) {
   const asOf = selectedAsOf();
   const body = clear($("#panel-body"));
   body.append(el("p", { class: "page-note", text: entry ? entry.hint : "" }));
-  body.append(
+  const chosenEntity = state.panelEntity || state.entity;
+  if (id === "stock") {
+    // The chooser is drawn before the panel read. A stock panel is a question
+    // about one entity, so an empty selection is not a request: asking
+    // /api/panels/stock without entity_id is a 400 by contract, and retrying
+    // that request cannot fix it.
+    const picker = el("div", { class: "stock-picker" });
+    body.append(picker);
+    loadStockChooser(picker, asOf, chosenEntity);
+    if (!chosenEntity) {
+      state.panelView = null;
+      setStatus(() => t("The stock panel needs an entity.", "个股面板需要一个实体。"));
+      return;
+    }
+  }
+  const content = el("div", { id: "panel-content" });
+  body.append(content);
+  content.append(
     el("p", { class: "chart-loading", text: t(`Reading ${panelLabel(id)} at ${displayStamp(asOf)}…`, `正在读取${panelLabel(id)} · 时点 ${displayStamp(asOf)}…`) }),
   );
 
   const params = new URLSearchParams();
-  if (id === "stock" && state.entity) params.set("entity_id", state.entity);
+  if (id === "stock" && chosenEntity) params.set("entity_id", chosenEntity);
   if (state.panelFixture) params.set("fixture", "1");
   params.set("as_of", asOf);
   setStatus(() => t(`Reading the ${panelLabel(id)} panel at ${displayStamp(asOf)}…`, `正在读取${panelLabel(id)}面板 · 时点 ${displayStamp(asOf)}…`));
@@ -1561,20 +1662,20 @@ async function openPanel(id, { cache = false } = {}) {
     if (id === "stock" && error.status === 400) {
       note.append(
         document.createTextNode(
-          state.entity
-            ? t(`The stock panel needs an entity. Using ${state.entity} produced no materialized features.`, `个股面板需要一个实体。使用 ${state.entity} 没有找到已物化特征。`)
-            : t("The stock panel needs an entity. Add one to the watchlist first.", "个股面板需要一个实体。请先加入关注列表。"),
+          chosenEntity
+            ? t(`The stock panel needs an entity. Using ${chosenEntity} produced no materialized features.`, `个股面板需要一个实体。使用 ${chosenEntity} 没有找到已物化特征。`)
+            : t("The stock panel needs an entity. Choose one above.", "个股面板需要一个实体。请在上方选择。"),
         ),
       );
     } else {
       note.textContent = error.message;
     }
-    body.append(note);
+    content.append(note);
   }
 }
 
 function renderPanel(id, payload, asOf) {
-  const body = clear($("#panel-body"));
+  const body = clear($("#panel-content") || $("#panel-body"));
   const sheet = el("section", { class: "panel-sheet" });
   sheet.append(el("h3", { text: panelLabel(id) }));
   if (payload.status === "not_materialized") {
@@ -2073,6 +2174,19 @@ function overviewHealth(data) {
   return line;
 }
 
+function visibleEntitySuggestions(rows, limit = 3) {
+  return (rows || [])
+    .filter(
+      (row) =>
+        row &&
+        row.entity_id &&
+        !String(row.entity_id).startsWith("panel:") &&
+        (Number(row.observations) || 0) > 0,
+    )
+    .slice(0, limit)
+    .map((row) => row.entity_id);
+}
+
 function renderOverview() {
   const data = state.overview;
   if (!data) return;
@@ -2415,19 +2529,29 @@ function renderOverview() {
       : t("Counts are the rows visible at this instant, not the store's current totals.", "计数是此刻可见的行，不是存储的当前总量。"),
   });
   if (data.briefs.length === 0) {
+    const suggestions = visibleEntitySuggestions(entityRows);
+    const examples = el("div", { class: "examples" },
+      ...suggestions.map((entity) =>
+        el("button", {
+          type: "button",
+          text: entity,
+          onclick: () => addEntity(entity),
+        }),
+      ),
+      el("a", { class: "text-link", href: "#/entities", text: t("Browse entities →", "浏览实体 →") }),
+    );
     watch.append(
       el("p", { class: "page-note", text: t("No entity is pinned. Add a ticker above to keep its record on the desk; the full coverage list lives under Entities.", "没有关注任何实体。在上方加入代码即可把其记录留在研究台；完整覆盖列表在实体页。") }),
-      el("div", { class: "examples" },
-        ...["ACME", "SPY", "NVDA"].map((entity) =>
-          el("button", {
-            type: "button",
-            text: entity,
-            onclick: () => addEntity(entity),
-          }),
-        ),
-        el("a", { class: "text-link", href: "#/entities", text: t("Browse entities →", "浏览实体 →") }),
-      ),
+      examples,
     );
+    if (suggestions.length === 0) {
+      watch.append(
+        el("p", { class: "page-note" },
+          document.createTextNode(t("No entity has a stored row at this cut. Start with ", "此时点没有实体存有数据。从这里开始：")),
+          el("code", { text: "janus quickstart --real" }),
+        ),
+      );
+    }
   } else {
     const list = el("ul", { class: "watch-table" });
     for (const entry of data.briefs) {
