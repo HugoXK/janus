@@ -54,7 +54,11 @@ A flaky source does not cost the whole first run. If some entities exhaust their
 retries, the command retries just those entities once, then materializes the
 panels from the rows that were stored. The summary keeps the failed count, the
 dead-letter entities and the exact `janus ingest` retry command, and the panel
-only includes symbols the store can see at the cut.
+only includes symbols the store can see at the cut. A sector ETF with fewer than
+84 visible closes is dropped by name while the other sectors still draw; if the
+market panel itself cannot be built, the command exits 2 because there is no
+desk to draw. A second run whose fetches all fail keeps the rows already in the
+store and notes that nothing new was stored instead of aborting.
 
 Use `--skip-ingest` to materialize rows that are already in the store, or
 `--entities`, `--start`, `--end`, `--source` and `--benchmark` to choose the
@@ -65,8 +69,10 @@ with the command that writes the missing vector, and the fixture loads only
 after an explicit "Preview sample" click.
 
 Sample watchlists for US, Hong Kong and A-share ids live in
-`examples/watchlists/`. Only the US list is ingestible today; the HK and
-A-share lists are the fixtures the adapters in #729 will target.
+`examples/watchlists/`. `quickstart --real` is the US index path; the Hong Kong
+and A-share ids ingest through the `akshare`, `tushare` or `baostock` adapter
+(`janus ingest --source akshare --entities 600519.SH ...`), and the console
+panels stay US-index based until the cross-market panel work lands.
 
 ## 1. The offline demo
 
