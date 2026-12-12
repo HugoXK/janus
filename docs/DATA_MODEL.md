@@ -30,6 +30,19 @@ python scripts/postgres_bootstrap.py --dsn postgresql://user:pass@localhost/janu
 ```
 
 `--emit` needs no driver or network and writes the statements to stdout.
+`--emit --manifest` prints one deterministic JSON object instead of SQL: an
+artifact schema version (independent of `SCHEMA_VERSION`), one entry per
+statement with index, SHA-256 and a 60-character newline-free `head`, and
+`manifest_sha256` over the canonical first two keys. `--verify` defaults to the
+checked-in `scripts/postgres_v1.manifest.json` and names the first drifted
+statement by index and head (exit `1`; `2` for an unreadable manifest), reading
+static DDL only with no database and no driver.
+
+```bash
+python scripts/postgres_bootstrap.py --emit --manifest > scripts/postgres_v1.manifest.json
+python scripts/postgres_bootstrap.py --verify [MANIFEST]
+```
+
 `--apply` imports `psycopg` on demand and runs every statement in one
 transaction; a missing driver is exit `2` with an install hint, never a
 traceback. A failed apply masks the DSN itself, quoted tokens and URI-shaped
