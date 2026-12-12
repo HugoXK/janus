@@ -1460,6 +1460,37 @@ progress::-moz-progress-bar { background: var(--teal); }
   align-items: start;
 }
 .entity-main { min-width: 0; }
+.narration-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 11px;
+}
+.narration-list li {
+  border-left: 2px solid var(--rule-strong);
+  padding-left: 12px;
+}
+.narration-text {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.narration-cites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 4px 0 0;
+}
+.narration-cites code {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--muted);
+  background: none;
+  padding: 0;
+  word-break: break-all;
+}
 .entity-rail { min-width: 0; }
 .panel-card {
   border-top: 1px solid var(--ink);

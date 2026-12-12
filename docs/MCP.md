@@ -633,6 +633,7 @@ plugin. It is read-only:
 | `GET /api/forecasts` | Forecast ledger, cut at `?as_of=` |
 | `GET /api/calibrate` | Calibration report, cut at `?as_of=` |
 | `GET /api/brief` | Brief for one entity |
+| `GET /api/narrate` | Offline template narration of a cited entity brief |
 | `GET /api/snapshot` | Hash-addressed as-of observation snapshot |
 | `GET /api/panels` | Available panels |
 | `GET /api/panels/market` | MarketDashboard or `not_materialized` |
