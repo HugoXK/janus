@@ -20,6 +20,7 @@ from .data.health import source_freshness
 from .mcp.service import JanusService, _strict_time
 from .mcp.team_auth import AuthError, TeamAuth
 from .memory.store import JanusStore, open_store
+from .status import store_status
 
 WEB_DIR = Path(__file__).resolve().with_name("web")
 STATIC_FILES = {
@@ -483,6 +484,14 @@ class JanusHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "not_found", "path": parsed.path})
                 return
             if not self._authorize(parsed.path):
+                return
+            if parsed.path == "/api/diagnosis":
+                diagnosis_cut = _strict_as_of(params) or datetime.now(timezone.utc)
+                payload = store_status(self.service.store, diagnosis_cut)
+                payload["version"] = __version__
+                payload["schema_version"] = SCHEMA_VERSION
+                payload["freshness"] = self._health()["freshness"]
+                self._json(200, payload)
                 return
             if parsed.path == "/api/panels":
                 self._json(
