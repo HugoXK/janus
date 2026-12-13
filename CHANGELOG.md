@@ -147,6 +147,10 @@ Release v0.2.0
   KPIs (calibration, coverage) never carry the chip, so the row shows the
   provenance split; the masthead status prefixes the fixture regime with
   `sample` too (#865).
+- Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
+  instead of forcing the page to scroll sideways below the ~520px breakpoint.
+  The digest is printed in full (`overflow-wrap: anywhere`); only the layout
+  changes (#861).
 - Console: the desk's coverage KPI leads with the bare count and carries
   `entities · N theses · M probabilities` in its note. It used to render
   `126 entities` as one 25px mono string in a 1/5-width column that clips with
