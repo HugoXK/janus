@@ -139,6 +139,11 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the desk's coverage KPI leads with the bare count and carries
+  `entities · N theses · M probabilities` in its note. It used to render
+  `126 entities` as one 25px mono string in a 1/5-width column that clips with
+  an ellipsis, so a normal store showed `126 entit…` — the number the card
+  exists to show was the part that overflowed (#859).
 - HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
   (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
   cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
