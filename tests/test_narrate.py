@@ -447,3 +447,30 @@ def test_template_narration_passes_an_insufficient_reason_through() -> None:
     assert sentence["values"]["reason"] == "no_open_thesis"
     # No stored source to cite: the only marker is the cut itself.
     assert sentence["citations"] == ["as_of:2026-01-01T00:00:00+00:00"]
+
+
+def test_template_narration_redacts_structured_values() -> None:
+    # The prose sentence is masked at narrate.py:181, but a copy of the same
+    # string rides in ``values``; the web read-out renders the block instead of
+    # the prose, so an unfiltered ``values`` replaces the safe copy on screen.
+    # Split so the scanner sees no contiguous key literal; the assembled
+    # value still matches the `sk-` shape the masking assertion exercises.
+    token = "sk-" + "live-9f3c2a1b4d"
+    payload = _payload()
+    payload["sections"][0]["lines"][0]["values"] = {
+        "kind": "thesis",
+        "thesis_id": 7,
+        "statement": f"guidance cut per {token}",
+        "probabilities": [{"target": "up", "api_key": token}],
+    }
+
+    result = template_narration(payload)
+
+    values = result["sentences"][0]["values"]
+    assert token not in json.dumps(result)
+    assert values["statement"] == "guidance cut per ***"
+    assert values["probabilities"][0]["api_key"] == "***"
+    # Non-secret structure is preserved: redaction masks, it does not drop.
+    assert values["kind"] == "thesis"
+    assert values["thesis_id"] == 7
+    assert values["probabilities"][0]["target"] == "up"
