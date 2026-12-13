@@ -185,7 +185,13 @@ def template_narration(payload: Mapping[str, Any]) -> dict[str, Any]:
             "citations": _citation_for(fact),
         }
         if fact.get("values"):
-            sentence["values"] = fact["values"]
+            # The prose above is masked, so the structured copy has to be masked
+            # too: the web read-out renders the block *instead of* the prose, and
+            # a raw ``values["statement"]`` would put the unmasked string back on
+            # screen where the safe copy used to be. ``redact`` masks at any
+            # depth and drops whole values under a sensitive key, so structure
+            # survives while the secret does not.
+            sentence["values"] = redact(fact["values"])
         sentences.append(sentence)
     return {
         "as_of": payload["as_of"],
