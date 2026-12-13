@@ -15,6 +15,16 @@ def openapi_document() -> dict[str, Any]:
                 "responses": json_response,
             }
         },
+        "/api/diagnosis": {
+            "get": {
+                "summary": "Store counts, latest visible row and panel provenance at a cut",
+                "security": security,
+                "parameters": [
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
+        },
         "/api/as_of": {
             "get": {
                 "summary": "Observations published at or before an as-of time (observed mode reads the ingest clock)",
