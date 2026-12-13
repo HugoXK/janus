@@ -830,6 +830,27 @@ tbody tr:hover td { background: var(--paper-deep); }
 }
 .desk-sub { margin: 0; max-width: 62ch; color: var(--ink-soft); font-size: 14px; }
 
+.desk-health {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin: 16px 0 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.desk-health .kicker { color: var(--ink-soft); }
+.desk-health code {
+  font-family: var(--mono);
+  font-size: .95em;
+  color: var(--ink);
+}
+.desk-health .health-warn,
+.desk-health .health-sample { color: var(--warn-ink); }
+
 .sample-banner {
   margin: 18px 0 0;
   padding: 11px 14px;

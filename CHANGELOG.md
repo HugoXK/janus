@@ -8,6 +8,13 @@ Release v0.2.0
 
 ### Added
 
+- Console: the desk carries a Data health line fed by `GET /api/diagnosis`:
+  visible observation and entity counts at the cut, the newest visible row, and
+  the materialized `as_of`/`features_hash` of each panel. `core/janus/status.py`
+  is the one read behind the endpoint, so the desk cannot disagree with another
+  reader of the same store. The line names a missing panel, prefers the visible
+  cut over the file total, and labels a sample preview as not stored data
+  (#840).
 - Persona evolution: `janus persona evolve` runs the offline held-out gate over
   a scenario fixture and writes one versioned persona only on a strict
   improvement. The report carries both cuts, the train/holdout/ignored counts,
@@ -132,6 +139,11 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
+  (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
+  cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
+  store's visibility predicates, and `observations` keeps its file total beside
+  the cut count `visible_observations` (#840).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
