@@ -169,6 +169,15 @@ Release v0.2.0
   a chosen entity, so the missing-`entity_id` 400 and its useless Retry button
   are gone; a chosen entity survives view changes and a missing vector still
   reads as `not_materialized` (#845).
+- Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
+  instead of forcing the page to scroll sideways below the ~520px breakpoint.
+  The digest is printed in full (`overflow-wrap: anywhere`); only the layout
+  changes (#861).
+- Console: the desk's coverage KPI leads with the bare count and carries
+  `entities · N theses · M probabilities` in its note. It used to render
+  `126 entities` as one 25px mono string in a 1/5-width column that clips with
+  an ellipsis, so a normal store showed `126 entit…` — the number the card
+  exists to show was the part that overflowed (#859).
 - HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
   (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
   cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
