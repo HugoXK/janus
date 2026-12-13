@@ -145,6 +145,13 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the cited read-out's coverage number is computed from the read-out
+  it sits beside. `template_narration` counts only the facts that rest on a
+  stored row, so a card whose sentences all say "Data is insufficient" reports
+  `0.00` instead of the constant `1.00` it used to print, while a fully backed
+  read-out still reports `1.00`. The number is a pure function of the brief at
+  the requested cut, so the same store and the same cut always give the same
+  figure (#847, #848).
 - Web console: the desk no longer offers tickers the store does not have. An
   empty watchlist suggests up to three entities that actually have visible rows
   at the cut (never `ACME`/`NVDA`), and an empty store shows

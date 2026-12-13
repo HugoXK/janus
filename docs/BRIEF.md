@@ -76,9 +76,20 @@ with a reason; `--strict` exits 3 when anything was refused or coverage is below
 The support check is a deterministic heuristic — content-token overlap plus a
 small polarity lexicon — not entailment. It catches the empty-sentence class and
 the reversal class; it cannot catch every misstatement, so a cited sentence can
-still misstate the fact it cites. `coverage` is the share of facts restated by
-at least one accepted sentence, and it measures traceability, not truth: do not
-read it as a correctness check and do not report it as one.
+still misstate the fact it cites. `coverage` measures traceability, not truth:
+do not read it as a correctness check and do not report it as one.
+
+What the number counts depends on the path, and the difference matters when the
+store is empty. On the provider path it is the share of facts restated by at
+least one accepted sentence. On the offline template path every fact gets a
+sentence, so that measure would always be `1.000000` and would say nothing on
+its own; there `coverage` is the share of facts that rest on stored data,
+counted as the facts whose text is not an `insufficient data —` line. A
+read-out whose sections all report that nothing is stored therefore carries
+`coverage = 0.000000`, a fully backed one carries `1.000000`, and a read-out
+with one stored fact among four carries `0.250000`. Both figures are pure
+functions of the payload at the requested cut: the same store and the same cut
+always give the same number.
 
 ### Citation coverage on the committed mini set
 
@@ -163,6 +174,12 @@ insufficient data — no watchlist entity has 200 daily closes at or before 2026
 The text names what is missing and what the section would have needed. On an
 empty store every section prints such a line and the command still exits 0 —
 an empty store is a valid answer to "what did we know", not an error.
+
+`GET /api/narrate` follows the same rule for the cut. An explicit `as_of`
+earlier than the store's earliest covered observation is `400 invalid_request`,
+because nothing can be read before coverage begins; a store that holds no
+observation at all has no coverage to be before, so it answers `200` with the
+same four `insufficient` sentences and `coverage` at `0.000000`.
 
 ## As-of before coverage
 
