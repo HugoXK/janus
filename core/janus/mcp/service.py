@@ -471,6 +471,7 @@ class JanusService:
         kind: Optional[str] = None,
         limit: Optional[int] = None,
         offset: int = 0,
+        newest_first: bool = False,
     ) -> list[dict[str, Any]]:
         self.require_read("janus_as_of_query")
         # Bounded here, not only in the wrapper: a caller that reaches the
@@ -487,6 +488,7 @@ class JanusService:
             mode=mode,
             limit=page,
             offset=start,
+            newest_first=newest_first,
         )
         return serve([_dump(row) for row in rows], "stored")
 
@@ -2014,7 +2016,15 @@ class JanusService:
 
         stamp = _parse_time(as_of)
         ceiling = load_limits().max_limit
-        observations = self.as_of_query(entity_id, stamp, limit=ceiling)
+        # Read the newest rows under the ceiling, then report them in
+        # chronological order so the last row is the true latest at the cut.
+        observations = list(
+            reversed(
+                self.as_of_query(
+                    entity_id, stamp, limit=ceiling, newest_first=True
+                )
+            )
+        )
         total = self.store.count_observations_as_of(entity_id, stamp)
         payload = {
             "entity_id": entity_id,

@@ -597,6 +597,7 @@ function setTabsNote(text = null) {
 window.addEventListener("hashchange", () => {
   if (syncing) return;
   readURL();
+  resetEntityWindow();
   renderWatchlist();
   showView(state.view, { fromHash: true });
 });
@@ -664,12 +665,16 @@ function card(title, kicker, ...children) {
 
 /* ------------------------------------------------------------------ entity */
 
+function resetEntityWindow() {
+  state.entityFilter = "all";
+  state.timelineLimit = TIMELINE_PAGE;
+}
+
 function openEntity(entity) {
   state.entity = String(entity || "").toUpperCase();
   state.entityData = null;
   state.entityKey = null;
-  state.entityFilter = "all";
-  state.timelineLimit = TIMELINE_PAGE;
+  resetEntityWindow();
   state.view = "entity";
   renderWatchlist();
   syncURL();
@@ -708,6 +713,7 @@ async function loadEntity({ force = false } = {}) {
     renderEntity();
     return;
   }
+  if (state.entityKey !== key) resetEntityWindow();
   if (state.entityAbort) state.entityAbort.abort();
   const controller = new AbortController();
   state.entityAbort = controller;
@@ -726,10 +732,8 @@ async function loadEntity({ force = false } = {}) {
         { signal: controller.signal },
       ).catch(() => null),
     ]);
-    if (state.entityKey !== key) state.timelineLimit = TIMELINE_PAGE;
     state.entityData = { snapshot, brief, narration };
-    state.entityKey = key;
-    renderEntity();
+    state.entityKey = key;    renderEntity();
     const visibleTheses = (brief.theses || []).filter((item) => item.entity_id === state.entity).length;
     const visibleRows = snapshot.count ?? snapshot.observations.length;
     setStatus(
@@ -1214,10 +1218,11 @@ function renderEntity() {
   }
 
   const filters = el("div", { class: "segmented", role: "group", "aria-label": t("Timeline filter", "时间线筛选") });
+  const countLabel = (read, total) => (truncated && total !== read ? `${read}/${total}` : String(read));
   for (const [key, label, count] of [
-    ["all", t("All", "全部"), observations.length + theses.length],
-    ["observation", t("Observations", "观察"), observations.length],
-    ["belief", t("Beliefs", "信念"), theses.length],
+    ["all", t("All", "全部"), countLabel(observations.length + theses.length, totalCount + theses.length)],
+    ["observation", t("Observations", "观察"), countLabel(observations.length, totalCount)],
+    ["belief", t("Beliefs", "信念"), countLabel(theses.length, theses.length)],
   ]) {
     filters.append(
       el("button", {
@@ -1240,7 +1245,7 @@ function renderEntity() {
   );
   if (truncated) {
     timeline.append(
-      el("p", { class: "page-note", text: t(`The counts cover the returned slice. The earlier ${totalCount - readCount} observations are outside the read ceiling and are not in this response.`, `计数只覆盖返回的切片。更早的 ${totalCount - readCount} 条观察在读取上限之外，不在本次响应中。`) }),
+      el("p", { class: "page-note", text: t(`The counts show fetched/total for the returned slice. The earlier ${totalCount - readCount} observations are outside the read ceiling and are not in this response.`, `计数显示取回数/总数。更早的 ${totalCount - readCount} 条观察在读取上限之外，不在本次响应中。`) }),
     );
   }
   const items = [];
@@ -3666,6 +3671,7 @@ function clearCuts() {
 function applyAsOf() {
   state.asOf = $("#asof").value || null;
   clearCuts();
+  resetEntityWindow();
   syncURL();
   setTabsNote();
   if (state.view === "overview") {
