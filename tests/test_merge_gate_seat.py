@@ -65,13 +65,15 @@ def _claim(
     }
 
 
-def _published(*, head: str = HEAD, token_hash: str = SEAT_HASH) -> dict:
+def _published(
+    *, head: str = HEAD, token_hash: str = SEAT_HASH, seat: str = "Janus Reviewer 1"
+) -> dict:
     """The review account's publication of *token_hash* for *head* (#656)."""
 
     return {
         "user": {"login": REVIEW_ACCOUNT},
         "body": (
-            "Seat digest for Janus Reviewer 1 — this is not a claim and binds "
+            f"Seat digest for {seat} — this is not a claim and binds "
             f"nothing.\nHead {head}\nSeat-token-sha256: {token_hash}\n"
         ),
         "created_at": "2026-12-04T00:30:00Z",
@@ -115,10 +117,14 @@ def _install(monkeypatch, *, reviews=(), comments=()) -> None:
     monkeypatch.setattr(review_gate, "_api", fake_api)
 
 
-def _evaluate(monkeypatch, *, reviews, comments) -> tuple[bool, str]:
+def _evaluate(monkeypatch, *, reviews, comments, published=None) -> tuple[bool, str]:
     # A verdict needs a claim and the review account's publication behind it;
     # every refusal below still supplies both unless it is testing the absence.
-    _install(monkeypatch, reviews=reviews, comments=[*comments, _published()])
+    _install(
+        monkeypatch,
+        reviews=reviews,
+        comments=[*comments, published or _published()],
+    )
     return review_gate.evaluate()
 
 
@@ -628,9 +634,76 @@ def test_a_claim_naming_a_seat_outside_the_roster_is_refused(monkeypatch) -> Non
 
 def test_the_roster_is_a_single_in_repo_list() -> None:
     # The merge path must not read a tree-external roster at gate time.
-    assert seat_token.REVIEWER_SEATS == ("Janus Reviewer 1", "Janus Reviewer 2")
+    assert seat_token.REVIEWER_SEATS == (
+        "Janus Reviewer 1",
+        "Janus Reviewer 2",
+        "Janus Reviewer 3",
+    )
     source = Path(seat_token.__file__).read_text(encoding="utf-8")
     assert "TEAMS.md" not in source
+
+
+def test_a_claim_naming_the_third_seat_parses() -> None:
+    """#843: seat 3 is dispatched, so its claim must mint and bind."""
+
+    claim, error = seat_token.parse_claim(
+        f"claim: Janus Reviewer 3 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+        author=DISPATCHER,
+    )
+
+    assert error is None
+    assert claim is not None
+    assert claim.seat == "Janus Reviewer 3"
+
+
+def test_an_unknown_numbered_seat_is_refused_with_the_full_roster() -> None:
+    claim, error = seat_token.parse_claim(
+        f"claim: Janus Reviewer 9 at {HEAD}\nSeat-token-sha256: {SEAT_HASH}\n",
+        author=DISPATCHER,
+    )
+
+    assert claim is None
+    assert error is not None and "Janus Reviewer 9" in error
+    for name in seat_token.REVIEWER_SEATS:
+        assert name in error
+
+
+def test_a_third_seat_verdict_binds(monkeypatch) -> None:
+    """#843 AC2: a seat-3 claim and verdict verify as seat 3."""
+
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "Reviewer: Janus Reviewer 3\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(body)],
+        comments=[_claim(seat="Janus Reviewer 3")],
+        published=_published(seat="Janus Reviewer 3"),
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Janus Reviewer 3" in detail
+
+
+def test_a_third_seat_verdict_under_a_first_seat_claim_is_refused(monkeypatch) -> None:
+    """#843 AC2: the #506 mismatch rule still names both seats for seat 3."""
+
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "Reviewer: Janus Reviewer 3\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(body)], comments=[_claim()]
+    )
+
+    assert ok is False
+    assert "Reviewer: Janus Reviewer 3" in detail, detail
+    assert "Janus Reviewer 1" in detail, detail
 
 
 def test_the_verdict_must_name_the_seat_that_claimed_the_head(monkeypatch) -> None:

@@ -21,7 +21,8 @@ session: <session-id>
 ```
 
 - `<seat>` is a reviewer seat from the roster in `.github/scripts/seat_token.py`
-  (`REVIEWER_SEATS`: `Janus Reviewer 1`, `Janus Reviewer 2`), not a GitHub login
+  (`REVIEWER_SEATS`: `Janus Reviewer 1`, `Janus Reviewer 2`, `Janus Reviewer 3`),
+  not a GitHub login
   and not a free string (#557 AC9). A login is refused (`Written-by:` and claim
   seats name seats), and a name outside the roster is refused with the roster
   listed, because a seat the dispatcher can mint by typing it is no roster at
