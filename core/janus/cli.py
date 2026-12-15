@@ -682,9 +682,14 @@ def _quickstart_real(
                 finally:
                     store.close()
         if store_failed:
+            # The store keeps every entity's rows that did commit; only the
+            # rejected entities were rolled back. Say that, and exit 1
+            # deliberately: the run did not ingest the entities that were
+            # asked for, so no desk is drawn from a partial pass (#837).
             typer.echo(
-                f"error [store]: {store_failed} entity(s) could not be written; "
-                "the run stopped and no partial history was kept",
+                f"error [store]: {store_failed} entity(s) were rejected by the "
+                f"store (see dead letters); {stored} observation(s) were already "
+                "written and are kept",
                 err=True,
             )
             raise typer.Exit(code=1)

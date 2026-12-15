@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 
 import pytest
@@ -163,6 +164,7 @@ def test_store_failure_is_separate_and_leaves_no_partial_batch() -> None:
 
     assert result.failed == 0
     assert result.store_failed == 2
+    assert result.dead_letters == 0
     assert result.fetched == 2
     assert result.stored == 0
     assert inner.count_observations_as_of("ACME", end) == 0
@@ -837,7 +839,7 @@ def test_store_failure_becomes_a_dead_letter(monkeypatch) -> None:
     assert result.stored == 0
     assert result.failed == 0
     assert result.store_failed == 1
-    assert result.dead_letters == 1
+    assert result.dead_letters == 0
     row = store.connection.execute(
         "SELECT status, counts FROM ingestion_run WHERE id = ?", (result.run_id,)
     ).fetchone()
@@ -864,4 +866,32 @@ def test_store_failure_is_contained_in_pooled_mode(monkeypatch) -> None:
         result.failed,
         result.store_failed,
         result.dead_letters,
-    ) == (2, 0, 0, 2, 2)
+    ) == (2, 0, 0, 2, 0)
+
+
+def test_store_failure_event_separates_store_failed_from_dead_letters(
+    monkeypatch, caplog
+) -> None:
+    store = JanusStore(":memory:")
+    start, end = _window()
+    scheduler = IngestionScheduler(store, retries=0)
+
+    def boom(observations):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(store, "insert_observations", boom)
+    with caplog.at_level(logging.INFO, logger="janus"):
+        result = scheduler.run(FakeSource(), ["ACME"], start, end)
+
+    complete = next(
+        record.janus
+        for record in caplog.records
+        if hasattr(record, "janus")
+        and record.janus["event"] == "ingestion.complete"
+    )
+    assert complete["store_failed"] == 1
+    assert complete["dead_letters"] == 0
+    assert complete["failed"] == 0
+    assert complete["stored"] == 0
+    assert result.store_failed == 1
+    assert result.dead_letters == 0

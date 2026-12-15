@@ -563,10 +563,14 @@ def test_quickstart_real_names_a_store_failure_and_keeps_no_partial_batch(
     )
 
     text = result.output + (getattr(result, "stderr", "") or "")
-    # A local write failure is not a source refusal: name it, stop, and do not
-    # draw a desk from half a batch.
+    # A local write failure is not a source refusal: name what was written and
+    # what was rejected, exit 1 deliberately, and do not draw a desk from a
+    # run that has rejected entities.
     assert result.exit_code == 1, text
     assert "error [store]" in text
+    assert "1 entity(s) were rejected by the store" in text
+    assert f"{13 * _FakePrices.sessions} observation(s) were already written" in text
+    assert "no partial history was kept" not in text
     assert "fix the source" not in text
     assert "panel:market" not in text
     store = JanusStore(path)

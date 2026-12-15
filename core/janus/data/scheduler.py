@@ -179,6 +179,7 @@ class IngestionScheduler:
             stored=counts["stored"],
             failed=counts["failed"],
             dead_letters=counts["dead_letters"],
+            store_failed=counts["store_failed"],
         )
         return IngestionResult(
             run_id=run_id,
@@ -221,12 +222,11 @@ class IngestionScheduler:
             try:
                 self.store.insert_observations(outcome.observations)
             except Exception as exc:  # noqa: BLE001 - store boundary
-                # A store failure is not a source refusal: count it separately
-                # so the caller can name it, and keep the dead letter for the
-                # audit trail. The batch above is one transaction, so the
-                # entity has no partial history (#837).
+                # A store failure is not a source refusal: count it only in
+                # store_failed so dead_letters stays source-only, and keep the
+                # dead letter row for the audit trail. The batch above is one
+                # transaction, so the entity has no partial history (#837).
                 store_failed += 1
-                dead_letters += 1
                 self._record_dead_letter(
                     run_id,
                     source.name,
@@ -290,8 +290,9 @@ class IngestionScheduler:
             try:
                 self.store.insert_observations(outcome.observations)
             except Exception as exc:  # noqa: BLE001 - store boundary
+                # Keep dead_letters source-only; the dead letter row is still
+                # recorded for the audit trail (#837).
                 store_failed += 1
-                dead_letters += 1
                 self._record_dead_letter(
                     run_id,
                     source.name,
