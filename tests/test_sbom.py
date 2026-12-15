@@ -93,6 +93,9 @@ EXPECTED_PYTHON_NAMES = {
     "cryptography",
     "mkdocs",
     "mkdocs-material",
+    # #833: the reference generator is a docs-extra dependency, declared for the
+    # same reason the site builder is: a documented extra must not leak in.
+    "mkdocstrings",
     "agentdescent",
     # #830: opt-in, and never on the runtime path — the pairing is the point.
     "psycopg",
