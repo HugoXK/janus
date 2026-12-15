@@ -155,6 +155,14 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the desk marks a contract fixture where the value is, not only in
+  the banner above the row. When a panel is not materialized the regime,
+  breadth and volatility KPIs, the Situation card and the Sector map carry a
+  `sample` chip, and the Situation caption says "contract fixture, not stored
+  data" instead of claiming the values are the materialization's own. Stored
+  KPIs (calibration, coverage) never carry the chip, so the row shows the
+  provenance split; the masthead status prefixes the fixture regime with
+  `sample` too (#865).
 - Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
   instead of forcing the page to scroll sideways below the ~520px breakpoint.
   The digest is printed in full (`overflow-wrap: anywhere`); only the layout
