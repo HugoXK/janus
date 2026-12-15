@@ -61,13 +61,12 @@ class PostgresBackend:
         except Exception as exc:
             # psycopg's own message may echo parts of the DSN. Report the host
             # and the error class only; the DSN itself stays out of the error.
-            raise BackendError(
-                self.name,
+            from ...config import ConfigError
+
+            raise ConfigError(
+                f"cannot connect to PostgreSQL at {_host_only(target)} "
+                f"({type(exc).__name__})",
                 code="postgres_connect_failed",
-                message=(
-                    f"cannot connect to PostgreSQL at {_host_only(target)} "
-                    f"({type(exc).__name__})"
-                ),
             ) from exc
         if read_only:
             # libpq has no ``mode=ro`` flag; the session characteristic is the

@@ -108,6 +108,31 @@ def test_postgres_without_the_driver_is_a_typed_redacted_error(
     assert "db.internal" not in message
 
 
+def test_postgres_connection_failure_is_a_redacted_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#871 AC3: a failed connect names the host, never the DSN or its secret."""
+
+    import types
+
+    from janus.config import ConfigError
+
+    def _refuse(dsn: str):
+        raise RuntimeError(f"connection failed for {dsn}")
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=_refuse))
+    dsn = "postgresql://user:secret@db.internal:5432/janus"
+    with pytest.raises(ConfigError) as caught:
+        open_store(dsn)
+
+    error = caught.value
+    assert error.code == "postgres_connect_failed"
+    message = str(error)
+    assert "db.internal" in message
+    assert "secret" not in message
+    assert dsn not in message
+
+
 def test_default_open_imports_no_postgres_code() -> None:
     """#871 AC2: the SQLite default still imports no driver."""
 

@@ -336,7 +336,7 @@ wins over `config.toml`, and the default applies only when none is set.
 | `JANUS_CONFIG` | config file | `<home>/config.toml` | filesystem path; `~` is expanded |
 | `JANUS_TIMEZONE` | rendered timestamp zone (`timezone`) | `UTC` | IANA name such as `Asia/Shanghai`; an unknown name is refused |
 | `JANUS_LOG_LEVEL` | log threshold (`log_level`) | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; upper-cased |
-| `JANUS_DSN` | Postgres DSN (`dsn`) | unset | refused by name: this tree stores SQLite only |
+| `JANUS_DSN` | Postgres DSN (`dsn`) | unset | `postgresql://…`, needs the `postgres` extra; unknown schemes are refused by name |
 
 ## The web console
 
