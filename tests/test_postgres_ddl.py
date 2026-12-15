@@ -12,7 +12,7 @@ import re
 import pytest
 
 from janus.memory.migrations import MIGRATIONS
-from janus.memory.postgres_ddl import DdlError, split_units, translate
+from janus.memory.postgres_ddl import DdlError, rewrite_trigger, split_units, translate
 
 AUTOINCREMENT = re.compile(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", re.IGNORECASE)
 
@@ -144,3 +144,14 @@ def test_a_construct_it_cannot_translate_is_refused_by_name(sql: str, construct:
     assert error.statement == sql[:60]
     assert construct in str(error)
     assert "AUTOINCREMENT" not in str(error)
+
+
+def test_rewrite_trigger_refuses_a_trigger_shape_it_cannot_parse() -> None:
+    sql = "CREATE TRIGGER t INSTEAD OF UPDATE ON x BEGIN SELECT 1; END;"
+
+    with pytest.raises(DdlError) as caught:
+        rewrite_trigger(sql)
+
+    assert caught.value.code == "ddl_unsupported"
+    assert caught.value.statement == sql[:60]
+    assert "this CREATE TRIGGER shape" in str(caught.value)

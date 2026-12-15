@@ -59,7 +59,8 @@ def split_units(sql: str) -> list[str]:
 
 def rewrite_trigger(unit: str) -> list[str]:
     match = TRIGGER.fullmatch(unit.strip())
-    assert match is not None  # split_units only hands over matched triggers
+    if match is None:
+        raise DdlError("this CREATE TRIGGER shape", unit.strip())
     table = match.group("table")
     body = RAISE.search(match.group("body"))
     message = body.group("message") if body else f"{table} is append-only"
