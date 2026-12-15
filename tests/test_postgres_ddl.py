@@ -63,9 +63,10 @@ def test_an_append_only_trigger_becomes_a_function_and_a_trigger() -> None:
         "END $$;"
     )
     assert trigger == (
-        "CREATE TRIGGER IF NOT EXISTS audit_entry_no_update BEFORE UPDATE ON "
+        "CREATE TRIGGER audit_entry_no_update BEFORE UPDATE ON "
         "audit_entry FOR EACH ROW EXECUTE FUNCTION audit_entry_append_only();"
     )
+    assert "CREATE TRIGGER IF NOT EXISTS" not in "\n".join(out)
     assert "RAISE(ABORT" not in function
 
 
@@ -79,15 +80,50 @@ def test_the_two_audit_entry_triggers_yield_two_functions_and_two_triggers() -> 
     assert "audit_entry_no_delete" in " ".join(out)
 
 
-def test_a_when_guard_is_carried_over_not_dropped() -> None:
+def test_a_when_guard_without_a_subquery_stays_on_the_trigger() -> None:
+    sql = (
+        "CREATE TRIGGER t_no_delete BEFORE DELETE ON audit_entry "
+        "WHEN OLD.id > 0 BEGIN "
+        "SELECT RAISE(ABORT, 'audit_entry is append-only'); END;"
+    )
+
+    out = translate(sql)
+
+    assert len(out) == 2
+    function, trigger = out
+    assert function.startswith(
+        "CREATE OR REPLACE FUNCTION audit_entry_append_only() RETURNS trigger"
+    )
+    assert "WHEN (OLD.id > 0)" in trigger
+    assert trigger.endswith("EXECUTE FUNCTION audit_entry_append_only();")
+
+
+def test_a_subquery_when_guard_moves_into_the_function_body() -> None:
     v22 = next(migration.sql for migration in MIGRATIONS if migration.version == 22)
 
     out = translate(v22)
+    joined = "\n".join(out)
 
-    guarded = [statement for statement in out if "WHEN (" in statement]
-    assert len(guarded) == 1
-    assert "WHEN (NOT EXISTS (SELECT 1 FROM mcp_audit_prune_guard))" in guarded[0]
-    assert "SELECT RAISE(" not in "\n".join(out)
+    assert "WHEN (" not in joined
+    assert "SELECT RAISE(" not in joined
+    function = next(statement for statement in out if "CREATE OR REPLACE FUNCTION" in statement)
+    assert function.startswith(
+        "CREATE OR REPLACE FUNCTION trg_mcp_audit_no_delete_append_only() RETURNS trigger"
+    )
+    assert (
+        "IF NOT EXISTS (SELECT 1 FROM mcp_audit_prune_guard) THEN "
+        "RAISE EXCEPTION 'mcp_audit is append-only'; END IF; RETURN OLD;"
+    ) in function
+    assert (
+        "CREATE TRIGGER trg_mcp_audit_no_delete BEFORE DELETE ON mcp_audit "
+        "FOR EACH ROW EXECUTE FUNCTION trg_mcp_audit_no_delete_append_only();"
+    ) in out
+    assert "DROP TRIGGER IF EXISTS trg_mcp_audit_no_delete ON mcp_audit;" in out
+    assert re.search(
+        r"INSERT INTO mcp_audit_meta\(key, value\)\s+"
+        r"VALUES \('pruned_total', '0'\) ON CONFLICT DO NOTHING;",
+        joined,
+    )
 
 
 @pytest.mark.parametrize("sql", late_migrations())
@@ -99,6 +135,10 @@ def test_every_later_migration_translates_to_dialect_clean_sql(sql: str) -> None
     assert "RAISE(" not in joined
     assert "PRAGMA" not in joined
     assert "sqlite_master" not in joined
+    assert "CREATE TRIGGER IF NOT EXISTS" not in joined.upper()
+    assert "INSERT OR IGNORE" not in joined.upper()
+    assert re.search(r"DROP\s+TRIGGER\s+IF\s+EXISTS\s+\w+\s*;", joined, re.IGNORECASE) is None
+    assert re.search(r"WHEN\s*\([^)]*\bSELECT\b", joined, re.IGNORECASE) is None
     assert out, "a migration that says nothing would translate to nothing"
     before, after = units(sql), len(out)
     functions = joined.count("CREATE OR REPLACE FUNCTION")
@@ -133,6 +173,8 @@ def test_translation_is_deterministic_and_order_preserving() -> None:
     [
         ("CREATE VIRTUAL TABLE x USING fts5(a)", "CREATE VIRTUAL TABLE"),
         ("PRAGMA foreign_keys = ON", "PRAGMA"),
+        ("INSERT OR REPLACE INTO t VALUES (1)", "this INSERT OR shape"),
+        ("DROP TRIGGER IF EXISTS trg_unknown", "this DROP TRIGGER shape"),
     ],
 )
 def test_a_construct_it_cannot_translate_is_refused_by_name(sql: str, construct: str) -> None:
@@ -155,3 +197,37 @@ def test_rewrite_trigger_refuses_a_trigger_shape_it_cannot_parse() -> None:
     assert caught.value.code == "ddl_unsupported"
     assert caught.value.statement == sql[:60]
     assert "this CREATE TRIGGER shape" in str(caught.value)
+
+
+def test_a_trigger_body_without_raise_is_refused() -> None:
+    sql = "CREATE TRIGGER t BEFORE UPDATE ON x BEGIN DELETE FROM y; END;"
+
+    with pytest.raises(DdlError) as caught:
+        rewrite_trigger(sql)
+
+    assert caught.value.code == "ddl_unsupported"
+    assert caught.value.statement == sql[:60]
+    assert "this CREATE TRIGGER body" in str(caught.value)
+
+
+def test_a_trigger_with_a_non_aborting_raise_is_refused() -> None:
+    sql = (
+        "CREATE TRIGGER t BEFORE UPDATE ON x BEGIN "
+        "SELECT RAISE(FAIL, 'x is append-only'); END;"
+    )
+
+    with pytest.raises(DdlError) as caught:
+        translate(sql)
+
+    assert "this RAISE action" in str(caught.value)
+
+
+def test_a_quote_in_the_raise_message_is_escaped_for_postgres() -> None:
+    sql = (
+        "CREATE TRIGGER t BEFORE UPDATE ON x BEGIN "
+        "SELECT RAISE(ABORT, 'it''s append-only'); END;"
+    )
+
+    function, _trigger = translate(sql)
+
+    assert "RAISE EXCEPTION 'it''s append-only';" in function

@@ -1,12 +1,17 @@
 """Translate the SQLite shapes Postgres refuses (#829).
 
 `MIGRATIONS` stays the single source of truth: this is a pure text function, not
-a second copy of the DDL. Two shapes need rewriting before v2–v10 can run —
-`INTEGER PRIMARY KEY AUTOINCREMENT` becomes an identity column, and an
-append-only `SELECT RAISE(ABORT, …)` trigger becomes a PL/pgSQL function plus a
-trigger that calls it. Anything else raises `DdlError` rather than being emitted
-as SQL that would fail halfway through a migration. No connection, no driver, no
-edit to `MIGRATIONS`.
+a second copy of the DDL. The shapes need rewriting before v2+ can run —
+`INTEGER PRIMARY KEY AUTOINCREMENT` becomes an identity column, an append-only
+`SELECT RAISE(ABORT, …)` trigger becomes a PL/pgSQL function plus a trigger that
+calls it, `INSERT OR IGNORE` becomes `ON CONFLICT DO NOTHING`, and a bare
+`DROP TRIGGER IF EXISTS <name>` gets the table name PostgreSQL requires.
+PostgreSQL has no `CREATE TRIGGER IF NOT EXISTS`, so that SQLite guard is
+dropped (migrations run once under the version table). A `WHEN` guard containing
+a subquery (v22's prune guard) is moved into the function body because
+PostgreSQL forbids subqueries in `WHEN`. Anything else raises `DdlError` rather
+than being emitted as SQL that would fail halfway through a migration. No
+connection, no driver, no edit to `MIGRATIONS`.
 """
 
 from __future__ import annotations
@@ -24,12 +29,25 @@ TRIGGER = re.compile(
     r"(?:WHEN\s+(?P<condition>.*?))?\s*BEGIN\s+(?P<body>.*?)\s+END\s*;",
     re.IGNORECASE | re.DOTALL,
 )
-RAISE = re.compile(r"SELECT\s+RAISE\s*\(\s*[A-Z]+\s*,\s*'(?P<message>[^']*)'\s*\)\s*;", re.IGNORECASE)
+RAISE = re.compile(
+    r"SELECT\s+RAISE\s*\(\s*(?P<action>[A-Z]+)\s*,\s*"
+    r"'(?P<message>(?:''|[^'])*)'\s*\)\s*;",
+    re.IGNORECASE,
+)
+DROP_TRIGGER = re.compile(
+    r"DROP\s+TRIGGER\s+(?P<if_exists>IF\s+EXISTS\s+)?(?P<name>\w+)\s*$",
+    re.IGNORECASE,
+)
+INSERT_OR_IGNORE = re.compile(
+    r"INSERT\s+OR\s+IGNORE\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL
+)
+SUBQUERY = re.compile(r"\bSELECT\b", re.IGNORECASE)
 
 UNSUPPORTED = (
     (re.compile(r"CREATE\s+VIRTUAL\s+TABLE", re.IGNORECASE), "CREATE VIRTUAL TABLE"),
     (re.compile(r"^\s*PRAGMA\b", re.IGNORECASE), "PRAGMA"),
     (re.compile(r"sqlite_master", re.IGNORECASE), "sqlite_master"),
+    (re.compile(r"INSERT\s+OR\s+(?!IGNORE\b)\w+", re.IGNORECASE), "this INSERT OR shape"),
     (re.compile(r"CREATE\s+TRIGGER", re.IGNORECASE), "this CREATE TRIGGER shape"),
 )
 
@@ -61,22 +79,44 @@ def rewrite_trigger(unit: str) -> list[str]:
     match = TRIGGER.fullmatch(unit.strip())
     if match is None:
         raise DdlError("this CREATE TRIGGER shape", unit.strip())
+    body = RAISE.fullmatch(match.group("body").strip())
+    if body is None:
+        raise DdlError("this CREATE TRIGGER body", unit.strip())
+    if body.group("action").upper() != "ABORT":
+        raise DdlError("this RAISE action", unit.strip())
     table = match.group("table")
-    body = RAISE.search(match.group("body"))
-    message = body.group("message") if body else f"{table} is append-only"
-    function = (
-        f"CREATE OR REPLACE FUNCTION {table}_append_only() RETURNS trigger "
-        f"LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '{message}'; END $$;"
-    )
-    guard = "IF NOT EXISTS " if match.group("ine") else ""
-    # A WHEN guard has an exact Postgres counterpart, so it is carried over
-    # rather than dropped: v22 needs it while a prune holds the guard row.
+    name = match.group("name")
+    when = match.group("when")
+    event = match.group("event")
+    message = body.group("message")
+    # PostgreSQL's CREATE TRIGGER has no IF NOT EXISTS clause, so SQLite's
+    # guard is dropped: migrations run once under schema_migrations.
     condition = " ".join((match.group("condition") or "").split())
-    guarding = f"WHEN ({condition}) " if condition else ""
+    if condition and SUBQUERY.search(condition):
+        # PostgreSQL forbids subqueries in a trigger WHEN expression (v22's
+        # prune guard), so the condition moves into the function body. The
+        # function is named after the trigger to avoid replacing the table's
+        # unconditional append-only function from an earlier migration.
+        function_name = f"{name}_append_only"
+        returns = "OLD" if when.upper() == "BEFORE" and event.upper() == "DELETE" else (
+            "NEW" if when.upper() == "BEFORE" else "NULL"
+        )
+        function = (
+            f"CREATE OR REPLACE FUNCTION {function_name}() RETURNS trigger "
+            f"LANGUAGE plpgsql AS $$ BEGIN IF {condition} THEN "
+            f"RAISE EXCEPTION '{message}'; END IF; RETURN {returns}; END $$;"
+        )
+        guarding = ""
+    else:
+        function_name = f"{table}_append_only"
+        function = (
+            f"CREATE OR REPLACE FUNCTION {function_name}() RETURNS trigger "
+            f"LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '{message}'; END $$;"
+        )
+        guarding = f"WHEN ({condition}) " if condition else ""
     trigger = (
-        f"CREATE TRIGGER {guard}{match.group('name')} {match.group('when')} "
-        f"{match.group('event')} ON {table} FOR EACH ROW {guarding}"
-        f"EXECUTE FUNCTION {table}_append_only();"
+        f"CREATE TRIGGER {name} {when} {event} ON {table} FOR EACH ROW {guarding}"
+        f"EXECUTE FUNCTION {function_name}();"
     )
     return [function, trigger]
 
@@ -84,13 +124,31 @@ def rewrite_trigger(unit: str) -> list[str]:
 def translate(sql: str) -> list[str]:
     """Return the Postgres statements for one SQLite migration, in input order."""
 
+    units = split_units(sql)
+    trigger_tables: dict[str, str] = {}
+    for unit in units:
+        match = TRIGGER.fullmatch(unit.strip())
+        if match is not None:
+            trigger_tables[match.group("name").lower()] = match.group("table")
     out: list[str] = []
-    for unit in split_units(sql):
+    for unit in units:
         statement = unit.strip()
         if not statement:
             continue
         if TRIGGER.fullmatch(statement):
             out.extend(rewrite_trigger(statement))
+            continue
+        drop = DROP_TRIGGER.fullmatch(statement)
+        if drop is not None:
+            table = trigger_tables.get(drop.group("name").lower())
+            if table is None:
+                raise DdlError("this DROP TRIGGER shape", statement)
+            exists = "IF EXISTS " if drop.group("if_exists") else ""
+            out.append(f"DROP TRIGGER {exists}{drop.group('name')} ON {table};")
+            continue
+        ignore = INSERT_OR_IGNORE.fullmatch(statement)
+        if ignore is not None:
+            out.append(f"INSERT {ignore.group('rest').strip()} ON CONFLICT DO NOTHING;")
             continue
         for pattern, construct in UNSUPPORTED:
             if pattern.search(statement):

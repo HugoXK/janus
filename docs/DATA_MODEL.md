@@ -801,17 +801,27 @@ decision that predates its own thesis raises
 visible at `as_of`, the component is `null` and the forecast payload's
 `outcome_id` is masked to `null` too.
 
-### Dialect translation for v2–v10 (#829)
+### Dialect translation for v2+ (#829)
 
 `#773` can apply `MIGRATIONS[0]` because v1 happens to be dialect-clean. The
-later migrations are not: they use `INTEGER PRIMARY KEY AUTOINCREMENT` and
-append-only triggers whose body is `SELECT RAISE(ABORT, '<table> is append-only')`.
-`janus.memory.postgres_ddl.translate(sql)` rewrites exactly those shapes — an
-identity column, and a PL/pgSQL function plus a trigger that calls it — and
-carries a trigger's `WHEN` guard over unchanged. Anything it cannot express
-(`CREATE VIRTUAL TABLE`, `PRAGMA`, `sqlite_master`) raises `DdlError` with
+later migrations are not: they use `INTEGER PRIMARY KEY AUTOINCREMENT`,
+append-only triggers whose body is `SELECT RAISE(ABORT, '<table> is append-only')`,
+`INSERT OR IGNORE`, and a bare `DROP TRIGGER IF EXISTS <name>` before v22's
+delete guard. `janus.memory.postgres_ddl.translate(sql)` rewrites those shapes —
+an identity column; a PL/pgSQL function plus a trigger that calls it, dropping
+SQLite's `IF NOT EXISTS` (PostgreSQL has no such `CREATE TRIGGER` clause;
+migrations run once under the version table); a `WHEN` guard without a subquery
+kept on the trigger, while a guard containing a subquery (v22's prune guard) is
+moved into the trigger function body; `INSERT OR IGNORE` as
+`ON CONFLICT DO NOTHING`; and `DROP TRIGGER IF EXISTS <name>` gets the table
+from the matching `CREATE TRIGGER` in the same input. A trigger whose body is
+not a single `RAISE(ABORT, …)` is refused rather than given a default message.
+Anything it cannot express (`CREATE VIRTUAL TABLE`, `PRAGMA`, `sqlite_master`,
+other `INSERT OR …` forms, an unknown `DROP TRIGGER`) raises `DdlError` with
 `code="ddl_unsupported"` and the first 60 characters of the statement, so a
-migration fails at the translator instead of halfway through a server.
+migration fails at the translator instead of halfway through a server. The
+output targets PostgreSQL 11+ (`GENERATED … AS IDENTITY` needs 10,
+`EXECUTE FUNCTION` needs 11).
 
 It is a pure function over text: `MIGRATIONS` stays the single source of truth
 for the schema, and nothing here connects to a database.
