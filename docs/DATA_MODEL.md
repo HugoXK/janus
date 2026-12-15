@@ -792,3 +792,18 @@ decision that predates its own thesis raises
 `AuditError("missing: <key>")`. When the outcome or the review is not yet
 visible at `as_of`, the component is `null` and the forecast payload's
 `outcome_id` is masked to `null` too.
+
+### Dialect translation for v2–v10 (#829)
+
+`#773` can apply `MIGRATIONS[0]` because v1 happens to be dialect-clean. The
+later migrations are not: they use `INTEGER PRIMARY KEY AUTOINCREMENT` and
+append-only triggers whose body is `SELECT RAISE(ABORT, '<table> is append-only')`.
+`janus.memory.postgres_ddl.translate(sql)` rewrites exactly those shapes — an
+identity column, and a PL/pgSQL function plus a trigger that calls it — and
+carries a trigger's `WHEN` guard over unchanged. Anything it cannot express
+(`CREATE VIRTUAL TABLE`, `PRAGMA`, `sqlite_master`) raises `DdlError` with
+`code="ddl_unsupported"` and the first 60 characters of the statement, so a
+migration fails at the translator instead of halfway through a server.
+
+It is a pure function over text: `MIGRATIONS` stays the single source of truth
+for the schema, and nothing here connects to a database.
