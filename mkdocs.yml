@@ -65,6 +65,7 @@ nav:
       - "Tamper-evident audit chain": AUDIT-CHAIN.md
       - "Data licensing and entitlement policy": LICENSING.md
       - "Review contract: a verdict belongs to a seat": REVIEW.md
+      - "Troubleshooting": troubleshooting.md
       - "Review checklist": REVIEW-CHECKLIST.md
       - "README parity allowlist": readme-parity-allowlist.md
       - "Janus backlog — 50 issues": BACKLOG.md
