@@ -8,6 +8,12 @@ Release v0.2.0
 
 ### Added
 
+- Console: the entity page carries a cited, offline read-out. `GET /api/narrate`
+  renders the deterministic brief for one entity and returns the template
+  narration, so every sentence on the card is backed by a stored fact and its
+  citations; the route is read-only and never calls a provider or reads a
+  provider key. A failed read is dropped, and the rest of the page still
+  renders (#847).
 - Console: the desk carries a Data health line fed by `GET /api/diagnosis`:
   visible observation and entity counts at the cut, the newest visible row, and
   the materialized `as_of`/`features_hash` of each panel. `core/janus/status.py`
@@ -156,6 +162,13 @@ Release v0.2.0
   `126 entities` as one 25px mono string in a 1/5-width column that clips with
   an ellipsis, so a normal store showed `126 entit…` — the number the card
   exists to show was the part that overflowed (#859).
+- Console: the cited read-out's coverage number is computed from the read-out
+  it sits beside. `template_narration` counts only the facts that rest on a
+  stored row, so a card whose sentences all say "Data is insufficient" reports
+  `0.00` instead of the constant `1.00` it used to print, while a fully backed
+  read-out still reports `1.00`. The number is a pure function of the brief at
+  the requested cut, so the same store and the same cut always give the same
+  figure (#847, #848).
 - Web console: the desk no longer offers tickers the store does not have. An
   empty watchlist suggests up to three entities that actually have visible rows
   at the cut (never `ACME`/`NVDA`), and an empty store shows
