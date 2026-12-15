@@ -245,6 +245,36 @@ def test_a_failed_entity_becomes_a_dead_letter_without_losing_the_batch(
     ]
 
 
+def test_a_store_failure_is_reported_and_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_source(monkeypatch, FakeSource())
+    original = JanusStore.insert_observations
+
+    def fail_acme(self, observations):
+        if any(observation.entity_id == "ACME" for observation in observations):
+            raise RuntimeError("disk full")
+        return original(self, observations)
+
+    monkeypatch.setattr(JanusStore, "insert_observations", fail_acme)
+    db = tmp_path / "janus.db"
+    result = _invoke(db, "--json")
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["stored"] == 1
+    assert payload["failed"] == 0
+    assert payload["dead_letters"] == 0
+    assert payload["store_failed"] == 1
+
+    store = JanusStore(str(db))
+    rows = store.connection.execute(
+        "SELECT entity_id, error FROM ingestion_dead_letter"
+    ).fetchall()
+    assert [(row["entity_id"], row["error"]) for row in rows] == [
+        ("ACME", "RuntimeError: disk full")
+    ]
+
+
 def test_ingest_then_materialize_reaches_the_market_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

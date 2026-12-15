@@ -1959,6 +1959,7 @@ def ingest(
         "stored": result.stored,
         "failed": result.failed,
         "dead_letters": result.dead_letters,
+        "store_failed": result.store_failed,
     }
     if as_json:
         _emit_json(payload)
@@ -1966,9 +1967,12 @@ def ingest(
         typer.echo(
             f"{payload['source']} {payload['run_id']} "
             f"fetched={payload['fetched']} stored={payload['stored']} "
-            f"failed={payload['failed']} dead_letters={payload['dead_letters']}"
+            f"failed={payload['failed']} dead_letters={payload['dead_letters']} "
+            f"store_failed={payload['store_failed']}"
         )
-    if result.failed:
+    # A store failure is a failed entity too: the dead letter row is written
+    # and the command must not exit 0 (#837).
+    if result.failed or result.store_failed:
         raise typer.Exit(code=1)
 
 
