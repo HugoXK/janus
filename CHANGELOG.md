@@ -19,11 +19,14 @@ Release v0.2.0
   provider prose falls back to the cited sentence, and every block keeps its
   citation chips (#855).
 - Console: the entity page labels and windows a truncated history. When
-  `/api/snapshot` hits the read ceiling, the price change and the window say
-  "newest N of M", the price card and the timeline say how many earlier
-  observations are outside the response, and the timeline renders the newest
-  40 items with a "Show older" control instead of a 1,000-row list. Switching
-  entity, cut or filter starts the window over (#851).
+  `/api/snapshot` hits the read ceiling, the snapshot returns the newest rows
+  at the cut in chronological order, so the price change and the window say
+  "newest N of M" and the last close is the latest one; the filter buttons
+  show fetched/total for a cut slice, the price card and the timeline say how
+  many earlier observations are outside the response, and the timeline renders
+  the newest 40 items with a "Show older" control instead of a 1,000-row list.
+  Switching entity, cut, filter or route starts the window over and clears the
+  filter (#851).
 - Console: the entity page carries a cited, offline read-out. `GET /api/narrate`
   renders the deterministic brief for one entity and returns the template
   narration, so every sentence on the card is backed by a stored fact and its
@@ -37,6 +40,22 @@ Release v0.2.0
   reader of the same store. The line names a missing panel, prefers the visible
   cut over the file total, and labels a sample preview as not stored data
   (#840).
+- First run: `janus quickstart --real` checks the source, ingests the default
+  US universe with the optional data adapter, materializes `panel:market`,
+  `panel:sector` and one vector per entity at the newest stored price row
+  visible at the clock; `--serve` starts the local API and opens the console
+  (`--open` opens the browser on its own and starts the API too). A partial
+  ingest retries the failed entities once and still draws the desk from the stored
+  rows, keeping the failed count and the exact retry command in the summary.
+  A sector ETF with too few visible closes is dropped by name and the rest of
+  the rotation still draws; a second run that stores no new row keeps the desk
+  already in the store instead of aborting. Each entity's bars are written as
+  one transaction and a local write failure is reported as `error [store]`,
+  never as a source refusal, so a failed batch cannot leave a truncated price
+  history behind. `janus doctor` prints the store
+  counts, the adapter, the API token mode, and which panels exist at a cut, in
+  text or `--json`; `janus doctor --as-of` answers the same question at a
+  chosen instant (#836).
 - Persona evolution: `janus persona evolve` runs the offline held-out gate over
   a scenario fixture and writes one versioned persona only on a strict
   improvement. The report carries both cuts, the train/holdout/ignored counts,
@@ -198,6 +217,11 @@ Release v0.2.0
   cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
   store's visibility predicates, and `observations` keeps its file total beside
   the cut count `visible_observations` (#840).
+- Web console: a fresh or unmaterialized store no longer auto-renders the
+  contract fixture. The desk shows an honest empty state with copyable ingest
+  and materialize commands, and the sample payload loads only after an explicit
+  "Preview sample payload" click, keeping its banner. The fixture stays a UI
+  and contract-test tool, never the default first screen (#836).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
