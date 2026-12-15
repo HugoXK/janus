@@ -290,9 +290,10 @@ uv run janus quickstart --serve --real
 
 `--real` checks the source before writing anything, ingests the default US
 universe, materializes `panel:market`, `panel:sector` and one vector per entity
-from the rows it just stored, then serves and opens the console. `--skip-ingest`
-materializes rows that are already in the store; `janus doctor` prints the
-store counts and which panels exist at a cut.
+from the rows it just stored. `--serve` starts the local API and opens the
+console; `--open` opens the browser on its own and starts the API too.
+`--skip-ingest` materializes rows that are already in the store; `janus doctor`
+prints the store counts and which panels exist at a cut.
 
 Or with make:
 

@@ -216,7 +216,7 @@ uv run janus quickstart --serve --real
 ```
 
 `--real` 会先检查数据源再写入，摄入默认美股宇宙，用刚写入的行物化
-`panel:market`、`panel:sector` 和每个实体一个向量，然后启动服务并打开控制台。
+`panel:market`、`panel:sector` 和每个实体一个向量；`--serve` 启动本地 API 并打开控制台，`--open` 也可单独打开浏览器（同样会启动本地 API）。
 `--skip-ingest` 只物化已有行；`janus doctor` 打印存储计数和某个时点已物化的面板。
 
 或者：
