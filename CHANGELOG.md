@@ -151,6 +151,30 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the desk marks a contract fixture where the value is, not only in
+  the banner above the row. When a panel is not materialized the regime,
+  breadth and volatility KPIs, the Situation card and the Sector map carry a
+  `sample` chip, and the Situation caption says "contract fixture, not stored
+  data" instead of claiming the values are the materialization's own. Stored
+  KPIs (calibration, coverage) never carry the chip, so the row shows the
+  provenance split; the masthead status prefixes the fixture regime with
+  `sample` too (#865).
+- Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
+  instead of forcing the page to scroll sideways below the ~520px breakpoint.
+  The digest is printed in full (`overflow-wrap: anywhere`); only the layout
+  changes (#861).
+- Console: the desk's coverage KPI leads with the bare count and carries
+  `entities · N theses · M probabilities` in its note. It used to render
+  `126 entities` as one 25px mono string in a 1/5-width column that clips with
+  an ellipsis, so a normal store showed `126 entit…` — the number the card
+  exists to show was the part that overflowed (#859).
+- Console: the cited read-out's coverage number is computed from the read-out
+  it sits beside. `template_narration` counts only the facts that rest on a
+  stored row, so a card whose sentences all say "Data is insufficient" reports
+  `0.00` instead of the constant `1.00` it used to print, while a fully backed
+  read-out still reports `1.00`. The number is a pure function of the brief at
+  the requested cut, so the same store and the same cut always give the same
+  figure (#847, #848).
 - Web console: the desk no longer offers tickers the store does not have. An
   empty watchlist suggests up to three entities that actually have visible rows
   at the cut (never `ACME`/`NVDA`), and an empty store shows

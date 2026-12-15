@@ -31,6 +31,9 @@ def test_entity_page_loads_and_renders_the_cited_readout() -> None:
     body = _function("entityNarrationCard")
     assert "citations" in body
     assert "narration.coverage" in body
+    # The card prints the value the route computed; a literal here is what let
+    # a constant reach the screen with every test green.
+    assert "coverage.toFixed(2)" in body
     assert "narration.provider" in body
     assert "[source=" in body  # the displayed prose drops the duplicate bracket
 
