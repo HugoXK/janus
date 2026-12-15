@@ -143,6 +143,7 @@ def facts_from_brief(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
             text = line.get("text")
             if not isinstance(text, str) or not text.strip():
                 raise NarrateError(f"brief section {name!r} line {index} has no text")
+            values = line.get("values")
             facts.append(
                 {
                     "id": f"{name}#{index}",
@@ -150,6 +151,10 @@ def facts_from_brief(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "text": text,
                     "sources": _sources(line),
                     "as_of": line.get("as_of") or as_of,
+                    # Structured fields are optional: the brief's text is the
+                    # contract, and an unknown or malformed block simply
+                    # narrates as prose.
+                    "values": dict(values) if isinstance(values, Mapping) else {},
                 }
             )
     if not facts:
@@ -174,13 +179,20 @@ def template_narration(payload: Mapping[str, Any]) -> dict[str, Any]:
             text = "Data is insufficient: " + text[len(INSUFFICIENT_PREFIX) :]
         else:
             backed += 1
-        sentences.append(
-            {
-                "section": fact["section"],
-                "text": redact(text),
-                "citations": _citation_for(fact),
-            }
-        )
+        sentence = {
+            "section": fact["section"],
+            "text": redact(text),
+            "citations": _citation_for(fact),
+        }
+        if fact.get("values"):
+            # The prose above is masked, so the structured copy has to be masked
+            # too: the web read-out renders the block *instead of* the prose, and
+            # a raw ``values["statement"]`` would put the unmasked string back on
+            # screen where the safe copy used to be. ``redact`` masks at any
+            # depth and drops whole values under a sensitive key, so structure
+            # survives while the secret does not.
+            sentence["values"] = redact(fact["values"])
+        sentences.append(sentence)
     return {
         "as_of": payload["as_of"],
         "provider": "template",

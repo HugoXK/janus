@@ -15,7 +15,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from janus.cli import app
-from janus.memory.models import Observation, ObservationKind, Thesis
+from janus.memory.models import Observation, ObservationKind, Prediction, Thesis
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
@@ -62,6 +62,7 @@ def _seed(store: JanusStore) -> None:
                 entity_id="ACME",
                 horizon="6m",
                 statement=f"Margins expand ({thesis_id})",
+                falsifiers=["Gross margin falls below 40% for two quarters"],
                 created_at=created,
                 as_of=datetime(2026, 10, 1, tzinfo=timezone.utc),
             )
@@ -148,3 +149,243 @@ def test_as_of_before_earliest_covered_date_exits_nonzero(tmp_path: Path) -> Non
     assert result.exit_code != 0
     assert "earliest" in result.output.lower()
     assert "## regime" not in result.output
+
+
+def test_known_facts_carry_structured_values_matching_the_text(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    _seed(JanusStore(str(db)))
+
+    result = _run(db, "--json")
+
+    assert result.exit_code == 0, result.output
+    sections = {section["name"]: section for section in json.loads(result.output)["sections"]}
+
+    regime = sections["regime"]["lines"][0]
+    values = regime["values"]
+    assert values["kind"] == "regime"
+    assert f"regime={values['regime']}" in regime["text"]
+    assert f"volatility={values['volatility']:.2f}" in regime["text"]
+    assert f"trend={values['trend']:.2f}" in regime["text"]
+    assert f"breadth={values['breadth']:.3f}" in regime["text"]
+    assert f"benchmark={values['benchmark']}" in regime["text"]
+    assert values["benchmark"] == "ACME"
+    assert values["trend_window"] == 200
+    assert values["volatility_window"] == 20
+
+    breadth = sections["breadth"]["lines"][0]
+    values = breadth["values"]
+    assert values["kind"] == "breadth"
+    assert values["covered"] >= 1
+    assert f"breadth={values['value']:.3f}" in breadth["text"]
+    assert values["window"] == 200
+
+    change = sections["watchlist changes"]["lines"][0]
+    values = change["values"]
+    assert values["kind"] == "entity_change"
+    assert values["entity_id"] == "ACME"
+    assert values["days"] == 7
+    assert f"{values['count']} observations" in change["text"]
+    assert isinstance(values["kinds"], dict) and values["kinds"]["price"] >= 1
+    assert isinstance(values["close"], float)
+
+    alert = sections["thesis alerts"]["lines"][0]
+    values = alert["values"]
+    assert values["kind"] == "thesis"
+    assert values["thesis_id"] == "thesis-acme-1"
+    assert values["status"] == "active"
+    assert values["statement"] in alert["text"]
+
+
+def test_insufficient_facts_carry_a_reason_but_no_fabricated_fact(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["brief", "--as-of", AS_OF, "--db", str(tmp_path / "empty.db"), "--json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    subjects = {"regime": "regime", "breadth": "breadth",
+                "watchlist changes": "changes", "thesis alerts": "thesis"}
+    for section in json.loads(result.output)["sections"]:
+        for line in section["lines"]:
+            assert line["text"].startswith("insufficient data — ")
+            values = line["values"]
+            # The empty state names itself and why; it carries no market value
+            # that a UI could mistake for a reading.
+            assert values["kind"] == "insufficient"
+            assert values["subject"] == subjects[section["name"]]
+            assert values["reason"]
+            for fabricated in ("regime", "volatility", "trend", "value", "above"):
+                assert fabricated not in values
+
+
+def test_short_history_names_what_the_section_is_missing(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    for index in range(3):
+        _obs(store, "ACME", END - timedelta(days=40 - index), 100.0 + index)
+
+    result = runner.invoke(
+        app,
+        [
+            "brief", "--as-of", AS_OF, "--watchlist", "ACME",
+            "--benchmark", "ACME", "--db", str(db), "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"][0]
+        for section in json.loads(result.output)["sections"]
+    }
+
+    regime = lines["regime"]["values"]
+    assert regime["subject"] == "regime" and regime["reason"] == "history_short"
+    assert regime["benchmark"] == "ACME" and regime["observations"] == 3
+    assert regime["window"] == 200
+
+    breadth = lines["breadth"]["values"]
+    assert breadth["subject"] == "breadth" and breadth["reason"] == "history_short"
+    assert breadth["checked"] == 1 and breadth["window"] == 200
+
+    changes = lines["watchlist changes"]["values"]
+    assert changes["subject"] == "changes" and changes["reason"] == "no_recent"
+    assert changes["days"] == 7
+
+    thesis = lines["thesis alerts"]["values"]
+    assert thesis["subject"] == "thesis" and thesis["reason"] == "no_open_thesis"
+
+
+def test_a_thesis_fact_carries_its_falsifier(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+
+    result = runner.invoke(
+        app, ["brief", "--as-of", AS_OF, "--watchlist", "ACME", "--db", str(db), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    facts = [line for line in lines if line.get("values", {}).get("kind") == "thesis"]
+    assert facts, lines
+    values = facts[0]["values"]
+    assert values["falsifier"] == "Gross margin falls below 40% for two quarters"
+    assert values["falsifier_count"] == 1
+    assert values["created_at"].startswith("2026-10-01")
+
+
+def test_a_closed_belief_is_counted_but_not_alerted(tmp_path: Path) -> None:
+    from janus.memory.models import ThesisStatus
+
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    for index in range(5):
+        _obs(store, "BETA", END - timedelta(days=4 - index), 50.0 + index)
+    store.insert_thesis(
+        Thesis(
+            id="thesis-beta-closed",
+            entity_id="BETA",
+            horizon="3m",
+            statement="A closed belief",
+            status=ThesisStatus.closed,
+            created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            as_of=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        )
+    )
+
+    result = runner.invoke(
+        app,
+        ["brief", "--as-of", AS_OF, "--watchlist", "BETA", "--db", str(db), "--json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["text"].startswith("insufficient data — ")
+    assert "1 recorded, none open" in line["text"]
+    assert line["values"]["reason"] == "no_open_thesis"
+    assert line["values"]["recorded"] == 1
+
+
+def test_a_thesis_fact_carries_the_probabilities_recorded_against_it(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+    store.insert_prediction(
+        Prediction(
+            id="prediction-acme-1",
+            thesis_id="thesis-acme-1",
+            target="ACME",
+            horizon="6m",
+            probability=0.62,
+            model_version="test",
+            features_hash="0" * 64,
+            created_at=datetime(2026, 10, 2, tzinfo=timezone.utc),
+            as_of=datetime(2026, 10, 2, tzinfo=timezone.utc),
+        )
+    )
+
+    result = runner.invoke(
+        app, ["brief", "--as-of", AS_OF, "--watchlist", "ACME", "--db", str(db), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    values = next(
+        line["values"]
+        for line in lines
+        if line.get("values", {}).get("thesis_id") == "thesis-acme-1"
+    )
+    assert values["probabilities_total"] == 1
+    assert values["probabilities"] == [
+        {"target": "ACME", "horizon": "6m", "probability": 0.62}
+    ]
+
+
+def test_a_prediction_recorded_after_the_cut_is_not_in_the_alert(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "janus.db"
+    store = JanusStore(str(db))
+    _seed(store)
+    store.insert_prediction(
+        Prediction(
+            id="prediction-lookahead",
+            thesis_id="thesis-acme-1",
+            target="ACME",
+            horizon="6m",
+            probability=0.9,
+            model_version="test",
+            features_hash="0" * 64,
+            created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            as_of=datetime(2026, 10, 2, tzinfo=timezone.utc),
+        )
+    )
+
+    result = runner.invoke(
+        app, ["brief", "--as-of", AS_OF, "--watchlist", "ACME", "--db", str(db), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    lines = {
+        section["name"]: section["lines"]
+        for section in json.loads(result.output)["sections"]
+    }["thesis alerts"]
+    values = next(
+        line["values"]
+        for line in lines
+        if line.get("values", {}).get("thesis_id") == "thesis-acme-1"
+    )
+    assert "probabilities" not in values
