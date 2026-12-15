@@ -77,7 +77,10 @@ merged through the sanctioned path three times on 2026-12-03: absence read as
 clearance, and the merge path could not tell "nothing to report" from "nobody
 wrote it". `merge_gate.py --require-security-row` now refuses a T2/T3 merge
 unless some comment's first line is `Security: no blocker at <40-hex>` with that
-full sha equal to the PR head, written by a login in `SECURITY_LOGINS`.
+full sha equal to the PR head, written by a login in `SECURITY_LOGINS`. The
+comment must also be evidence, not just the sentence (**#876**): a 400-byte floor
+and at least one concrete path from the diff, so a bare 65-byte clearance line
+is ignored and named with its reason in the refusal.
 `scripts/merge-pr.sh` passes the flag on its pre-merge re-read, so it is enforced
 where the merge actually happens rather than in a `pull_request` job that a
 comment never triggers.
