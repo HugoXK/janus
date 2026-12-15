@@ -37,6 +37,22 @@ Release v0.2.0
   reader of the same store. The line names a missing panel, prefers the visible
   cut over the file total, and labels a sample preview as not stored data
   (#840).
+- First run: `janus quickstart --real` checks the source, ingests the default
+  US universe with the optional data adapter, materializes `panel:market`,
+  `panel:sector` and one vector per entity at the newest stored price row
+  visible at the clock; `--serve` starts the local API and opens the console
+  (`--open` opens the browser on its own and starts the API too). A partial
+  ingest retries the failed entities once and still draws the desk from the stored
+  rows, keeping the failed count and the exact retry command in the summary.
+  A sector ETF with too few visible closes is dropped by name and the rest of
+  the rotation still draws; a second run that stores no new row keeps the desk
+  already in the store instead of aborting. Each entity's bars are written as
+  one transaction and a local write failure is reported as `error [store]`,
+  never as a source refusal, so a failed batch cannot leave a truncated price
+  history behind. `janus doctor` prints the store
+  counts, the adapter, the API token mode, and which panels exist at a cut, in
+  text or `--json`; `janus doctor --as-of` answers the same question at a
+  chosen instant (#836).
 - Persona evolution: `janus persona evolve` runs the offline held-out gate over
   a scenario fixture and writes one versioned persona only on a strict
   improvement. The report carries both cuts, the train/holdout/ignored counts,
@@ -178,6 +194,13 @@ Release v0.2.0
   `126 entities` as one 25px mono string in a 1/5-width column that clips with
   an ellipsis, so a normal store showed `126 entit…` — the number the card
   exists to show was the part that overflowed (#859).
+- Console: the cited read-out's coverage number is computed from the read-out
+  it sits beside. `template_narration` counts only the facts that rest on a
+  stored row, so a card whose sentences all say "Data is insufficient" reports
+  `0.00` instead of the constant `1.00` it used to print, while a fully backed
+  read-out still reports `1.00`. The number is a pure function of the brief at
+  the requested cut, so the same store and the same cut always give the same
+  figure (#847, #848).
 - Web console: the desk no longer offers tickers the store does not have. An
   empty watchlist suggests up to three entities that actually have visible rows
   at the cut (never `ACME`/`NVDA`), and an empty store shows
@@ -197,6 +220,11 @@ Release v0.2.0
   the entity. A non-empty watchlist now scopes the section; an unscoped brief
   (no `--watchlist`, no `[data] watchlist`) still reads the whole store, and
   the empty-section line says which of the two it is (#863).
+- Web console: a fresh or unmaterialized store no longer auto-renders the
+  contract fixture. The desk shows an honest empty state with copyable ingest
+  and materialize commands, and the sample payload loads only after an explicit
+  "Preview sample payload" click, keeping its banner. The fixture stays a UI
+  and contract-test tool, never the default first screen (#836).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
