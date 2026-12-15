@@ -266,6 +266,8 @@ module that is present in the tree but missing here.
 
 ::: janus.memory.models
 
+::: janus.memory.postgres_ddl
+
 ::: janus.memory.provenance
 
 ::: janus.memory.retention
