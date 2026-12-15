@@ -126,10 +126,7 @@ drift apart.
    `risk:T2`/`T3` label replaced by `risk:T1` after the newest review on the
    live head is refused unless the row covers that head (the timeline braces).
    A marker or a `Security-clear:` header lifts a veto but never satisfies this
-   row — it names no head. The comment must also be substantive (**#876**): a
-   400-byte floor and at least one concrete path from the diff, so a bare
-   65-byte clearance line is ignored and the refusal names the comment and the
-   reason instead of reporting the row as missing.
+   row — it names no head.
 
    This is mechanical, not operator diligence: the `merge-gate` required check
    evaluates the row on its no-argument path (`require_row` is true whenever

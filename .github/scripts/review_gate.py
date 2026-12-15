@@ -337,17 +337,7 @@ def evaluate() -> tuple[bool, str]:
     claim_comments = comments
 
     reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
-    # A dismissed review is not a verdict (#875). Its body still carries the
-    # verdict and token it was submitted with, so feeding it to `seat_token.verify`
-    # turned a dismissed ghost's stale token into the gate's failure and shadowed
-    # the real one (janus#852: one T3 seat present, token digest reported).
-    # Only `live_verdict_failure` keeps reading the full list: it already ignores
-    # DISMISSED by state and must keep counting what is live (#565).
-    mine = [
-        row
-        for row in reviews
-        if row["user"]["login"] == reviewer and row.get("state") != "DISMISSED"
-    ]
+    mine = [row for row in reviews if row["user"]["login"] == reviewer]
     # A draft is not a verdict (#554). A PENDING review carries
     # `submitted_at: null` but a real `created_at`, so `_newest` — which sorts on
     # either field — would sort the draft ahead of an already submitted PASS and

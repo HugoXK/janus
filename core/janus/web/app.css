@@ -405,10 +405,6 @@ main {
   color: var(--muted);
 }
 .entry-meta strong { font-weight: 500; color: var(--ink-soft); }
-/* A features digest is 64 hex characters with no break opportunity. It is exact
- * provenance and stays in full, but it must wrap inside a narrow sheet instead
- * of forcing the whole page to scroll sideways. */
-.digest { overflow-wrap: anywhere; }
 
 .falsifier {
   margin: 10px 0 0;
@@ -897,21 +893,6 @@ tbody tr:hover td { background: var(--paper-deep); }
   background: var(--panel-raised);
   padding: 1px 5px;
 }
-.sample-chip {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 1px 5px;
-  border: 1px solid var(--amber);
-  color: var(--amber);
-  font-family: var(--mono);
-  font-size: 8.5px;
-  font-weight: 500;
-  letter-spacing: .12em;
-  line-height: 1.4;
-  text-transform: uppercase;
-  vertical-align: middle;
-}
-.desk-card-head .sample-chip { margin-left: 9px; }
 
 .desk-kpis {
   display: grid;

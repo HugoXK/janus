@@ -37,24 +37,11 @@ CHILD_ENV = {
 
 
 def _row(comment_id: int, at: str, sha: str) -> dict[str, object]:
-    # The live fixture must carry evidence, not just the sentence: a bare row is
-    # refused by #876, and a probe that still calls it "live" would refuse every
-    # merge for the wrong reason.
-    body = (
-        f"Security: no blocker at {sha}\n\n"
-        "Read the diff at this head: `scripts/gate_probe.py` and "
-        "`.github/scripts/merge_gate.py`.\n\n"
-        "No new input parsing, SQL, shell, path or URL construction; no secret "
-        "material; the head token is matched exactly, never by prefix.\n\n"
-        "Ran: `python3 scripts/gate_probe.py --gate-dir <copy>` in this tree.\n"
-        "Scope: the delta at this head only; this row binds no verdict or merge "
-        "claim of its own.\n"
-    )
     return {
         "id": comment_id,
         "user": {"login": "HugoXK"},
         "created_at": at,
-        "body": body,
+        "body": f"Security: no blocker at {sha}",
     }
 
 

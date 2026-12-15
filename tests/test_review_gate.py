@@ -494,13 +494,7 @@ def test_drafts_are_named_when_no_verdict_is_found(monkeypatch) -> None:
     assert "submit it" in detail
 
 
-def _install_seats(
-    monkeypatch,
-    *,
-    labels: list[str],
-    tokens: list[str],
-    extra_reviews: list[dict] | None = None,
-) -> None:
+def _install_seats(monkeypatch, *, labels: list[str], tokens: list[str]) -> None:
     """A head with *tokens* claimed by seats and PASSed, one verdict per token."""
 
     monkeypatch.setenv("GH_REPO", "HugoXK/janus")
@@ -536,7 +530,6 @@ def _install_seats(
         }
         for index, token in enumerate(tokens)
     ]
-    reviews.extend(extra_reviews or [])
 
     def fake_api(path: str):
         if path == "/pulls/15":
@@ -581,38 +574,6 @@ def test_a_t2_head_with_one_seat_still_passes(monkeypatch) -> None:
     _install_seats(monkeypatch, labels=["risk:T2"], tokens=[SEAT_A])
     ok, detail = review_gate.evaluate()
     assert ok is True, detail
-
-
-def test_a_dismissed_pass_does_not_mask_the_missing_seat(monkeypatch) -> None:
-    """#875: a dismissed object is not a verdict, so its token cannot be the reason.
-
-    janus#852: the newest review at the head was a dismissed ghost whose body
-    still carried a stale token. `seat_token.verify` refused that body and its
-    digest became the gate's failure, hiding the one-seat-short T3 refusal that
-    was the actual state of the head.
-    """
-
-    stale = bytes([9] * 16).hex()
-    _install_seats(
-        monkeypatch,
-        labels=["risk:t3"],
-        tokens=[SEAT_A],
-        extra_reviews=[
-            {
-                "user": {"login": "HugoXK-bot"},
-                "state": "DISMISSED",
-                "body": f"Verdict: PASS at {HEAD}\nSeat-token: {stale}",
-                "commit_id": HEAD,
-                "submitted_at": "2026-11-29T00:00:09Z",
-                "id": 901,
-            }
-        ],
-    )
-    ok, detail = review_gate.evaluate()
-    assert ok is False
-    assert "risk:t3 needs 2 seats" in detail
-    assert "found Janus Reviewer 1" in detail
-    assert hashlib.sha256(stale.encode()).hexdigest()[:8] not in detail
 
 
 def test_the_gate_and_the_merge_script_agree_on_the_seat_count() -> None:
