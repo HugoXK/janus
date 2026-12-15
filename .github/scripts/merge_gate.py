@@ -86,6 +86,16 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 # cannot satisfy the row: neither can name a head.
 SECURITY_ROW_RE = re.compile(r"^security:\s*no\s+blocker\s+at\s+([0-9A-Za-z]+)\b", re.IGNORECASE)
 ROW_HEAD_LEN = 40
+# A row is evidence, not a ritual (#876). A 65-byte comment holding only the
+# sentence satisfied the leg: nothing checked that its author read the diff. The
+# head token still decides *which* head a row covers; this floor decides whether
+# the comment is a row at all — a substantive body that names at least one
+# concrete path from the tree. Sized below every genuine row on live heads
+# (smallest 1,066 bytes) and far above the bare sentence (65).
+ROW_MIN_BODY = 400
+ROW_PATH_RE = re.compile(
+    r"[A-Za-z0-9_./-]+\.(?:py|md|ya?ml|toml|json|sh|ts|js|css|html|txt|cfg|ini)(?::\d+)?"
+)
 
 # The comment shapes that can change a veto or a row, and therefore the only
 # ones that may spend a re-run (#454). Built from the patterns above so the
@@ -321,21 +331,55 @@ def _reviews(pr_number: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _security_rows(pr_number: str) -> list[tuple[str, Any, str]]:
-    """Parsed clearance rows as ``(created_at, comment id, sha token)``."""
+def _row_body_problem(body: str) -> Optional[str]:
+    """Why a matching comment is not evidence, or ``None`` when it is (#876).
+
+    The sentence is line-anchored and quotes cannot fire it, but on its own it
+    only names a head: a 65-byte comment with no read, no path and no command
+    satisfied the last independent check on a diff. This predicate is about the
+    comment, never about the token — `_row_covers()` still matches the head.
+    """
+
+    text = (body or "").strip()
+    size = len(text.encode("utf-8"))
+    if size < ROW_MIN_BODY:
+        return f"body is {size} bytes, below the {ROW_MIN_BODY}-byte floor"
+    if not ROW_PATH_RE.search(text):
+        return "body names no concrete path from the diff"
+    return None
+
+
+def _security_rows(
+    pr_number: str,
+) -> tuple[list[tuple[str, Any, str]], list[tuple[Any, str, str]]]:
+    """Parsed clearance rows and the matching comments that were refused.
+
+    Rows are ``(created_at, comment id, sha token)``; ignored entries are
+    ``(comment id, token, reason)``. A refused comment is kept so the gate can
+    say *why* a head it names still has no row, instead of reporting "missing"
+    and hiding a row that was posted but carried no evidence.
+    """
 
     rows: list[tuple[str, Any, str]] = []
+    ignored: list[tuple[Any, str, str]] = []
     for comment in _comments(pr_number):
         login = comment.get("user", {}).get("login")
         if login not in SECURITY_LOGINS:
             continue
-        for line in _lines(comment.get("body") or ""):
+        body = comment.get("body") or ""
+        problem = _row_body_problem(body)
+        for line in _lines(body):
             match = SECURITY_ROW_RE.match(line)
-            if match:
+            if not match:
+                continue
+            token = match.group(1)
+            if problem is None:
                 rows.append(
-                    (str(comment.get("created_at") or ""), comment.get("id"), match.group(1))
+                    (str(comment.get("created_at") or ""), comment.get("id"), token)
                 )
-    return rows
+            else:
+                ignored.append((comment.get("id"), token, problem))
+    return rows, ignored
 
 
 def _row_covers(rows: Any, head: str) -> bool:
@@ -534,6 +578,11 @@ def security_row(pr_number: str) -> tuple[bool, str]:
     fenced or quoted copy never counts. A short sha is refused rather than
     prefix-matched, and a row bound to an older head is stale, not clearance.
 
+    A row must also be evidence (#876): a bare 65-byte sentence names a head and
+    proves nothing, so ``_row_body_problem()`` requires a substantive body that
+    names at least one concrete path from the diff. A refused comment is named
+    in the failure with its reason instead of disappearing into "missing".
+
     Ranking is by coverage, not recency (#699): a row that names the live head
     clears it however old its comment is, because an edit cannot move
     `created_at` and rebinding a row in place is the sanctioned way to move a
@@ -562,6 +611,7 @@ def security_row(pr_number: str) -> tuple[bool, str]:
     )
 
     rows: Optional[list[tuple[str, Any, str]]] = None
+    ignored: list[tuple[Any, str, str]] = []
     downgrade: Optional[str] = None
     if effective < FLOOR_TIER:
         flip = _flip_after_review(pr_number, head)
@@ -574,12 +624,23 @@ def security_row(pr_number: str) -> tuple[bool, str]:
     reasons = [reason for reason in (mismatch, downgrade) if reason]
     reason_text = f" ({'; '.join(reasons)})" if reasons else ""
     if rows is None:
-        rows = _security_rows(pr_number)
+        rows, ignored = _security_rows(pr_number)
     if not rows:
-        return False, (
-            f"security row: missing for head {head}{reason_text} — expected a first line "
-            "`Security: no blocker at <40-hex>` from a login in SECURITY_LOGINS"
+        expected = (
+            "expected a first line `Security: no blocker at <40-hex>` from a login "
+            "in SECURITY_LOGINS, in a comment with a substantive body that names "
+            "at least one path from the diff"
         )
+        if ignored:
+            refused = "; ".join(
+                f"comment {comment_id} at {token}: {problem}"
+                for comment_id, token, problem in ignored
+            )
+            return False, (
+                f"security row: ignored for head {head}{reason_text} — {refused}; "
+                f"{expected}"
+            )
+        return False, f"security row: missing for head {head}{reason_text} — {expected}"
 
     rows.sort(key=lambda row: row[0], reverse=True)
     # #699: clearance is coverage of the head, not being the newest row. An edit

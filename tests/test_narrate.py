@@ -66,6 +66,67 @@ def test_template_narration_is_offline_and_cites_every_fact() -> None:
     assert all("ignored" not in sentence["text"] for sentence in result["sentences"])
 
 
+def _mixed_payload() -> dict:
+    return {
+        "as_of": "2026-02-10T00:00:00+00:00",
+        "sections": [
+            {
+                "name": "regime",
+                "lines": [
+                    {
+                        "text": "insufficient data — 0 SPY price observations at or "
+                        "before 2026-02-10T00:00:00+00:00",
+                        "source": None,
+                        "as_of": "2026-02-10T00:00:00+00:00",
+                    }
+                ],
+            },
+            {
+                "name": "thesis alerts",
+                "lines": [
+                    {
+                        "text": "ACME thesis=t-1 status=active horizon=3M: margins expand "
+                        "[source=thesis:t-1 as_of=2026-02-01T00:00:00+00:00]",
+                        "source": "thesis:t-1",
+                        "as_of": "2026-02-10T00:00:00+00:00",
+                    }
+                ],
+            },
+        ],
+    }
+
+
+def test_template_narration_does_not_claim_coverage_for_missing_data() -> None:
+    result = template_narration(_mixed_payload())
+
+    # Two facts, one of which only says there is no data. Full coverage here
+    # would sit on screen beside "Data is insufficient" and contradict it.
+    assert len(result["sentences"]) == 2
+    assert result["sentences"][0]["text"].startswith("Data is insufficient: ")
+    assert result["coverage"] == 0.5
+
+
+def test_template_narration_coverage_is_zero_when_nothing_is_stored() -> None:
+    payload = {
+        "as_of": "2026-02-10T00:00:00+00:00",
+        "sections": [
+            {
+                "name": "regime",
+                "lines": [
+                    {
+                        "text": "insufficient data — 0 SPY price observations at or "
+                        "before 2026-02-10T00:00:00+00:00",
+                        "source": None,
+                        "as_of": "2026-02-10T00:00:00+00:00",
+                    }
+                ],
+            }
+        ],
+    }
+
+    assert template_narration(payload)["coverage"] == 0.0
+
+
 def test_narrate_makes_no_provider_call_without_configuration(monkeypatch) -> None:
     monkeypatch.delenv("JANUS_NARRATE_BASE_URL", raising=False)
     result = narrate(_payload())
