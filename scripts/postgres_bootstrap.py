@@ -22,6 +22,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "core"))
 from janus.memory.migrations import MIGRATIONS, MIGRATIONS_TABLE  # noqa: E402
 
 PORTABLE_VERSION = 1
+
+# The statements carry no trailing semicolons; render() adds them.
+VECTOR = "CREATE EXTENSION IF NOT EXISTS vector"
+EXTENSION_MISSING = (
+    "error: extension_missing: vector; run CREATE EXTENSION vector as a superuser"
+)
 MANIFEST_SCHEMA_VERSION = 1
 MANIFEST_HEAD_CHARS = 60
 DEFAULT_MANIFEST = Path(__file__).with_name("postgres_v1.manifest.json")
@@ -38,8 +44,9 @@ def statements() -> list[str]:
     return [part.strip() for part in body.split(";") if part.strip()]
 
 
-def render() -> str:
-    return ";\n".join(statements()) + ";\n"
+def render(with_vector: bool = False) -> str:
+    plan = [VECTOR, *statements()] if with_vector else statements()
+    return ";\n".join(plan) + ";\n"
 
 
 def _digest(text: str) -> str:
@@ -121,7 +128,7 @@ def _redacted(message: str, dsn: str = "") -> str:
     return " ".join(_URI.sub("<redacted-uri>", text).split()) or "no detail"
 
 
-def _apply(dsn: str) -> int:
+def _apply(dsn: str, with_vector: bool = False) -> int:
     scheme = _SCHEME.match(dsn)
     if not scheme or scheme.group(1).lower() != "postgresql":
         named = repr(scheme.group(1).lower()) if scheme else "no scheme"
@@ -137,12 +144,20 @@ def _apply(dsn: str) -> int:
               "--emit needs no driver", file=sys.stderr)
         return 2
 
-    batch = statements()
+    batch = [VECTOR, *statements()] if with_vector else statements()
     try:
         with psycopg.connect(dsn) as connection, connection.transaction():
             with connection.cursor() as cursor:
                 for statement in batch:
-                    cursor.execute(statement)
+                    try:
+                        cursor.execute(statement)
+                    except Exception:
+                        # The extension is the one statement an operator's own
+                        # privileges can refuse on a healthy server.
+                        if statement != VECTOR:
+                            raise
+                        print(EXTENSION_MISSING, file=sys.stderr)
+                        return 2
     except Exception as exc:  # psycopg's error hierarchy is driver-specific
         # Never echo the driver's message raw: it quotes the DSN or the password.
         print(f"error: postgres apply failed: {_redacted(str(exc), dsn)}", file=sys.stderr)
@@ -167,6 +182,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--manifest", action="store_true", help="with --emit, print the manifest JSON"
     )
+    parser.add_argument(
+        "--with-vector", action="store_true", help="prepend CREATE EXTENSION vector"
+    )
     args = parser.parse_args(argv)
     if args.manifest and not args.emit:
         print("error: --manifest only applies with --emit", file=sys.stderr)
@@ -180,12 +198,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.manifest:
             print(json.dumps(migration_manifest(), separators=(",", ":")))
         else:
-            sys.stdout.write(render())
+            sys.stdout.write(render(args.with_vector))
         return 0
     if not args.dsn:
         print("error: --apply requires --dsn", file=sys.stderr)
         return 2
-    return _apply(args.dsn)
+    return _apply(args.dsn, args.with_vector)
 
 
 if __name__ == "__main__":

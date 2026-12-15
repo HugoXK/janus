@@ -40,6 +40,12 @@ dev = [
 mcp = [
   "mcp>=1.0",
 ]
+# #830: pgvector is opt-in beside psycopg. Neither is a runtime dependency, so
+# `uv sync` and `uv sync --extra dev` install no Postgres driver at all.
+postgres = [
+  "psycopg[binary]>=3.1",
+  "pgvector>=0.3",
+]
 data = [
   "yfinance>=0.2",
 ]

@@ -50,6 +50,14 @@ driver text, so the DSN and a quoted password stay out of output. SQLite remains
 the only registered backend, so `postgresql://` is still refused by
 `resolve_backend` until the engine work lands.
 
+pgvector is opt-in and never enters the runtime dependencies:
+`uv sync --extra postgres` installs `psycopg` and `pgvector`, and
+`--emit --with-vector` (or `--apply … --with-vector`) prepends
+`CREATE EXTENSION IF NOT EXISTS vector;` as the first statement. The first use on
+a server needs a superuser: `CREATE EXTENSION vector;`. Without the extension the
+apply exits `2` with `error: extension_missing: vector; run CREATE EXTENSION
+vector as a superuser`.
+
 ## Tables
 
 ### `observation`

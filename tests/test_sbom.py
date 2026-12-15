@@ -68,7 +68,7 @@ STDLIB_ALLOWLIST = {
     "uuid",
 }
 
-GROUP_NAMES = ("runtime", "dev", "mcp", "data", "otel", "docs", "evolution")
+GROUP_NAMES = ("runtime", "dev", "mcp", "postgres", "data", "otel", "docs", "evolution")
 
 # Deliberate tripwire (#81 AC2): the exact Python inventory. This is the one literal
 # name set on the Python side; everything about each component (constraint, group,
@@ -94,6 +94,9 @@ EXPECTED_PYTHON_NAMES = {
     "mkdocs",
     "mkdocs-material",
     "agentdescent",
+    # #830: opt-in, and never on the runtime path — the pairing is the point.
+    "psycopg",
+    "pgvector",
 }
 
 
