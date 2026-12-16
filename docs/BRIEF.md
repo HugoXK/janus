@@ -41,6 +41,23 @@ Every fact line ends with `[source=<stored id> as_of=<ISO>]`; aggregates list th
 observation ids they were computed from. The same store and the same `as_of`
 produce byte-identical text, and `--json` parses to the same value each time.
 
+A known fact also carries an optional `values` object with the same numbers in
+machine-readable form — for example `kind=regime`, `volatility`, `trend`,
+`breadth`, `benchmark`. An `insufficient data` line carries
+`kind: "insufficient"` with the section (`subject`), a stable `reason`
+(`no_open_thesis`, `no_watchlist`, `history_short`, `no_recent`) and the factual
+parameters behind it (`window`, `checked`, `observations`, `days`). A
+`no_open_thesis` line also carries `recorded`, the number of beliefs visible at
+the cut that are not in an alerting state; zero and a positive count are
+different facts, and the console says so. A `thesis` value carries its
+`created_at`, its first `falsifier` with `falsifier_count`, so the reader can
+see what would retire it without opening the ledger, and the predictions
+recorded against it at the same cut as `probabilities` (up to four, with
+`probabilities_total`). An insufficient line
+never carries a market value, so a reader cannot mistake an empty section for a
+reading. The shape is additive: `text` and `source` remain the contract, and a
+consumer that does not recognise a shape ignores it.
+
 There is deliberately **no render timestamp** in the output. The header prints
 `render_time=omitted` and explains why: a wall clock would make two runs of the
 same question differ, which the determinism requirement forbids. `as_of` is the
@@ -76,9 +93,20 @@ with a reason; `--strict` exits 3 when anything was refused or coverage is below
 The support check is a deterministic heuristic — content-token overlap plus a
 small polarity lexicon — not entailment. It catches the empty-sentence class and
 the reversal class; it cannot catch every misstatement, so a cited sentence can
-still misstate the fact it cites. `coverage` is the share of facts restated by
-at least one accepted sentence, and it measures traceability, not truth: do not
-read it as a correctness check and do not report it as one.
+still misstate the fact it cites. `coverage` measures traceability, not truth:
+do not read it as a correctness check and do not report it as one.
+
+What the number counts depends on the path, and the difference matters when the
+store is empty. On the provider path it is the share of facts restated by at
+least one accepted sentence. On the offline template path every fact gets a
+sentence, so that measure would always be `1.000000` and would say nothing on
+its own; there `coverage` is the share of facts that rest on stored data,
+counted as the facts whose text is not an `insufficient data —` line. A
+read-out whose sections all report that nothing is stored therefore carries
+`coverage = 0.000000`, a fully backed one carries `1.000000`, and a read-out
+with one stored fact among four carries `0.250000`. Both figures are pure
+functions of the payload at the requested cut: the same store and the same cut
+always give the same number.
 
 ### Citation coverage on the committed mini set
 
@@ -163,6 +191,12 @@ insufficient data — no watchlist entity has 200 daily closes at or before 2026
 The text names what is missing and what the section would have needed. On an
 empty store every section prints such a line and the command still exits 0 —
 an empty store is a valid answer to "what did we know", not an error.
+
+`GET /api/narrate` follows the same rule for the cut. An explicit `as_of`
+earlier than the store's earliest covered observation is `400 invalid_request`,
+because nothing can be read before coverage begins; a store that holds no
+observation at all has no coverage to be before, so it answers `200` with the
+same four `insufficient` sentences and `coverage` at `0.000000`.
 
 ## As-of before coverage
 

@@ -66,6 +66,67 @@ def test_template_narration_is_offline_and_cites_every_fact() -> None:
     assert all("ignored" not in sentence["text"] for sentence in result["sentences"])
 
 
+def _mixed_payload() -> dict:
+    return {
+        "as_of": "2026-02-10T00:00:00+00:00",
+        "sections": [
+            {
+                "name": "regime",
+                "lines": [
+                    {
+                        "text": "insufficient data — 0 SPY price observations at or "
+                        "before 2026-02-10T00:00:00+00:00",
+                        "source": None,
+                        "as_of": "2026-02-10T00:00:00+00:00",
+                    }
+                ],
+            },
+            {
+                "name": "thesis alerts",
+                "lines": [
+                    {
+                        "text": "ACME thesis=t-1 status=active horizon=3M: margins expand "
+                        "[source=thesis:t-1 as_of=2026-02-01T00:00:00+00:00]",
+                        "source": "thesis:t-1",
+                        "as_of": "2026-02-10T00:00:00+00:00",
+                    }
+                ],
+            },
+        ],
+    }
+
+
+def test_template_narration_does_not_claim_coverage_for_missing_data() -> None:
+    result = template_narration(_mixed_payload())
+
+    # Two facts, one of which only says there is no data. Full coverage here
+    # would sit on screen beside "Data is insufficient" and contradict it.
+    assert len(result["sentences"]) == 2
+    assert result["sentences"][0]["text"].startswith("Data is insufficient: ")
+    assert result["coverage"] == 0.5
+
+
+def test_template_narration_coverage_is_zero_when_nothing_is_stored() -> None:
+    payload = {
+        "as_of": "2026-02-10T00:00:00+00:00",
+        "sections": [
+            {
+                "name": "regime",
+                "lines": [
+                    {
+                        "text": "insufficient data — 0 SPY price observations at or "
+                        "before 2026-02-10T00:00:00+00:00",
+                        "source": None,
+                        "as_of": "2026-02-10T00:00:00+00:00",
+                    }
+                ],
+            }
+        ],
+    }
+
+    assert template_narration(payload)["coverage"] == 0.0
+
+
 def test_narrate_makes_no_provider_call_without_configuration(monkeypatch) -> None:
     monkeypatch.delenv("JANUS_NARRATE_BASE_URL", raising=False)
     result = narrate(_payload())
@@ -400,3 +461,77 @@ def test_the_provider_key_is_not_a_command_line_option(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert "sk-test" not in result.output
+
+
+def test_template_narration_passes_structured_values_through() -> None:
+    payload = _payload()
+    payload["sections"][0]["lines"][0]["values"] = {
+        "kind": "regime",
+        "regime": "risk-on",
+        "volatility": 0.12,
+        "trend": 0.71,
+        "breadth": 0.625,
+        "benchmark": "SPY",
+    }
+
+    result = template_narration(payload)
+
+    assert result["sentences"][0]["values"]["kind"] == "regime"
+    assert result["sentences"][0]["values"]["regime"] == "risk-on"
+    # A section without structured values still narrates as prose only.
+    assert "values" not in result["sentences"][1]
+    assert result["sentences"][0]["citations"] == ["obs-1"]
+
+
+def test_template_narration_ignores_a_non_object_values_block() -> None:
+    payload = _payload()
+    payload["sections"][0]["lines"][0]["values"] = ["not", "a", "mapping"]
+
+    result = template_narration(payload)
+
+    assert "values" not in result["sentences"][0]
+
+
+def test_template_narration_passes_an_insufficient_reason_through() -> None:
+    payload = _payload()
+    payload["sections"][0]["lines"][0] = {
+        "text": "insufficient data — no open thesis stored at or before 2026-01-01",
+        "source": None,
+        "as_of": "2026-01-01T00:00:00+00:00",
+        "values": {"kind": "insufficient", "subject": "thesis", "reason": "no_open_thesis"},
+    }
+
+    result = template_narration(payload)
+
+    sentence = result["sentences"][0]
+    assert sentence["values"]["kind"] == "insufficient"
+    assert sentence["values"]["reason"] == "no_open_thesis"
+    # No stored source to cite: the only marker is the cut itself.
+    assert sentence["citations"] == ["as_of:2026-01-01T00:00:00+00:00"]
+
+
+def test_template_narration_redacts_structured_values() -> None:
+    # The prose sentence is masked at narrate.py:181, but a copy of the same
+    # string rides in ``values``; the web read-out renders the block instead of
+    # the prose, so an unfiltered ``values`` replaces the safe copy on screen.
+    # Split so the scanner sees no contiguous key literal; the assembled
+    # value still matches the `sk-` shape the masking assertion exercises.
+    token = "sk-" + "live-9f3c2a1b4d"
+    payload = _payload()
+    payload["sections"][0]["lines"][0]["values"] = {
+        "kind": "thesis",
+        "thesis_id": 7,
+        "statement": f"guidance cut per {token}",
+        "probabilities": [{"target": "up", "api_key": token}],
+    }
+
+    result = template_narration(payload)
+
+    values = result["sentences"][0]["values"]
+    assert token not in json.dumps(result)
+    assert values["statement"] == "guidance cut per ***"
+    assert values["probabilities"][0]["api_key"] == "***"
+    # Non-secret structure is preserved: redaction masks, it does not drop.
+    assert values["kind"] == "thesis"
+    assert values["thesis_id"] == 7
+    assert values["probabilities"][0]["target"] == "up"

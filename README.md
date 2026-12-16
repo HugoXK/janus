@@ -280,6 +280,21 @@ uv run janus demo
 uv run pytest
 ```
 
+For the console with real stored data, add the optional data adapter and use
+the one-command first run:
+
+```bash
+uv sync --locked --extra dev --extra data
+uv run janus quickstart --serve --real
+```
+
+`--real` checks the source before writing anything, ingests the default US
+universe, materializes `panel:market`, `panel:sector` and one vector per entity
+from the rows it just stored. `--serve` starts the local API and opens the
+console; `--open` opens the browser on its own and starts the API too.
+`--skip-ingest` materializes rows that are already in the store; `janus doctor`
+prints the store counts and which panels exist at a cut.
+
 Or with make:
 
 ```bash
@@ -321,7 +336,7 @@ wins over `config.toml`, and the default applies only when none is set.
 | `JANUS_CONFIG` | config file | `<home>/config.toml` | filesystem path; `~` is expanded |
 | `JANUS_TIMEZONE` | rendered timestamp zone (`timezone`) | `UTC` | IANA name such as `Asia/Shanghai`; an unknown name is refused |
 | `JANUS_LOG_LEVEL` | log threshold (`log_level`) | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; upper-cased |
-| `JANUS_DSN` | Postgres DSN (`dsn`) | unset | refused by name: this tree stores SQLite only |
+| `JANUS_DSN` | Postgres DSN (`dsn`) | unset | `postgresql://…`, needs the `postgres` extra; unknown schemes are refused by name |
 
 ## The web console
 
@@ -383,9 +398,10 @@ that the payload carries no per-point evidence. A sector panel is a
 cross-section, so it draws the rotation map and its exact-value table instead of
 forcing eleven names into one bar lane. Calibration draws the reliability
 diagram from settled forecasts only, so an empty bucket is absent rather than a
-dot at zero. When a panel is not materialized, the desk offers a clearly
-labelled contract fixture and keeps a sample-data banner on screen; it never
-presents the fixture as stored data. The drawing code is pure
+dot at zero. When a panel is not materialized, the desk shows an honest empty
+state with the exact ingest and materialize commands, and offers the contract
+fixture only behind an explicit "Preview sample" action; the fixture is always
+labelled and never presented as stored data. The drawing code is pure
 (`core/janus/web/chart.js` and `core/janus/web/chart-reliability.js`): no
 clock, no random id, escaped payload text, and byte-identical output for the
 same payload and instant.
@@ -399,8 +415,9 @@ beyond its own origin, is keyboard-navigable, and holds at 375 px with
 
 ### Real data
 
-The console never fetches on its own. Two commands bridge the shipped adapters
-to the read models, and both stay inside the point-in-time rules:
+The console never fetches on its own. The fastest path to a real desk is
+`janus quickstart --serve --real`; the commands below are the same two steps
+when you want to choose the source, window and symbols yourself:
 
 ```bash
 # 1. Write observations. Tiingo needs TIINGO_API_KEY; omit --vintage for FRED.
@@ -424,8 +441,9 @@ a `conflict` until `--allow-revision`. Too little history is a typed refusal,
 never a zeroed panel: the market vector needs 200 visible closes and each
 sector symbol needs 84. With no `--sector`, the sector vector expects the 11
 SPDR ETFs. `--index SYMBOL=LABEL` adds another ingested symbol's level under
-the label you give it. Without a materialised vector the desk keeps showing the
-labelled contract fixture.
+the label you give it. Without a materialised vector the desk shows an empty
+state with the command that writes it; the fixture is available only as an
+explicit, labelled preview.
 
 ## Demo
 
