@@ -56,18 +56,23 @@ class PostgresBackend:
                     f"install it with: {INSTALL_HINT}"
                 ),
             ) from exc
+        connect_error: str | None = None
         try:
             connection = psycopg.connect(target)
         except Exception as exc:
             # psycopg's own message may echo parts of the DSN. Report the host
-            # and the error class only; the DSN itself stays out of the error.
+            # and the error class only, and raise outside the ``except`` block
+            # so the original exception is not kept as ``__cause__`` or
+            # ``__context__`` (a formatted chain would print the credentials).
+            connect_error = type(exc).__name__
+        if connect_error is not None:
             from ...config import ConfigError
 
             raise ConfigError(
                 f"cannot connect to PostgreSQL at {_host_only(target)} "
-                f"({type(exc).__name__})",
+                f"({connect_error})",
                 code="postgres_connect_failed",
-            ) from exc
+            ) from None
         if read_only:
             # libpq has no ``mode=ro`` flag; the session characteristic is the
             # equivalent promise for commands that must not write (#798).

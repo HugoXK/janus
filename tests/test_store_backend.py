@@ -133,6 +133,41 @@ def test_postgres_connection_failure_is_a_redacted_config_error(
     assert dsn not in message
 
 
+def test_postgres_connection_failure_redacts_the_full_exception_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#871 AC3: the original psycopg error (which echoes the DSN) is dropped.
+
+    Formatting the whole chain must not surface the DSN or its password, not
+    only the top-level message.
+    """
+
+    import traceback
+    import types
+
+    from janus.config import ConfigError
+
+    def _refuse(dsn: str):
+        raise RuntimeError(f"connection failed for {dsn}")
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=_refuse))
+    dsn = "postgresql://user:secret@db.internal:5432/janus"
+    with pytest.raises(ConfigError) as caught:
+        open_store(dsn)
+
+    error = caught.value
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    assert error.__suppress_context__ is True
+    rendered = "".join(
+        traceback.format_exception(type(error), error, error.__traceback__)
+    )
+    assert "db.internal" in rendered
+    assert dsn not in rendered
+    assert "secret" not in rendered
+    assert "user:secret" not in rendered
+
+
 def test_default_open_imports_no_postgres_code() -> None:
     """#871 AC2: the SQLite default still imports no driver."""
 
