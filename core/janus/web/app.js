@@ -109,6 +109,9 @@ function dropToken() {
 }
 
 const TIMELINE_PAGE = 40;
+const ENTITIES_PAGE_SIZE = 50;
+const LEDGER_PAGE_SIZE = 25;
+const PANEL_POINTS_PAGE = 60;
 
 const state = {
   watchlist: readJSON(STORE.watchlist, []),
@@ -127,11 +130,13 @@ const state = {
   entitiesKey: null,
   entitiesQuery: "",
   entitiesPinnedOnly: false,
+  entitiesPage: 0,
   thesisId: null,
   thesisAbort: null,
   ledger: null,
   ledgerEntity: "all",
   ledgerQuery: "",
+  ledgerPage: 0,
   panels: null,
   calibration: null,
   panelId: null,
@@ -663,6 +668,38 @@ function card(title, kicker, ...children) {
   return box;
 }
 
+/* One page control for the read views that can outgrow a screen. It only
+ * moves the rendered window: sorting, filtering and the counts stay the same. */
+function pager({ page, size, total, onPage, label }) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  const current = Math.min(Math.max(page, 0), pages - 1);
+  const start = current * size;
+  const end = Math.min(total, start + size);
+  return el("nav", { class: "pager", "aria-label": label || t("Pagination", "分页") },
+    el("button", {
+      type: "button",
+      class: "button quiet",
+      text: t("← Previous", "← 上一页"),
+      disabled: current <= 0,
+      onclick: () => onPage(current - 1),
+    }),
+    el("span", {
+      class: "pager-status",
+      text: t(
+        `${start + 1}–${end} of ${total} · page ${current + 1}/${pages}`,
+        `${start + 1}–${end} 共 ${total} 条 · 第 ${current + 1}/${pages} 页`,
+      ),
+    }),
+    el("button", {
+      type: "button",
+      class: "button quiet",
+      text: t("Next →", "下一页 →"),
+      disabled: current >= pages - 1,
+      onclick: () => onPage(current + 1),
+    }),
+  );
+}
+
 /* ------------------------------------------------------------------ entity */
 
 function resetEntityWindow() {
@@ -1132,6 +1169,7 @@ function renderEntity() {
       onclick: () => {
         state.ledgerEntity = entity;
         state.ledgerQuery = "";
+        state.ledgerPage = 0;
         showView("ledger");
       },
     }),
@@ -1398,6 +1436,7 @@ async function loadEntities({ force = false } = {}) {
     const payload = await api(`/api/entities?${asOfParam(state.asOf ? toApiValue(state.asOf) : null)}`);
     state.entities = payload;
     state.entitiesKey = key;
+    state.entitiesPage = 0;
     renderEntities();
     const rows = payload.entities || [];
     setStatus(() => t(`${rows.length} entities with a record at ${displayStamp(payload.as_of)}`, `${rows.length} 个实体有记录 · 时点 ${displayStamp(payload.as_of)}`));
@@ -1429,6 +1468,10 @@ function renderEntities() {
     if (query && !row.entity_id.toLowerCase().includes(query)) return false;
     return true;
   });
+  const pageCount = Math.max(1, Math.ceil(filtered.length / ENTITIES_PAGE_SIZE));
+  state.entitiesPage = Math.min(Math.max(state.entitiesPage, 0), pageCount - 1);
+  const pageStart = state.entitiesPage * ENTITIES_PAGE_SIZE;
+  const pageRows = filtered.slice(pageStart, pageStart + ENTITIES_PAGE_SIZE);
 
   const aside = el("dl", { class: "heading-stats" },
     el("div", {}, el("dt", { text: t("entities", "实体") }), el("dd", { text: String(rows.length) })),
@@ -1455,6 +1498,7 @@ function renderEntities() {
     value: state.entitiesQuery,
     oninput: (event) => {
       state.entitiesQuery = event.target.value;
+      state.entitiesPage = 0;
       renderEntities();
       const next = $("#entities-body input[type=search]");
       if (next) {
@@ -1472,6 +1516,7 @@ function renderEntities() {
       "aria-pressed": pinnedOnly ? "true" : "false",
       onclick: () => {
         state.entitiesPinnedOnly = !state.entitiesPinnedOnly;
+        state.entitiesPage = 0;
         renderEntities();
       },
     }),
@@ -1507,7 +1552,7 @@ function renderEntities() {
     )),
   );
   const tbody = el("tbody");
-  for (const row of filtered) {
+  for (const row of pageRows) {
     const pinned = state.watchlist.includes(row.entity_id);
     tbody.append(
       el("tr", {},
@@ -1539,6 +1584,18 @@ function renderEntities() {
   }
   table.append(tbody);
   body.append(el("div", { class: "table-scroll" }, table));
+  if (filtered.length > ENTITIES_PAGE_SIZE) {
+    body.append(pager({
+      page: state.entitiesPage,
+      size: ENTITIES_PAGE_SIZE,
+      total: filtered.length,
+      label: t("Entity pages", "实体分页"),
+      onPage: (page) => {
+        state.entitiesPage = page;
+        renderEntities();
+      },
+    }));
+  }
 }
 
 /* ------------------------------------------------------------------ thesis */
@@ -1555,12 +1612,16 @@ async function loadThesis({ force = false } = {}) {
   state.thesisAbort = controller;
   try {
     const cut = state.asOf ? `?as_of=${encodeURIComponent(toApiValue(state.asOf))}` : "";
-    const [theses, forecasts] = await Promise.all([
+    const statusCut = `?thesis_id=${encodeURIComponent(state.thesisId)}${state.asOf ? `&as_of=${encodeURIComponent(toApiValue(state.asOf))}` : ""}`;
+    const [theses, forecasts, lifecycle] = await Promise.all([
       api(`/api/theses${cut}`, { signal: controller.signal }),
       api(`/api/forecasts${cut}`, { signal: controller.signal }),
+      // The page stays readable when the log is absent or unreadable; the
+      // status tag falls back to the stored thesis row in that case.
+      api(`/api/thesis-status${statusCut}`, { signal: controller.signal }).catch(() => null),
     ]);
     state.ledger = { theses, forecasts };
-    renderThesis(theses, forecasts);
+    renderThesis(theses, forecasts, lifecycle);
   } catch (error) {
     if (error.name === "AbortError") return;
     clear(body).append(
@@ -1585,7 +1646,88 @@ function thesisSection(title, items, emptyText) {
   return section;
 }
 
-function renderThesis(theses, forecasts) {
+/* A status tag without its transition is an assertion without a reason. The
+ * lifecycle log already records one entry per change, with the observation ids
+ * that caused it; this card reads that log at the same masthead cut. */
+function lifecycleCard(report, thesis) {
+  const history = report && Array.isArray(report.history) ? report.history : [];
+  const since = report?.since || thesis.as_of;
+  // The row carries the latest status; at a pinned cut the card must show the
+  // status the lifecycle report records there, falling back to the row only
+  // when the log is unreadable.
+  const shownStatus = report?.status || thesis.status;
+  const sheet = card(
+    t("Status history", "状态沿革"),
+    t("Why the tag changed", "标签为何变化"),
+  );
+  sheet.append(
+    el("dl", { class: "provenance lifecycle-facts" },
+      el("div", {},
+        el("dt", { text: t("status", "状态") }),
+        el("dd", {}, el("span", { class: "tag", dataset: { status: shownStatus }, text: statusLabel(shownStatus) })),
+      ),
+      // ``since`` is the head transition's instant; with no log it would only
+      // repeat the row's creation date, so it is not shown as a change date.
+      report && history.length
+        ? el("div", {}, el("dt", { text: t("since", "自") }), el("dd", { text: displayStamp(since) }))
+        : null,
+      el("div", {}, el("dt", { text: t("transitions", "变更次数") }), el("dd", { text: report ? String(history.length) : "—" })),
+    ),
+  );
+  if (!report) {
+    sheet.append(
+      el("p", { class: "page-note", text: t("The lifecycle log could not be read at this cut. The status above still comes from the stored thesis row.", "此时点无法读取状态沿革日志。上方状态仍来自已存储的信念行。") }),
+    );
+  } else if (history.length === 0) {
+    sheet.append(
+      el("p", { class: "page-note", text: t("No transition is recorded. The status above comes from the lifecycle report at this cut; the log has no entry explaining it.", "没有记录过变更。上方状态来自此时点的状态沿革报告；日志中没有解释它的条目。") }),
+    );
+  } else {
+    const list = el("ol", { class: "lifecycle-list" });
+    for (const item of [...history].reverse()) {
+      list.append(
+        el("li", { class: "lifecycle-item" },
+          el("div", { class: "lifecycle-head" },
+            el("span", { class: "tag", dataset: { status: item.from_status }, text: statusLabel(item.from_status) }),
+            el("span", { class: "lifecycle-arrow", "aria-hidden": "true", text: "→" }),
+            el("span", { class: "tag", dataset: { status: item.status }, text: statusLabel(item.status) }),
+            el("time", { datetime: item.as_of, text: displayStamp(item.as_of) }),
+          ),
+          el("p", { class: "lifecycle-reason", text: item.reason }),
+          el("p", { class: "lifecycle-evidence" },
+            el("span", { class: "kicker", text: t("evidence ", "证据 ") }),
+            ...(Array.isArray(item.evidence) ? item.evidence : []).map((ref) =>
+              el("span", { class: "lifecycle-evidence-ref" },
+                el("code", { text: ref.observation_id }),
+                ref.source
+                  ? el("span", {
+                      class: "lifecycle-evidence-meta",
+                      text: `${ref.source}${ref.published_at ? ` · ${displayDate(ref.published_at)}` : ""}`,
+                    })
+                  : null,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    sheet.append(list);
+    if (report.head_digest) {
+      sheet.append(
+        el("p", { class: "lifecycle-digest" },
+          el("span", { class: "kicker", text: t("chain head ", "链头 ") }),
+          el("code", { title: report.head_digest, text: report.head_digest.slice(0, 16) }),
+        ),
+      );
+    }
+    sheet.append(
+      el("p", { class: "page-note", text: t("Each transition is append-only and cites stored observations; its digest binds it to the entry before it.", "每次变更仅可追加，并引用已存储观察；其摘要与前一条记录相绑定。") }),
+    );
+  }
+  return sheet;
+}
+
+function renderThesis(theses, forecasts, lifecycle = null) {
   const body = clear($("#thesis-body"));
   const thesis = theses.find((item) => item.id === state.thesisId);
   if (!thesis) {
@@ -1626,6 +1768,7 @@ function renderThesis(theses, forecasts) {
       text: t("Back to ledger", "返回账本"),
       onclick: () => {
         state.ledgerEntity = thesis.entity_id;
+        state.ledgerPage = 0;
         showView("ledger");
       },
     }),
@@ -1669,6 +1812,8 @@ function renderThesis(theses, forecasts) {
   record.append(forecastTable(related));
   rail.append(record);
 
+  rail.append(lifecycleCard(lifecycle, thesis));
+
   const provenance = card(t("Provenance", "来源"), t("Immutable record", "不可变记录"));
   provenance.append(
     el("dl", { class: "provenance" },
@@ -1711,6 +1856,7 @@ async function loadLedger({ force = false } = {}) {
       api(`/api/forecasts${cut}`),
     ]);
     state.ledger = { theses, forecasts };
+    state.ledgerPage = 0;
     renderLedger();
     setStatus(() => t(`${theses.length} theses · ${forecasts.length} recorded probabilities`, `${theses.length} 条信念 · ${forecasts.length} 个记录概率`));
   } catch (error) {
@@ -1767,6 +1913,10 @@ function renderLedger() {
       return haystack.includes(query);
     })
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  const pageCount = Math.max(1, Math.ceil(filtered.length / LEDGER_PAGE_SIZE));
+  state.ledgerPage = Math.min(Math.max(state.ledgerPage, 0), pageCount - 1);
+  const pageStart = state.ledgerPage * LEDGER_PAGE_SIZE;
+  const pageRows = filtered.slice(pageStart, pageStart + LEDGER_PAGE_SIZE);
 
   const count = $("#ledger-count");
   if (count) count.textContent = t(`${filtered.length} of ${state.ledger.theses.length}`, `${filtered.length} / ${state.ledger.theses.length}`);
@@ -1793,6 +1943,7 @@ function renderLedger() {
           onclick: () => {
             state.ledgerQuery = "";
             state.ledgerEntity = "all";
+            state.ledgerPage = 0;
             $("#ledger-search").value = "";
             $("#ledger-filter").value = "all";
             renderLedger();
@@ -1804,7 +1955,7 @@ function renderLedger() {
   }
 
   const list = el("div", { class: "ledger-list" });
-  for (const thesis of filtered) {
+  for (const thesis of pageRows) {
     const forecasts = state.ledger.forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
     const settled = forecasts.filter((forecast) => forecast.settled_at).length;
     const row = el("details", { class: "row" });
@@ -1845,6 +1996,18 @@ function renderLedger() {
     list.append(row);
   }
   body.append(list);
+  if (filtered.length > LEDGER_PAGE_SIZE) {
+    body.append(pager({
+      page: state.ledgerPage,
+      size: LEDGER_PAGE_SIZE,
+      total: filtered.length,
+      label: t("Belief pages", "信念分页"),
+      onPage: (page) => {
+        state.ledgerPage = page;
+        renderLedger();
+      },
+    }));
+  }
 }
 
 /* ------------------------------------------------------------------ panels */
@@ -2208,17 +2371,36 @@ function renderChartCard(id, view, payload) {
     renderPointEvidence(evidence, payload, key);
   };
 
-  for (const point of points) {
-    const button = el(
-      "button",
-      { type: "button", "aria-pressed": "false", onclick: () => select(point.key) },
-      el("span", { text: point.label }),
-      el("span", { class: "v", text: valueText(point.value) }),
-    );
-    buttons.set(point.key, button);
-    list.append(el("li", {}, button));
-  }
-  figure.append(list, evidence);
+  const appendPoints = (batch) => {
+    for (const point of batch) {
+      const button = el(
+        "button",
+        { type: "button", "aria-pressed": "false", onclick: () => select(point.key) },
+        el("span", { text: point.label }),
+        el("span", { class: "v", text: valueText(point.value) }),
+      );
+      buttons.set(point.key, button);
+      list.append(el("li", {}, button));
+    }
+  };
+  appendPoints(points.slice(0, PANEL_POINTS_PAGE));
+  // A long daily series can be hundreds of buttons. Draw the first slice in
+  // series order and let the reader ask for the rest; the chart and the
+  // evidence are unchanged.
+  const more = points.length > PANEL_POINTS_PAGE
+    ? el("button", {
+        type: "button",
+        class: "button quiet chart-points-more",
+        text: t(`Show all ${points.length} points`, `显示全部 ${points.length} 个点`),
+        onclick: () => {
+          appendPoints(points.slice(PANEL_POINTS_PAGE));
+          more.remove();
+        },
+      })
+    : null;
+  figure.append(list);
+  if (more) figure.append(more);
+  figure.append(evidence);
 
   canvas.addEventListener("click", (event) => {
     const target = event.target.closest?.("[data-point]");
@@ -3165,6 +3347,91 @@ function renderOverview() {
   deskRail.append(watch, coverage);
   grid.append(deskRail);
 
+/* A first read, not a scroll. The ledger is the full list. */
+const ALERT_LIMIT = 8;
+
+function beliefRow(thesis, forecasts, withFalsifier = false) {
+  const related = forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
+  const item = el("li", {});
+  item.append(
+    el("time", { datetime: thesis.created_at, text: displayDate(thesis.created_at) }),
+    el("div", { class: "belief-body" },
+      el("p", { class: "belief-statement" },
+        el("a", { href: `#/thesis/${encodeURIComponent(thesis.id)}`, text: thesis.statement }),
+      ),
+      el("div", { class: "entry-meta" },
+        el("a", { href: `#/entity/${encodeURIComponent(thesis.entity_id)}`, text: thesis.entity_id || "—" }),
+        el("span", { text: thesis.horizon || t("no horizon", "无期限") }),
+        el("span", { text: t(`${related.length} probs`, `${related.length} 概率`) }),
+        el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
+      ),
+      withFalsifier && thesis.falsifiers && thesis.falsifiers.length
+        ? el("p", { class: "belief-falsifier" },
+            el("span", { class: "kicker", text: t("retired if ", "反证条件 ") }),
+            thesis.falsifiers[0],
+            thesis.falsifiers.length > 1
+              ? el("span", { class: "belief-falsifier-more", text: t(`+${thesis.falsifiers.length - 1} more`, `另 ${thesis.falsifiers.length - 1} 条`) })
+              : null,
+          )
+        : null,
+    ),
+  );
+  return item;
+}
+
+  // A belief alert is a status the ledger recorded, not a price move. The
+  // latest-five card below shows recency, so a weakened belief written last
+  // month was buried under four active ones written yesterday. This card is
+  // the only desk surface that names the beliefs asking for attention.
+  const alerts = deskCard({
+    kicker: t("Attention", "需要关注"),
+    title: t("Belief alerts", "信念提醒"),
+    className: "full",
+    note: t("A belief is alerting when its recorded status is strengthened or weakened at this cut. The list is read from the same ledger; it is not a notification service.", "当信念记录的状态为增强或减弱时，它处于提醒状态。此列表读取同一账本，不是通知服务。"),
+  });
+  const alerting = [...data.theses]
+    .filter((thesis) => thesis.status === "weakened" || thesis.status === "strengthened")
+    .sort((a, b) => {
+      const rank = (status) => (status === "weakened" ? 0 : 1);
+      const byRank = rank(a.status) - rank(b.status);
+      return byRank !== 0 ? byRank : String(b.created_at).localeCompare(String(a.created_at));
+    });
+  if (data.theses.length === 0) {
+    alerts.append(
+      el("p", { class: "page-note", text: t("No belief is visible at this cut. The desk does not invent one to fill the alert list.", "此时点没有可见信念。研究台不会为了填满提醒列表而虚构一条。") }),
+    );
+  } else if (alerting.length === 0) {
+    alerts.append(
+      el("p", { class: "page-note", text: t(`${data.theses.length} ${data.theses.length === 1 ? "belief is" : "beliefs are"} stored at this cut, but none is strengthened or weakened. A belief enters this list only when the ledger records a status change.`, `此时点存有 ${data.theses.length} 条信念，但没有一条处于增强或减弱状态。只有当账本记录状态变化时，信念才会进入此列表。`) }),
+    );
+  } else {
+    // A desk card is a first read, not a scroll: cap it and say which slice
+    // of the list is drawn. The ledger keeps the rest.
+    const shown = alerting.slice(0, ALERT_LIMIT);
+    alerts.append(
+      el("p", {
+        class: "desk-note",
+        text: alerting.length > shown.length
+          ? t(`${alerting.length} alerting of ${data.theses.length} visible ${data.theses.length === 1 ? "belief" : "beliefs"} · showing 1–${shown.length} · weakened first`, `${data.theses.length} 条可见信念中有 ${alerting.length} 条提醒 · 显示第 1–${shown.length} 条 · 减弱优先`)
+          : t(`${alerting.length} alerting of ${data.theses.length} visible ${data.theses.length === 1 ? "belief" : "beliefs"} · weakened first`, `${data.theses.length} 条可见信念中有 ${alerting.length} 条提醒 · 减弱优先`),
+      }),
+    );
+    const list = el("ol", { class: "belief-list" });
+    for (const thesis of shown) {
+      list.append(beliefRow(thesis, data.forecasts, true));
+    }
+    alerts.append(list);
+  }
+  alerts.append(
+    el("button", {
+      type: "button",
+      class: "text-link",
+      text: t("Open the ledger →", "打开账本 →"),
+      onclick: () => showView("ledger"),
+    }),
+  );
+  grid.append(alerts);
+
   const recent = deskCard({
     kicker: t("The ledger", "账本"),
     title: t("Latest beliefs", "最新信念"),
@@ -3180,23 +3447,7 @@ function renderOverview() {
   } else {
     const list = el("ol", { class: "belief-list" });
     for (const thesis of sorted) {
-      const related = data.forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
-      const item = el("li", {});
-      item.append(
-        el("time", { datetime: thesis.created_at, text: displayDate(thesis.created_at) }),
-        el("div", { class: "belief-body" },
-          el("p", { class: "belief-statement" },
-            el("a", { href: `#/thesis/${encodeURIComponent(thesis.id)}`, text: thesis.statement }),
-          ),
-          el("div", { class: "entry-meta" },
-            el("a", { href: `#/entity/${encodeURIComponent(thesis.entity_id)}`, text: thesis.entity_id || "—" }),
-            el("span", { text: thesis.horizon || t("no horizon", "无期限") }),
-            el("span", { text: t(`${related.length} probs`, `${related.length} 概率`) }),
-            el("span", { class: "tag", dataset: { status: thesis.status }, text: statusLabel(thesis.status) }),
-          ),
-        ),
-      );
-      list.append(item);
+      list.append(beliefRow(thesis, data.forecasts));
     }
     recent.append(list);
   }
@@ -3720,14 +3971,19 @@ $("#theme-toggle")?.addEventListener("click", () => {
 });
 
 /* ledger filters */
-$("#ledger-filter").addEventListener("change", renderLedger);
+$("#ledger-filter").addEventListener("change", () => {
+  state.ledgerPage = 0;
+  renderLedger();
+});
 $("#ledger-entity").addEventListener("change", (event) => {
   state.ledgerEntity = event.target.value;
+  state.ledgerPage = 0;
   renderLedger();
 });
 let ledgerTimer = null;
 $("#ledger-search").addEventListener("input", (event) => {
   state.ledgerQuery = event.target.value;
+  state.ledgerPage = 0;
   clearTimeout(ledgerTimer);
   ledgerTimer = setTimeout(renderLedger, 120);
 });

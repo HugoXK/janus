@@ -8,6 +8,20 @@ Release v0.2.0
 
 ### Added
 
+- Console: the coverage table, the belief ledger and the panel value list render
+  one page at a time. Coverage shows 50 entities per page and the ledger 25
+  beliefs per page, with `Previous`/`Next` and `x–y of N · page i/j`; a long
+  panel series starts with 60 points and a `Show all N points` control.
+  Filtering, search, a cut change or opening a specific entity resets to the
+  first page, and sorting, filtering and the counts are unchanged (#856).
+- Store: register a PostgreSQL backend and accept a `postgresql://` `JANUS_DSN`.
+  `Settings.dsn` is read and `Settings.database` returns the DSN when set, so
+  existing callers keep working; unknown schemes are still refused by name.
+  The SQLite default is unchanged and imports no Postgres code. `psycopg` is an
+  optional `postgres` extra: without it a Postgres open raises a typed
+  `postgres_extra_missing` error, and a failed connect raises a `ConfigError`
+  naming only the host, never the DSN or its secret. `JanusStore` propagates
+  `read_only` to the backend (`#871`).
 - Console: the entity read-out renders the cited brief instead of its raw
   `key=value` text. Known facts carry a structured `values` block, and the page
   draws a regime badge with volatility/trend/breadth/benchmark metrics, a
@@ -312,6 +326,22 @@ Release v0.2.0
   wins over layout `display`, so an empty state no longer leaves stale columns
   visible. `/api/brief` accepts `?limit=`, and `/api/forecasts` adds
   `settled_at` only when the settlement is inside the cut.
+- Web console: a belief page has a **Status history** card. `janus thesis
+  transition` already appended a cited, digest-linked record and kept the
+  thesis row's `status` in step, but the console drew only the tag. The new
+  read-only `GET /api/thesis-status?thesis_id=…&as_of=…` returns the lifecycle
+  report cut at the masthead instant; the card shows `since`, the transition
+  count, each `from → to` with its reason and cited observation ids, and the
+  chain head. A cut before a transition hides it, a belief with no log says its
+  status comes from the row, and an unreadable log leaves the page readable
+  instead of blank (#869).
+- Web console: the desk has a **Belief alerts** card. `/api/theses` already
+  returned every visible belief with its status, but the desk drew only the
+  five newest, so a `weakened` belief written last month was buried under four
+  `active` ones written yesterday. The card lists only `strengthened` and
+  `weakened` beliefs (weakened first, then newest), names the first falsifier,
+  counts alerts against the visible beliefs, and distinguishes "no belief is
+  stored" from "beliefs are stored, none alerting" (#867).
 - Web console: language and theme are first-class preferences. Every chrome
   string ships both readings (`data-en`/`data-zh`); choosing 中文 relabels
   navigation, filters, buttons, empty states, placeholders, aria text, chart

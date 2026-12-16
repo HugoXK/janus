@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python 3.11+
@@ -34,21 +35,45 @@ class ConfigError(ValueError):
         super().__init__(message)
         self.code = code
 
-def _rejected_dsn() -> None:
-    """Refuse a DSN this build cannot honour (#619).
+def _validated_dsn(value: str) -> str:
+    """Return ``value`` when its scheme names a registered backend (#871).
 
-    ``JANUS_DSN`` was validated and redacted but never read: every store opens
-    ``Settings.database`` (SQLite), so a configured Postgres DSN produced a
-    local file and no warning. Product ruling: refuse loudly rather than pretend.
-    The message names no part of the value, so a credential never reaches a log.
+    This replaces #619's blanket refusal: ``JANUS_DSN`` is now read, so a
+    scheme no backend implements must still fail loudly instead of being
+    treated as a SQLite path. The error names the scheme and what this build
+    supports, and never any part of the value, so a credential cannot reach a
+    log.
     """
 
-    raise ConfigError(
-        "JANUS_DSN is not supported: this build stores everything in SQLite "
-        "(settings.database) and no backend reads a DSN; remove JANUS_DSN or "
-        "the config 'dsn' key",
-        code="dsn_unsupported",
-    )
+    from .memory.backends import BackendError, resolve_backend
+
+    try:
+        resolve_backend(value)
+    except BackendError as exc:
+        raise ConfigError(
+            f"JANUS_DSN scheme {exc.scheme!r} has no backend; "
+            f"available backends: {exc.available}",
+            code="dsn_unsupported",
+        ) from exc
+    return value
+
+
+def _redacted_dsn(dsn: str) -> str:
+    """A display form of a DSN: scheme, host and path, never userinfo/query.
+
+    ``Settings.redacted()`` and ``doctor()`` print this instead of the DSN so a
+    configured password or token in the userinfo, query or fragment cannot leak
+    through a normal command's output.
+    """
+
+    try:
+        parts = urlsplit(dsn)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return "<redacted dsn>"
+    netloc = f"{host}:{port}" if port is not None else host
+    return f"{parts.scheme}://{netloc}{parts.path}" if netloc else "<redacted dsn>"
 
 
 @dataclass(frozen=True)
@@ -75,10 +100,21 @@ class Settings:
     providers: dict[str, str] = field(default_factory=dict, repr=False)
     data: dict[str, Any] = field(default_factory=dict)
     config_path: Optional[Path] = None
+    #: A configured database DSN (#871). Kept out of ``repr`` because it can
+    #: carry a password; ``database`` returns it so every store opener that
+    #: already reads ``settings.database`` now reaches the configured engine.
+    dsn: Optional[str] = field(default=None, repr=False)
 
     @property
     def database(self) -> str:
+        if self.dsn:
+            return self.dsn
         return str(self.db_path) if self.db_path is not None else str(self.home / "janus.db")
+
+    def display_database(self) -> str:
+        """A printable form of :attr:`database`; redacts a configured DSN."""
+
+        return _redacted_dsn(self.dsn) if self.dsn else self.database
 
     def ensure_home(self) -> Path:
         self.home.mkdir(parents=True, exist_ok=True)
@@ -87,7 +123,7 @@ class Settings:
     def redacted(self) -> dict[str, Any]:
         return {
             "home": str(self.home),
-            "database": self.database,
+            "database": self.display_database(),
             "timezone": self.timezone,
             "log_level": self.log_level,
             "config_path": str(self.config_path) if self.config_path else None,
@@ -107,13 +143,24 @@ class Settings:
             )
         )
         db_parent = self.db_path.parent if self.db_path else self.home
-        checks.append(
-            Check(
-                "database",
-                _writable(db_parent),
-                f"{self.database} (parent writable: {_writable(db_parent)})",
+        if self.dsn:
+            # A DSN is reached over the network; its scheme was validated when
+            # settings loaded, and the value itself stays out of the output.
+            checks.append(
+                Check(
+                    "database",
+                    True,
+                    f"{self.display_database()} (dsn configured)",
+                )
             )
-        )
+        else:
+            checks.append(
+                Check(
+                    "database",
+                    _writable(db_parent),
+                    f"{self.database} (parent writable: {_writable(db_parent)})",
+                )
+            )
 
         try:
             ZoneInfo(self.timezone)
@@ -210,8 +257,8 @@ def load_settings(
     db_path = Path(db_raw).expanduser() if db_raw else None
     timezone_name = str(pick("timezone", "JANUS_TIMEZONE", "UTC"))
     log_level = str(pick("log_level", "JANUS_LOG_LEVEL", "INFO")).upper()
-    if pick("dsn", "JANUS_DSN", None):
-        _rejected_dsn()
+    dsn_raw = pick("dsn", "JANUS_DSN", None)
+    dsn = _validated_dsn(str(dsn_raw)) if dsn_raw else None
 
     providers = {
         key: str(value)
@@ -247,6 +294,7 @@ def load_settings(
         providers=providers,
         data=data,
         config_path=candidate_config,
+        dsn=dsn,
     )
 
 
