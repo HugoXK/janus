@@ -52,6 +52,20 @@ def base_url():
         thread.join(timeout=5)
 
 
+@pytest.fixture()
+def empty_base_url():
+    server = make_server(JanusStore(":memory:"), port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield url
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def _get(url: str, token: str | None = None) -> dict:
     request = urllib.request.Request(url)
     if token is not None:
@@ -111,13 +125,42 @@ def test_narrate_returns_cited_template_sentences(base_url) -> None:
 
     assert payload["entity_id"] == "ACME"
     assert payload["provider"] == "template"
-    assert payload["coverage"] == 1.0
+    # One of the four facts rests on a stored row (the ACME news item); the
+    # other three say there is no data, so the coverage number must say 0.25,
+    # not a constant that would contradict the sentences below it.
+    assert payload["coverage"] == 0.25
     assert payload["refused"] == []
     assert payload["sentences"]
     assert all(sentence["citations"] for sentence in payload["sentences"])
     # The route narrates the brief; it does not return the brief or a path.
     assert "sections" not in payload
     assert "database" not in json.dumps(payload).lower()
+
+
+def test_narrate_reports_zero_coverage_when_the_store_holds_nothing(
+    empty_base_url,
+) -> None:
+    payload = _get(f"{empty_base_url}/api/narrate?entity_id=NODATA")
+
+    assert payload["provider"] == "template"
+    # Every sentence says there is no data; a full coverage number beside them
+    # would be the card contradicting itself.
+    assert payload["coverage"] == 0.0
+    assert payload["sentences"]
+    assert all(
+        sentence["text"].startswith("Data is insufficient: ")
+        for sentence in payload["sentences"]
+    )
+
+    # An empty store has no coverage to be "before", so an explicit cut still
+    # answers with the sentences rather than a 400 — the same answer the CLI
+    # gives (docs/BRIEF.md, "As-of before coverage").
+    before = _get(
+        f"{empty_base_url}/api/narrate"
+        "?entity_id=NODATA&as_of=1990-01-01T00%3A00%3A00%2B00%3A00"
+    )
+    assert before["coverage"] == 0.0
+    assert before["sentences"]
 
 
 def test_narrate_requires_an_entity_and_an_aware_cut(base_url) -> None:

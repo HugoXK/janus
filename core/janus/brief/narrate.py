@@ -172,24 +172,39 @@ def template_narration(payload: Mapping[str, Any]) -> dict[str, Any]:
 
     facts = facts_from_brief(payload)
     sentences = []
+    backed = 0
     for fact in facts:
         text = fact["text"].strip()
         if text.startswith(INSUFFICIENT_PREFIX):
             text = "Data is insufficient: " + text[len(INSUFFICIENT_PREFIX) :]
+        else:
+            backed += 1
         sentence = {
             "section": fact["section"],
             "text": redact(text),
             "citations": _citation_for(fact),
         }
         if fact.get("values"):
-            sentence["values"] = fact["values"]
+            # The prose above is masked, so the structured copy has to be masked
+            # too: the web read-out renders the block *instead of* the prose, and
+            # a raw ``values["statement"]`` would put the unmasked string back on
+            # screen where the safe copy used to be. ``redact`` masks at any
+            # depth and drops whole values under a sensitive key, so structure
+            # survives while the secret does not.
+            sentence["values"] = redact(fact["values"])
         sentences.append(sentence)
     return {
         "as_of": payload["as_of"],
         "provider": "template",
         "sentences": sentences,
         "refused": [],
-        "coverage": 1.0,
+        # The share of facts that rest on stored data. A template sentence
+        # that reports missing data is still a sentence, but it is not
+        # coverage: printing 1.00 above four "Data is insufficient" lines
+        # would tell a reader the opposite of what the card says. It measures
+        # traceability, not truth, and it is a pure function of the brief
+        # payload, so the same store and the same cut give the same number.
+        "coverage": round(backed / len(facts), 6),
     }
 
 

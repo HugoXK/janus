@@ -5,8 +5,7 @@ decisions: the coverage table, the belief ledger and the panel value list slice
 what they render, the pager reports `x–y of N · page i/j`, and every filter,
 search or cut change restarts at page one.
 
-Rebased onto ``main`` with ``#837`` killed; this file is the re-homed test home
-for this PR rather than ``tests/test_web_first_run.py``.
+This file is the test home for the pagination behaviour of this PR.
 """
 
 from __future__ import annotations
@@ -46,6 +45,7 @@ def test_coverage_ledger_and_panel_values_render_one_page_at_a_time() -> None:
     assert "state.ledgerPage = page" in ledger
     assert "filtered.length > LEDGER_PAGE_SIZE" in ledger
     assert "state.ledgerPage = 0" in _function("loadLedger")
+    assert "state.ledgerPage = Math.min(Math.max(state.ledgerPage, 0), pageCount - 1)" in ledger
 
     chart = _function("renderChartCard")
     assert "points.slice(0, PANEL_POINTS_PAGE)" in chart
@@ -53,6 +53,15 @@ def test_coverage_ledger_and_panel_values_render_one_page_at_a_time() -> None:
     assert "Show all ${points.length} points" in chart
     assert "显示全部 ${points.length} 个点" in chart
     assert "more.remove()" in chart
+    # The native ParentNode.append stringifies null; `more` must only be
+    # appended when it exists so no literal "null" text node reaches the figure.
+    assert "figure.append(list, more, evidence)" not in chart
+    assert "figure.append(list);" in chart
+    assert "if (more) figure.append(more);" in chart
+    assert "figure.append(evidence);" in chart
+    # The page index is clamped against the current page count before slicing,
+    # so a shrinking filter cannot strand the reader on an empty page.
+    assert "state.entitiesPage = Math.min(Math.max(state.entitiesPage, 0), pageCount - 1)" in entities
 
     pager = _function("pager")
     assert "disabled: current <= 0" in pager

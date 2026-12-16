@@ -102,71 +102,76 @@ def test_ensure_home_creates_the_directory(tmp_path: Path) -> None:
     assert created.is_dir()
 
 
-def test_dsn_is_refused_without_echoing_the_password(tmp_path: Path) -> None:
-    """AC1: a configured DSN is refused by name, and its secret never surfaces."""
+def test_configured_dsn_is_read_and_reaches_settings_database(tmp_path: Path) -> None:
+    """#871: a supported DSN is now the database every store opener sees."""
 
     dsn = "postgresql://u:secret@db.example:5432/janus"
-    with pytest.raises(ConfigError) as raised:
-        load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
-    assert raised.value.code == "dsn_unsupported"
-    assert "SQLite" in str(raised.value)
-    assert "JANUS_DSN" in str(raised.value)
-    assert "secret" not in str(raised.value)
+    settings = load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
+    assert settings.dsn == dsn
+    assert settings.database == dsn
+    # The normal output paths must not echo the credential.
+    assert "secret" not in repr(settings)
+    redacted = settings.redacted()["database"]
+    assert "secret" not in redacted
+    assert redacted.startswith("postgresql://")
+    assert "db.example" in redacted
+    database_check = next(c for c in settings.doctor() if c.name == "database")
+    assert "secret" not in database_check.detail
 
 
-def test_dsn_invalid_scheme_is_refused_the_same_way(tmp_path: Path) -> None:
+def test_unknown_dsn_scheme_is_refused_without_echoing_the_password(
+    tmp_path: Path,
+) -> None:
     with pytest.raises(ConfigError) as raised:
         load_settings(
             config_path=tmp_path / "missing.toml",
             env={"JANUS_DSN": "mysql://u:hunter2@db.example:3306/janus"},
         )
     assert raised.value.code == "dsn_unsupported"
-    assert "hunter2" not in str(raised.value)
+    message = str(raised.value)
+    assert "mysql" in message
+    # The message names what this build does support, so the fix is obvious.
+    assert "postgresql" in message
+    assert "hunter2" not in message
 
 
-def test_dsn_invalid_port_never_echoes_the_value(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError) as raised:
-        load_settings(
-            config_path=tmp_path / "missing.toml",
-            env={"JANUS_DSN": "postgresql://u:hunter2@db.example:notaport/janus"},
-        )
-    assert raised.value.code == "dsn_unsupported"
-    assert "hunter2" not in str(raised.value)
-
-
-def test_dsn_from_the_file_and_from_the_env_are_both_refused(tmp_path: Path) -> None:
-    """AC2: the config key is refused too, so precedence cannot smuggle one in."""
+def test_dsn_from_the_file_and_from_the_env_are_both_read(tmp_path: Path) -> None:
+    """AC2: the config key is read too, and env wins as for every other key."""
 
     config = tmp_path / "config.toml"
-    config.write_text('dsn = "postgresql://file:filepw@file.example:5432/janus"\n')
-    with pytest.raises(ConfigError) as from_file:
-        load_settings(config_path=config, env={})
-    assert from_file.value.code == "dsn_unsupported"
-    assert "filepw" not in str(from_file.value)
+    file_dsn = "postgresql://file:filepw@file.example:5432/janus"
+    env_dsn = "postgresql://env:envpw@env.example:5432/janus"
+    config.write_text(f'dsn = "{file_dsn}"\n')
+    from_file = load_settings(config_path=config, env={})
+    assert from_file.database == file_dsn
 
-    with pytest.raises(ConfigError) as from_env:
-        load_settings(
-            config_path=config,
-            env={"JANUS_DSN": "postgresql://env:envpw@env.example:5432/janus"},
-        )
-    assert from_env.value.code == "dsn_unsupported"
-    assert "envpw" not in str(from_env.value)
-    assert "filepw" not in str(from_env.value)
+    from_env = load_settings(config_path=config, env={"JANUS_DSN": env_dsn})
+    assert from_env.database == env_dsn
+    assert "filepw" not in repr(from_env)
+
+
+def test_unknown_dsn_in_the_file_is_refused_the_same_way(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('dsn = "mysql://file:filepw@file.example:3306/janus"\n')
+    with pytest.raises(ConfigError) as raised:
+        load_settings(config_path=config, env={})
+    assert raised.value.code == "dsn_unsupported"
+    assert "filepw" not in str(raised.value)
 
 
 def test_without_a_dsn_the_store_is_sqlite_and_redacted_has_no_dsn(
     tmp_path: Path,
 ) -> None:
-    """AC2: the field is gone from ``Settings`` and from ``redacted()``."""
-
     settings = load_settings(config_path=tmp_path / "missing.toml", env={})
+    assert settings.dsn is None
     assert settings.database.endswith("janus.db")
     assert "dsn" not in settings.redacted()
+    assert settings.redacted()["database"] == settings.database
 
 
-def test_dsn_query_secrets_never_reach_the_error(tmp_path: Path) -> None:
+def test_refused_dsn_never_echoes_query_secrets(tmp_path: Path) -> None:
     dsn = (
-        "postgresql://u@db.example:5432/janus"
+        "mysql://u@db.example:3306/janus"
         "?PASSWORD=hunter2&TOKEN=tok-secret&sslMODE=require"
     )
     with pytest.raises(ConfigError) as raised:
@@ -176,18 +181,8 @@ def test_dsn_query_secrets_never_reach_the_error(tmp_path: Path) -> None:
         assert secret not in str(raised.value)
 
 
-def test_dsn_malformed_url_is_refused_with_the_same_code(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError) as raised:
-        load_settings(
-            config_path=tmp_path / "missing.toml",
-            env={"JANUS_DSN": "postgresql://[::1/hunter2"},
-        )
-    assert raised.value.code == "dsn_unsupported"
-    assert "hunter2" not in str(raised.value)
-
-
-def test_dsn_sslpassword_never_reaches_the_error(tmp_path: Path) -> None:
-    dsn = "postgresql://u:userinfo-secret@db.example:5432/janus?sslpassword=ssl-secret"
+def test_refused_dsn_never_echoes_userinfo(tmp_path: Path) -> None:
+    dsn = "mysql://u:userinfo-secret@db.example:3306/janus?sslpassword=ssl-secret"
     with pytest.raises(ConfigError) as raised:
         load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
     assert raised.value.code == "dsn_unsupported"
@@ -195,16 +190,26 @@ def test_dsn_sslpassword_never_reaches_the_error(tmp_path: Path) -> None:
         assert secret not in str(raised.value)
 
 
-def test_dsn_percent_encoded_secret_never_reaches_the_error(tmp_path: Path) -> None:
-    dsn = "postgresql://u:pw@db.example:5432/janus?pass%77ord=enc-secret"
+def test_refused_dsn_never_echoes_malformed_values(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as raised:
+        load_settings(
+            config_path=tmp_path / "missing.toml",
+            env={"JANUS_DSN": "mysql://[::1/hunter2"},
+        )
+    assert raised.value.code == "dsn_unsupported"
+    assert "hunter2" not in str(raised.value)
+
+
+def test_refused_dsn_never_echoes_percent_encoded_secrets(tmp_path: Path) -> None:
+    dsn = "mysql://u:pw@db.example:3306/janus?pass%77ord=enc-secret"
     with pytest.raises(ConfigError) as raised:
         load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
     assert raised.value.code == "dsn_unsupported"
     assert "enc-secret" not in str(raised.value)
 
 
-def test_dsn_fragment_secret_never_reaches_the_error(tmp_path: Path) -> None:
-    dsn = "postgresql://u:pw@db.example:5432/janus#password=frag-secret&sslmode=require"
+def test_refused_dsn_never_echoes_fragment_secrets(tmp_path: Path) -> None:
+    dsn = "mysql://u:pw@db.example:3306/janus#password=frag-secret&sslmode=require"
     with pytest.raises(ConfigError) as raised:
         load_settings(config_path=tmp_path / "missing.toml", env={"JANUS_DSN": dsn})
     assert raised.value.code == "dsn_unsupported"

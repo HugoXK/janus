@@ -128,7 +128,9 @@ path whitelist, which would let any copy of the checker run. After that merge
 the file is on `main` and the five digest lines print.
 
 For a `risk:T2`/`risk:T3` PR, the clearance row
-(`Security: no blocker at <40-hex>` from a login in `SECURITY_LOGINS`) and any
+(`Security: no blocker at <40-hex>` from a login in `SECURITY_LOGINS`, in a
+comment that clears a 400-byte floor and names at least one path from the diff —
+a bare sentence is ignored, **#876**) and any
 open `security-block` are merge-blocking **by construction**, not by operator
 diligence: the `merge-gate` required check evaluates both on its no-argument
 path. Posting a row does not create a check of its own — a comment fires no
