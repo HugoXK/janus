@@ -46,9 +46,13 @@ python scripts/postgres_bootstrap.py --verify [MANIFEST]
 `--apply` imports `psycopg` on demand and runs every statement in one
 transaction; a missing driver is exit `2` with an install hint, never a
 traceback. A failed apply masks the DSN itself, quoted tokens and URI-shaped
-driver text, so the DSN and a quoted password stay out of output. SQLite remains
-the only registered backend, so `postgresql://` is still refused by
-`resolve_backend` until the engine work lands.
+driver text, so the DSN and a quoted password stay out of output. The SQLite
+store stays the default. A `postgresql://` DSN now resolves to the registered
+Postgres backend (`#871`): `JANUS_DSN` is accepted when its scheme has a
+backend, unknown schemes are refused by name, and a missing `psycopg` driver
+(installed by the `postgres` extra) is a typed `postgres_extra_missing` error.
+A failed connection is a `ConfigError` naming only the host, never the DSN
+value.
 
 ## Tables
 

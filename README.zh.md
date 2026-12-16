@@ -251,7 +251,7 @@ Demo 完全离线，不需要 API key，也不需要网络。
 | `JANUS_CONFIG` | 配置文件 | `<home>/config.toml` | 文件系统路径；会展开 `~` |
 | `JANUS_TIMEZONE` | 时间戳渲染时区（`timezone`） | `UTC` | IANA 名称，如 `Asia/Shanghai`；未知名称会被拒绝 |
 | `JANUS_LOG_LEVEL` | 日志阈值（`log_level`） | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR` 或 `CRITICAL`；会转为大写 |
-| `JANUS_DSN` | Postgres DSN（`dsn`） | 未设置 | 按名称拒绝：本仓库只存 SQLite |
+| `JANUS_DSN` | Postgres DSN（`dsn`） | 未设置 | `postgresql://…`，需要 `postgres` 可选依赖；未知协议按名称拒绝 |
 
 ## 网页控制台
 

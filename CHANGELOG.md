@@ -8,6 +8,14 @@ Release v0.2.0
 
 ### Added
 
+- Store: register a PostgreSQL backend and accept a `postgresql://` `JANUS_DSN`.
+  `Settings.dsn` is read and `Settings.database` returns the DSN when set, so
+  existing callers keep working; unknown schemes are still refused by name.
+  The SQLite default is unchanged and imports no Postgres code. `psycopg` is an
+  optional `postgres` extra: without it a Postgres open raises a typed
+  `postgres_extra_missing` error, and a failed connect raises a `ConfigError`
+  naming only the host, never the DSN or its secret. `JanusStore` propagates
+  `read_only` to the backend (`#871`).
 - Console: the entity read-out renders the cited brief instead of its raw
   `key=value` text. Known facts carry a structured `values` block, and the page
   draws a regime badge with volatility/trend/breadth/benchmark metrics, a
