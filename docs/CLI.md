@@ -209,6 +209,27 @@ janus quickstart
 janus quickstart --serve          # the same setup, then the local API
 ```
 
+The console reads materialized feature vectors, not raw observations. To run the
+whole bridge with the optional data adapter:
+
+```bash
+janus quickstart --serve --real   # ingest, materialize, serve, open the console
+janus doctor                      # store counts, data extra, panels at a cut
+```
+
+`--real` checks the source before writing anything, ingests `SPY,QQQ,IWM` plus
+the 11 SPDR sector ETFs, and materializes `panel:market`, `panel:sector` and one
+vector per entity at the newest stored price row. A partial ingest retries the
+failed entities once and still materializes from the rows that were stored, so
+one flaky symbol does not leave the console empty; the summary keeps the failed
+count, the dead-letter entities and the retry command. A sector below the
+84-close rotation window is dropped by name and the remaining sectors still
+draw; a second run that stores nothing new keeps the existing rows; a local
+write failure is reported as `error [store]` and never as a source refusal.
+`--skip-ingest` materializes rows already in the store. `janus doctor --json`
+emits the same diagnosis for a script, and `janus doctor --as-of <stamp>` names
+the panels that exist at that instant.
+
 The same command is the first step in [docs/quickstart.md](quickstart.md).
 
 ## A full loop

@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+import contextlib
+import io
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -158,3 +161,90 @@ def test_verify_refuses_an_unreadable_manifest(tmp_path: Path) -> None:
     result = _run("--verify", str(tmp_path / "missing.json"))
     assert result.returncode == 2
     assert "cannot read" in result.stderr
+
+
+# --- #830: pgvector is an extra, and --with-vector is one named statement ----
+
+VECTOR = "CREATE EXTENSION IF NOT EXISTS vector;"
+
+
+def test_pgvector_is_installed_only_through_the_postgres_extra() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extra = project["optional-dependencies"]["postgres"]
+
+    assert any(entry.startswith("psycopg") for entry in extra)
+    assert any(entry.startswith("pgvector") for entry in extra)
+    runtime = " ".join(project["dependencies"])
+    assert "psycopg" not in runtime
+    assert "pgvector" not in runtime
+
+
+def test_with_vector_prepends_exactly_one_statement() -> None:
+    plain = _run("--emit")
+    vector = _run("--emit", "--with-vector")
+
+    assert vector.returncode == 0, vector.stderr
+    assert vector.stdout.startswith(VECTOR + "\n")
+    assert vector.stdout[len(VECTOR) + 1 :] == plain.stdout
+    assert vector.stdout.count("CREATE EXTENSION") == 1
+
+
+def test_emit_without_the_flag_is_unchanged() -> None:
+    assert "CREATE EXTENSION" not in _run("--emit").stdout
+
+
+def test_the_manifest_covers_the_ddl_but_not_the_extension() -> None:
+    """--with-vector is an operator action, so it stays out of the digest."""
+
+    plain = _run("--emit", "--manifest").stdout
+    assert _run("--emit", "--with-vector", "--manifest").stdout == plain
+
+
+def test_the_extension_failure_is_named_and_the_driver_still_wins(monkeypatch) -> None:
+    from scripts import postgres_bootstrap as module
+
+    class Boom(Exception):
+        pass
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, statement):
+            raise Boom(f"could not open extension control file: {statement}")
+
+    class Silent:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Connection(Silent):
+        def cursor(self):
+            return Cursor()
+
+        def transaction(self):
+            return Silent()
+
+    fake = type("psycopg", (), {"connect": staticmethod(lambda dsn: Connection())})
+    monkeypatch.setitem(sys.modules, "psycopg", fake)
+
+    errors = io.StringIO()
+    with contextlib.redirect_stderr(errors):
+        code = module._apply("postgresql://127.0.0.1:1/none", with_vector=True)
+
+    assert code == 2
+    assert errors.getvalue().strip() == (
+        "error: extension_missing: vector; run CREATE EXTENSION vector as a superuser"
+    )
+
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    errors = io.StringIO()
+    with contextlib.redirect_stderr(errors):
+        code = module._apply("postgresql://127.0.0.1:1/none", with_vector=True)
+    assert code == 2
+    assert errors.getvalue().strip().startswith("error: postgres driver not installed")

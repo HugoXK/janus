@@ -52,6 +52,20 @@ def base_url():
         thread.join(timeout=5)
 
 
+@pytest.fixture()
+def empty_base_url():
+    server = make_server(JanusStore(":memory:"), port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield url
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def _get(url: str, token: str | None = None) -> dict:
     request = urllib.request.Request(url)
     if token is not None:
@@ -75,6 +89,87 @@ def test_health(base_url) -> None:
             "last_success_age_hours": None,
         }
     ]
+
+
+def test_diagnosis_reports_the_cut_and_keeps_the_store_path_private(base_url) -> None:
+    payload = _get(
+        f"{base_url}/api/diagnosis?as_of=2026-01-02T00%3A00%3A00%2B00%3A00"
+    )
+
+    assert payload["version"]
+    assert payload["schema_version"] >= 1
+    assert payload["as_of"] == "2026-01-02T00:00:00+00:00"
+    assert payload["observations"] == 1
+    assert payload["visible_observations"] == 1
+    assert payload["entities"] == 1
+    assert payload["latest_observation"] == "2026-01-02T00:00:00+00:00"
+    assert payload["panels"]["panel:market"] is None
+    assert payload["freshness"]["status"] == "unknown"
+    # The browser needs counts, not the filesystem or a credential.
+    assert "database" not in payload
+    text = json.dumps(payload).lower()
+    assert "authorization" not in text
+    assert "bearer" not in text
+
+
+def test_diagnosis_refuses_a_naive_cut(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(f"{base_url}/api/diagnosis?as_of=2026-01-02T00:00:00")
+    assert excinfo.value.code == 400
+
+
+def test_narrate_returns_cited_template_sentences(base_url) -> None:
+    payload = _get(
+        f"{base_url}/api/narrate?entity_id=ACME&as_of=2026-01-02T00%3A00%3A00%2B00%3A00"
+    )
+
+    assert payload["entity_id"] == "ACME"
+    assert payload["provider"] == "template"
+    # One of the four facts rests on a stored row (the ACME news item); the
+    # other three say there is no data, so the coverage number must say 0.25,
+    # not a constant that would contradict the sentences below it.
+    assert payload["coverage"] == 0.25
+    assert payload["refused"] == []
+    assert payload["sentences"]
+    assert all(sentence["citations"] for sentence in payload["sentences"])
+    # The route narrates the brief; it does not return the brief or a path.
+    assert "sections" not in payload
+    assert "database" not in json.dumps(payload).lower()
+
+
+def test_narrate_reports_zero_coverage_when_the_store_holds_nothing(
+    empty_base_url,
+) -> None:
+    payload = _get(f"{empty_base_url}/api/narrate?entity_id=NODATA")
+
+    assert payload["provider"] == "template"
+    # Every sentence says there is no data; a full coverage number beside them
+    # would be the card contradicting itself.
+    assert payload["coverage"] == 0.0
+    assert payload["sentences"]
+    assert all(
+        sentence["text"].startswith("Data is insufficient: ")
+        for sentence in payload["sentences"]
+    )
+
+    # An empty store has no coverage to be "before", so an explicit cut still
+    # answers with the sentences rather than a 400 — the same answer the CLI
+    # gives (docs/BRIEF.md, "As-of before coverage").
+    before = _get(
+        f"{empty_base_url}/api/narrate"
+        "?entity_id=NODATA&as_of=1990-01-01T00%3A00%3A00%2B00%3A00"
+    )
+    assert before["coverage"] == 0.0
+    assert before["sentences"]
+
+
+def test_narrate_requires_an_entity_and_an_aware_cut(base_url) -> None:
+    with pytest.raises(urllib.error.HTTPError) as missing:
+        _get(f"{base_url}/api/narrate")
+    assert missing.value.code == 400
+    with pytest.raises(urllib.error.HTTPError) as naive:
+        _get(f"{base_url}/api/narrate?entity_id=ACME&as_of=2026-01-02T00:00:00")
+    assert naive.value.code == 400
 
 
 def test_as_of_query(base_url) -> None:
@@ -295,6 +390,12 @@ def _assert_token_contract(token: str) -> None:
         assert _get(f"{url}/health")["status"] == "ok"
         with pytest.raises(urllib.error.HTTPError) as excinfo:
             _get(f"{url}/api/theses")
+        assert excinfo.value.code == 401
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/diagnosis")
+        assert excinfo.value.code == 401
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/narrate?entity_id=ACME")
         assert excinfo.value.code == 401
         assert _get(f"{url}/api/theses", token=token) == []
     finally:

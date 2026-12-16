@@ -68,14 +68,81 @@ def _run(monkeypatch, capsys, *args: str) -> tuple[int, str, str]:
     return code, captured.out, captured.err
 
 
+def _row_body(sha: str) -> str:
+    """A substantive row: head, a read of the diff, and what was run (#876)."""
+
+    return (
+        f"Security: no blocker at {sha}\n\n"
+        "Read the diff at this head: `.github/scripts/merge_gate.py` "
+        "(`_security_rows`, `_row_covers`) and `tests/test_security_row.py`.\n\n"
+        "Security-relevant properties: no new input parsing, no SQL/shell/path or "
+        "URL construction, no secret material, and the head token is still matched "
+        "exactly rather than by prefix.\n\n"
+        "Ran: `uv run pytest tests/test_security_row.py` in this tree.\n"
+    )
+
+
 def _row(sha: str, login: str = "HugoXK", stamp: str = "2026-12-04T03:00:00Z") -> dict:
-    comment = _comment(f"Security: no blocker at {sha}", stamp, login)
+    comment = _comment(_row_body(sha), stamp, login)
     comment["id"] = 7001
     return comment
 
 
 def test_row_bound_to_head_passes(monkeypatch, capsys) -> None:
     _install(monkeypatch, labels=["risk:T2"], comments=[_row(HEAD)])
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 0
+    assert f"security row: comment 7001 at {HEAD}" in out
+
+
+def test_a_bare_clearance_line_is_ignored_with_a_named_reason(monkeypatch, capsys) -> None:
+    """#876: 65 bytes and a head token is not a security review."""
+
+    ghost = _comment(f"Security: no blocker at {HEAD}", "2026-12-04T03:00:00Z")
+    ghost["id"] = 7002
+    _install(monkeypatch, labels=["risk:T2"], comments=[ghost])
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "security row: ignored" in out
+    assert "comment 7002" in out
+    assert "below the 400-byte floor" in out
+    assert f"security row: comment 7002 at {HEAD}" not in out
+
+
+def test_a_long_but_pathless_row_is_ignored(monkeypatch, capsys) -> None:
+    """Length alone is not evidence: the row must name something it read."""
+
+    padded = _comment(
+        f"Security: no blocker at {HEAD}\n\n" + "Looks fine to me. " * 30,
+        "2026-12-04T03:00:00Z",
+    )
+    padded["id"] = 7003
+    _install(monkeypatch, labels=["risk:T2"], comments=[padded])
+
+    code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
+
+    assert code == 1
+    assert "comment 7003" in out
+    assert "names no concrete path" in out
+
+
+def test_a_newer_ghost_does_not_shadow_an_older_evidenced_row(monkeypatch, capsys) -> None:
+    """Two rows for one head: the ghost is dropped, the evidenced row still counts."""
+
+    ghost = _comment(f"Security: no blocker at {HEAD}", "2026-12-04T04:00:00Z")
+    ghost["id"] = 7004
+    _install(
+        monkeypatch,
+        labels=["risk:T2"],
+        comments=[
+            _at(HEAD, 7001, "2026-12-04T03:00:00Z"),
+            ghost,
+        ],
+    )
 
     code, out, _err = _run(monkeypatch, capsys, "--veto-only", "--require-security-row", "--pr", "12")
 
@@ -108,7 +175,7 @@ def _at(sha: str, comment_id: int, stamp: str) -> dict:
 
     return {
         "user": {"login": "HugoXK"},
-        "body": f"Security: no blocker at {sha}",
+        "body": _row_body(sha),
         "created_at": stamp,
         "id": comment_id,
     }

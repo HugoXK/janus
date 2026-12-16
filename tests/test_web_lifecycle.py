@@ -210,6 +210,17 @@ def test_the_belief_page_reads_the_status_route_at_the_same_cut() -> None:
     assert "renderThesis(theses, forecasts, lifecycle)" in loader
 
 
+def test_the_card_draws_the_status_from_the_report_at_the_cut() -> None:
+    card = _function("lifecycleCard")
+
+    assert "const shownStatus = report?.status || thesis.status;" in card
+    assert "dataset: { status: shownStatus }, text: statusLabel(shownStatus)" in card
+    # The row is only the fallback when the lifecycle log is unreadable.
+    assert "dataset: { status: thesis.status }" not in card
+    assert "statusLabel(thesis.status)" not in card
+    assert "comes from the lifecycle report at this cut" in card
+
+
 def test_the_card_names_reason_evidence_and_the_no_log_state() -> None:
     card = _function("lifecycleCard")
 

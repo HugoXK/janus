@@ -8,6 +8,68 @@ Release v0.2.0
 
 ### Added
 
+- Console: the coverage table, the belief ledger and the panel value list render
+  one page at a time. Coverage shows 50 entities per page and the ledger 25
+  beliefs per page, with `Previous`/`Next` and `x–y of N · page i/j`; a long
+  panel series starts with 60 points and a `Show all N points` control.
+  Filtering, search, a cut change or opening a specific entity resets to the
+  first page, and sorting, filtering and the counts are unchanged (#856).
+- Store: register a PostgreSQL backend and accept a `postgresql://` `JANUS_DSN`.
+  `Settings.dsn` is read and `Settings.database` returns the DSN when set, so
+  existing callers keep working; unknown schemes are still refused by name.
+  The SQLite default is unchanged and imports no Postgres code. `psycopg` is an
+  optional `postgres` extra: without it a Postgres open raises a typed
+  `postgres_extra_missing` error, and a failed connect raises a `ConfigError`
+  naming only the host, never the DSN or its secret. `JanusStore` propagates
+  `read_only` to the backend (`#871`).
+- Console: the entity read-out renders the cited brief instead of its raw
+  `key=value` text. Known facts carry a structured `values` block, and the page
+  draws a regime badge with volatility/trend/breadth/benchmark metrics, a
+  breadth meter with its above/covered counts, a watchlist-change row and a
+  thesis row, including the predictions recorded against the belief. An empty
+  section draws a localized block that names what is
+  missing at that cut — no belief, no watchlist, too little history, nothing
+  in the window — and a belief empty state links to the ledger. Unknown or
+  provider prose falls back to the cited sentence, and every block keeps its
+  citation chips (#855).
+- Console: the entity page labels and windows a truncated history. When
+  `/api/snapshot` hits the read ceiling, the snapshot returns the newest rows
+  at the cut in chronological order, so the price change and the window say
+  "newest N of M" and the last close is the latest one; the filter buttons
+  show fetched/total for a cut slice, the price card and the timeline say how
+  many earlier observations are outside the response, and the timeline renders
+  the newest 40 items with a "Show older" control instead of a 1,000-row list.
+  Switching entity, cut, filter or route starts the window over and clears the
+  filter (#851).
+- Console: the entity page carries a cited, offline read-out. `GET /api/narrate`
+  renders the deterministic brief for one entity and returns the template
+  narration, so every sentence on the card is backed by a stored fact and its
+  citations; the route is read-only and never calls a provider or reads a
+  provider key. A failed read is dropped, and the rest of the page still
+  renders (#847).
+- Console: the desk carries a Data health line fed by `GET /api/diagnosis`:
+  visible observation and entity counts at the cut, the newest visible row, and
+  the materialized `as_of`/`features_hash` of each panel. `core/janus/status.py`
+  is the one read behind the endpoint, so the desk cannot disagree with another
+  reader of the same store. The line names a missing panel, prefers the visible
+  cut over the file total, and labels a sample preview as not stored data
+  (#840).
+- First run: `janus quickstart --real` checks the source, ingests the default
+  US universe with the optional data adapter, materializes `panel:market`,
+  `panel:sector` and one vector per entity at the newest stored price row
+  visible at the clock; `--serve` starts the local API and opens the console
+  (`--open` opens the browser on its own and starts the API too). A partial
+  ingest retries the failed entities once and still draws the desk from the stored
+  rows, keeping the failed count and the exact retry command in the summary.
+  A sector ETF with too few visible closes is dropped by name and the rest of
+  the rotation still draws; a second run that stores no new row keeps the desk
+  already in the store instead of aborting. Each entity's bars are written as
+  one transaction and a local write failure is reported as `error [store]`,
+  never as a source refusal, so a failed batch cannot leave a truncated price
+  history behind. `janus doctor` prints the store
+  counts, the adapter, the API token mode, and which panels exist at a cut, in
+  text or `--json`; `janus doctor --as-of` answers the same question at a
+  chosen instant (#836).
 - Persona evolution: `janus persona evolve` runs the offline held-out gate over
   a scenario fixture and writes one versioned persona only on a strict
   improvement. The report carries both cuts, the train/holdout/ignored counts,
@@ -132,6 +194,48 @@ Release v0.2.0
   to be re-issued, not accepted once more.
 
 ### Fixed
+- Console: the desk marks a contract fixture where the value is, not only in
+  the banner above the row. When a panel is not materialized the regime,
+  breadth and volatility KPIs, the Situation card and the Sector map carry a
+  `sample` chip, and the Situation caption says "contract fixture, not stored
+  data" instead of claiming the values are the materialization's own. Stored
+  KPIs (calibration, coverage) never carry the chip, so the row shows the
+  provenance split; the masthead status prefixes the fixture regime with
+  `sample` too (#865).
+- Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
+  instead of forcing the page to scroll sideways below the ~520px breakpoint.
+  The digest is printed in full (`overflow-wrap: anywhere`); only the layout
+  changes (#861).
+- Console: the desk's coverage KPI leads with the bare count and carries
+  `entities · N theses · M probabilities` in its note. It used to render
+  `126 entities` as one 25px mono string in a 1/5-width column that clips with
+  an ellipsis, so a normal store showed `126 entit…` — the number the card
+  exists to show was the part that overflowed (#859).
+- Console: the cited read-out's coverage number is computed from the read-out
+  it sits beside. `template_narration` counts only the facts that rest on a
+  stored row, so a card whose sentences all say "Data is insufficient" reports
+  `0.00` instead of the constant `1.00` it used to print, while a fully backed
+  read-out still reports `1.00`. The number is a pure function of the brief at
+  the requested cut, so the same store and the same cut always give the same
+  figure (#847, #848).
+- Web console: the desk no longer offers tickers the store does not have. An
+  empty watchlist suggests up to three entities that actually have visible rows
+  at the cut (never `ACME`/`NVDA`), and an empty store shows
+  `janus quickstart --real` instead. The Panels `STOCK` tab now has an entity
+  selector sourced from the same visible coverage and refuses to read without
+  a chosen entity, so the missing-`entity_id` 400 and its useless Retry button
+  are gone; a chosen entity survives view changes and a missing vector still
+  reads as `not_materialized` (#845).
+- HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
+  (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
+  cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
+  store's visibility predicates, and `observations` keeps its file total beside
+  the cut count `visible_observations` (#840).
+- Web console: a fresh or unmaterialized store no longer auto-renders the
+  contract fixture. The desk shows an honest empty state with copyable ingest
+  and materialize commands, and the sample payload loads only after an explicit
+  "Preview sample payload" click, keeping its banner. The fixture stays a UI
+  and contract-test tool, never the default first screen (#836).
 - HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
   `?as_of=` cut they accept instead of answering the uncut view (#593). A
   naive or unparseable stamp is refused with `400 invalid_request` through the
@@ -225,6 +329,13 @@ Release v0.2.0
   chain head. A cut before a transition hides it, a belief with no log says its
   status comes from the row, and an unreadable log leaves the page readable
   instead of blank (#869).
+- Web console: the desk has a **Belief alerts** card. `/api/theses` already
+  returned every visible belief with its status, but the desk drew only the
+  five newest, so a `weakened` belief written last month was buried under four
+  `active` ones written yesterday. The card lists only `strengthened` and
+  `weakened` beliefs (weakened first, then newest), names the first falsifier,
+  counts alerts against the visible beliefs, and distinguishes "no belief is
+  stored" from "beliefs are stored, none alerting" (#867).
 - Web console: language and theme are first-class preferences. Every chrome
   string ships both readings (`data-en`/`data-zh`); choosing 中文 relabels
   navigation, filters, buttons, empty states, placeholders, aria text, chart

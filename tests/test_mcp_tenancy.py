@@ -15,6 +15,13 @@ from pathlib import Path
 
 import pytest
 
+
+# #559 item 6: the SDK is optional, and only six of these tests need it -- the
+# ones that actually build a server. Gating the file would retire 32 path-rule
+# tests that run fine without it, so the gate sits at the dependency instead:
+# every test that imports `janus.mcp.server` asks for the extra first, in place.
+MCP_MISSING = "the mcp extra is not installed (`uv sync --extra mcp`)"
+
 from janus.mcp.auth import AuditLedger, AuthorizationError
 from janus.mcp.tenancy import (
     ENV_ISOLATION,
@@ -165,6 +172,7 @@ def test_store_digest_ignores_the_spelling_of_the_same_file(tmp_path: Path) -> N
 
 
 def test_two_callers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pytest.importorskip("mcp", reason=MCP_MISSING)
     from janus.mcp.server import build_server
     from janus.memory.store import open_store
 
@@ -202,6 +210,7 @@ def test_two_callers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def test_shared_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pytest.importorskip("mcp", reason=MCP_MISSING)
     from janus.mcp.server import build_server
 
     monkeypatch.setenv("JANUS_HOME", str(tmp_path))
@@ -225,6 +234,7 @@ def test_injected_store_needs_no_path_attribute(monkeypatch: pytest.MonkeyPatch)
     an injected store is a break surface for a code path that cannot use it
     (#608 review F2).
     """
+    pytest.importorskip("mcp", reason=MCP_MISSING)
     from janus.mcp.server import build_server
 
     monkeypatch.delenv(ENV_ISOLATION, raising=False)
@@ -239,6 +249,7 @@ def test_injected_store_needs_no_path_attribute(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.parametrize("token", [None, "not-a-registered-token"])
 def test_fails_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None) -> None:
+    pytest.importorskip("mcp", reason=MCP_MISSING)
     from janus.mcp.server import build_server
 
     home = _isolated(monkeypatch, tmp_path, "alice")
@@ -256,6 +267,7 @@ def test_fails_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: st
 
 
 def test_start_audit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pytest.importorskip("mcp", reason=MCP_MISSING)
     from janus.mcp.server import build_server
     from janus.memory.store import open_store
 
@@ -432,6 +444,7 @@ def test_adopt_refuses_a_corrupt_copy(
 def test_default_is_per_caller_and_shared_is_explicit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    pytest.importorskip("mcp", reason=MCP_MISSING)
     from janus.mcp.server import build_server
     from janus.mcp.tenancy import tenant_status
 

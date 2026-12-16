@@ -14,12 +14,15 @@ from uuid import uuid4
 
 from . import __version__
 from .api_schema import openapi_document
+from .brief.narrate import template_narration
+from .brief.render import render_market_brief
 from .config import load_settings
 from .contracts import SCHEMA_VERSION
 from .data.health import source_freshness
 from .mcp.service import JanusService, _strict_time
 from .mcp.team_auth import AuthError, TeamAuth
 from .memory.store import JanusStore, open_store
+from .status import store_status
 
 WEB_DIR = Path(__file__).resolve().with_name("web")
 STATIC_FILES = {
@@ -484,6 +487,14 @@ class JanusHandler(BaseHTTPRequestHandler):
                 return
             if not self._authorize(parsed.path):
                 return
+            if parsed.path == "/api/diagnosis":
+                diagnosis_cut = _strict_as_of(params) or datetime.now(timezone.utc)
+                payload = store_status(self.service.store, diagnosis_cut)
+                payload["version"] = __version__
+                payload["schema_version"] = SCHEMA_VERSION
+                payload["freshness"] = self._health()["freshness"]
+                self._json(200, payload)
+                return
             if parsed.path == "/api/panels":
                 self._json(
                     200,
@@ -610,6 +621,21 @@ class JanusHandler(BaseHTTPRequestHandler):
                         limit=limit,
                     ),
                 )
+                return
+            if parsed.path == "/api/narrate":
+                entity_id = params.get("entity_id", "")
+                if not entity_id:
+                    raise ValueError("entity_id is required for narration")
+                narrate_cut = _strict_as_of(params) or datetime.now(timezone.utc)
+                brief = render_market_brief(
+                    self.service.store,
+                    narrate_cut,
+                    watchlist=[entity_id],
+                    benchmark=params.get("benchmark") or "SPY",
+                )
+                narration = template_narration(brief)
+                narration["entity_id"] = entity_id
+                self._json(200, narration)
                 return
             if parsed.path == "/api/snapshot":
                 entity_id = params.get("entity_id", "")
