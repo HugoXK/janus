@@ -627,11 +627,13 @@ plugin. It is read-only:
 | `GET /health` | Version and schema version |
 | `GET /openapi.json` | OpenAPI 3.1 contract for the local API |
 | `GET /metrics` | Request counters, error count, per-path counts, uptime |
+| `GET /api/diagnosis` | Row counts visible at `?as_of=`, latest visible row and panel provenance |
 | `GET /api/as_of` | Observations published at or before `as_of` |
 | `GET /api/theses` | Theses and falsifiers, cut at `?as_of=` |
 | `GET /api/forecasts` | Forecast ledger, cut at `?as_of=` |
 | `GET /api/calibrate` | Calibration report, cut at `?as_of=` |
 | `GET /api/brief` | Brief for one entity |
+| `GET /api/narrate` | Offline template narration of a cited entity brief |
 | `GET /api/snapshot` | Hash-addressed as-of observation snapshot |
 | `GET /api/panels` | Available panels |
 | `GET /api/panels/market` | MarketDashboard or `not_materialized` |
