@@ -50,6 +50,11 @@ docs = [
 otel = [
   "opentelemetry-api>=1.24",
 ]
+# #871: the optional PostgreSQL driver. Installed only with this extra; the
+# SQLite default imports nothing Postgres-shaped.
+postgres = [
+  "psycopg[binary]>=3.2",
+]
 # #45: the optional AgentDescent proposer. The pure held-out gate in
 # `janus.persona.evolution` works without it; only `--proposer agentdescent`
 # imports the package and fails with a typed install hint when it is absent.

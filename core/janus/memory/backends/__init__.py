@@ -3,25 +3,28 @@
 ``JanusStore`` used to call ``sqlite3.connect`` directly, which made the choice
 of engine invisible. This package names the seam: :func:`resolve_backend` maps
 a DSN to a backend object, and the store opens its connection through that
-object. SQLite is the only registered backend; a later card adds an engine by
-appending to ``_BACKENDS`` and nothing else.
+object. SQLite is the default backend and PostgreSQL is the optional second
+engine (#871); a later card adds an engine by appending to ``_registry()`` and
+nothing else.
 """
 
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-#: Backends this build can open. Only SQLite until a later card adds more.
+#: Backend for targets with no scheme; the local-first default.
 DEFAULT_BACKEND = "sqlite"
 
 
 class BackendError(ValueError):
     """A DSN that names no registered backend.
 
-    ``code`` is stable for callers (``backend_unsupported`` today), ``scheme``
-    is the offending token and ``available`` lists what this build supports, so
-    the message never degrades into a ``sqlite3`` traceback or a silent
-    fallback to a file named after the DSN.
+    ``code`` is stable for callers (``backend_unsupported`` for an unknown
+    scheme today), ``scheme`` is the offending token and ``available`` lists
+    what this build supports, so the message never degrades into a ``sqlite3``
+    traceback or a silent fallback to a file named after the DSN. A backend
+    that fails for another reason (a missing optional driver, a refused
+    connection) passes its own ``message`` with a more specific ``code``.
     """
 
     def __init__(
@@ -30,13 +33,18 @@ class BackendError(ValueError):
         *,
         code: str = "backend_unsupported",
         available: tuple[str, ...] | list[str] = (),
+        message: str | None = None,
     ) -> None:
         self.code = code
         self.scheme = scheme
         self.available = list(available) or available_backends()
         super().__init__(
-            f"unsupported store backend {scheme!r}; "
-            f"available backends: {self.available}"
+            message
+            if message is not None
+            else (
+                f"unsupported store backend {scheme!r}; "
+                f"available backends: {self.available}"
+            )
         )
 
 
@@ -61,9 +69,13 @@ class Backend(Protocol):
 def _registry() -> list[Backend]:
     # Imported lazily so ``backends`` stays importable without sqlite3 loaded
     # by an engine that is not selected.
+    from .postgres import PostgresBackend
     from .sqlite import SqliteBackend
 
-    return [SqliteBackend()]
+    # PostgreSQL only registers an engine here; importing the module does not
+    # import ``psycopg`` (see postgres.connect), so the default path stays free
+    # of the optional driver.
+    return [SqliteBackend(), PostgresBackend()]
 
 
 def available_backends() -> list[str]:
@@ -77,7 +89,9 @@ def resolve_backend(dsn: str, *, available: list[str] | None = None) -> Backend:
 
     ``":memory:"`` and any plain filesystem path stay SQLite. A DSN with a
     scheme (``scheme://...``) is accepted only when that scheme is registered,
-    so ``postgresql://...`` fails by name instead of being treated as a path.
+    so an unknown scheme (``mysql://...``) fails by name instead of being
+    treated as a path, while ``postgresql://...`` resolves to the optional
+    PostgreSQL backend (#871).
     """
 
     text = str(dsn)
