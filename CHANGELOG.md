@@ -8,6 +8,12 @@ Release v0.2.0
 
 ### Added
 
+- Console: the coverage table, the belief ledger and the panel value list render
+  one page at a time. Coverage shows 50 entities per page and the ledger 25
+  beliefs per page, with `Previous`/`Next` and `x–y of N · page i/j`; a long
+  panel series starts with 60 points and a `Show all N points` control.
+  Filtering, search, a cut change or opening a specific entity resets to the
+  first page, and sorting, filtering and the counts are unchanged (#856).
 - Store: register a PostgreSQL backend and accept a `postgresql://` `JANUS_DSN`.
   `Settings.dsn` is read and `Settings.database` returns the DSN when set, so
   existing callers keep working; unknown schemes are still refused by name.

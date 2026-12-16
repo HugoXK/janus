@@ -109,6 +109,9 @@ function dropToken() {
 }
 
 const TIMELINE_PAGE = 40;
+const ENTITIES_PAGE_SIZE = 50;
+const LEDGER_PAGE_SIZE = 25;
+const PANEL_POINTS_PAGE = 60;
 
 const state = {
   watchlist: readJSON(STORE.watchlist, []),
@@ -127,11 +130,13 @@ const state = {
   entitiesKey: null,
   entitiesQuery: "",
   entitiesPinnedOnly: false,
+  entitiesPage: 0,
   thesisId: null,
   thesisAbort: null,
   ledger: null,
   ledgerEntity: "all",
   ledgerQuery: "",
+  ledgerPage: 0,
   panels: null,
   calibration: null,
   panelId: null,
@@ -663,6 +668,38 @@ function card(title, kicker, ...children) {
   return box;
 }
 
+/* One page control for the read views that can outgrow a screen. It only
+ * moves the rendered window: sorting, filtering and the counts stay the same. */
+function pager({ page, size, total, onPage, label }) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  const current = Math.min(Math.max(page, 0), pages - 1);
+  const start = current * size;
+  const end = Math.min(total, start + size);
+  return el("nav", { class: "pager", "aria-label": label || t("Pagination", "分页") },
+    el("button", {
+      type: "button",
+      class: "button quiet",
+      text: t("← Previous", "← 上一页"),
+      disabled: current <= 0,
+      onclick: () => onPage(current - 1),
+    }),
+    el("span", {
+      class: "pager-status",
+      text: t(
+        `${start + 1}–${end} of ${total} · page ${current + 1}/${pages}`,
+        `${start + 1}–${end} 共 ${total} 条 · 第 ${current + 1}/${pages} 页`,
+      ),
+    }),
+    el("button", {
+      type: "button",
+      class: "button quiet",
+      text: t("Next →", "下一页 →"),
+      disabled: current >= pages - 1,
+      onclick: () => onPage(current + 1),
+    }),
+  );
+}
+
 /* ------------------------------------------------------------------ entity */
 
 function resetEntityWindow() {
@@ -1132,6 +1169,7 @@ function renderEntity() {
       onclick: () => {
         state.ledgerEntity = entity;
         state.ledgerQuery = "";
+        state.ledgerPage = 0;
         showView("ledger");
       },
     }),
@@ -1398,6 +1436,7 @@ async function loadEntities({ force = false } = {}) {
     const payload = await api(`/api/entities?${asOfParam(state.asOf ? toApiValue(state.asOf) : null)}`);
     state.entities = payload;
     state.entitiesKey = key;
+    state.entitiesPage = 0;
     renderEntities();
     const rows = payload.entities || [];
     setStatus(() => t(`${rows.length} entities with a record at ${displayStamp(payload.as_of)}`, `${rows.length} 个实体有记录 · 时点 ${displayStamp(payload.as_of)}`));
@@ -1429,6 +1468,10 @@ function renderEntities() {
     if (query && !row.entity_id.toLowerCase().includes(query)) return false;
     return true;
   });
+  const pageCount = Math.max(1, Math.ceil(filtered.length / ENTITIES_PAGE_SIZE));
+  state.entitiesPage = Math.min(Math.max(state.entitiesPage, 0), pageCount - 1);
+  const pageStart = state.entitiesPage * ENTITIES_PAGE_SIZE;
+  const pageRows = filtered.slice(pageStart, pageStart + ENTITIES_PAGE_SIZE);
 
   const aside = el("dl", { class: "heading-stats" },
     el("div", {}, el("dt", { text: t("entities", "实体") }), el("dd", { text: String(rows.length) })),
@@ -1455,6 +1498,7 @@ function renderEntities() {
     value: state.entitiesQuery,
     oninput: (event) => {
       state.entitiesQuery = event.target.value;
+      state.entitiesPage = 0;
       renderEntities();
       const next = $("#entities-body input[type=search]");
       if (next) {
@@ -1472,6 +1516,7 @@ function renderEntities() {
       "aria-pressed": pinnedOnly ? "true" : "false",
       onclick: () => {
         state.entitiesPinnedOnly = !state.entitiesPinnedOnly;
+        state.entitiesPage = 0;
         renderEntities();
       },
     }),
@@ -1507,7 +1552,7 @@ function renderEntities() {
     )),
   );
   const tbody = el("tbody");
-  for (const row of filtered) {
+  for (const row of pageRows) {
     const pinned = state.watchlist.includes(row.entity_id);
     tbody.append(
       el("tr", {},
@@ -1539,6 +1584,18 @@ function renderEntities() {
   }
   table.append(tbody);
   body.append(el("div", { class: "table-scroll" }, table));
+  if (filtered.length > ENTITIES_PAGE_SIZE) {
+    body.append(pager({
+      page: state.entitiesPage,
+      size: ENTITIES_PAGE_SIZE,
+      total: filtered.length,
+      label: t("Entity pages", "实体分页"),
+      onPage: (page) => {
+        state.entitiesPage = page;
+        renderEntities();
+      },
+    }));
+  }
 }
 
 /* ------------------------------------------------------------------ thesis */
@@ -1626,6 +1683,7 @@ function renderThesis(theses, forecasts) {
       text: t("Back to ledger", "返回账本"),
       onclick: () => {
         state.ledgerEntity = thesis.entity_id;
+        state.ledgerPage = 0;
         showView("ledger");
       },
     }),
@@ -1711,6 +1769,7 @@ async function loadLedger({ force = false } = {}) {
       api(`/api/forecasts${cut}`),
     ]);
     state.ledger = { theses, forecasts };
+    state.ledgerPage = 0;
     renderLedger();
     setStatus(() => t(`${theses.length} theses · ${forecasts.length} recorded probabilities`, `${theses.length} 条信念 · ${forecasts.length} 个记录概率`));
   } catch (error) {
@@ -1767,6 +1826,10 @@ function renderLedger() {
       return haystack.includes(query);
     })
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  const pageCount = Math.max(1, Math.ceil(filtered.length / LEDGER_PAGE_SIZE));
+  state.ledgerPage = Math.min(Math.max(state.ledgerPage, 0), pageCount - 1);
+  const pageStart = state.ledgerPage * LEDGER_PAGE_SIZE;
+  const pageRows = filtered.slice(pageStart, pageStart + LEDGER_PAGE_SIZE);
 
   const count = $("#ledger-count");
   if (count) count.textContent = t(`${filtered.length} of ${state.ledger.theses.length}`, `${filtered.length} / ${state.ledger.theses.length}`);
@@ -1793,6 +1856,7 @@ function renderLedger() {
           onclick: () => {
             state.ledgerQuery = "";
             state.ledgerEntity = "all";
+            state.ledgerPage = 0;
             $("#ledger-search").value = "";
             $("#ledger-filter").value = "all";
             renderLedger();
@@ -1804,7 +1868,7 @@ function renderLedger() {
   }
 
   const list = el("div", { class: "ledger-list" });
-  for (const thesis of filtered) {
+  for (const thesis of pageRows) {
     const forecasts = state.ledger.forecasts.filter((forecast) => forecast.thesis_id === thesis.id);
     const settled = forecasts.filter((forecast) => forecast.settled_at).length;
     const row = el("details", { class: "row" });
@@ -1845,6 +1909,18 @@ function renderLedger() {
     list.append(row);
   }
   body.append(list);
+  if (filtered.length > LEDGER_PAGE_SIZE) {
+    body.append(pager({
+      page: state.ledgerPage,
+      size: LEDGER_PAGE_SIZE,
+      total: filtered.length,
+      label: t("Belief pages", "信念分页"),
+      onPage: (page) => {
+        state.ledgerPage = page;
+        renderLedger();
+      },
+    }));
+  }
 }
 
 /* ------------------------------------------------------------------ panels */
@@ -2208,17 +2284,36 @@ function renderChartCard(id, view, payload) {
     renderPointEvidence(evidence, payload, key);
   };
 
-  for (const point of points) {
-    const button = el(
-      "button",
-      { type: "button", "aria-pressed": "false", onclick: () => select(point.key) },
-      el("span", { text: point.label }),
-      el("span", { class: "v", text: valueText(point.value) }),
-    );
-    buttons.set(point.key, button);
-    list.append(el("li", {}, button));
-  }
-  figure.append(list, evidence);
+  const appendPoints = (batch) => {
+    for (const point of batch) {
+      const button = el(
+        "button",
+        { type: "button", "aria-pressed": "false", onclick: () => select(point.key) },
+        el("span", { text: point.label }),
+        el("span", { class: "v", text: valueText(point.value) }),
+      );
+      buttons.set(point.key, button);
+      list.append(el("li", {}, button));
+    }
+  };
+  appendPoints(points.slice(0, PANEL_POINTS_PAGE));
+  // A long daily series can be hundreds of buttons. Draw the first slice in
+  // series order and let the reader ask for the rest; the chart and the
+  // evidence are unchanged.
+  const more = points.length > PANEL_POINTS_PAGE
+    ? el("button", {
+        type: "button",
+        class: "button quiet chart-points-more",
+        text: t(`Show all ${points.length} points`, `显示全部 ${points.length} 个点`),
+        onclick: () => {
+          appendPoints(points.slice(PANEL_POINTS_PAGE));
+          more.remove();
+        },
+      })
+    : null;
+  figure.append(list);
+  if (more) figure.append(more);
+  figure.append(evidence);
 
   canvas.addEventListener("click", (event) => {
     const target = event.target.closest?.("[data-point]");
@@ -3720,14 +3815,19 @@ $("#theme-toggle")?.addEventListener("click", () => {
 });
 
 /* ledger filters */
-$("#ledger-filter").addEventListener("change", renderLedger);
+$("#ledger-filter").addEventListener("change", () => {
+  state.ledgerPage = 0;
+  renderLedger();
+});
 $("#ledger-entity").addEventListener("change", (event) => {
   state.ledgerEntity = event.target.value;
+  state.ledgerPage = 0;
   renderLedger();
 });
 let ledgerTimer = null;
 $("#ledger-search").addEventListener("input", (event) => {
   state.ledgerQuery = event.target.value;
+  state.ledgerPage = 0;
   clearTimeout(ledgerTimer);
   ledgerTimer = setTimeout(renderLedger, 120);
 });
