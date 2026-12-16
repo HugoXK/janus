@@ -186,7 +186,9 @@ while the rest of the batch is still stored. Add `--json` for the
 machine-readable summary.
 
 `janus ingest` stores observations; it does not compute dashboards. The second
-step materialises the vectors the console reads from *those* rows:
+step materialises the vectors the console reads from *those* rows. For the
+default US universe, `janus quickstart --serve --real` runs both steps and
+starts the console; the commands below are the explicit form.
 
 ```bash
 # The market panel: regime, breadth over --universe, volatility, index levels.
@@ -256,7 +258,13 @@ result = IngestionScheduler(store, retries=3, max_concurrency=4).run(
     start,
     end,
 )
-print(result.fetched, result.stored, result.failed, result.dead_letters)
+print(
+    result.fetched,
+    result.stored,
+    result.failed,
+    result.dead_letters,
+    result.store_failed,
+)
 ```
 
 - `max_concurrency` bounds how many `source.fetch` calls run at once and
@@ -267,17 +275,25 @@ print(result.fetched, result.stored, result.failed, result.dead_letters)
   is single-threaded. Row order and dead-letter order therefore never depend on
   which fetch finishes first; a pooled run holds one run's observations in
   memory until collection ends.
-- Persistence still commits row by row on one connection, so a higher limit
-  shortens wall time only as far as fetching is the bottleneck. It is a bound on
-  in-flight provider calls, not a throughput promise.
+- Persistence writes one entity batch per transaction: `insert_observations`
+  commits all of an entity's observations atomically under the connection lock,
+  so a failed store write rolls back that entity's batch and leaves no partial
+  history for it, while entities already committed are kept. A higher
+  concurrency limit therefore shortens wall time only as far as fetching is the
+  bottleneck; it is a bound on in-flight provider calls, not a throughput
+  promise.
 - Retries use exponential backoff unless a response carries an integer
   `Retry-After` (capped at 60s), and an entity's attempts stay sequential
   even when other entities fetch in parallel.
 - Exhausted entities go to `ingestion_dead_letter`; `replay` retries them and
   stamps `replayed_at`.
-- `ingestion_run` records status and counts for each run. A failing fetch or
-  store write becomes a per-entity dead letter, so the run ends `partial` instead
-  of aborting or staying `running`.
+- `ingestion_run` records status and counts for each run. A failing fetch
+  increments `failed` and `dead_letters`; a failing store write increments
+  `store_failed` only, keeping `dead_letters` source-only, while still writing
+  the per-entity dead-letter row for audit. Both counts appear in the
+  `ingestion.complete` event. The run ends `failed` when `store_failed` is
+  non-zero, `partial` when only source failures occurred, and `completed` when
+  every entity was stored.
 
 ## Quality checks
 

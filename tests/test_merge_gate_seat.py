@@ -65,13 +65,18 @@ def _claim(
     }
 
 
-def _published(*, head: str = HEAD, token_hash: str = SEAT_HASH) -> dict:
+def _published(
+    *,
+    head: str = HEAD,
+    token_hash: str = SEAT_HASH,
+    seat: str = "Janus Reviewer 1",
+) -> dict:
     """The review account's publication of *token_hash* for *head* (#656)."""
 
     return {
         "user": {"login": REVIEW_ACCOUNT},
         "body": (
-            "Seat digest for Janus Reviewer 1 — this is not a claim and binds "
+            f"Seat digest for {seat} — this is not a claim and binds "
             f"nothing.\nHead {head}\nSeat-token-sha256: {token_hash}\n"
         ),
         "created_at": "2026-12-04T00:30:00Z",
@@ -623,12 +628,96 @@ def test_a_claim_naming_a_seat_outside_the_roster_is_refused(monkeypatch) -> Non
     assert ok is False
     assert "Janus Reviewer A" in detail, detail
     assert "not a registered reviewer seat" in detail, detail
-    assert "Janus Reviewer 1" in detail and "Janus Reviewer 2" in detail, detail
+    assert (
+        "Janus Reviewer 1" in detail
+        and "Janus Reviewer 2" in detail
+        and "Janus Reviewer 3" in detail
+    ), detail
+
+
+def test_a_claim_for_reviewer_3_is_accepted(monkeypatch) -> None:
+    """#843 AC1: the third reviewer seat is on the in-repo roster."""
+
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[
+            _claim(seat="Janus Reviewer 3"),
+            _published(seat="Janus Reviewer 3"),
+        ],
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Janus Reviewer 3" in detail, detail
+
+
+def test_an_unknown_reviewer_9_seat_is_refused_with_the_full_roster(
+    monkeypatch,
+) -> None:
+    """#843 AC2: an unknown seat is refused and the roster names all three."""
+
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(_pass())],
+        comments=[_claim(seat="Janus Reviewer 9")],
+    )
+
+    assert ok is False
+    assert "Janus Reviewer 9" in detail, detail
+    assert "not a registered reviewer seat" in detail, detail
+    for seat in ("Janus Reviewer 1", "Janus Reviewer 2", "Janus Reviewer 3"):
+        assert seat in detail, detail
+
+
+def test_a_reviewer_3_verdict_under_a_reviewer_3_claim_binds(monkeypatch) -> None:
+    """#843 AC3: a Reviewer 3 verdict under a seat-3 claim verifies."""
+
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "Reviewer: Janus Reviewer 3\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(
+        monkeypatch,
+        reviews=[_review(body)],
+        comments=[
+            _claim(seat="Janus Reviewer 3"),
+            _published(seat="Janus Reviewer 3"),
+        ],
+    )
+
+    assert ok is True, detail
+    assert "seat: PASS bound to Janus Reviewer 3" in detail, detail
+
+
+def test_a_reviewer_3_verdict_under_a_reviewer_1_claim_is_refused(
+    monkeypatch,
+) -> None:
+    """#843 AC3: a Reviewer 3 verdict cannot ride a Reviewer 1 claim."""
+
+    body = (
+        f"Verdict: PASS at {HEAD}\n\n"
+        "Reviewer: Janus Reviewer 3\n"
+        f"Seat-token: {SEAT_TOKEN}\n"
+    )
+
+    ok, detail = _evaluate(
+        monkeypatch, reviews=[_review(body)], comments=[_claim()]
+    )
+
+    assert ok is False
+    assert "Reviewer: Janus Reviewer 3" in detail, detail
+    assert "Janus Reviewer 1" in detail, detail
 
 
 def test_the_roster_is_a_single_in_repo_list() -> None:
     # The merge path must not read a tree-external roster at gate time.
-    assert seat_token.REVIEWER_SEATS == ("Janus Reviewer 1", "Janus Reviewer 2")
+    assert seat_token.REVIEWER_SEATS == (
+        "Janus Reviewer 1",
+        "Janus Reviewer 2",
+        "Janus Reviewer 3",
+    )
     source = Path(seat_token.__file__).read_text(encoding="utf-8")
     assert "TEAMS.md" not in source
 
