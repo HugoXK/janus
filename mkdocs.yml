@@ -19,6 +19,18 @@ markdown_extensions:
   - toc:
       permalink: true
 
+# #60: the API reference is generated from the code, not written by hand. The
+# handler's `paths` is the import root the test suite uses (`pythonpath` in
+# pyproject.toml), so `::: janus.markets` resolves without installing the
+# package into the docs job.
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            paths: [core]
+
 nav:
   - Start:
       - "Quickstart": quickstart.md
@@ -65,12 +77,14 @@ nav:
       - "Tamper-evident audit chain": AUDIT-CHAIN.md
       - "Data licensing and entitlement policy": LICENSING.md
       - "Review contract: a verdict belongs to a seat": REVIEW.md
+      - "Troubleshooting": troubleshooting.md
       - "Review checklist": REVIEW-CHECKLIST.md
       - "README parity allowlist": readme-parity-allowlist.md
       - "Janus backlog — 50 issues": BACKLOG.md
       - "Brand: Janus": BRAND.md
   - Reference:
       - "Markets": reference/markets.md
+      - "API reference": api/index.md
   - MCP:
       - "MCP surface": MCP.md
       - "Team collaboration: named callers and per-caller stores": COLLABORATION.md

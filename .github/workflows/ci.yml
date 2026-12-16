@@ -204,6 +204,7 @@ jobs:
       - run: |
           set -o pipefail
           uv run pytest \
+            tests/test_mcp_tenancy.py \
             tests/test_mcp_dashboard_resources.py \
             tests/test_mcp_as_of_carrier.py \
             tests/test_mcp_paging.py \
