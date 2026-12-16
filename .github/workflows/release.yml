@@ -115,7 +115,7 @@ jobs:
       # any secret in this environment.
       - name: build the manifest to sign
         run: uv run janus release manifest --dist dist --out dist/MANIFEST.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dist
           path: dist
@@ -153,7 +153,7 @@ jobs:
         run: python3 -I scripts/sign-manifest.py --dist dist --manifest dist/MANIFEST.json --sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}" --sign
         env:
           JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: signed-dist
           path: dist
