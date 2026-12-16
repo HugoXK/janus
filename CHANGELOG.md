@@ -320,6 +320,15 @@ Release v0.2.0
   wins over layout `display`, so an empty state no longer leaves stale columns
   visible. `/api/brief` accepts `?limit=`, and `/api/forecasts` adds
   `settled_at` only when the settlement is inside the cut.
+- Web console: a belief page has a **Status history** card. `janus thesis
+  transition` already appended a cited, digest-linked record and kept the
+  thesis row's `status` in step, but the console drew only the tag. The new
+  read-only `GET /api/thesis-status?thesis_id=…&as_of=…` returns the lifecycle
+  report cut at the masthead instant; the card shows `since`, the transition
+  count, each `from → to` with its reason and cited observation ids, and the
+  chain head. A cut before a transition hides it, a belief with no log says its
+  status comes from the row, and an unreadable log leaves the page readable
+  instead of blank (#869).
 - Web console: the desk has a **Belief alerts** card. `/api/theses` already
   returned every visible belief with its status, but the desk drew only the
   five newest, so a `weakened` belief written last month was buried under four
