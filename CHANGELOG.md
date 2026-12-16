@@ -8,6 +8,24 @@ Release v0.2.0
 
 ### Added
 
+- Store: register a PostgreSQL backend and accept a `postgresql://` `JANUS_DSN`.
+  `Settings.dsn` is read and `Settings.database` returns the DSN when set, so
+  existing callers keep working; unknown schemes are still refused by name.
+  The SQLite default is unchanged and imports no Postgres code. `psycopg` is an
+  optional `postgres` extra: without it a Postgres open raises a typed
+  `postgres_extra_missing` error, and a failed connect raises a `ConfigError`
+  naming only the host, never the DSN or its secret. `JanusStore` propagates
+  `read_only` to the backend (`#871`).
+- Console: the entity read-out renders the cited brief instead of its raw
+  `key=value` text. Known facts carry a structured `values` block, and the page
+  draws a regime badge with volatility/trend/breadth/benchmark metrics, a
+  breadth meter with its above/covered counts, a watchlist-change row and a
+  thesis row, including the predictions recorded against the belief. An empty
+  section draws a localized block that names what is
+  missing at that cut — no belief, no watchlist, too little history, nothing
+  in the window — and a belief empty state links to the ledger. Unknown or
+  provider prose falls back to the cited sentence, and every block keeps its
+  citation chips (#855).
 - Console: the entity page labels and windows a truncated history. When
   `/api/snapshot` hits the read ceiling, the snapshot returns the newest rows
   at the cut in chronological order, so the price change and the window say

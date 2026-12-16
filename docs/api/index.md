@@ -244,6 +244,8 @@ module that is present in the tree but missing here.
 
 ::: janus.memory.audit_sign
 
+::: janus.memory.backends.postgres
+
 ::: janus.memory.backends.sqlite
 
 ::: janus.memory.conflicts

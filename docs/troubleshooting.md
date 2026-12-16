@@ -49,8 +49,8 @@ code stopped emitting.
 **Emitted:** `unknown timezone`
 **Fix:** `janus config doctor`
 
-## A DSN and a file database are configured at once
+## A DSN names no registered backend
 
-**Symptom:** Configuration is refused because two store locations disagree.
-**Emitted:** `no backend reads a DSN`
+**Symptom:** Configuration is refused because the configured `JANUS_DSN` names no backend this build supports.
+**Emitted:** `has no backend`
 **Fix:** `janus config show`
