@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Sequence
+
+from . import upsert_clause
 
 SCHEME = "sqlite://"
 MEMORY = ":memory:"
@@ -18,6 +21,8 @@ class SqliteBackend:
     """Open SQLite targets for :class:`janus.memory.store.JanusStore`."""
 
     name = "sqlite"
+    paramstyle = "qmark"
+    row_factory = sqlite3.Row
 
     def normalize(self, dsn: str) -> str:
         """Turn ``sqlite:///tmp/x.db`` into ``/tmp/x.db``; leave paths alone."""
@@ -27,6 +32,9 @@ class SqliteBackend:
             target = text[len(SCHEME) :]
             return target or MEMORY
         return text
+
+    def upsert_clause(self, conflict: str, columns: Sequence[str]) -> str:
+        return upsert_clause(conflict, columns)
 
     def connect(self, target: str, *, read_only: bool = False) -> sqlite3.Connection:
         if read_only:

@@ -8,9 +8,10 @@ plain install. The driver is therefore imported inside :meth:`connect`.
 
 from __future__ import annotations
 
+from typing import Sequence
 from urllib.parse import urlsplit
 
-from . import BackendError
+from . import BackendError, name_row_factory, upsert_clause
 
 SCHEME = "postgresql"
 INSTALL_HINT = "pip install 'janus[postgres]'"
@@ -38,11 +39,16 @@ class PostgresBackend:
     """Open PostgreSQL targets for :class:`janus.memory.store.JanusStore`."""
 
     name = "postgresql"
+    paramstyle = "format"
+    row_factory = staticmethod(name_row_factory)
 
     def normalize(self, dsn: str) -> str:
         """The libpq connection string is already the target it needs."""
 
         return str(dsn)
+
+    def upsert_clause(self, conflict: str, columns: Sequence[str]) -> str:
+        return upsert_clause(conflict, columns)
 
     def connect(self, target: str, *, read_only: bool = False):
         try:
@@ -73,6 +79,7 @@ class PostgresBackend:
                 f"({connect_error})",
                 code="postgres_connect_failed",
             ) from None
+        connection.row_factory = name_row_factory
         if read_only:
             # libpq has no ``mode=ro`` flag; the session characteristic is the
             # equivalent promise for commands that must not write (#798).
