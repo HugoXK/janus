@@ -358,6 +358,23 @@ janus regime evaluate \
 janus regime evaluate --prices prices.csv --db janus.db
 ```
 
+On the committed 420-row fixture, the same command evaluates to
+`verdict=inconclusive` with a negative point estimate: `delta=-0.0206`
+(rule Brier minus HMM Brier), 95% CI [-0.0595, +0.0213], `folds_fitted=22`,
+and `eligible_instants=22`:
+
+```sh
+uv run janus regime evaluate \
+  --prices tests/fixtures/regime/prices.csv \
+  --forecasts tests/fixtures/regime/forecasts.csv
+```
+
+The prices fixture lives at `tests/fixtures/regime/prices.csv` and its generated
+forecasts at `tests/fixtures/regime/forecasts.csv`. `rule_based@1.0.0` stays
+the dashboard/default label, and the HMM (`gaussian-hmm` / `regime-hmm-v1`)
+remains research-only, not promoted: the 95% interval straddles zero, so the
+committed evidence does not justify a dashboard-contract change.
+
 The forecasts CSV is `prediction_id,as_of,probability,outcome,realized_at
 [,horizon]`. The protocol is:
 
