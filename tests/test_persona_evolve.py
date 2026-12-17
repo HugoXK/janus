@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +45,14 @@ CUT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 AGENT_CUT = datetime(2026, 1, 10, tzinfo=timezone.utc)
 AS_OF = datetime(2026, 2, 1, tzinfo=timezone.utc)
 runner = CliRunner()
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Strip ANSI styling: under CI Typer forces colour and the rich highlighter
+    splits option names into separately styled runs."""
+    return _ANSI.sub("", text)
+
 REPORT_KEYS = {
     "winner", "decision", "incumbent_id", "candidate_id", "heldout_delta",
     "seed", "persona_digest", "fitness_cut", "as_of", "train_n", "holdout_n",
@@ -643,7 +652,7 @@ def test_agentdescent_cli_refusals_are_typed_and_write_nothing(
 
     conflict = _invoke_agentdescent(path, "--candidate", str(CANDIDATE))
     assert conflict.exit_code == 2
-    assert "--candidate" in conflict.output
+    assert "--candidate" in _plain(conflict.output)
     assert "args" not in captured
     assert _snapshot(path) == before
 
