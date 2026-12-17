@@ -4,7 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 INITIAL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS observation (
@@ -784,7 +784,18 @@ MIGRATIONS: list[Migration] = [
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)
 
 
-def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
+def _uses_format(connection: Any) -> bool:
+    return getattr(connection, "paramstyle", "qmark") == "format"
+
+
+def _table_exists(connection: Any, table: str) -> bool:
+    if _uses_format(connection):
+        row = connection.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_name = ?",
+            (table,),
+        ).fetchone()
+        return row is not None
     row = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
         (table,),
@@ -792,12 +803,15 @@ def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def ensure_migrations_table(connection: sqlite3.Connection) -> None:
-    connection.executescript(MIGRATIONS_TABLE)
+def ensure_migrations_table(connection: Any) -> None:
+    if _uses_format(connection):
+        connection.execute(MIGRATIONS_TABLE.strip())
+    else:
+        connection.executescript(MIGRATIONS_TABLE)
     connection.commit()
 
 
-def applied_versions(connection: sqlite3.Connection) -> list[int]:
+def applied_versions(connection: Any) -> list[int]:
     if not _table_exists(connection, "schema_migrations"):
         return []
     rows = connection.execute(
@@ -806,18 +820,18 @@ def applied_versions(connection: sqlite3.Connection) -> list[int]:
     return [int(row[0]) for row in rows]
 
 
-def current_version(connection: sqlite3.Connection) -> int:
+def current_version(connection: Any) -> int:
     versions = applied_versions(connection)
     return max(versions) if versions else 0
 
 
 def apply_migrations(
-    connection: sqlite3.Connection, dry_run: bool = False
+    connection: Any, dry_run: bool = False
 ) -> list[int]:
     """Apply pending migrations and return the versions that were applied.
 
     In dry-run mode nothing is written; the return value is the list of versions
-    that would be applied.
+    that would be applied. A database that is already current issues no DDL.
     """
 
     applied = set(applied_versions(connection))
@@ -825,10 +839,21 @@ def apply_migrations(
     if dry_run:
         return [migration.version for migration in pending]
 
+    if not pending:
+        return []
+
     ensure_migrations_table(connection)
+    format_sql = _uses_format(connection)
+    if format_sql:
+        from janus.memory.postgres_ddl import translate
+
     applied_now: list[int] = []
     for migration in pending:
-        connection.executescript(migration.sql)
+        if format_sql:
+            for statement in translate(migration.sql):
+                connection.execute(statement)
+        else:
+            connection.executescript(migration.sql)
         connection.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
             (migration.version, migration.name, datetime.now(timezone.utc).isoformat()),

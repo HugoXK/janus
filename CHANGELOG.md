@@ -22,6 +22,11 @@ Release v0.2.0
   `postgres_extra_missing` error, and a failed connect raises a `ConfigError`
   naming only the host, never the DSN or its secret. `JanusStore` propagates
   `read_only` to the backend (`#871`).
+- Store: opening a `postgresql://` store applies migrations v1–v24 through the
+  dialect translator, and the same store contract suite runs against SQLite and
+  PostgreSQL in a required CI `postgres` job. An unset `JANUS_TEST_PG_DSN`
+  skips the PostgreSQL half with a named reason; opening a current store a
+  second time emits no DDL (`#873`).
 - Console: the entity read-out renders the cited brief instead of its raw
   `key=value` text. Known facts carry a structured `values` block, and the page
   draws a regime badge with volatility/trend/breadth/benchmark metrics, a

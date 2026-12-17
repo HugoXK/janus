@@ -147,6 +147,22 @@ def test_every_later_migration_translates_to_dialect_clean_sql(sql: str) -> None
     )
 
 
+def test_split_units_ignores_semicolons_in_comments_and_strings() -> None:
+    sql = (
+        "-- filters are LOWER(name); an index on the raw column will not serve it\n"
+        "CREATE INDEX IF NOT EXISTS idx_lower_name ON t(LOWER(name));\n"
+        "INSERT INTO t (value) VALUES ('a;b');\n"
+        "-- trailing; comment"
+    )
+
+    out = translate(sql)
+
+    assert len(out) == 2
+    assert out[0].startswith("-- filters are LOWER(name)")
+    assert "CREATE INDEX IF NOT EXISTS idx_lower_name ON t(LOWER(name));" in out[0]
+    assert out[1] == "INSERT INTO t (value) VALUES ('a;b');"
+
+
 def test_translation_is_deterministic_and_order_preserving() -> None:
     v9 = next(migration.sql for migration in MIGRATIONS if migration.version == 9)
     three = [

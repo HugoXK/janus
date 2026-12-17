@@ -20,9 +20,16 @@ at the requested `as_of` time.**
 
 ### Postgres bootstrap
 
-`scripts/postgres_bootstrap.py` makes the v1 DDL runnable on Postgres without
-changing the store engine: `MIGRATIONS[0]` plus `schema_migrations`. v2+ carry
-SQLite-only `AUTOINCREMENT`, pragmas and triggers and are out of scope.
+`scripts/postgres_bootstrap.py` makes the v1 DDL runnable on Postgres as a
+standalone artifact: `MIGRATIONS[0]` plus `schema_migrations`. The store's own
+migrations now cover Postgres too: opening `JanusStore("postgresql://…")` runs
+`apply_migrations`, which translates every pending migration (v1–v24) through
+`janus.memory.postgres_ddl.translate` and records it in `schema_migrations`.
+A second open of a current store issues no DDL. The same store contract suite
+(`tests/test_store_contract.py`) runs on SQLite and PostgreSQL; without
+`JANUS_TEST_PG_DSN` the PostgreSQL half skips with the named reason
+`JANUS_TEST_PG_DSN not set: postgres half not run`, and CI's required
+`postgres` job runs it against a `postgres:16` service.
 
 ```bash
 python scripts/postgres_bootstrap.py --emit > janus-v1.sql
@@ -828,4 +835,8 @@ output targets PostgreSQL 11+ (`GENERATED … AS IDENTITY` needs 10,
 `EXECUTE FUNCTION` needs 11).
 
 It is a pure function over text: `MIGRATIONS` stays the single source of truth
-for the schema, and nothing here connects to a database.
+for the schema, and nothing here connects to a database. `apply_migrations`
+calls it for format-style connections (Postgres), splitting statements without
+treating semicolons inside `--`/`/* */` comments or quoted strings as
+separators; the `postgres` CI job exercises migration v1–v24 and the store
+contract on both engines.
