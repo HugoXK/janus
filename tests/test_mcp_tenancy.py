@@ -39,6 +39,10 @@ TOKENS = {
     ]
 }
 
+# #892: a configured password-bearing JANUS_DSN must never reach adoption output.
+_DSN = "postgresql://u:hunter2@db.example:5432/janus"
+_REDACTED_DSN = "postgresql://db.example:5432/janus"
+
 
 def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caller: str) -> Path:
     """Put the process in isolated mode as ``caller`` and return the home."""
@@ -481,3 +485,82 @@ def test_adopt_refuses_a_source_that_is_not_a_janus_store(tmp_path: Path) -> Non
     assert caught.value.code == "tenant_source_invalid"
     assert not (tmp_path / "callers").exists()
     assert not list(tmp_path.glob(".tenant-adopt-*"))
+
+
+# -- #892: adoption errors never echo a DSN's password -----------------------
+
+
+def test_adopt_redacts_a_dsn_source_in_the_tenancy_error(tmp_path: Path) -> None:
+    from janus.mcp.tenancy import adopt_caller_store
+
+    cases = [
+        (_DSN, _REDACTED_DSN),
+        ("postgresql://db.example/db?password=hunter2", "postgresql://db.example/db"),
+    ]
+    for source, redacted in cases:
+        with pytest.raises(TenancyError) as caught:
+            adopt_caller_store(tmp_path, "alice", source, dry_run=True)
+        assert caught.value.code == "tenant_source_missing"
+        payload = caught.value.to_dict()
+        assert "hunter2" not in payload["detail"]
+        assert source not in payload["detail"]
+        assert redacted in payload["detail"]
+        assert not (tmp_path / "callers").exists()
+
+
+def test_adopt_missing_plain_file_keeps_the_original_path(tmp_path: Path) -> None:
+    from janus.mcp.tenancy import adopt_caller_store
+
+    missing = tmp_path / "nope.db"
+    with pytest.raises(TenancyError) as caught:
+        adopt_caller_store(tmp_path, "alice", missing, dry_run=True)
+    assert caught.value.code == "tenant_source_missing"
+    assert str(missing) in caught.value.detail
+    assert not (tmp_path / "callers").exists()
+
+
+def test_adopt_cli_default_source_redacts_a_configured_dsn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_DSN", _DSN)
+
+    result = CliRunner().invoke(
+        app, ["mcp", "tenant", "adopt", "--caller", "abc", "--dry-run"]
+    )
+
+    assert result.exit_code != 0
+    text = result.output + (getattr(result, "stderr", "") or "")
+    assert "tenant_source_missing" in text
+    assert "hunter2" not in text
+    assert _DSN not in text
+    assert _REDACTED_DSN in text
+    assert not (tmp_path / "home" / "callers").exists()
+
+
+def test_adopt_cli_explicit_dsn_source_is_redacted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from janus.cli import app
+
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("JANUS_DSN", raising=False)
+
+    result = CliRunner().invoke(
+        app,
+        ["mcp", "tenant", "adopt", "--caller", "abc", "--from", _DSN, "--dry-run"],
+    )
+
+    assert result.exit_code != 0
+    text = result.output + (getattr(result, "stderr", "") or "")
+    assert "tenant_source_missing" in text
+    assert "hunter2" not in text
+    assert _DSN not in text
+    assert _REDACTED_DSN in text
+    assert not (tmp_path / "home" / "callers").exists()

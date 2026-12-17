@@ -438,6 +438,16 @@ def adopt_caller_store(
     """
 
     target = caller_store_target(home, caller_id)
+    if isinstance(source, str) and "://" in source:
+        # A configured JANUS_DSN reaches adoption as its default source (#892).
+        # Adoption copies an existing SQLite file, so a URL can never be one;
+        # refuse it before Path() and keep the credential out of the detail.
+        from ..config import _redacted_dsn
+
+        raise TenancyError(
+            "tenant_source_missing",
+            f"no store at {_redacted_dsn(source)}: adoption copies an existing database",
+        )
     source_path = Path(source).expanduser()
     if not source_path.is_file():
         raise TenancyError(
