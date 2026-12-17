@@ -152,3 +152,52 @@ def test_doctor_json_is_machine_readable(tmp_path, monkeypatch) -> None:
     assert payload["panels"]["panel:sector"] is None
     assert payload["data_extra"]["name"] == "yfinance"
     assert payload["serve_auth"] in {"env", "generated"}
+
+
+_DSN = "postgresql://u:hunter2@db.example:5432/janus"
+_REDACTED_DSN = "postgresql://db.example:5432/janus"
+
+
+def test_doctor_redacts_a_configured_dsn_password(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_DSN", _DSN)
+
+    def fake_open_store(_db: object) -> JanusStore:
+        return JanusStore(tmp_path / "fake.db")
+
+    monkeypatch.setattr("janus.cli._open_store", fake_open_store)
+
+    text = runner.invoke(app, ["doctor", "--as-of", CUT_ISO])
+    assert text.exit_code == 0, text.output
+    assert f"database:      {_REDACTED_DSN}" in text.output
+    assert "db.example:5432" in text.output
+    assert "hunter2" not in text.output
+    assert _DSN not in text.output
+
+    payload = runner.invoke(app, ["doctor", "--as-of", CUT_ISO, "--json"])
+    assert payload.exit_code == 0, payload.output
+    data = json.loads(payload.output)
+    assert data["database"] == _REDACTED_DSN
+    assert "db.example:5432" in payload.output
+    assert "hunter2" not in payload.output
+    assert _DSN not in payload.output
+
+
+def test_doctor_keeps_an_explicit_db_verbatim_with_a_dsn_configured(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_DSN", _DSN)
+    path = tmp_path / "janus.db"
+
+    text = runner.invoke(app, ["doctor", "--db", str(path), "--as-of", CUT_ISO])
+    assert text.exit_code == 0, text.output
+    assert f"database:      {path}" in text.output
+    assert "hunter2" not in text.output
+
+    payload = runner.invoke(
+        app, ["doctor", "--db", str(path), "--as-of", CUT_ISO, "--json"]
+    )
+    assert payload.exit_code == 0, payload.output
+    assert json.loads(payload.output)["database"] == str(path)
+    assert "hunter2" not in payload.output
