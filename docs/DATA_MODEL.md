@@ -367,9 +367,27 @@ fabricated middle score.
 `next_poll_interval(score, consecutive_failures)` is the backoff a caller may
 apply: it starts at 300 seconds for a perfect score, grows toward 86 400 seconds
 as the score falls, doubles per consecutive failure (capped at 2⁸), is clamped to
-300–86 400 seconds, and returns integer seconds. Nothing in this slice changes
-the scheduler's cadence; the interval is a pure function for a follow-up call
-site.
+300–86 400 seconds, and returns integer seconds.
+
+`consecutive_failures(runs, as_of=...)` is the trailing failure streak over the
+same countable runs `sources health` reads. A success is the score's success
+rule (`completed`, `failed == 0`, `fetched > 0`); every other countable run — a
+`partial`, `failed`, or `refused` run, or an empty `completed` run — is a
+failure. A source with no countable run gives `None`, never `0`.
+
+`IngestionScheduler.poll_plan(as_of=...)` is the interval's production call site;
+`janus sources poll-plan --as-of <ISO> [--db <path>] [--json]` prints its plan,
+read-only (no store writes, no network, no polling loop is wired yet). One row
+per known source, sorted by `source`, carries `source`, `status`, `score`,
+`consecutive_failures`, `interval_seconds`, `next_poll_at`, and `due`.
+`next_poll_at` is the last countable run's `finished_at` plus
+`interval_seconds`, as UTC ISO-8601 (`+00:00`); `due` is `as_of >=
+next_poll_at` (the boundary counts as due). The plan is recomputed from the
+stored runs at every read, never cached. A source `sources health --json`
+reports as `insufficient data` (no countable run, only empty completed runs, or
+a source `load_runs` marks invalid) has `status=insufficient data` and null
+(`n/a` in text) for every other field — never a fabricated `0`, `100`, or
+300-second interval.
 
 ### Macro releases and vintages (#113)
 

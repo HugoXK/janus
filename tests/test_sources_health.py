@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -14,8 +14,10 @@ from janus.data.health import (
     SourceHealth,
     SourceHealthError,
     SourceRun,
+    consecutive_failures,
     freshness_slo,
     health_score,
+    load_runs,
     next_poll_interval,
     source_freshness,
 )
@@ -121,6 +123,10 @@ def _seed(path: Path) -> Path:
 
 def _invoke(path: Path, *args: str):
     return runner.invoke(app, ["sources", "health", "--db", str(path), *args])
+
+
+def _poll_plan(path: Path, *args: str):
+    return runner.invoke(app, ["sources", "poll-plan", "--db", str(path), *args])
 
 
 def test_scores_are_ordered_and_componentized(tmp_path: Path) -> None:
@@ -554,3 +560,133 @@ def test_source_freshness_is_unknown_without_a_completed_run(tmp_path: Path) -> 
             "last_success_age_hours": None,
         }
     ]
+
+
+# --- #917: scheduler poll plan and the streak producer ----------------------
+
+
+def test_poll_plan_streak_production(tmp_path: Path) -> None:
+    store = JanusStore(tmp_path / "janus.db")
+    cases = {
+        "streak-two": [("completed", 10, 0), ("partial", 10, 5), ("failed", 0, 1)],
+        "reset-zero": [("completed", 10, 0), ("partial", 10, 5), ("completed", 10, 0)],
+        "empty-after": [("completed", 10, 0), ("completed", 0, 0)],
+        "all-failed": [("failed", 0, 1), ("failed", 0, 1)],
+    }
+    for source, runs in cases.items():
+        for i, (status, fetched, failed) in enumerate(runs):
+            _run_row(
+                store,
+                f"{source}-{i}",
+                source,
+                f"2026-02-09T{17 + i:02d}:00:00+00:00",
+                f"2026-02-09T{18 + i:02d}:00:00+00:00",
+                status,
+                fetched=fetched,
+                failed=failed,
+            )
+    _observation(store, "unseen", datetime(2026, 1, 1, tzinfo=timezone.utc))
+    result = _poll_plan(tmp_path / "janus.db", "--as-of", AS_OF, "--json")
+    assert result.exit_code == 0, result.output
+    rows = {row["source"]: row for row in json.loads(result.output)}
+    assert rows["streak-two"]["consecutive_failures"] == 2
+    assert rows["reset-zero"]["consecutive_failures"] == 0
+    assert rows["empty-after"]["consecutive_failures"] == 1
+    failed = rows["all-failed"]
+    assert failed["consecutive_failures"] == 2
+    assert isinstance(failed["score"], (int, float))
+    assert isinstance(failed["interval_seconds"], int) and failed["interval_seconds"] > 0
+    unseen = rows["unseen"]
+    assert unseen["status"] == "insufficient data"
+    assert unseen["consecutive_failures"] is None
+    assert unseen["interval_seconds"] is None and unseen["due"] is None
+
+
+def test_poll_plan_recomputes_at_as_of_and_hides_unusable_rows(tmp_path: Path) -> None:
+    path = tmp_path / "janus.db"
+    store = JanusStore(path)
+    _run_row(store, "ok-good", "ok", "2026-02-09T19:00:00+00:00", "2026-02-09T20:00:00+00:00", "completed", fetched=10)
+    _run_row(store, "ok-fail", "ok", "2026-02-09T20:00:00+00:00", "2026-02-09T21:00:00+00:00", "failed", failed=1)
+    _run_row(store, "ok-late", "ok", "2026-02-09T23:30:00+00:00", "2026-02-10T06:00:00+00:00", "failed", failed=1)
+    _run_row(store, "ok-busy", "ok", "2026-02-09T23:00:00+00:00", None, "running")
+    _run_row(store, "empty-run", "empty", "2026-02-09T22:00:00+00:00", "2026-02-09T23:00:00+00:00", "completed")
+    _run_row(store, "bad-row", "invalid", "2026-02-09T22:00:00+00:00", "2026-02-09T23:00:00+00:00", "completed", counts="{}")
+    plans = []
+    for clock in ("2026-02-10T00:00:00Z", "2026-02-10T03:00:00Z"):
+        result = _poll_plan(path, "--as-of", clock, "--json")
+        assert result.exit_code == 0, result.output
+        rows = {row["source"]: row for row in json.loads(result.output)}
+        stamp = datetime.fromisoformat(clock.replace("Z", "+00:00"))
+        runs = load_runs(store, as_of=stamp).runs["ok"]
+        health = health_score(runs, as_of=stamp, source="ok")
+        streak = consecutive_failures(runs, as_of=stamp)
+        row = rows["ok"]
+        assert streak == 1 and row["consecutive_failures"] == 1
+        assert row["score"] == pytest.approx(health.score)
+        assert row["status"] == health.status
+        assert row["interval_seconds"] == next_poll_interval(health.score, streak)
+        assert row["next_poll_at"] == (
+            runs[-1].finished_at + timedelta(seconds=row["interval_seconds"])
+        ).isoformat()
+        for name in ("empty", "invalid"):
+            bad = rows[name]
+            assert bad["status"] == "insufficient data"
+            assert bad["score"] is None and bad["consecutive_failures"] is None
+            assert bad["interval_seconds"] is None and bad["next_poll_at"] is None
+            assert bad["due"] is None
+        plans.append(rows)
+    assert plans[0]["ok"]["consecutive_failures"] == plans[1]["ok"]["consecutive_failures"]
+    assert plans[0]["ok"]["score"] != plans[1]["ok"]["score"]
+    assert plans[0]["ok"]["interval_seconds"] != plans[1]["ok"]["interval_seconds"]
+    line = next(
+        line for line in _poll_plan(path, "--as-of", "2026-02-10T00:00:00Z").output.splitlines()
+        if line.startswith("empty ")
+    )
+    assert line == (
+        "empty status=insufficient data score=n/a consecutive_failures=n/a "
+        "interval_seconds=n/a next_poll_at=n/a due=n/a"
+    )
+
+
+def test_poll_plan_cli_is_deterministic_and_read_only(tmp_path: Path) -> None:
+    first = _seed(tmp_path / "one.db")
+    first_store = JanusStore(first)
+    second = JanusStore(tmp_path / "two.db")
+    source_rows = first_store.connection.execute(
+        "SELECT id, source, started_at, finished_at, status, counts FROM ingestion_run ORDER BY id DESC"
+    ).fetchall()
+    for row in source_rows:
+        second.connection.execute(
+            "INSERT INTO ingestion_run (id, source, started_at, finished_at, status, counts) VALUES (?, ?, ?, ?, ?, ?)",
+            tuple(row),
+        )
+    second.connection.commit()
+    _observation(second, "never", datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+    def counts(store: JanusStore) -> list[int]:
+        return [
+            store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("ingestion_run", "observation")
+        ]
+
+    before = (counts(first_store), counts(second))
+    one = _poll_plan(first, "--as-of", AS_OF, "--json")
+    two = _poll_plan(tmp_path / "two.db", "--as-of", AS_OF, "--json")
+    assert one.exit_code == 0, one.output
+    assert one.stdout == two.stdout
+    rows = json.loads(one.output)
+    keys = {"source", "status", "score", "consecutive_failures", "interval_seconds", "next_poll_at", "due"}
+    assert [row["source"] for row in rows] == sorted(row["source"] for row in rows)
+    assert all(set(row) == keys for row in rows)
+    text_one = _poll_plan(first, "--as-of", AS_OF)
+    text_two = _poll_plan(tmp_path / "two.db", "--as-of", AS_OF)
+    assert text_one.stdout == text_two.stdout
+    names = [line.split()[0] for line in text_one.output.splitlines() if line]
+    assert names == sorted(names)
+    assert (counts(first_store), counts(second)) == before
+    naive = _poll_plan(first, "--as-of", "2026-02-10T00:00:00")
+    assert naive.exit_code == 2 and "--as-of" in naive.output
+    JanusStore(tmp_path / "empty.db")
+    missing = _poll_plan(tmp_path / "empty.db", "--as-of", AS_OF)
+    assert missing.exit_code == 3
+    assert "insufficient data — no sources at or before 2026-02-10T00:00:00Z" in missing.output

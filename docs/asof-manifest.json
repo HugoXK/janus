@@ -518,6 +518,9 @@
   "sources health": {
     "as_of": "--as-of"
   },
+  "sources poll-plan": {
+    "as_of": "--as-of"
+  },
   "spans list": {
     "time_free": "List exact source spans for one observation \u2014 span bookkeeping reads the ledger whole, not at one instant"
   },
