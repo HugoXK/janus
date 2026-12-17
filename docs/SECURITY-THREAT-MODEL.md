@@ -22,8 +22,8 @@ not a cross-party identity system, and its rows below say so.
 ## Surface: MCP tools and resources
 
 `core/janus/mcp/server.py` wraps `core/janus/mcp/service.py` in a `FastMCP`
-server launched over stdio. 38 tools are registered (including two admin
-approval tools); six resources are read-only. Since JAN-143 (#151) every
+server launched over stdio. 39 tools are registered (including two admin
+approval tools); eleven resources are read-only. Since JAN-143 (#151) every
 registration declares a scope in `core/janus/mcp/auth.py` and enforcement lives
 in the service layer, so calling the service directly is denied as well.
 
@@ -165,8 +165,9 @@ HMAC-SHA256, records an append-only `share_audit` row, and stores the envelope.
 The signed body includes the request id, kind, as-of, snapshot hash, payload
 hash, payload, and the approver identity/time, so an envelope cannot be moved
 to another request or made to claim another approver. Verification requires the
-expected request id. The CLI exposes `janus share request|approve|reject|list|verify`;
-the secret comes from `JANUS_SHARE_SECRET` and is never stored in the repository.
+expected request id. The CLI exposes `janus share request|approve|reject|list|verify|accept`,
+and the file gate below exposes the gate subcommands; the secret comes from
+`JANUS_SHARE_SECRET` and is never stored in the repository.
 
 The file-based bundle path is the asymmetric one and is pinned by tests: a
 `BundleRequest` carries `spec_version`, a nonce and an expiry, is signed with the
@@ -188,7 +189,7 @@ unknown signer and `4` bad signature, expired, replayed or snapshot mismatch.
 | A shared bundle is modified in transit or at rest | The recipient reasons over forged history | Canonical payload hash plus HMAC-SHA256 signature, checked by `ShareSigner.verify`, bound to the request id | implemented | Symmetric HMAC is only as strong as secret distribution |
 | Sender or recipient identity is spoofed | A recipient trusts a bundle from the wrong party | Bundle path: Ed25519 signature plus a fingerprint-pinned trust anchor; the carried fingerprint must be derived from the signing key. HMAC path: envelope carries `identity.key_id` and `approval.approved_by` is inside the signature | implemented (bundle) / partial (HMAC) | No published key directory or bot-social handle binding yet; HMAC is symmetric |
 | An old, previously valid envelope is replayed | Stale or withdrawn forecasts are presented as current | Bundle path: 24h `expires_at` plus a nonce and an append-only accepted-nonce log, so a second `accept` returns `replayed`; sign refuses an expired approval. The nonce check and the `accepted` line it authorises are one critical section under an exclusive `flock` on `<log>.lock`, so concurrent accepts cannot both see the nonce as absent. HMAC path (#460): `build_envelope` signs a `nonce` (uuid4 hex) and an `expires_at` (24h `APPROVAL_WINDOW`, strictly after `approved_at`), `ShareSigner.check` returns `valid`/`expired`/`invalid_signature`/`malformed` with the signature checked before the clock, and `ShareService.accept` writes the nonce into `share_nonce` (`nonce` primary key, `BEFORE UPDATE`/`BEFORE DELETE` abort triggers) in the same transaction as its `share_audit` `accepted` row — so a second accept is `replayed`, including across processes, and denials write nothing. | implemented | The HMAC nonce store is local SQLite, so the same OS user can drop the triggers and rewrite it, exactly like the audit chain; a log deleted on the bundle side loses the same store. An envelope issued before #460 has no nonce and is refused as `malformed`, so it has to be re-issued rather than accepted once more |
-| An approval is bypassed or raced | A change that should need sign-off is applied anyway | Bundle path: `sign_approved` refuses unless the request is in `.approved/` and unexpired; a second decision raises; a rejection writes no bundle. HMAC path: one `UPDATE ... WHERE status = 'pending'` | implemented (bundle) / partial (HMAC) | A local process can still write `.approved/<id>.json` by hand; the signature then names the operator's own key |
+| An approval is bypassed or raced | A change that should need sign-off is applied anyway | Bundle path: `sign_approved` refuses unless the request is in `.approved/` and unexpired; a second decision raises; a rejection writes no bundle. `approve` writes a signed approval stamp (`.approved/<id>.approval.json`, `core/janus/share/approval.py`) binding the request id, nonce, snapshot hash, approver, decision time, expiry and any self-approval override, and `sign_approved` requires that stamp; `janus share gate accept --approval PATH` verifies the stamp's signature, expiry and bindings when `--approval` is passed (without it, acceptance keeps its previous behaviour). HMAC path: one `UPDATE ... WHERE status = 'pending'` | implemented (bundle) / partial (HMAC) | A local process can still write `.approved/<id>.json` and its approval stamp by hand; the signature then names the operator's own key, and `gate accept` without `--approval` does not verify the stamp |
 | The audit trail is edited or deleted | The local record of who approved what is unreliable | Bundle path: append-only JSONL, `O_APPEND` + fsync per line, `O_NOFOLLOW` and `0600` so a planted link cannot redirect an append; every transition's append takes the same `flock` as the replay check, so a `requested`/`approved`/`rejected`/`signed` line cannot land inside another process's tail repair; bundles and requests are written `mkstemp` + `os.replace` at `0600` in `0700` directories. HMAC path: `share_audit` has `BEFORE UPDATE`/`BEFORE DELETE` triggers that abort | implemented | Neither log is a signed ledger; a same-user process can truncate the JSONL file |
 | Sharing leaks licensed data or provider keys | Terms-of-service breach or credential leak | Two boundaries, in order. Licensing: `guard_outbound()` refuses a payload whose named sources are not exportable. Credentials: `core/janus/share/redact.py` refuses a payload carrying a credential-shaped field before the `share_request` INSERT and again before `approve()` signs, under four closed rules — key name (`api_key`, `token`, `client_secret`, `x-api-key`, `*_api_key`, …), a value equal to or containing a configured provider value, a known token shape (GitHub, OpenAI, AWS, Slack, PEM), and nothing else. The refusal names paths, never values, and leaves no `share_request` row and no `share_audit` event | implemented (payload boundary) / partial (delivery) | The rules are name- and shape-based, so an unlabelled secret with no recognisable shape and no matching configured value still passes; the signature covers whatever was let through |
 
@@ -232,9 +233,17 @@ command performs it.
 
 - The HMAC signer is a local baseline, not a cross-party identity system. Do not
   describe a verified envelope as proof of a remote human identity.
-- Replay protection is implemented for the signed-bundle path only (nonce plus
-  the append-only audit log); the HMAC envelope path still has no nonce or
-  expiry. Revocation is not implemented on either path.
+- Replay protection is implemented on both paths. The signed-bundle path relies
+  on the bundle nonce plus the append-only accepted-nonce log; the HMAC envelope
+  path relies on the signed `nonce` and 24h `expires_at` checked by
+  `ShareSigner.check` (`core/janus/share/signing.py:96-150,157-237`) with the
+  nonce recorded in `share_nonce` by `ShareService.accept`
+  (`core/janus/share/service.py:288-344`); see the replay row in the table above.
+  The remaining limits are that both replay stores are local (on the HMAC path
+  the same OS user can drop the SQLite triggers and rewrite the store; on the
+  bundle path deleting the log loses its nonces) and that an envelope issued
+  before #460 has no nonce and is refused as `malformed`.
+  Revocation is not implemented on either path.
 - Any future asymmetric signer must keep the same envelope fields (request id,
   approver, approval time) and update this document in the same change; the
   signature must never be reduced to a payload-only attestation.

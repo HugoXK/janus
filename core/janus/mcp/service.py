@@ -598,6 +598,22 @@ class JanusService:
         )
         return _dump(thesis)
 
+    def feature_catalog(self, as_of: str | datetime) -> dict[str, Any]:
+        """The feature catalog as it stood at the required, timezone-aware cut.
+
+        One implementation for the ``janus_feature_catalog`` tool, the
+        ``janus://features`` resource and ``janus features catalog``: the
+        catalog's own visibility rule (recorded at or before the cut, not yet
+        deprecated) is not reimplemented here. The cut is strict because a
+        catalog view is defined by its instant; a naive or unparseable stamp is
+        refused by name rather than read as UTC.
+        """
+
+        self.require_read("janus_feature_catalog")
+        from ..analysis.feature_catalog import FeatureCatalog
+
+        return FeatureCatalog(self.store).catalog(_strict_time(as_of))
+
     def list_theses(
         self,
         limit: Optional[int] = None,

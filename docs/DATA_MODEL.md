@@ -256,9 +256,10 @@ From the terminal:
 Exit codes: `0` success; `2` an input error — a naive `--as-of` without an
 offset, an empty `description`/`owner`/`lineage`, a non-positive SLO; `3` a
 domain state — unknown name, unknown version, deprecated, or stale under
-`--require-fresh`. The MCP tool (`janus_feature_catalog`) and the `janus://features`
-resource are a follow-up; this slice is the read surface and the Python
-`record()` write path.
+`--require-fresh`. The MCP tool `janus_feature_catalog` (required `as_of`) and
+the `janus://features` resource return the same payload as `janus features
+catalog --as-of ISO --json`; `janus features entry` stays CLI-only in this
+slice.
 
 ### `audit_entry` / `audit_meta`
 
