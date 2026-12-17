@@ -22,6 +22,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
 
+from ..markets import resolve_market
 from ..memory.models import ObservationKind
 from ..memory.store import JanusStore
 from .bars import require_daily_bar
@@ -208,15 +209,23 @@ def build_market_features(
     benchmark: Optional[str] = None,
     universe: Optional[Sequence[str]] = None,
     indices: Optional[Sequence[tuple[str, str]]] = None,
+    market: str = "XNYS",
 ) -> FeatureBuild:
     """A market vector: regime label, breadth, volatility and index levels.
 
     ``breadth`` is measured over the symbols the operator names, so a one-name
     universe is truthfully 0% or 100%, not a fabricated cross-section. Index
     levels are each symbol's last visible close; they are levels of *that*
-    symbol, which is why the label is explicit rather than inferred.
+    symbol, which is why the label is explicit rather than inferred. ``market``
+    is normalized through :func:`janus.markets.resolve_market` and stored as the
+    MIC; an unknown value is refused naming the input, the known codes and the
+    ``as_of`` date.
     """
 
+    try:
+        resolved = resolve_market(market)
+    except ValueError as exc:
+        raise ValueError(f"{exc}; as_of {as_of.date().isoformat()}") from exc
     bench_symbol = benchmark or DEFAULT_BENCHMARK
     bench_frame = price_frame(store, bench_symbol, as_of)
     _require_history(bench_frame, f"benchmark {bench_symbol!r}", as_of, MIN_MARKET_OBSERVATIONS)
@@ -283,6 +292,7 @@ def build_market_features(
         levels[label] = round(close, 6)
 
     features: dict[str, Any] = {
+        "market": resolved.mic,
         "regime": regime,
         "breadth": {"percent_above_ma": round(breadth_now, 6)},
         "volatility": volatility,
@@ -368,12 +378,19 @@ def build_features(
     universe: Optional[Sequence[str]] = None,
     indices: Optional[Sequence[tuple[str, str]]] = None,
     sectors: Optional[Sequence[tuple[str, str]]] = None,
+    market: str = "XNYS",
 ) -> FeatureBuild:
     """Dispatch on the entity id: two panel ids, everything else is a stock."""
 
     if entity_id == MARKET_PANEL_ENTITY:
         return build_market_features(
-            store, as_of, benchmark=benchmark, universe=universe, indices=indices
+            store, as_of, benchmark=benchmark, universe=universe, indices=indices,
+            market=market,
+        )
+    if market != "XNYS":
+        raise ValueError(
+            f"market {market!r} is only valid for {MARKET_PANEL_ENTITY}, "
+            f"not entity {entity_id!r}"
         )
     if entity_id == SECTOR_PANEL_ENTITY:
         return build_sector_features(store, as_of, benchmark=benchmark, sectors=sectors)

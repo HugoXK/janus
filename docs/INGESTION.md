@@ -194,7 +194,7 @@ starts the console; the commands below are the explicit form.
 # The market panel: regime, breadth over --universe, volatility, index levels.
 janus features materialize --from-store --entity-id panel:market \
   --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY \
-  --universe SPY,QQQ,IWM
+  --universe SPY,QQQ,IWM --market XNYS
 
 # The sector rotation map: 11 SPDR ETFs by default, or repeat --sector.
 janus features materialize --from-store --entity-id panel:sector \
@@ -205,6 +205,12 @@ janus features materialize --from-store --entity-id panel:sector \
 janus features materialize --from-store --entity-id ACME \
   --as-of 2026-12-08T00:00:00+00:00 --benchmark SPY
 ```
+
+`--market` labels the panel's MIC: it defaults to `XNYS` and accepts `XSHG` or
+`XHKG` (aliases such as `HKEX` normalize to their MIC), so a panel built from
+A-share or HK rows is not rendered as the US market. It is valid only with
+`--from-store --entity-id panel:market`; an unknown code exits 2 and names the
+known codes and the `as_of` date.
 
 The build only sees rows with `published_at <= --as-of`. Re-running the same
 instant over the same rows is idempotent (same `features_hash` and
