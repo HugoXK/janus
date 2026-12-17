@@ -7068,6 +7068,21 @@ def _health_line(health) -> str:
     )
 
 
+def _poll_plan_line(row) -> str:
+    def number(value, spec: str) -> str:
+        return "n/a" if value is None else format(value, spec)
+
+    due = "n/a" if row["due"] is None else ("true" if row["due"] else "false")
+    return (
+        f"{row['source']} status={row['status']} "
+        f"score={number(row['score'], '.6f')} "
+        f"consecutive_failures={number(row['consecutive_failures'], 'd')} "
+        f"interval_seconds={number(row['interval_seconds'], 'd')} "
+        f"next_poll_at={row['next_poll_at'] if row['next_poll_at'] is not None else 'n/a'} "
+        f"due={due}"
+    )
+
+
 @sources_app.command("health")
 def sources_health(
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
@@ -7108,6 +7123,39 @@ def sources_health(
         return
     for item in health:
         typer.echo(_health_line(item))
+
+
+@sources_app.command("poll-plan")
+def sources_poll_plan(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    db: Optional[str] = typer.Option(None, help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Plan each source's next poll from its ingestion runs (read-only)."""
+
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    from .data.scheduler import IngestionScheduler
+
+    try:
+        plan = IngestionScheduler(store).poll_plan(as_of=stamp)
+    except SourceHealthError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if not plan:
+        typer.echo(
+            "error: insufficient data — no sources at or before "
+            f"{stamp.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+    if as_json:
+        _emit_json(plan)
+        return
+    for row in plan:
+        typer.echo(_poll_plan_line(row))
+
+
 @macro_app.command("calendar")
 def macro_calendar_command(
     start: str = typer.Option(..., "--from", help="First release date, inclusive (YYYY-MM-DD)"),

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from janus.data.base import DataSource, DataUnavailable
+from janus.data.health import next_poll_interval
 from janus.data.licensing import BUILTIN_POSTURES, LicenseDecision, LicensePosture
 from janus.data.scheduler import IngestionScheduler
 from janus.memory.models import Observation, ObservationKind
@@ -895,3 +896,38 @@ def test_store_failure_event_separates_store_failed_from_dead_letters(
     assert complete["stored"] == 0
     assert result.store_failed == 1
     assert result.dead_letters == 0
+
+
+def test_poll_plan_is_sorted_and_recomputes_due_boundaries() -> None:
+    store = JanusStore(":memory:")
+    store.connection.executemany(
+        "INSERT INTO ingestion_run (id, source, started_at, finished_at, status, counts) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("a1", "beta", "2026-02-09T22:00:00+00:00", "2026-02-09T23:00:00+00:00", "completed", '{"fetched":10,"failed":0}'),
+            ("a2", "alpha", "2026-02-09T23:58:00+00:00", "2026-02-09T23:59:00+00:00", "completed", '{"fetched":10,"failed":0}'),
+            ("a3", "beta", "2026-02-09T23:00:00+00:00", "2026-02-09T23:30:00+00:00", "completed", '{"fetched":10,"failed":0}'),
+        ],
+    )
+    store.connection.commit()
+    scheduler = IngestionScheduler(store)
+    last_finished = {
+        "alpha": datetime(2026, 2, 9, 23, 59, tzinfo=timezone.utc),
+        "beta": datetime(2026, 2, 9, 23, 30, tzinfo=timezone.utc),
+    }
+    for clock, want_due in (
+        (datetime(2026, 2, 10, 0, 0, tzinfo=timezone.utc), {"alpha": False, "beta": True}),
+        (datetime(2026, 2, 10, 6, 0, tzinfo=timezone.utc), {"alpha": True, "beta": True}),
+    ):
+        plan = scheduler.poll_plan(as_of=clock)
+        assert [row["source"] for row in plan] == ["alpha", "beta"]
+        for row in plan:
+            assert row["interval_seconds"] == next_poll_interval(
+                row["score"], row["consecutive_failures"]
+            )
+            expected_next = last_finished[row["source"]] + timedelta(
+                seconds=row["interval_seconds"]
+            )
+            assert row["next_poll_at"] == expected_next.isoformat()
+            assert row["due"] == (clock >= expected_next)
+        assert {row["source"]: row["due"] for row in plan} == want_due

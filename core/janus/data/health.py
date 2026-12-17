@@ -312,6 +312,35 @@ def health_score(
     )
 
 
+def consecutive_failures(runs: Iterable[SourceRun], *, as_of: datetime) -> Optional[int]:
+    """Length of the trailing failure streak among the countable runs at ``as_of``.
+
+    A run counts exactly when ``load_runs`` would count it: it has started and
+    finished no later than ``as_of`` and is not ``running``. A success is the
+    score's success rule — ``completed`` with zero failures and at least one
+    fetched row; every other countable run (``partial``, ``failed``, ``refused``,
+    or an empty ``completed`` run) is a failure. Returns ``None`` when there is
+    no countable run, never ``0``: an unseen source has no streak to back off.
+    """
+
+    _aware(as_of, "as_of")
+    clock = as_of.astimezone(timezone.utc)
+    streak = 0
+    seen = False
+    for run in runs:
+        if run.status == "running" or run.finished_at is None or run.started_at > clock:
+            continue
+        _aware(run.finished_at, f"{run.source} finished_at")
+        if run.finished_at > clock:
+            continue
+        seen = True
+        if run.status == "completed" and run.failed == 0 and run.fetched > 0:
+            streak = 0
+        else:
+            streak += 1
+    return streak if seen else None
+
+
 def freshness_target_hours(source: str) -> float:
     """The documented freshness target for a source, in hours."""
 

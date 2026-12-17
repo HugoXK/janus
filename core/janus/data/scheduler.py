@@ -5,7 +5,8 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import uuid4
 
 from ..config import Settings
@@ -15,6 +16,13 @@ from ..memory.models import Observation, utcnow
 from ..memory.store import JanusStore
 from ..telemetry import span
 from .base import DataSource
+from .health import (
+    consecutive_failures,
+    health_score,
+    insufficient_health,
+    load_runs,
+    next_poll_interval,
+)
 from .licensing import LicenseRefusal, record_refusal, refusal_for
 
 
@@ -90,6 +98,48 @@ class IngestionScheduler:
             if refusal is not None:
                 return self._refuse(source, end, refusal)
             return self._run(source, entities, start, end, run_id)
+
+    def poll_plan(self, *, as_of: datetime) -> list[dict[str, Any]]:
+        """Read-only next-poll plan per source at ``as_of``.
+
+        One row per known source, sorted by ``source``, from the same countable
+        runs ``sources health`` reads. ``score`` and ``status`` are the health
+        score at the clock; the trailing failure streak comes from the score's
+        success rule; ``next_poll_at`` is the last countable run's
+        ``finished_at`` plus the interval. Nothing is persisted or cached, so a
+        later read recomputes the plan instead of reusing an earlier one. A
+        source with insufficient data keeps every other field ``None``.
+        """
+
+        loaded = load_runs(self.store, as_of=as_of)
+        clock = as_of.astimezone(timezone.utc)
+        rows: list[dict[str, Any]] = []
+        for source in loaded.sources:
+            runs = list(loaded.runs.get(source, []))
+            health = (
+                insufficient_health(source)
+                if source in loaded.invalid
+                else health_score(runs, as_of=clock, source=source)
+            )
+            streak = None if health.score is None else consecutive_failures(runs, as_of=clock)
+            row: dict[str, Any] = {
+                "source": source,
+                "status": health.status,
+                "score": health.score,
+                "consecutive_failures": streak,
+                "interval_seconds": None,
+                "next_poll_at": None,
+                "due": None,
+            }
+            finished = [run.finished_at for run in runs if run.finished_at is not None]
+            if health.score is not None and streak is not None and finished:
+                interval = next_poll_interval(health.score, streak)
+                next_at = finished[-1].astimezone(timezone.utc) + timedelta(seconds=interval)
+                row["interval_seconds"] = interval
+                row["next_poll_at"] = next_at.isoformat()
+                row["due"] = clock >= next_at
+            rows.append(row)
+        return sorted(rows, key=lambda item: item["source"])
 
     def _refuse(
         self,
