@@ -7729,6 +7729,9 @@ def features_materialize(
     benchmark: Optional[str] = typer.Option(
         None, "--benchmark", help="Benchmark symbol for relative strength (default SPY)"
     ),
+    market: Optional[str] = typer.Option(
+        None, "--market", help="Market MIC for panel:market (default XNYS)"
+    ),
     universe: Optional[str] = typer.Option(
         None,
         "--universe",
@@ -7763,10 +7766,20 @@ def features_materialize(
 
     from .analysis.bars import IntradayGrainError
     from .analysis.feature_store import FeatureConflict, FeatureStore
-    from .analysis.panel_features import build_features, materialize_build
+    from .analysis.panel_features import (
+        MARKET_PANEL_ENTITY,
+        build_features,
+        materialize_build,
+    )
     from .memory.entities import EntityIdError
 
     stamp = _as_of_option(as_of)
+    if market is not None and (
+        not from_store or entity_id != MARKET_PANEL_ENTITY
+    ):
+        raise typer.BadParameter(
+            "--market is only valid with --from-store and --entity-id panel:market"
+        )
     if from_store and features is not None:
         raise typer.BadParameter("--features and --from-store are mutually exclusive")
     if not from_store and features is None:
@@ -7789,6 +7802,7 @@ def features_materialize(
                 universe=_symbols_option(universe, "--universe"),
                 indices=_pair_options(index, "--index"),
                 sectors=_pair_options(sector, "--sector"),
+                market=market if market is not None else "XNYS",
             )
         except EntityIdError as exc:
             typer.echo(f"error [entity-id]: {exc}", err=True)

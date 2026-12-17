@@ -2193,6 +2193,7 @@ class JanusService:
             extra["drift"] = drift
         dashboard = build_market_dashboard(
             as_of=datetime.fromisoformat(snapshot["as_of"]),
+            market=features.get("market", "XNYS"),
             regime=regime,
             breadth=_panel_numbers("market", "breadth", features["breadth"]),
             volatility=_panel_numbers("market", "volatility", features["volatility"]),
