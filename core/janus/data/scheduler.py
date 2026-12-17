@@ -131,11 +131,10 @@ class IngestionScheduler:
                 "next_poll_at": None,
                 "due": None,
             }
-            if health.score is not None and streak is not None and runs:
+            finished = [run.finished_at for run in runs if run.finished_at is not None]
+            if health.score is not None and streak is not None and finished:
                 interval = next_poll_interval(health.score, streak)
-                last = runs[-1]
-                assert last.finished_at is not None
-                next_at = last.finished_at.astimezone(timezone.utc) + timedelta(seconds=interval)
+                next_at = finished[-1].astimezone(timezone.utc) + timedelta(seconds=interval)
                 row["interval_seconds"] = interval
                 row["next_poll_at"] = next_at.isoformat()
                 row["due"] = clock >= next_at

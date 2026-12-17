@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,6 +29,13 @@ from janus.memory.store import JanusStore
 runner = CliRunner()
 AS_OF = "2026-02-10T00:00:00Z"
 CLOCK = datetime(2026, 2, 10, tzinfo=timezone.utc)
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Strip ANSI styling: under CI Typer forces colour and the rich highlighter
+    splits option names into separately styled runs."""
+    return _ANSI.sub("", text)
 
 
 def _run_row(
@@ -685,7 +693,7 @@ def test_poll_plan_cli_is_deterministic_and_read_only(tmp_path: Path) -> None:
     assert names == sorted(names)
     assert (counts(first_store), counts(second)) == before
     naive = _poll_plan(first, "--as-of", "2026-02-10T00:00:00")
-    assert naive.exit_code == 2 and "--as-of" in naive.output
+    assert naive.exit_code == 2 and "--as-of" in _plain(naive.output)
     JanusStore(tmp_path / "empty.db")
     missing = _poll_plan(tmp_path / "empty.db", "--as-of", AS_OF)
     assert missing.exit_code == 3
