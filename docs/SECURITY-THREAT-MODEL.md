@@ -238,11 +238,12 @@ command performs it.
   path relies on the signed `nonce` and 24h `expires_at` checked by
   `ShareSigner.check` (`core/janus/share/signing.py:96-150,157-237`) with the
   nonce recorded in `share_nonce` by `ShareService.accept`
-  (`core/janus/share/service.py:288-344`); see the replay row in the table above.
-  The remaining limits are that both replay stores are local (on the HMAC path
-  the same OS user can drop the SQLite triggers and rewrite the store; on the
-  bundle path deleting the log loses its nonces) and that an envelope issued
-  before #460 has no nonce and is refused as `malformed`.
+  (`core/janus/share/service.py:288-344`); the matching replay row is
+  `docs/SECURITY-THREAT-MODEL.md:191` in the table above. The remaining limits
+  are that both replay stores are local and the HMAC nonce store is local
+  SQLite, which is not cryptographically trusted: the same OS user can drop the
+  triggers and rewrite it (deleting the bundle log loses its nonces), and an
+  envelope issued before #460 has no nonce and is refused as `malformed`.
   Revocation is not implemented on either path.
 - Any future asymmetric signer must keep the same envelope fields (request id,
   approver, approval time) and update this document in the same change; the
