@@ -735,10 +735,19 @@ path.
   `promote()` refuses to be called on it so a caller cannot mistake "the
   incumbent stays" for a version. The incumbent row is never mutated.
 - **Optional dependency:** the pure run never imports AgentDescent. The
-  `[evolution]` extra is the seam for an AgentDescent proposer; asking for
-  `--proposer agentdescent` without it raises
+  `[evolution]` extra is the seam for the AgentDescent proposal source; asking
+  for `--proposer agentdescent` without it raises
   `EvolutionError("dependency_missing")` with the install hint, never a
   traceback, and `import janus` is unaffected.
+- **AgentDescent is only a proposal source:** it is seeded with the incumbent's
+  canonical 9-dimension profile JSON (`SingleSlot`), sees only scenarios with
+  `resolved_at <= fitness_cut`, and its mapped result is a candidate `Persona`
+  scored by the unchanged gate on `(fitness_cut, as_of]`. The gate remains the
+  only promotion authority. The offline `run`/`propose`/`reward` callables are
+  deterministic and need no model key; a model-backed proposer is a separate
+  decision. Refusals: `agentdescent_failed`, `agentdescent_unmappable` and
+  `agentdescent_tasks_invalid` exit 2; `dependency_missing` and
+  `promotion_conflict` exit 1.
 
 ## Attribution and the luck null (v1)
 

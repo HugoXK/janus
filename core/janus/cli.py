@@ -5341,6 +5341,12 @@ def persona_evolve(
     from .memory.models import Persona
     from .persona.evolution import (
         EvolutionError,
+        agentdescent_artifact,
+        agentdescent_propose,
+        agentdescent_reward,
+        agentdescent_run,
+        agentdescent_tasks,
+        candidate_from_agentdescent,
         evolve,
         promote,
         require_agentdescent,
@@ -5360,32 +5366,56 @@ def persona_evolve(
         )
         raise typer.Exit(code=2)
 
+    agentdescent_module: Any = None
+    candidate_persona: Optional[Persona] = None
     if proposer == "agentdescent":
         try:
-            require_agentdescent()
+            agentdescent_module = require_agentdescent()
         except EvolutionError as exc:
             typer.echo(f"error [{exc.code}]: {exc.detail}", err=True)
             raise typer.Exit(code=1) from exc
-        typer.echo(
-            "error [proposer_unavailable]: AgentDescent is installed, but the "
-            "numeric proposal bridge is a follow-up; pass --candidate",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-
-    if candidate is None:
-        raise typer.BadParameter(
-            "--candidate is required with --proposer fixture"
-        )
-    try:
-        candidate_persona = Persona.model_validate_json(
-            candidate.read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError) as exc:
-        raise typer.BadParameter(f"--candidate: {exc}") from exc
+        if candidate is not None:
+            raise typer.BadParameter(
+                "--candidate cannot be used with --proposer agentdescent"
+            )
+    else:
+        if candidate is None:
+            raise typer.BadParameter(
+                "--candidate is required with --proposer fixture"
+            )
+        try:
+            candidate_persona = Persona.model_validate_json(
+                candidate.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(f"--candidate: {exc}") from exc
 
     try:
         loaded = PersonaTournament.load(scenarios)
+        if proposer == "agentdescent":
+            tasks = agentdescent_tasks(loaded.scenarios, fitness_cut=cut)
+            result = agentdescent_module.evolve(
+                tasks,
+                agentdescent_reward,
+                run=agentdescent_run,
+                propose=agentdescent_propose,
+                strategy=agentdescent_module.SingleSlot(
+                    key="profile",
+                    initial_value=agentdescent_artifact(
+                        incumbent_persona.profile
+                    ),
+                ),
+                rounds=3,
+                n_workers=1,
+                max_concurrency=1,
+                seed=seed,
+                verbose=False,
+            )
+            candidate_persona = candidate_from_agentdescent(
+                result, incumbent_persona, as_of=end
+            )
+        if candidate_persona is None:
+            raise typer.BadParameter("a candidate persona is required")
         report = evolve(
             incumbent_persona,
             candidate_persona,
