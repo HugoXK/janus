@@ -1,0 +1,5 @@
+name = "janus_feature_catalog"
+scope = "read"
+as_of = "required"
+description = "Feature catalog (entries, hidden count and catalog_hash) visible at an as-of time"
+order = 37

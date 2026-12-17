@@ -58,6 +58,7 @@ RESOURCE_SCOPES: dict[str, str] = {
     "janus://stock": READ,
     "janus://stock/{entity}": READ,
     "janus://provenance": READ,
+    "janus://features": READ,
 }
 
 WRITE_TOOLS = frozenset(name for name, scope in TOOL_SCOPES.items() if scope == WRITE)

@@ -61,6 +61,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_version` | `none` | Return the Janus version |
 | `janus_security_resolve` | `required` | Resolve a symbol to its security master row at an as-of time |
 | `janus_universe_members` | `required` | Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*) |
+| `janus_feature_catalog` | `required` | Feature catalog (entries, hidden count and catalog_hash) visible at an as-of time |
 <!-- END GENERATED: mcp-tools -->
 A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
 timezone) and, when it is omitted, answers as of now. The current instant is
@@ -93,6 +94,8 @@ back, not even as an excerpt.
 | `janus://sector/{name}{?as_of}` | Sector dashboard with the named sector row at `as_of` |
 | `janus://stock` | Says which template answers a stock read |
 | `janus://stock/{entity}{?as_of}` | Stock dashboard for one entity at `as_of`; `{entity}` must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` |
+| `janus://features` | Feature catalog at the current instant (bare read) |
+| `janus://features{?as_of}` | Feature catalog at `as_of`; same payload as `janus_feature_catalog` |
 
 `janus_calibrate` and `janus://calibration` are the MCP half of the cut (#534);
 the CLI half — `janus review calibration --as-of` — is #520, and the two cards
@@ -878,8 +881,8 @@ not invent data.
   (default: the working directory).
 - The DSH plugin is a thin shell over this surface; it does not reimplement
   memory or calibration.
-- The feature catalog (`feature_catalog`, migration 20) is CLI-only in this
-  slice. Its MCP surface is a follow-up in one piece: a `janus_feature_catalog`
-  tool in `core/janus/mcp/server.py` with the method on `JanusService`, and a
-  `janus://features` resource declared in `core/janus/mcp/auth.py`. Until that
-  lands, `janus features catalog` / `janus features entry` are the read paths.
+- The feature catalog (`feature_catalog`, migration 20) is exposed as the
+  `janus_feature_catalog` tool (`as_of` required) and the `janus://features`
+  resource; both return the same payload as `janus features catalog --as-of
+  <T> --json` (entries, `hidden`, `catalog_hash`). `janus features entry` stays
+  CLI-only in this slice.

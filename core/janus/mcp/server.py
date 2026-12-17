@@ -59,6 +59,7 @@ RESOURCES = [
     "janus://stock",
     "janus://stock/{entity}",
     "janus://provenance",
+    "janus://features",
 ]
 
 
@@ -268,7 +269,7 @@ def build_server(
         confidence: float = 0.95,
         max_weight: float = 0.10,
         participation_rate: float = 0.10,
-        shrinkage: float = 0.0,
+        shrinkage: float | str = 0.0,
         sector_of: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
         """Spend one drawdown budget across the book and return the report.
@@ -277,7 +278,9 @@ def build_server(
         not a path, because an MCP caller has no filesystem and a path argument
         would make this a file reader. The payload is ``BudgetReport.to_dict()``,
         the same bytes the CLI prints under ``--json`` and the same payload
-        ``budget_hash`` covers.
+        ``budget_hash`` covers. ``shrinkage`` is a number in ``[0, 1]`` or
+        ``"auto"`` for the Ledoit-Wolf constant-correlation fit; any other
+        string is refused by the module's ``BudgetInputError``.
         """
         return service.portfolio_budget(
             prices_csv=prices_csv,
@@ -592,6 +595,12 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_feature_catalog(as_of: str) -> dict[str, Any]:
+        """Feature catalog visible at the required, timezone-aware ``as_of``."""
+        return service.feature_catalog(as_of)
+
+    @server.tool()
+    @_guarded
     def janus_scenario_tree(
         entity_id: str,
         horizon: str,
@@ -836,6 +845,12 @@ def build_server(
             payload["requested_as_of"] = stamp.isoformat()
         return json.dumps(payload, default=str)
 
+    def _features_catalog(as_of: Optional[str]) -> str:
+        """Feature catalog resource: bare read = now, ``?as_of=`` is strict."""
+
+        service.require_resource("janus://features")
+        return service.dump_json(service.feature_catalog(_panel_stamp(as_of)))
+
     def _panel_stamp(as_of: Optional[str]) -> datetime:
         """The caller's instant on a panel read, or now when the URI had none.
 
@@ -942,6 +957,11 @@ def build_server(
         @_guarded_json
         def stock_named_resource(entity: str, as_of: Optional[str] = None) -> str:
             return _stock_panel(entity, as_of)
+
+        @server.resource("janus://features{?as_of}")
+        @_guarded_json
+        def features_resource(as_of: Optional[str] = None) -> str:
+            return _features_catalog(as_of)
     else:
         # 1.x cannot compile ``{?as_of}``: these stay queryless, and a client
         # that appends one gets an unknown-resource error rather than a page
@@ -989,6 +1009,11 @@ def build_server(
         @_guarded_json
         def stock_named_resource_v1(entity: str) -> str:
             return _stock_panel(entity, None)
+
+        @server.resource("janus://features")
+        @_guarded_json
+        def features_resource_v1() -> str:
+            return _features_catalog(None)
 
     return server
 

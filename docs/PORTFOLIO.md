@@ -104,8 +104,9 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio fill ACCOUNT SYMBOL buy\|sell QTY --price P --source S --as-of T` | record a fill (`--fees` is an absolute amount) |
 | `janus portfolio mark ACCOUNT SYMBOL --price P --source S --as-of T` | record an explicit valuation |
 | `janus portfolio show ACCOUNT --as-of T [--json]` | replay the book |
+| `janus portfolio history ACCOUNT --as-of T [--json \| --csv]` | export the NAV series at explicit cuts |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
-| `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L --sectors FILE] [--json]` | spend one drawdown budget across the book |
+| `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L\|auto --sectors FILE] [--json]` | spend one drawdown budget across the book |
 | `janus portfolio risk --prices FILE --weights FILE --as-of T [--equity E --confidence C --horizon N --window W --min-observations K --factors FILE --stress FILE] [--json]` | VaR/CVaR, component risk, factor betas and stress for an explicit book |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--json]` | plan trades to target weights |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
@@ -113,6 +114,17 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 Exit codes: `2` for usage or a malformed input file, `3` for an unknown account,
 a state conflict, or a time that moves backwards, and `1` when `check` reports a
 `fail`.
+
+`history` exports the replay at the distinct `portfolio_event.as_of` timestamps
+of the account at or before `--as-of`, in ascending order, plus the terminal
+`--as-of` (deduplicated when it equals the last event time). Each point is
+`state(account_id, as_of=cut)` — no calendar stepping and no second valuation
+rule. `--json` returns `{account_id, currency, as_of, points, history_hash}`;
+each point carries `as_of`, `nav`, `cash`, `high_water_mark`, `drawdown`,
+`unpriced` and `state_hash`. `history_hash` is the SHA-256 of the canonical
+JSON of `points` alone (`sort_keys=True, separators=(",", ":")`). `--csv` writes
+the RFC4180 rows `as_of,cash,nav,high_water_mark,drawdown,unpriced,state_hash`,
+with `unpriced` joined by `;`; combining `--json` and `--csv` is exit `2`.
 
 Limits file (`--limits FILE`), with sectors optional but required to check
 concentration:
@@ -165,12 +177,20 @@ sample matrix:
 
 `ρ̄` is the mean off-diagonal sample correlation, `σ_i` the sample volatility,
 so `F` is the constant-correlation matrix and `λ = 1` gives every pair the same
-correlation. The λ actually used is printed and recorded in the report
-(`shrinkage_applied`), and `λ = 0` reproduces the unshrunk report byte for byte:
-`shrinkage_applied` and `sector_weights` are left out of the digested payload
-until the caller actually uses them, so a default report keeps slice 1's
-`budget_hash` — pinned by a literal golden hash in the test file, taken from the
-code at `6483e3c`.
+correlation. `--shrinkage auto` fits the Ledoit & Wolf (2004) constant-correlation
+intensity on the same aligned return window (columns demeaned, effective sample
+size `n = T - 1` matching `ddof=1`), clamped to `[0, 1]`; fewer than three moving
+names or a degenerate target returns `λ = 0`, and a name flat over the aligned
+window does not contribute a correlation. The fit is deterministic and uses no
+data after `--as-of`. The λ actually used is printed and recorded in the report
+(`shrinkage_applied`); passing that number back as `--shrinkage λ` reproduces
+the auto report byte for byte. `λ = 0` reproduces the unshrunk report byte for
+byte: `shrinkage_applied` and `sector_weights` are left out of the digested
+payload until the applied value is non-zero or the caller uses `--sectors`, so a
+default report keeps slice 1's `budget_hash` — pinned by a literal golden hash
+in the test file, taken from the code at `6483e3c`. The report stays
+reproducible from its inputs: `auto` records the fitted number, never a random
+draw or a clock value.
 
 `--sectors FILE` takes a two-column CSV, `symbol,sector`. It must name every
 symbol in the book and nothing else — a missing sector or an unknown symbol is
@@ -209,9 +229,10 @@ Four limitations, stated because they change what the number means:
    over the horizon; it is not a historical drawdown, not a Monte Carlo path,
    and not a worst case.
 2. **One window, one covariance.** `Σ` (or its shrunk form `Σ̂`) comes from the
-   same trailing window for every name; no regime weighting, no robust
-   estimator, and `λ` is a caller's knob rather than a fitted one — the
-   Ledoit-Wolf optimum is not implemented.
+   same trailing window for every name; no regime weighting and no robust
+   estimator. `--shrinkage auto` fits the Ledoit-Wolf constant-correlation
+   intensity on that one window; it does not choose a window, a regime, or a
+   different target.
 3. **The Kelly budget is not mean-variance.** Weights come from Kelly plus caps,
    then one common scale; that path is unchanged. `janus portfolio optimize`
    (`core/janus/portfolio/optimizer.py`) is the separate constrained allocator,
@@ -235,7 +256,7 @@ Four limitations, stated because they change what the number means:
    it is never silently valued at zero. Prices are never fetched automatically.
 
 Not in scope: robust (non-shrinkage) covariance estimation, sector risk
-decomposition, return attribution, and NAV time-series export.
+decomposition, and return attribution.
 `janus portfolio optimize` adds gross sector caps only, not a sector risk model.
 The covariance used by `## Risk budget` is the sample estimator shrunk toward a
 constant-correlation target, and the doc says so above.
@@ -293,8 +314,9 @@ it covered is not provenance. Both the text and the `--json` form print that sam
 ledger-bearing hash — one report, one hash.
 
 The defaults show up in `to_dict()` but not here: `shrinkage_applied` and
-`sector_weights` appear only when the caller used `--shrinkage` / `--sectors`,
-which is what keeps a default report hashing exactly as slice 1 did. The MCP tool
+`sector_weights` appear only when the applied λ is non-zero (`--shrinkage` above
+zero or a non-degenerate `auto` fit) or the caller used `--sectors`, which is
+what keeps a default report hashing exactly as slice 1 did. The MCP tool
 takes the panel as **CSV text** rather than a path, because an MCP caller has no
 filesystem and a path argument would turn a read tool into a file reader; the
 arithmetic is the same `risk_budget` call, not a copy.

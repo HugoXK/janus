@@ -2,6 +2,9 @@
   "actions adjust": {
     "as_of": "--as-of"
   },
+  "actions check": {
+    "as_of": "--as-of"
+  },
   "actions list": {
     "as_of": "--as-of"
   },
@@ -366,6 +369,9 @@
     "as_of": "--as-of"
   },
   "portfolio fill": {
+    "as_of": "--as-of"
+  },
+  "portfolio history": {
     "as_of": "--as-of"
   },
   "portfolio init": {
