@@ -11,12 +11,14 @@ import pytest
 from janus.analysis.feature_store import FeatureStore
 from janus import cli as cli_module
 from janus.cli import _serve_api_token
+from janus.mcp.team_auth import TeamAuth
 from janus.memory.models import Observation, ObservationKind, Outcome, Prediction, Thesis
 from janus.memory.store import JanusStore
 from janus.server import (
     METRICS_OVERFLOW_KEY,
     METRICS_PATH_CAP,
     make_server,
+    serve,
 )
 
 
@@ -40,7 +42,7 @@ def base_url():
             raw_hash="hash-1",
         )
     )
-    server = make_server(store, port=0)
+    server = make_server(store, port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -54,7 +56,7 @@ def base_url():
 
 @pytest.fixture()
 def empty_base_url():
-    server = make_server(JanusStore(":memory:"), port=0)
+    server = make_server(JanusStore(":memory:"), port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -336,7 +338,7 @@ def test_market_and_sector_panels_use_materialized_features() -> None:
             ],
         },
     )
-    server = make_server(store, port=0)
+    server = make_server(store, port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -589,7 +591,7 @@ def test_metrics_key_space_stays_bounded() -> None:
     """
 
     store = JanusStore(":memory:")
-    server = make_server(store, port=0)
+    server = make_server(store, port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -626,7 +628,7 @@ def test_400_carries_a_stable_code_and_request_id_not_exception_text(base_url) -
 
 def test_a_filesystem_error_does_not_leak_its_path(monkeypatch) -> None:
     store = JanusStore(":memory:")
-    server = make_server(store, port=0)
+    server = make_server(store, port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -787,7 +789,7 @@ def cut_base_url():
             )
         )
         store.attach_outcome(prediction_id, outcome_id)
-    server = make_server(store, port=0)
+    server = make_server(store, port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -894,7 +896,7 @@ def late_settlement_base_url():
         )
     )
     store.attach_outcome("pred-open", "out-open")
-    server = make_server(store, port=0)
+    server = make_server(store, port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -919,3 +921,119 @@ def test_a_later_settlement_is_not_visible_at_the_cut(late_settlement_base_url) 
     brief = _get(f"{late_settlement_base_url}/api/brief?entity_id=ACME&as_of={CUT}")
     assert brief["forecasts"][0]["outcome_id"] is None
     assert "settled_at" not in brief["forecasts"][0]
+
+
+TEAM_TOKEN = "team-token-" + "0123456789abcdef" * 2
+
+
+def _team_auth() -> TeamAuth:
+    return TeamAuth.from_config(
+        {"tokens": {"ops": {"token": TEAM_TOKEN, "scopes": ["read"]}}}
+    )
+
+
+def test_make_server_refuses_tokenless_without_opt_in(monkeypatch) -> None:
+    bound: list[tuple] = []
+    monkeypatch.setattr(
+        "janus.server.ThreadingHTTPServer",
+        lambda *args, **kwargs: bound.append((args, kwargs)),
+    )
+    with pytest.raises(
+        ValueError, match="refusing to serve without authentication"
+    ):
+        make_server(JanusStore(":memory:"), port=0)
+    assert bound == []
+
+
+def test_credentials_still_work_and_token_mode_still_challenges() -> None:
+    server = make_server(JanusStore(":memory:"), port=0, token="t")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/as_of")
+        assert excinfo.value.code == 401
+        assert _get(f"{url}/api/as_of", token="t") == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    make_server(JanusStore(":memory:"), port=0, team_auth=_team_auth()).server_close()
+
+
+def test_allow_unauthenticated_serves_api_on_loopback() -> None:
+    store = JanusStore(":memory:")
+    server = make_server(store, port=0, allow_unauthenticated=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        assert _get(f"{url}/api/as_of") == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.5", "example.com"])
+def test_allow_unauthenticated_refuses_non_loopback_hosts(host: str) -> None:
+    with pytest.raises(ValueError, match=host.replace(".", r"\.")):
+        make_server(
+            JanusStore(":memory:"),
+            host=host,
+            port=0,
+            allow_unauthenticated=True,
+        )
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_allow_unauthenticated_accepts_loopback_hosts(host: str) -> None:
+    server = make_server(
+        JanusStore(":memory:"),
+        host=host,
+        port=0,
+        allow_unauthenticated=True,
+    )
+    server.server_close()
+
+
+def test_allow_unauthenticated_conflicts_with_any_credential() -> None:
+    store = JanusStore(":memory:")
+    with pytest.raises(ValueError, match="allow_unauthenticated"):
+        make_server(store, port=0, token="t", allow_unauthenticated=True)
+    with pytest.raises(ValueError, match="allow_unauthenticated"):
+        make_server(store, port=0, team_auth=_team_auth(), allow_unauthenticated=True)
+
+
+def test_serve_refuses_tokenless_and_forwards_allow_unauthenticated(
+    monkeypatch,
+) -> None:
+    store = JanusStore(":memory:")
+    with pytest.raises(
+        ValueError, match="refusing to serve without authentication"
+    ):
+        serve(store, port=0)
+
+    captured: dict = {}
+
+    class FakeServer:
+        def serve_forever(self) -> None:
+            return None
+
+        def server_close(self) -> None:
+            return None
+
+    def fake_make_server(store_arg, **kwargs):
+        captured["store"] = store_arg
+        captured.update(kwargs)
+        return FakeServer()
+
+    monkeypatch.setattr("janus.server.make_server", fake_make_server)
+    serve(store, host="127.0.0.1", port=0, allow_unauthenticated=True)
+    assert captured["store"] is store
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 0
+    assert captured["token"] is None
+    assert captured["team_auth"] is None
+    assert captured["allow_unauthenticated"] is True

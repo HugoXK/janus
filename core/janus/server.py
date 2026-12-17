@@ -326,6 +326,7 @@ class JanusHandler(BaseHTTPRequestHandler):
     service: JanusService
     token: Optional[str] = None
     team_auth: Optional[TeamAuth] = None
+    allow_unauthenticated: bool = False
     metrics: _Metrics = _Metrics()
     request_id: str = ""
     principal: Optional[str] = None
@@ -371,7 +372,7 @@ class JanusHandler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         if self.token is None:
-            return True
+            return self.allow_unauthenticated
         supplied = self.headers.get("Authorization", "")
         expected = f"Bearer {self.token}"
         return hmac.compare_digest(supplied, expected)
@@ -685,6 +686,9 @@ class JanusHandler(BaseHTTPRequestHandler):
         return
 
 
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
 def make_server(
     store: Optional[JanusStore] = None,
     *,
@@ -692,9 +696,24 @@ def make_server(
     port: int = 8766,
     token: Optional[str] = None,
     team_auth: Optional[TeamAuth] = None,
+    allow_unauthenticated: bool = False,
 ) -> ThreadingHTTPServer:
     if token is not None and team_auth is not None:
         raise ValueError("pass either token or team_auth, not both")
+    if allow_unauthenticated:
+        if token is not None or team_auth is not None:
+            raise ValueError(
+                "allow_unauthenticated cannot be combined with token= or team_auth="
+            )
+        if host not in LOOPBACK_HOSTS:
+            raise ValueError(
+                f"allow_unauthenticated requires a loopback host, not {host!r}"
+            )
+    elif token is None and team_auth is None:
+        raise ValueError(
+            "refusing to serve without authentication: pass token=, team_auth=, "
+            "or allow_unauthenticated=True for a loopback-only test"
+        )
     service = JanusService(store or open_store(load_settings().database))
     handler = type(
         "BoundJanusHandler",
@@ -703,6 +722,7 @@ def make_server(
             "service": service,
             "token": token,
             "team_auth": team_auth,
+            "allow_unauthenticated": allow_unauthenticated,
             "metrics": _Metrics(),
         },
     )
@@ -716,9 +736,15 @@ def serve(
     port: int = 8766,
     token: Optional[str] = None,
     team_auth: Optional[TeamAuth] = None,
+    allow_unauthenticated: bool = False,
 ) -> None:
     server = make_server(
-        store, host=host, port=port, token=token, team_auth=team_auth
+        store,
+        host=host,
+        port=port,
+        token=token,
+        team_auth=team_auth,
+        allow_unauthenticated=allow_unauthenticated,
     )
     try:
         server.serve_forever()
