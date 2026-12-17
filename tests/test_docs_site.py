@@ -259,6 +259,58 @@ def test_the_root_entry_point_set_fails_closed_and_grows(tmp_path: Path) -> None
         _root_pages(tmp_path)
 
 
+LANDING_REQUIRED = (
+    "uv run janus demo",
+    "not investment advice",
+    "does not execute orders",
+    "no return promise",
+    "2026-01-15T00:00:00+00:00",
+)
+
+
+def _first_nav_entry(mkdocs_yml: Path) -> str | None:
+    """The first page listed in the nav, which is the site's home page."""
+
+    for line in mkdocs_yml.read_text(encoding="utf-8").splitlines():
+        match = NAV_ENTRY.match(line)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def _landing_problems(docs: Path, mkdocs_yml: Path) -> list[str]:
+    """What stops the built site's root from rendering the landing page (#874)."""
+
+    problems: list[str] = []
+    landing = docs / "index.md"
+    if not landing.is_file():
+        return ["docs/index.md is missing (the built site has no root index.html)"]
+    text = landing.read_text(encoding="utf-8", errors="replace")
+    for phrase in LANDING_REQUIRED:
+        if phrase not in text:
+            problems.append(f"docs/index.md is missing required text: {phrase!r}")
+    first = _first_nav_entry(mkdocs_yml)
+    if first != "index.md":
+        problems.append(
+            f"mkdocs.yml nav does not start with index.md (first entry: {first!r})"
+        )
+    return problems
+
+
+def test_site_has_a_root_landing_page(tmp_path: Path) -> None:
+    """#874: the root renders, is the first nav entry, and states what it is."""
+
+    assert _landing_problems(DOCS, MKDOCS_YML) == []
+
+    # Removing the page must turn the check red, on a copy so the tree stays intact.
+    shutil.copytree(DOCS, tmp_path / "docs")
+    shutil.copy2(MKDOCS_YML, tmp_path / "mkdocs.yml")
+    (tmp_path / "docs" / "index.md").unlink()
+
+    problems = _landing_problems(tmp_path / "docs", tmp_path / "mkdocs.yml")
+    assert any("docs/index.md" in problem for problem in problems), problems
+
+
 def test_every_page_is_in_the_nav() -> None:
     """An orphan page is invisible in the site; `--strict` alone does not say so."""
 
@@ -281,6 +333,28 @@ def test_the_site_builder_is_an_extra_and_nothing_more() -> None:
     docs_extra = " ".join(data["project"]["optional-dependencies"]["docs"])
     assert "mkdocs>=" in docs_extra
     assert "mkdocs-material" in docs_extra
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("mkdocs") is None, reason="mkdocs lives in the docs extra"
+)
+def test_strict_build_emits_site_index(tmp_path: Path) -> None:
+    """#874: the root landing page renders as `site/index.html` under --strict."""
+
+    shutil.copytree(DOCS, tmp_path / "docs")
+    shutil.copy2(MKDOCS_YML, tmp_path / "mkdocs.yml")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "mkdocs", "build", "--strict"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"strict build failed:\n{result.stdout}\n{result.stderr}"
+    )
+    assert (tmp_path / "site" / "index.html").is_file()
 
 
 @pytest.mark.skipif(

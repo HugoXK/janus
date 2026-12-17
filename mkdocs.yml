@@ -32,6 +32,7 @@ plugins:
             paths: [core]
 
 nav:
+  - Overview: index.md
   - Start:
       - "Quickstart": quickstart.md
       - "Architecture": ARCHITECTURE.md
