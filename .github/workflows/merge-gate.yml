@@ -30,11 +30,6 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: base
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        if: hashFiles('base/.github/scripts/merge_gate.py') == ''
-        with:
-          path: pr
-          persist-credentials: false
       - name: Require approval and green tests-ok
         if: github.event_name != 'issue_comment'
         env:
@@ -43,11 +38,11 @@ jobs:
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           REVIEWER_LOGIN: HugoXK-bot
         run: |
-          dir="base"
           if [ ! -f base/.github/scripts/merge_gate.py ]; then
-            dir="pr"
+            echo "base copy of merge_gate.py is missing; refusing to run a head copy" >&2
+            exit 1
           fi
-          python3 "$dir/.github/scripts/merge_gate.py"
+          python3 base/.github/scripts/merge_gate.py
       # A comment fires no `pull_request` event, so no run lands on the PR head.
       # Re-run the run that already belongs to that head instead of creating a
       # check here: an `issue_comment` run carries the default-branch tip as
@@ -63,8 +58,8 @@ jobs:
           COMMENT_LOGIN: ${{ github.event.comment.user.login }}
           COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
-          dir="base"
           if [ ! -f base/.github/scripts/merge_gate.py ]; then
-            dir="pr"
+            echo "base copy of merge_gate.py is missing; refusing to run a head copy" >&2
+            exit 1
           fi
-          python3 "$dir/.github/scripts/merge_gate.py" --rerun-from-comment
+          python3 base/.github/scripts/merge_gate.py --rerun-from-comment
