@@ -26,15 +26,9 @@ def _tests_ok_block() -> str:
     return rest if end is None else rest[: end.start()]
 
 
-def test_tests_ok_waits_for_backlog() -> None:
-    block = _tests_ok_block()
-    needs = re.search(r"^    needs: \[(.*)\]$", block, re.MULTILINE)
-    assert needs is not None, "tests-ok has no needs: list (ci.yml:190)"
-    names = [name.strip() for name in needs.group(1).split(",")]
-    assert "backlog" in names, "tests-ok.needs must include backlog (ci.yml:190)"
-
-
-def _run_chain(backlog: str, docs: str = "success") -> int:
+def _run_chain(
+    backlog: str, docs: str = "success", postgres: str = "success"
+) -> int:
     block = _tests_ok_block()
     match = CHAIN.search(block)
     assert match is not None, "tests-ok has no [ \"$LINT\" = success ] chain"
@@ -42,6 +36,7 @@ def _run_chain(backlog: str, docs: str = "success") -> int:
         "LINT": "success",
         "SHELLCHECK": "success",
         "TEST": "success",
+        "POSTGRES": postgres,
         "COVERAGE": "success",
         "SCHEMA": "success",
         "DOCS": docs,
@@ -62,6 +57,41 @@ def _run_chain(backlog: str, docs: str = "success") -> int:
         text=True,
         timeout=30,
     ).returncode
+
+
+def test_tests_ok_waits_for_backlog() -> None:
+    block = _tests_ok_block()
+    needs = re.search(r"^    needs: \[(.*)\]$", block, re.MULTILINE)
+    assert needs is not None, "tests-ok has no needs: list (ci.yml:190)"
+    names = [name.strip() for name in needs.group(1).split(",")]
+    assert "backlog" in names, "tests-ok.needs must include backlog (ci.yml:190)"
+    assert "postgres" in names, "tests-ok.needs must include postgres"
+
+
+def test_tests_ok_prints_the_postgres_gate() -> None:
+    block = _tests_ok_block()
+    assert "POSTGRES: ${{ needs.postgres.result }}" in block
+    assert "postgres=$POSTGRES" in block
+
+
+def test_postgres_job_runs_the_contract_suite_against_a_service() -> None:
+    text = CI.read_text(encoding="utf-8")
+    start = text.index("\n  postgres:")
+    rest = text[start + 1 :]
+    end = re.search(r"\n  [a-z][a-z0-9_-]*:", rest)
+    block = rest if end is None else rest[: end.start()]
+
+    assert "image: postgres:16" in block
+    assert "--extra postgres" in block
+    assert "JANUS_TEST_PG_DSN: postgresql://" in block
+    assert "tests/test_store_contract.py" in block
+
+
+def test_tests_ok_chain_fails_when_postgres_fails() -> None:
+    assert _run_chain("success", postgres="failure") != 0, (
+        "tests-ok exits 0 when postgres fails"
+    )
+    assert _run_chain("success", postgres="success") == 0
 
 
 def test_tests_ok_chain_fails_when_backlog_fails() -> None:

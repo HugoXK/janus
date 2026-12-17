@@ -62,16 +62,68 @@ class DdlError(Exception):
         super().__init__(f"ddl_unsupported: cannot translate {construct} in: {self.statement}")
 
 
+def _split_statements(sql: str) -> list[str]:
+    """Split on semicolons outside quotes and comments; drop comment-only tails."""
+
+    units: list[str] = []
+    buf: list[str] = []
+    has_code = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            buf.append(sql[start:i])
+            has_code = True
+        elif ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            start = i
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            buf.append(sql[start:i])
+        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            start = i
+            i += 2
+            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            buf.append(sql[start:i])
+        elif ch == ";":
+            if has_code:
+                units.append("".join(buf))
+            buf = []
+            has_code = False
+            i += 1
+        else:
+            if not ch.isspace():
+                has_code = True
+            buf.append(ch)
+            i += 1
+    if has_code:
+        units.append("".join(buf))
+    return units
+
+
 def split_units(sql: str) -> list[str]:
     """Split into statements, keeping a trigger body attached to its trigger."""
 
     units: list[str] = []
     cursor = 0
     for match in TRIGGER.finditer(sql):
-        units.extend(part for part in sql[cursor : match.start()].split(";") if part.strip())
+        units.extend(_split_statements(sql[cursor : match.start()]))
         units.append(match.group(0))
         cursor = match.end()
-    units.extend(part for part in sql[cursor:].split(";") if part.strip())
+    units.extend(_split_statements(sql[cursor:]))
     return units
 
 

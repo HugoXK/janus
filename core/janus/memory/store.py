@@ -170,7 +170,19 @@ class _LockedConnection:
     def executemany(self, sql: str, seq_of_params: Any, **kwargs):
         statement = self._prepare(sql)
         with self._lock:
-            cursor = self._connection.executemany(statement, seq_of_params, **kwargs)
+            run_many = getattr(self._connection, "executemany", None)
+            if callable(run_many):
+                cursor = run_many(statement, seq_of_params, **kwargs)
+            else:
+                # psycopg connection objects have no executemany; cursor-style
+                # drivers do. Run inside the same lock and transaction.
+                rows = list(seq_of_params)
+                if not rows:
+                    cursor = self._connection.cursor()
+                else:
+                    cursor = self._connection.execute(statement, rows[0], **kwargs)
+                    for params in rows[1:]:
+                        cursor = self._connection.execute(statement, params, **kwargs)
             return _RowCursor(cursor, self._row_factory)
 
     def executescript(self, *args, **kwargs):
@@ -190,19 +202,20 @@ class _LockedConnection:
             self._connection.close()
 
     def __enter__(self):
+        # A transaction block commits/rolls back, but must not close the
+        # connection: psycopg's ``with connection:`` closes it on exit.
         self._lock.acquire()
-        try:
-            self._connection.__enter__()
-        except BaseException:
-            self._lock.release()
-            raise
         return self
 
     def __exit__(self, exc_type, exc, tb):
         try:
-            return self._connection.__exit__(exc_type, exc, tb)
+            if exc_type is None:
+                self._connection.commit()
+            else:
+                self._connection.rollback()
         finally:
             self._lock.release()
+        return False
 
     def __getattr__(self, name: str):
         return getattr(self._connection, name)
@@ -370,7 +383,7 @@ class JanusStore:
         return self._conn._connection
 
     def init_schema(self) -> None:
-        apply_migrations(self._conn)  # type: ignore[arg-type]
+        apply_migrations(self._conn)
 
     @contextmanager
     def locked(self):
@@ -382,7 +395,7 @@ class JanusStore:
     @property
     def schema_version(self) -> int:
         with self._lock:
-            return current_version(self._conn)  # type: ignore[arg-type]
+            return current_version(self._conn)
 
     def close(self) -> None:
         self._conn.close()
@@ -509,8 +522,16 @@ class JanusStore:
         )
         order = "DESC" if newest_first else "ASC"
         sql = f"SELECT * {where} ORDER BY {time_column} {order}, id {order}"
-        sql += " LIMIT ? OFFSET ?"
-        params.extend([limit if limit is not None else -1, offset])
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        elif self._conn.paramstyle == "format":
+            # PostgreSQL rejects a negative LIMIT; SQLite needs one before OFFSET.
+            sql += " OFFSET ?"
+            params.append(offset)
+        else:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([-1, offset])
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_observation(row) for row in rows]
 

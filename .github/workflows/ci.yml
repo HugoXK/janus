@@ -53,6 +53,33 @@ jobs:
       - run: uv sync --locked --extra dev --python ${{ matrix.python-version }}
       - run: uv run pytest -q
 
+  postgres:
+    name: postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: janus
+          POSTGRES_PASSWORD: janus
+          POSTGRES_DB: janus
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U janus -d janus"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv sync --locked --extra dev --extra postgres
+      - name: Store contract and migration idempotence against PostgreSQL
+        env:
+          JANUS_TEST_PG_DSN: postgresql://janus:janus@127.0.0.1:5432/janus
+        run: uv run pytest -q tests/test_store_contract.py tests/test_store_migrations.py
+
   coverage:
     name: coverage
     runs-on: ubuntu-latest
@@ -257,7 +284,7 @@ jobs:
   tests-ok:
     name: tests-ok
     if: always()
-    needs: [lint, shellcheck, test, coverage, schema, docs, build, dsh, mcp, mcp_v1, identity, types, store_gate, backlog]
+    needs: [lint, shellcheck, test, postgres, coverage, schema, docs, build, dsh, mcp, mcp_v1, identity, types, store_gate, backlog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -266,6 +293,7 @@ jobs:
           LINT: ${{ needs.lint.result }}
           SHELLCHECK: ${{ needs.shellcheck.result }}
           TEST: ${{ needs.test.result }}
+          POSTGRES: ${{ needs.postgres.result }}
           COVERAGE: ${{ needs.coverage.result }}
           SCHEMA: ${{ needs.schema.result }}
           DOCS: ${{ needs.docs.result }}
@@ -278,5 +306,5 @@ jobs:
           STORE_GATE: ${{ needs.store_gate.result }}
           BACKLOG: ${{ needs.backlog.result }}
         run: |
-          echo "lint=$LINT shellcheck=$SHELLCHECK test=$TEST coverage=$COVERAGE schema=$SCHEMA docs=$DOCS build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES store_gate=$STORE_GATE backlog=$BACKLOG"
-          [ "$LINT" = success ] && [ "$SHELLCHECK" = success ] && [ "$TEST" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$DOCS" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ] && [ "$STORE_GATE" = success ] && [ "$BACKLOG" = success ]
+          echo "lint=$LINT shellcheck=$SHELLCHECK test=$TEST coverage=$COVERAGE schema=$SCHEMA docs=$DOCS build=$BUILD dsh=$DSH mcp=$MCP mcp_v1=$MCP_V1 identity=$IDENTITY types=$TYPES store_gate=$STORE_GATE backlog=$BACKLOG postgres=$POSTGRES"
+          [ "$LINT" = success ] && [ "$SHELLCHECK" = success ] && [ "$TEST" = success ] && [ "$POSTGRES" = success ] && [ "$COVERAGE" = success ] && [ "$SCHEMA" = success ] && [ "$DOCS" = success ] && [ "$BUILD" = success ] && [ "$DSH" = success ] && [ "$MCP" = success ] && [ "$MCP_V1" = success ] && [ "$IDENTITY" = success ] && [ "$TYPES" = success ] && [ "$STORE_GATE" = success ] && [ "$BACKLOG" = success ]
