@@ -131,6 +131,9 @@ than implying precision it does not have. The command prints
 incomplete. The read path is `mode=ro` and never calls `open_store`, so it cannot
 create a database, migrate a schema, or remove an audit row.
 
+The handling rules for the exported artifact are in
+[the threat model](SECURITY-THREAT-MODEL.md#surface-sharing-and-approvals).
+
 ## What this is not
 
 - No hosted identity provider, no account directory, and no OAuth flow.
