@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -31,6 +32,7 @@ from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 
 runner = CliRunner()
+
 
 T = datetime(2026, 3, 2, 0, 0, tzinfo=timezone.utc)
 START = datetime(2025, 1, 1, tzinfo=timezone.utc)
@@ -169,6 +171,11 @@ def _ak_rows(entity: str, start: datetime, end: datetime) -> list[dict]:
             zip(_days(), _closes(base=base))
         )
     ]
+
+
+def _plain(text: str) -> str:
+    """Drop rich/click ANSI styling so option names survive wrapping checks."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
 @pytest.mark.parametrize(
@@ -349,8 +356,9 @@ def test_market_option_misuse_is_refused(tmp_path: Path) -> None:
     for extra in cases:
         result = runner.invoke(app, [*base, *extra])
         assert result.exit_code == 2, result.output
-        assert "--market" in result.output
-        assert "panel:market" in result.output
+        output = re.sub(r"[\s\u2502]+", "", _plain(result.output))
+        assert "--market" in output
+        assert "panel:market" in output
         assert _feature_rows(db) == 0
 
 
