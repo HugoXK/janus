@@ -268,7 +268,7 @@ class JanusStore:
         clause = (hook if callable(hook) else upsert_clause)("id", _OBSERVATION_COLUMNS)
         placeholders = ", ".join("?" for _ in _OBSERVATION_COLUMNS)
         self._observation_upsert = (
-            f"INSERT INTO observation ({', '.join(_OBSERVATION_COLUMNS)}) "
+            f"INSERT INTO observation ({', '.join(_OBSERVATION_COLUMNS)}) "  # noqa: S608  # columns are the fixed _OBSERVATION_COLUMNS constant and the backend's upsert clause; no user text is interpolated
             f"VALUES ({placeholders}) {clause}"
         )
         raw = backend.connect(self.path, read_only=read_only)
