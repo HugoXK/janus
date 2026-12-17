@@ -580,3 +580,51 @@ def test_quickstart_real_names_a_store_failure_and_keeps_no_partial_batch(
         assert store.count_observations_as_of("SPY", cut) == 260
     finally:
         store.close()
+
+
+_DSN = "postgresql://u:hunter2@db.example:5432/janus"
+_REDACTED_DSN = "postgresql://db.example:5432/janus"
+
+
+def test_quickstart_redacts_a_configured_dsn_password(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_DSN", _DSN)
+
+    def fake_open_store(_db: object) -> JanusStore:
+        return JanusStore(tmp_path / "fake.db")
+
+    monkeypatch.setattr("janus.cli._open_store", fake_open_store)
+
+    result = runner.invoke(app, ["quickstart"])
+
+    assert result.exit_code == 0, result.output
+    assert f"database:     {_REDACTED_DSN}" in result.output
+    assert "db.example:5432" in result.output
+    assert "hunter2" not in result.output
+    assert _DSN not in result.output
+
+
+def test_quickstart_keeps_an_explicit_db_verbatim_with_a_dsn_configured(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_DSN", _DSN)
+    path = tmp_path / "x.db"
+
+    result = runner.invoke(app, ["quickstart", "--db", str(path)])
+
+    assert result.exit_code == 0, result.output
+    assert f"database:     {path}" in result.output
+    assert "hunter2" not in result.output
+    assert path.exists()
+
+
+def test_quickstart_default_sqlite_path_is_unchanged(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    monkeypatch.delenv("JANUS_DB", raising=False)
+    monkeypatch.delenv("JANUS_DSN", raising=False)
+
+    result = runner.invoke(app, ["quickstart"])
+
+    assert result.exit_code == 0, result.output
+    assert f"database:     {tmp_path / 'janus.db'}" in result.output

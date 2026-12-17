@@ -926,7 +926,7 @@ def quickstart(
     finally:
         store.close()
 
-    path = db or settings.database
+    path = db or settings.display_database()
     typer.echo("Janus quickstart")
     typer.echo(f"version:      {__version__} (schema {SCHEMA_VERSION})")
     typer.echo(f"database:     {path}")
@@ -1027,7 +1027,7 @@ def doctor(
     payload: dict[str, Any] = {
         "version": __version__,
         "schema_version": SCHEMA_VERSION,
-        "database": db or settings.database,
+        "database": db or settings.display_database(),
         "as_of": stamp.isoformat(),
         "observations": counts["observations"],
         "entities": len(entities),
