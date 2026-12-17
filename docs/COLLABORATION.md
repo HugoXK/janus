@@ -116,12 +116,13 @@ so sharing an export does not publish the operator's filesystem layout.
 
 The manifest is honest about its own limits. `incomplete` is true when any store
 reports pruned rows, when any caller's store or `mcp_audit` table is absent, or
-when a caller's store cannot be read — a trail that is not on disk is not a
-shorter trail, and neither is one that is on disk but unreadable. `missing_stores`
-counts the absent ones, each named `no_audit_table`; `unreadable_stores` counts
-the ones named `store_unreadable` (a permission refusal or a file that is not a
-SQLite database); and `pruned_total` sums the pruned rows. An unreadable caller
-contributes zero rows, so a healthy caller's rows are byte-identical to an
+when a caller's store cannot be read or reached — a trail that is not on disk is
+not a shorter trail, and neither is one that is on disk but unreadable.
+`missing_stores` counts the absent ones, each named `no_audit_table`;
+`unreadable_stores` counts the ones named `store_unreadable` (a permission
+refusal, a store whose parent directory the process cannot reach, or a file that
+is not a SQLite database); and `pruned_total` sums the pruned rows. An
+unreadable caller contributes zero rows, so a healthy caller's rows are byte-identical to an
 all-readable run. `pruned_total` is the store's current counter, not a value
 reconstructed at `--as-of`, so an as-of export can over-report pruning but never
 under-report it; that direction is the safe one and the manifest says so rather

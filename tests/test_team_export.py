@@ -20,6 +20,7 @@ from janus.team_export import (
     AUDIT_SPEC_VERSION,
     NO_AUDIT_TABLE,
     STORE_UNREADABLE,
+    _project,
     export_audit,
 )
 
@@ -298,3 +299,25 @@ def test_a_store_that_is_not_sqlite_is_named_unreadable(tmp_path: Path) -> None:
     assert manifest["missing_stores"] == 0
     assert manifest["incomplete"] is True
     assert [row["caller_id"] for row in manifest["rows"]] == ["alice"]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="chmod 000 only denies reads to a non-root POSIX user",
+)
+def test_a_store_with_an_unreadable_parent_directory_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    """#842 follow-up: stat itself fails when the parent directory is locked."""
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    store = locked / "janus.db"
+    sqlite3.connect(store).close()
+    os.chmod(locked, 0)
+    try:
+        projected, pruned, status = _project(store, None, "locked/janus.db")
+    finally:
+        os.chmod(locked, 0o755)
+
+    assert (projected, pruned, status) == ([], 0, STORE_UNREADABLE)

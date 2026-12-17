@@ -54,15 +54,15 @@ def _project(
 ) -> tuple[list[dict], int, str]:
     """Return ``(rows, pruned_total, status)`` for one caller store."""
 
-    if not store.exists():
-        return [], 0, NO_AUDIT_TABLE
     uri = f"file:{quote(str(store), safe='/')}?mode=ro"
     try:
+        if not store.exists():
+            return [], 0, NO_AUDIT_TABLE
         connection = sqlite3.connect(uri, uri=True)
-    except sqlite3.DatabaseError:
-        # A caller store the export cannot open is a trail it cannot read. It
-        # must be named like an absent one, not abort every other caller's
-        # rows (#842).
+    except (sqlite3.DatabaseError, OSError):
+        # A caller store the export cannot stat or open is a trail it cannot
+        # read. It must be named like an absent one, not abort every other
+        # caller's rows (#842).
         return [], 0, STORE_UNREADABLE
     connection.row_factory = sqlite3.Row
     try:
@@ -84,9 +84,9 @@ def _project(
             "SELECT seq, recorded_at, caller_id, tool, argument_hash, "
             "approval_id, decision FROM mcp_audit ORDER BY recorded_at, seq"
         ).fetchall()
-    except sqlite3.DatabaseError:
-        # A permission refusal shows up at connect; a file that is not SQLite
-        # opens and fails at the first read. Both are the same fact.
+    except (sqlite3.DatabaseError, OSError):
+        # A permission refusal shows up at stat or connect; a file that is not
+        # SQLite opens and fails at the first read. Both are the same fact.
         return [], 0, STORE_UNREADABLE
     finally:
         connection.close()
