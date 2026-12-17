@@ -15,6 +15,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,7 +26,7 @@ from janus.share.audit import AuditLog, split_nul_splice
 from janus.share.bundle import BundleRequest, canonical_bytes
 from janus.share.flow import (
     accept,
-    approve,
+    approve as _flow_approve,
     reject,
     request_share,
     sign_approved,
@@ -61,6 +62,11 @@ def _request(**overrides: object) -> BundleRequest:
 
 def _identity() -> Identity:
     return Identity.from_seed(SEED)
+
+
+def approve(*args: Any, **kwargs: Any) -> BundleRequest:
+    kwargs.setdefault("identity", _identity())
+    return _flow_approve(*args, **kwargs)
 
 
 def _trusted(identity: Identity) -> dict[str, bytes]:
@@ -277,7 +283,7 @@ def test_bundle_round_trips_and_needs_no_store(tmp_path: Path) -> None:
 # --- CLI: exit codes 0 valid, 2 refused gate, 3 unknown signer, 4 replay -----
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from typer.testing import CliRunner
 
 from janus.cli import app
@@ -389,8 +395,8 @@ def test_cli_accept_replay_and_unknown_signer_exit_codes(tmp_path: Path) -> None
     request_id = _stage(tmp_path, payload_file)
     base = ["share", "gate", "--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl")]
     assert runner.invoke(
-        app, base[:2] + ["approve", request_id, "--by", "reviewer", "--out", str(tmp_path),
-                         "--audit-log", str(tmp_path / "audit.jsonl")]
+        app, base[:2] + ["approve", request_id, "--by", "reviewer", "--identity", str(identity),
+                         "--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl")]
     ).exit_code == 0
     assert runner.invoke(
         app, base[:2] + ["sign", request_id, "--out", str(tmp_path),
@@ -448,7 +454,7 @@ def _signed_bundle(tmp_path: Path) -> tuple[str, Path, Path]:
     request_id = _stage(tmp_path, payload_file)
     common = ["--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl")]
     approved = runner.invoke(
-        app, ["share", "gate", "approve", request_id, "--by", "reviewer", *common]
+        app, ["share", "gate", "approve", request_id, "--by", "reviewer", "--identity", str(identity), *common]
     )
     assert approved.exit_code == 0, approved.output
     signed = runner.invoke(
@@ -472,7 +478,7 @@ def test_cli_a_second_approve_or_a_reject_after_approval_exit_2(tmp_path: Path) 
     common = ["--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl")]
 
     second = runner.invoke(
-        app, ["share", "gate", "approve", request_id, "--by", "reviewer", *common]
+        app, ["share", "gate", "approve", request_id, "--by", "reviewer", "--identity", str(tmp_path / "identity.pem"), *common]
     )
     rejected = runner.invoke(
         app,
@@ -1482,3 +1488,98 @@ def test_threat_model_documents_the_torn_first_record_reset() -> None:
     )
     assert "cannot be repaired" in document
     assert "may be accepted again" in document
+
+
+# --- #817: signed approval stamps --------------------------------------------
+
+
+def _payload(tmp_path: Path) -> Path:
+    path = tmp_path / "payload.json"
+    path.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    return path
+
+
+def _gate_cli(tmp_path: Path, *args: str):
+    return runner.invoke(app, ["share", "gate", *args, "--out", str(tmp_path), "--audit-log", str(tmp_path / "audit.jsonl")])
+
+
+def _accept(tmp_path: Path, bundle: Path, stamp: Path, trusted: Path, now: datetime):
+    args = ["share", "gate", "accept", str(bundle), "--approval", str(stamp), "--trusted", str(trusted),
+            "--audit-log", str(tmp_path / "audit.jsonl"), "--now", now.isoformat()]
+    return runner.invoke(app, args)
+
+
+def test_ac1_approve_stamps_request_fields_and_signature_verifies(tmp_path: Path) -> None:
+    request_id, _bundle, _trusted = _signed_bundle(tmp_path)
+    approved = json.loads((tmp_path / ".approved" / f"{request_id}.json").read_text(encoding="utf-8"))
+    stamp = json.loads((tmp_path / ".approved" / f"{request_id}.approval.json").read_text(encoding="utf-8"))
+    assert (stamp["request_id"], stamp["nonce"], stamp["snapshot_sha256"]) == (approved["id"], approved["nonce"], approved["snapshot_sha256"])
+    Ed25519PublicKey.from_public_bytes(base64.b64decode(stamp["signer"]["public_key"])).verify(
+        base64.b64decode(stamp["signature"]), canonical_bytes({k: v for k, v in stamp.items() if k != "signature"}))
+
+
+@pytest.mark.parametrize(("field", "value"), [("expires_at", "2030-01-01T00:00:00Z"), ("nonce", "0" * 32)])
+def test_ac2_sign_refuses_an_approved_request_edited_after_approval(tmp_path: Path, field: str, value: str) -> None:
+    request_id, identity = _stage(tmp_path, _payload(tmp_path)), _cli_identity(tmp_path)
+    assert _gate_cli(tmp_path, "approve", request_id, "--by", "bob", "--identity", str(identity)).exit_code == 0
+    approved_path = tmp_path / ".approved" / f"{request_id}.json"
+    request = json.loads(approved_path.read_text(encoding="utf-8"))
+    request[field] = value
+    approved_path.write_text(json.dumps(request, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    result = _gate_cli(tmp_path, "sign", request_id, "--identity", str(identity))
+    assert result.exit_code == 2 and "approval_mismatch" in result.output
+    assert not (tmp_path / f"{request_id}.bundle.json").exists()
+
+
+def test_ac3_cli_accept_with_approval_verifies_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    request_id, bundle, trusted = _signed_bundle(tmp_path)
+    stamp = tmp_path / ".approved" / f"{request_id}.approval.json"
+
+    def _boom(*args: object, **kwargs: object) -> object:
+        raise AssertionError("approval verification must not open a socket")
+
+    monkeypatch.setattr(socket, "socket", _boom)
+    result = _accept(tmp_path, bundle, stamp, trusted, REQUESTED_AT)
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "approval_verified"
+
+
+def test_ac4_cli_refuses_self_approval_unless_overridden(tmp_path: Path) -> None:
+    request_id, identity = _stage(tmp_path, _payload(tmp_path)), _cli_identity(tmp_path)
+    refused = _gate_cli(tmp_path, "approve", request_id, "--by", "operator", "--identity", str(identity))
+    assert refused.exit_code == 2 and "self_approval" in refused.output
+    stamp = tmp_path / ".approved" / f"{request_id}.approval.json"
+    assert not stamp.exists()
+    allowed = _gate_cli(tmp_path, "approve", request_id, "--by", "operator", "--identity", str(identity), "--allow-self-approval")
+    assert allowed.exit_code == 0, allowed.output
+    assert json.loads(stamp.read_text(encoding="utf-8"))["self_approval_override"] is True
+    assert _gate_cli(tmp_path, "sign", request_id, "--identity", str(identity), "--at", REQUESTED_AT.isoformat()).exit_code == 0
+    key = _identity()
+    trusted = tmp_path / "trusted.json"
+    trusted.write_text(json.dumps({key.fingerprint(): key.public_key_b64()}), encoding="utf-8")
+    accepted = _accept(tmp_path, tmp_path / f"{request_id}.bundle.json", stamp, trusted, REQUESTED_AT)
+    assert accepted.exit_code == 0, accepted.output
+    assert accepted.output.strip() == "approval_verified_self"
+
+
+def test_ac5_accept_refuses_foreign_stamp_and_expired_request_without_logging(tmp_path: Path) -> None:
+    request_a, bundle_a, trusted = _signed_bundle(tmp_path)
+    stamp_a = tmp_path / ".approved" / f"{request_a}.approval.json"
+    _request_b, bundle_b, _trusted_b = _signed_bundle(tmp_path)
+    audit = tmp_path / "audit.jsonl"
+    before = audit.read_text(encoding="utf-8")
+    foreign = _accept(tmp_path, bundle_b, stamp_a, trusted, REQUESTED_AT)
+    expired = _accept(tmp_path, bundle_a, stamp_a, trusted, EXPIRES_AT + timedelta(seconds=1))
+    assert foreign.exit_code == 2 and "approval_mismatch" in foreign.output
+    assert expired.exit_code == 4 and "expired" in expired.output
+    assert audit.read_text(encoding="utf-8") == before
+
+
+def test_ac6_sign_refuses_an_approved_request_without_a_stamp(tmp_path: Path) -> None:
+    request_id, identity = _stage(tmp_path, _payload(tmp_path)), _cli_identity(tmp_path)
+    assert _gate_cli(tmp_path, "approve", request_id, "--by", "bob", "--identity", str(identity)).exit_code == 0
+    (tmp_path / ".approved" / f"{request_id}.approval.json").unlink()
+    result = _gate_cli(tmp_path, "sign", request_id, "--identity", str(identity))
+    assert result.exit_code == 2 and "approval_missing" in result.output
+    assert not (tmp_path / f"{request_id}.bundle.json").exists()
