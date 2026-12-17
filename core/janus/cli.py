@@ -3392,6 +3392,10 @@ GATE_EXIT_CODES = {
     "expired": 4,
     "replayed": 4,
     "snapshot_mismatch": 4,
+    "approval_verified": 0,
+    "approval_verified_self": 0,
+    "approval_mismatch": 2,
+    "self_approval": 2,
 }
 DEFAULT_AUDIT_LOG = "~/.janus/share/audit.jsonl"
 
@@ -3483,17 +3487,28 @@ def gate_request(
 @gate_app.command("approve")
 def gate_approve(
     request_id: str = typer.Argument(..., help="Pending share request id"),
-    by: str = typer.Option(..., "--by", help="Approver identity"),
+    by: Optional[str] = typer.Option(None, "--by", help="Approver label (default: signer fingerprint)"),
     out: Optional[str] = typer.Option(None, "--out", help="Share directory"),
     audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
+    identity: Optional[Path] = typer.Option(None, "--identity", help="Ed25519 seed PEM"),
+    allow_self_approval: bool = typer.Option(False, "--allow-self-approval", help="Record an approval of your own request"),
 ) -> None:
     """Approve one pending request."""
 
     from .share.flow import approve
+    from .share.keys import Identity
 
     directory, audit = _share_gate(out, audit_log)
+    if identity is None:
+        typer.echo("error [identity_required]: gate approve needs --identity <pem>", err=True)
+        raise typer.Exit(code=2)
     try:
-        approve(request_id, by, directory, audit)
+        key = Identity.load(identity)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error [identity]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        approve(request_id, by if by is not None else key.fingerprint(), directory, audit, identity=key, allow_self_approval=allow_self_approval)
     except (KeyError, ValueError, OSError) as exc:
         typer.echo(f"refused: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -3555,6 +3570,7 @@ def gate_accept(
     trusted: Path = typer.Option(..., "--trusted", help="Fingerprint to public key map"),
     audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
     now: Optional[str] = typer.Option(None, "--now", help="Verification instant"),
+    approval: Optional[Path] = typer.Option(None, "--approval", help="Signed approval stamp to verify with the bundle"),
 ) -> None:
     """Verify a bundle, record one accepted line, refuse a replay."""
 
@@ -3563,7 +3579,7 @@ def gate_accept(
     directory, audit = _share_gate(None, audit_log)
     moment = _stamp_option(now, "--now") if now is not None else None
     try:
-        verdict = accept_file(bundle, _trusted_keys(trusted), audit, now=moment)
+        verdict = accept_file(bundle, _trusted_keys(trusted), audit, now=moment, approval=approval)
     except (KeyError, ValueError, OSError) as exc:
         typer.echo(f"refused: {exc}", err=True)
         raise typer.Exit(code=2) from exc

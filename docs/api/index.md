@@ -340,6 +340,8 @@ module that is present in the tree but missing here.
 
 ::: janus.server
 
+::: janus.share.approval
+
 ::: janus.share.audit
 
 ::: janus.share.bundle

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+from .approval import approval_stamp_path, build_stamp, require_stamp, verify_approval
 from .audit import AuditLog
 from .bundle import BundleRequest
 from .keys import Identity
@@ -134,8 +135,10 @@ def approve(
     audit: AuditLog,
     *,
     at: datetime | None = None,
+    identity: Identity | None = None,
+    allow_self_approval: bool = False,
 ) -> BundleRequest:
-    """Move a pending request to approved; a second decision on it raises."""
+    """Move a pending request to approved and stamp the signed decision."""
 
     pending = _pending(out, request_id)
     if not pending.exists():
@@ -144,7 +147,15 @@ def approve(
         raise KeyError(f"no pending share request {request_id}")
     target = _approved(out, request_id)
     request = load_request(pending)
+    if identity is None:
+        raise ValueError(f"share request {request_id} needs the approver's identity to be stamped")
+    self_approval = by == request.requested_by or identity.fingerprint() == request.requested_by
+    if self_approval and not allow_self_approval:
+        raise ValueError(f"self_approval: {by} requested {request_id}; pass --allow-self-approval to record the override")
+    moment = at if at is not None else datetime.now(timezone.utc)
     _write(target, request, out)
+    stamp = build_stamp(request, by, identity, moment, self_approval)
+    _atomic_write(approval_stamp_path(out, request_id), json.dumps(stamp, indent=2, sort_keys=True) + "\n", out)
     pending.unlink()
     audit.append("approved", request_id=request.id, actor=by, at=at)
     return request
@@ -184,6 +195,8 @@ def sign_approved(
     path = _approved(out, request_id)
     if not path.exists():
         raise ValueError(f"share request {request_id} is not approved")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    require_stamp(out, request_id, raw)
     request = load_request(path)
     moment = at if at is not None else datetime.now(timezone.utc)
     expires_at = request.expires_at
@@ -205,6 +218,7 @@ def accept(
     *,
     now: datetime | None = None,
     actor: str = "local",
+    approval: Mapping[str, Any] | str | Path | None = None,
 ) -> Verdict:
     """Verify ``bundle`` and record one ``accepted`` line when it is valid.
 
@@ -222,6 +236,9 @@ def accept(
     if not verdict.valid:
         return verdict
     request = verdict.request
+    approval_verdict = verify_approval(approval, trusted, request, now=now) if approval is not None else None
+    if approval_verdict is not None and approval_verdict.status not in ("approval_verified", "approval_verified_self"):
+        return approval_verdict
     nonce = request.nonce if request is not None else None
     # The log is the replay store, so the check and the line it authorises are
     # one critical section: without the lock two accepts both read the nonce as
@@ -239,6 +256,8 @@ def accept(
             detail=nonce,
             at=now,
         )
+    if approval_verdict is not None:
+        return Verdict(approval_verdict.status, approval_verdict.reason, request=request)
     return verdict
 
 
@@ -249,5 +268,6 @@ def accept_file(
     *,
     now: datetime | None = None,
     actor: str = "local",
+    approval: Mapping[str, Any] | str | Path | None = None,
 ) -> Verdict:
-    return accept(Path(path), trusted, audit, now=now, actor=actor)
+    return accept(Path(path), trusted, audit, now=now, actor=actor, approval=approval)
