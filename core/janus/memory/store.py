@@ -3,13 +3,12 @@ from __future__ import annotations
 import functools
 import json
 from contextlib import contextmanager
-import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional, Union
+from typing import Any, Iterable, Optional, Union
 
-from .backends import resolve_backend
+from .backends import Row, resolve_backend, upsert_clause
 from .encryption import KeyManager, KeyMissingError, Sealer, field_context, load_master_key
 from .migrations import apply_migrations, current_version
 from .models import (
@@ -25,20 +24,154 @@ from .models import (
 )
 
 
-class _LockedConnection:
-    """Serialize one SQLite connection across HTTP worker threads."""
+_MISSING = object()
 
-    def __init__(self, connection: sqlite3.Connection, lock: threading.RLock) -> None:
+_OBSERVATION_COLUMNS = (
+    "id",
+    "entity_id",
+    "kind",
+    "source",
+    "published_at",
+    "observed_at",
+    "valid_from",
+    "valid_to",
+    "value",
+    "unit",
+    "confidence",
+    "raw_hash",
+    "raw_uri",
+    "snapshot_id",
+)
+
+
+class SqlTranslationError(ValueError):
+    """A statement the qmark-to-format translator refuses to guess at (#872)."""
+
+    code = "sql_translate_failed"
+
+    def __init__(self, sql: str, detail: str) -> None:
+        self.statement = sql[:80]
+        super().__init__(
+            f"sql_translate_failed: cannot translate {detail}: {self.statement!r}"
+        )
+
+
+def _translate_qmark(sql: str) -> str:
+    """Rewrite ``?`` placeholders to ``%s``, skipping literals and comments."""
+
+    if "?" not in sql:
+        return sql
+    out: list[str] = []
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        if char in ("'", '"'):
+            end = index + 1
+            while end < len(sql):
+                if sql[end] == char:
+                    if end + 1 < len(sql) and sql[end + 1] == char:
+                        end += 2
+                        continue
+                    end += 1
+                    break
+                end += 1
+            else:
+                raise SqlTranslationError(sql, "unterminated quoted text")
+            out.append(sql[index:end])
+            index = end
+        elif sql.startswith("--", index):
+            end = sql.find("\n", index)
+            end = len(sql) if end == -1 else end
+            out.append(sql[index:end])
+            index = end
+        elif sql.startswith("/*", index):
+            end = sql.find("*/", index + 2)
+            if end == -1:
+                raise SqlTranslationError(sql, "unterminated comment")
+            out.append(sql[index : end + 2])
+            index = end + 2
+        elif char == "?":
+            out.append("%s")
+            index += 1
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+class _RowCursor:
+    """Cursor proxy that turns plain tuple rows into name+position rows."""
+
+    def __init__(self, cursor: Any, row_factory) -> None:
+        self._cursor = cursor
+        self._row_factory = row_factory
+        self._description = getattr(cursor, "description", None)
+
+    def _wrap(self, row: Any) -> Any:
+        if isinstance(row, tuple):
+            return self._row_factory(self._description, row)
+        return row
+
+    def fetchone(self):
+        row = self._cursor.fetchone()
+        return None if row is None else self._wrap(row)
+
+    def fetchmany(self, size: int | None = None):
+        rows = self._cursor.fetchmany() if size is None else self._cursor.fetchmany(size)
+        return [self._wrap(row) for row in rows]
+
+    def fetchall(self):
+        return [self._wrap(row) for row in self._cursor.fetchall()]
+
+    def __iter__(self):
+        return (self._wrap(row) for row in self._cursor)
+
+    def __enter__(self):
+        self._cursor.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return self._cursor.__exit__(exc_type, exc, tb)
+
+    def __getattr__(self, name: str):
+        return getattr(self._cursor, name)
+
+
+class _LockedConnection:
+    """Serialize one connection and translate its SQL to the backend dialect."""
+
+    def __init__(
+        self,
+        connection: Any,
+        lock: threading.RLock,
+        *,
+        paramstyle: str = "qmark",
+        row_factory=Row,
+    ) -> None:
+        if paramstyle not in {"qmark", "format"}:
+            raise ValueError(
+                f"unsupported paramstyle {paramstyle!r}; expected qmark or format"
+            )
         self._connection = connection
         self._lock = lock
+        self.paramstyle = paramstyle
+        self._row_factory = row_factory
 
-    def execute(self, *args, **kwargs):
-        with self._lock:
-            return self._connection.execute(*args, **kwargs)
+    def _prepare(self, sql: str) -> str:
+        return _translate_qmark(sql) if self.paramstyle == "format" else sql
 
-    def executemany(self, *args, **kwargs):
+    def execute(self, sql: str, params: Any = _MISSING, **kwargs):
+        statement = self._prepare(sql)
         with self._lock:
-            return self._connection.executemany(*args, **kwargs)
+            args = (statement,) if params is _MISSING else (statement, params)
+            cursor = self._connection.execute(*args, **kwargs)
+            return _RowCursor(cursor, self._row_factory)
+
+    def executemany(self, sql: str, seq_of_params: Any, **kwargs):
+        statement = self._prepare(sql)
+        with self._lock:
+            cursor = self._connection.executemany(statement, seq_of_params, **kwargs)
+            return _RowCursor(cursor, self._row_factory)
 
     def executescript(self, *args, **kwargs):
         with self._lock:
@@ -131,8 +264,17 @@ class JanusStore:
         backend = resolve_backend(self.path)
         self.backend = backend.name
         self.path = backend.normalize(self.path)
+        hook = getattr(backend, "upsert_clause", None)
+        clause = (hook if callable(hook) else upsert_clause)("id", _OBSERVATION_COLUMNS)
+        placeholders = ", ".join("?" for _ in _OBSERVATION_COLUMNS)
+        self._observation_upsert = (
+            f"INSERT INTO observation ({', '.join(_OBSERVATION_COLUMNS)}) "
+            f"VALUES ({placeholders}) {clause}"
+        )
         raw = backend.connect(self.path, read_only=read_only)
-        self._conn = _LockedConnection(raw, self._lock)
+        self._conn = _LockedConnection(
+            raw, self._lock, paramstyle=getattr(backend, "paramstyle", "qmark")
+        )
         if not read_only:
             # A read-only open must never migrate: on a store built by an older
             # binary that is the write a replay-style command promises not to
@@ -218,12 +360,12 @@ class JanusStore:
         ).decode("utf-8")
 
     @property
-    def connection(self) -> sqlite3.Connection:
-        return self._conn  # type: ignore[return-value]
+    def connection(self) -> _LockedConnection:
+        return self._conn
 
     @property
-    def _raw_connection(self) -> sqlite3.Connection:
-        """Private escape hatch for sqlite3 APIs that reject the proxy object."""
+    def _raw_connection(self) -> Any:
+        """Private escape hatch for driver APIs that reject the proxy object."""
 
         return self._conn._connection
 
@@ -283,15 +425,7 @@ class JanusStore:
         if not rows:
             return
         try:
-            self._conn.executemany(
-                """
-                INSERT OR REPLACE INTO observation
-                (id, entity_id, kind, source, published_at, observed_at, valid_from,
-                 valid_to, value, unit, confidence, raw_hash, raw_uri, snapshot_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
+            self._conn.executemany(self._observation_upsert, rows)
             self._conn.commit()
         except BaseException:
             self._conn.rollback()
@@ -463,7 +597,7 @@ class JanusStore:
         return [self._row_to_observation(row) for row in rows]
 
     @staticmethod
-    def _row_to_observation(row: sqlite3.Row) -> Observation:
+    def _row_to_observation(row: Any) -> Observation:
         return Observation(
             id=row["id"],
             entity_id=row["entity_id"],
@@ -569,7 +703,7 @@ class JanusStore:
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_thesis(row) for row in rows]
 
-    def _row_to_thesis(self, row: sqlite3.Row) -> Thesis:
+    def _row_to_thesis(self, row: Any) -> Thesis:
         key_id = row["key_id"]
         thesis_id = row["id"]
 
@@ -746,11 +880,12 @@ class JanusStore:
         with self.locked():
             cursor = self._conn.execute(
                 """
-                INSERT OR IGNORE INTO calibration_version
+                INSERT INTO calibration_version
                 (digest, as_of, window_start, window_days, samples,
                  prediction_ids, half_life_days, min_effective,
                  effective_samples, a, b, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (digest) DO NOTHING
                 """,
                 (
                     version.digest,
@@ -770,7 +905,7 @@ class JanusStore:
             self._conn.commit()
             return cursor.rowcount > 0
 
-    def _row_to_prediction(self, row: sqlite3.Row) -> Prediction:
+    def _row_to_prediction(self, row: Any) -> Prediction:
         return Prediction(
             id=row["id"],
             thesis_id=row["thesis_id"],
@@ -787,7 +922,7 @@ class JanusStore:
             outcome_id=row["outcome_id"],
         )
 
-    def _row_to_outcome(self, row: sqlite3.Row) -> Outcome:
+    def _row_to_outcome(self, row: Any) -> Outcome:
         return Outcome(
             id=row["id"],
             prediction_id=row["prediction_id"],
@@ -869,7 +1004,7 @@ class JanusStore:
         return [self._row_to_review(row) for row in rows]
 
     @staticmethod
-    def _row_to_persona(row: sqlite3.Row) -> Persona:
+    def _row_to_persona(row: Any) -> Persona:
         return Persona(
             id=row["id"],
             name=row["name"],
@@ -881,7 +1016,7 @@ class JanusStore:
         )
 
     @staticmethod
-    def _row_to_review(row: sqlite3.Row) -> Review:
+    def _row_to_review(row: Any) -> Review:
         return Review(
             id=row["id"],
             prediction_id=row["prediction_id"],
