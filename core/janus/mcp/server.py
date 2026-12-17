@@ -269,7 +269,7 @@ def build_server(
         confidence: float = 0.95,
         max_weight: float = 0.10,
         participation_rate: float = 0.10,
-        shrinkage: float = 0.0,
+        shrinkage: float | str = 0.0,
         sector_of: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
         """Spend one drawdown budget across the book and return the report.
@@ -278,7 +278,9 @@ def build_server(
         not a path, because an MCP caller has no filesystem and a path argument
         would make this a file reader. The payload is ``BudgetReport.to_dict()``,
         the same bytes the CLI prints under ``--json`` and the same payload
-        ``budget_hash`` covers.
+        ``budget_hash`` covers. ``shrinkage`` is a number in ``[0, 1]`` or
+        ``"auto"`` for the Ledoit-Wolf constant-correlation fit; any other
+        string is refused by the module's ``BudgetInputError``.
         """
         return service.portfolio_budget(
             prices_csv=prices_csv,

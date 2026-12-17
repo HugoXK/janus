@@ -14,7 +14,7 @@ import webbrowser
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence, cast
+from typing import Any, Literal, Optional, Sequence, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -2772,6 +2772,67 @@ def actions_adjust(
             f"{security_id} raw={payload['raw_price']} "
             f"adjusted={payload['adjusted_price']:.6f} basis={payload['basis']}"
         )
+
+
+@actions_app.command("check")
+def actions_check(
+    market: str = typer.Option(..., "--market", help="Market MIC or exchange alias"),
+    security_id: Optional[str] = typer.Option(None, "--security", help="Security id"),
+    as_of: Optional[str] = typer.Option(None, "--as-of", help="Point-in-time timestamp"),
+    calendar_dir: Optional[Path] = typer.Option(
+        None,
+        "--calendar-dir",
+        help="Calendar fixture root; default is $JANUS_CALENDAR_DIR or examples/calendars",
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Check corporate-action ex-dates against a market calendar."""
+
+    from zoneinfo import ZoneInfo
+
+    from .data.calendars import CalendarStore
+    from .markets import MarketCalendarError, resolve_market
+
+    stamp = _stamp_option(as_of) if as_of else None
+    load_settings()
+    calendars = CalendarStore(calendar_dir) if calendar_dir is not None else None
+    try:
+        resolved = resolve_market(market, calendars=calendars)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="'--market'") from exc
+    ledger = CorporateActionLedger(_open_store(db))
+    try:
+        actions = ledger.validate_calendar(
+            resolved.mic, security_id=security_id, as_of=stamp, calendars=calendars
+        )
+    except MarketCalendarError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=3) from exc
+    zone = ZoneInfo(resolved.timezone)
+    payload: dict[str, Any] = {
+        "market": resolved.mic,
+        "checked": len(actions),
+        "actions": [
+            {
+                "id": action.id,
+                "security_id": action.security_id,
+                "action_type": action.action_type,
+                "effective_at": action.effective_at.isoformat(),
+                "local_date": action.effective_at.astimezone(zone).date().isoformat(),
+                "trading_day": True,
+            }
+            for action in actions
+        ],
+    }
+    if as_json:
+        _emit_json(payload)
+    else:
+        for row in payload["actions"]:
+            typer.echo(
+                f"{row['id']} {resolved.mic} {row['local_date']} "
+                f"{row['security_id']} {row['action_type']}"
+            )
 
 
 @spans_app.command("list")
@@ -8333,6 +8394,66 @@ def portfolio_show(
     _print_portfolio_state(state)
 
 
+@portfolio_app.command("history")
+def portfolio_history(
+    account: str = typer.Argument(..., help="Account id"),
+    as_of: str = typer.Option(..., "--as-of", help="Terminal point-in-time timestamp"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+    as_csv: bool = typer.Option(False, "--csv", help="Emit RFC4180 CSV"),
+) -> None:
+    """Export the NAV series at ledger event cuts plus --as-of."""
+
+    from io import StringIO
+
+    from .portfolio.ledger import PortfolioError
+
+    if as_json and as_csv:
+        raise typer.BadParameter("--json and --csv are mutually exclusive")
+    stamp = _as_of_option(as_of)
+    store = _open_store(db)
+    try:
+        payload = _portfolio_ledger(store).history(account, as_of=stamp)
+    except PortfolioError as exc:
+        typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(payload)
+        return
+    if as_csv:
+        buffer = StringIO()
+        writer = csv.writer(buffer, lineterminator="\r\n")
+        writer.writerow(
+            [
+                "as_of",
+                "cash",
+                "nav",
+                "high_water_mark",
+                "drawdown",
+                "unpriced",
+                "state_hash",
+            ]
+        )
+        for point in payload["points"]:
+            writer.writerow(
+                [
+                    point["as_of"],
+                    point["cash"],
+                    point["nav"],
+                    point["high_water_mark"],
+                    point["drawdown"],
+                    ";".join(point["unpriced"]),
+                    point["state_hash"],
+                ]
+            )
+        typer.echo(buffer.getvalue(), nl=False)
+        return
+    for point in payload["points"]:
+        typer.echo(f"{point['as_of']} nav={point['nav']}")
+
+
 @portfolio_app.command("size")
 def portfolio_size(
     equity: float = typer.Option(..., "--equity", help="Account equity"),
@@ -8481,8 +8602,10 @@ def portfolio_budget(
     participation: float = typer.Option(
         0.10, "--participation", help="Share of ADV a name may absorb"
     ),
-    shrinkage: float = typer.Option(
-        0.0, "--shrinkage", help="Shrink covariance toward the constant-correlation target, lambda in [0, 1]"
+    shrinkage: str = typer.Option(
+        "0.0",
+        "--shrinkage",
+        help="Shrink covariance toward the constant-correlation target: lambda in [0, 1] or 'auto' for the Ledoit-Wolf fit",
     ),
     sectors: Optional[Path] = typer.Option(
         None, "--sectors", help="CSV of symbol,sector; enables the sector roll-up"
@@ -8515,6 +8638,16 @@ def portfolio_budget(
     from .portfolio.sizing import SizingError
 
     stamp = _as_of_option(as_of)
+    shrinkage_value: float | Literal["auto"]
+    if shrinkage == "auto":
+        shrinkage_value = "auto"
+    else:
+        try:
+            shrinkage_value = float(shrinkage)
+        except ValueError as exc:
+            raise typer.BadParameter(
+                f"--shrinkage must be 'auto' or a number in [0, 1], got {shrinkage!r}"
+            ) from exc
     typed = list(forecast or [])
     if from_ledger and typed:
         raise typer.BadParameter(
@@ -8571,7 +8704,7 @@ def portfolio_budget(
             confidence=confidence,
             max_weight=max_weight,
             participation_rate=participation,
-            shrinkage=shrinkage,
+            shrinkage=shrinkage_value,
             sector_of=_sector_map(sectors) if sectors is not None else None,
         )
     except InsufficientHistory as exc:

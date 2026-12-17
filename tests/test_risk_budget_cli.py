@@ -309,3 +309,82 @@ def test_json_does_not_mix_panel_output_into_stdout(tmp_path) -> None:
     assert result.exit_code == 0
     json.loads(result.stdout)  # a panel line here would make this raise
     assert "budget_hash " not in result.stdout
+
+
+# --- #912: --shrinkage auto ------------------------------------------------
+
+CCC_PATTERN = [0.005, -0.002, 0.004, -0.001]
+
+
+def _csv_three(tmp_path):
+    prices = _panel({"AAA": A_PATTERN, "BBB": B_PATTERN, "CCC": CCC_PATTERN})
+    path = tmp_path / "panel3.csv"
+    rows = ["date,symbol,close,volume"]
+    for stamp, row in prices.iterrows():
+        for symbol, close in row.items():
+            rows.append(f"{stamp.date().isoformat()},{symbol},{close},1000000.0")
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
+def _three_name_args(tmp_path) -> list[str]:
+    return [
+        "portfolio",
+        "budget",
+        "--prices",
+        str(_csv_three(tmp_path)),
+        "--as-of",
+        AS_OF_TEXT,
+        "--equity",
+        "1000000",
+        "--forecast",
+        "AAA=0.8",
+        "--forecast",
+        "BBB=0.8",
+        "--forecast",
+        "CCC=0.75",
+        "--max-weight",
+        "1.0",
+    ]
+
+
+def test_cli_auto_shrinkage_matches_the_module_and_is_reproducible(tmp_path) -> None:
+    args = _three_name_args(tmp_path)
+    first = _invoke(*args, "--shrinkage", "auto", "--json")
+    second = _invoke(*args, "--shrinkage", "auto", "--json")
+
+    assert first.exit_code == 0, first.output
+    assert first.stdout == second.stdout
+    payload = json.loads(first.stdout)
+    assert 0.0 < payload["shrinkage_applied"] < 1.0
+
+    panel, volumes = load_panel_csv(str(_csv_three(tmp_path)))
+    report = risk_budget(
+        {"AAA": 0.8, "BBB": 0.8, "CCC": 0.75},
+        panel,
+        volumes=volumes,
+        as_of=datetime.fromisoformat(AS_OF_TEXT),
+        equity=1_000_000.0,
+        drawdown_budget=0.15,
+        horizon_days=20,
+        confidence=0.95,
+        max_weight=1.0,
+        participation_rate=0.10,
+        shrinkage="auto",
+    )
+    assert payload == {**budget_payload(report), "budget_hash": report.budget_hash}
+
+    text = _invoke(*args, "--shrinkage", "auto")
+    assert text.exit_code == 0, text.output
+    assert f"shrinkage={payload['shrinkage_applied']:.6f}" in text.output
+
+
+@pytest.mark.parametrize("value", ["banana", "AUTO", "1.5", "-0.1", "nan", "inf"])
+def test_cli_refuses_a_shrinkage_outside_the_supported_values(
+    tmp_path, value: str
+) -> None:
+    result = _invoke(*_book_args(tmp_path), "--shrinkage", value)
+
+    assert result.exit_code == 2
+    detail = f"{result.output}\n{result.exception}"
+    assert "shrinkage" in detail.lower()

@@ -3,8 +3,11 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, List, Optional
+from zoneinfo import ZoneInfo
 
+from .. import markets
+from ..data.calendars import CalendarStore
 from .store import JanusStore
 
 ACTION_TYPES = {
@@ -180,6 +183,35 @@ class CorporateActionLedger:
             "basis": adjustment.basis,
             "manual_action_ids": list(adjustment.manual_action_ids),
         }
+
+    def validate_calendar(
+        self,
+        market: str,
+        *,
+        security_id: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+        calendars: CalendarStore | None = None,
+    ) -> List[CorporateAction]:
+        """Check every selected action's ex-date against its market calendar.
+
+        The ex-date is the action's UTC ``effective_at`` converted to the
+        market's IANA timezone, so an instant late in UTC can fall on the next
+        local date. ``markets.session_bounds`` is the single judge of whether
+        that local date is a trading day: a weekend or holiday raises
+        :class:`~janus.markets.MarketClosed`, an uncovered year or a missing
+        fixture raises :class:`~janus.markets.MarketCalendarError`, and both
+        messages carry the resolved MIC and ISO date. Nothing is deferred or
+        rolled to the next session. An empty or unknown ``market`` raises
+        ``ValueError`` listing the codes ``resolve_market`` accepts.
+        """
+
+        resolved = markets.resolve_market(market, calendars=calendars)
+        actions = self.list(security_id, as_of=as_of)
+        zone = ZoneInfo(resolved.timezone)
+        for action in actions:
+            local_day = action.effective_at.astimezone(zone).date()
+            markets.session_bounds(resolved.mic, local_day, calendars=calendars)
+        return actions
 
     @staticmethod
     def _row_to_action(row) -> CorporateAction:

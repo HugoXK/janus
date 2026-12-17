@@ -20,8 +20,9 @@ import math
 import statistics
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Literal, Mapping, Optional
 
+import numpy as np
 import pandas as pd
 
 from .sizing import size_position
@@ -178,13 +179,91 @@ def _adv(close: pd.Series, volume: pd.Series, *, window: int = ADV_WINDOW) -> Op
     return float(dollar.tail(window).mean())
 
 
-def _shrink_covariance(covariance: pd.DataFrame, *, shrinkage: float) -> pd.DataFrame:
+def _ledoit_wolf_intensity(
+    returns: pd.DataFrame, covariance: pd.DataFrame
+) -> float:
+    """Ledoit & Wolf (2004) constant-correlation optimal shrinkage intensity.
+
+    Statistics on the aligned return window (``T`` observations, columns
+    demeaned; ``n = T - 1`` is the effective sample size and matches
+    ``DataFrame.cov()``'s ``ddof=1``):
+
+    * ``S = (1/n) Y'Y`` is the sample covariance, ``s_ij`` its entries,
+      ``sigma_i = sqrt(s_ii)`` and ``r_ij = s_ij / (sigma_i sigma_j)``.
+    * ``rho_bar`` is the mean off-diagonal sample correlation over the names
+      with ``s_ii > 0``; the target is ``F_ii = s_ii`` and
+      ``F_ij = rho_bar sigma_i sigma_j`` for ``i != j``.
+    * With ``M = (1/n) (Y*Y)'(Y*Y)``, ``pi_hat_ij = M_ij - s_ij^2`` and
+      ``pi_hat = sum_ij pi_hat_ij``.
+    * With ``theta_hat_ij = (1/n) sum_t y_it^3 y_jt - s_ii s_ij`` for
+      ``i != j``, ``rho_hat = sum_i pi_hat_ii
+      + rho_bar sum_{i != j} (sigma_j / sigma_i) theta_hat_ij``.
+    * ``gamma_hat = sum_ij (f_ij - s_ij)^2`` and
+      ``kappa_hat = (pi_hat - rho_hat) / gamma_hat``.
+    * ``lambda* = clip(kappa_hat / n, 0, 1)``.
+
+    Degenerate cases return ``0.0`` (identical to ``shrinkage=0.0``, no NaN):
+    fewer than three moving names (for one or two names the constant
+    correlation target equals the sample covariance), ``gamma_hat <= 0`` or a
+    non-finite ratio.
+    """
+
+    symbols = [
+        symbol
+        for symbol in covariance.index
+        if float(covariance.at[symbol, symbol]) > 0.0
+    ]
+    if len(symbols) < 3 or returns is None or len(returns) < 2:
+        return 0.0
+    if any(symbol not in returns.columns for symbol in symbols):
+        return 0.0
+    count = len(symbols)
+    sample_size = len(returns) - 1
+    values = returns[symbols].to_numpy(dtype="float64")
+    values = values - values.mean(axis=0)
+    sample = covariance.loc[symbols, symbols].to_numpy(dtype="float64")
+    variance = np.diag(sample)
+    sqrtvar = np.sqrt(variance)
+    correlation = sample / np.outer(sqrtvar, sqrtvar)
+    np.fill_diagonal(correlation, 0.0)
+    rho_bar = float(correlation.sum() / (count * (count - 1)))
+    target = rho_bar * np.outer(sqrtvar, sqrtvar)
+    np.fill_diagonal(target, variance)
+    gamma_hat = float(np.sum((sample - target) ** 2))
+    if not math.isfinite(gamma_hat) or gamma_hat <= 0.0:
+        return 0.0
+    squared = values * values
+    sample2 = (squared.T @ squared) / sample_size
+    pi_matrix = sample2 - sample * sample
+    pi_hat = float(np.sum(pi_matrix))
+    rho_diag = float(np.trace(pi_matrix))
+    theta = ((values**3).T @ values) / sample_size - variance[:, None] * sample
+    np.fill_diagonal(theta, 0.0)
+    weights = (1.0 / sqrtvar)[:, None] * sqrtvar[None, :]
+    rho_hat = rho_diag + rho_bar * float(np.sum(weights * theta))
+    kappa_hat = (pi_hat - rho_hat) / gamma_hat
+    lam = kappa_hat / sample_size
+    if not math.isfinite(lam):
+        return 0.0
+    return float(min(1.0, max(0.0, lam)))
+
+
+def _shrink_covariance(
+    covariance: pd.DataFrame,
+    *,
+    shrinkage: float | Literal["auto"],
+    returns: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """Pull the covariance toward the constant-correlation matrix.
 
     ``Σ̂ = (1-λ)Σ + λF`` with ``F_ij = σ_i σ_j ρ̄`` and ``F_ii = σ_i²``, where
     ``ρ̄`` is the mean off-diagonal sample correlation. ``λ = 0`` returns the
     input unchanged (the caller's numbers must not move), ``λ = 1`` replaces
-    every off-diagonal correlation with the average one.
+    every off-diagonal correlation with the average one. ``shrinkage="auto"``
+    fits λ on the same aligned ``returns`` window with
+    :func:`_ledoit_wolf_intensity` (the exact statistics, T/ddof convention and
+    degenerate cases are documented there); ``returns`` is required for
+    ``"auto"``.
 
     A name that is flat over the *aligned* window has no measurable
     correlation. Dividing by its zero volatility would put NaN in every entry
@@ -193,7 +272,18 @@ def _shrink_covariance(covariance: pd.DataFrame, *, shrinkage: float) -> pd.Data
     names that actually move.
     """
 
-    if shrinkage == 0.0:
+    if isinstance(shrinkage, str):
+        if shrinkage != "auto":
+            raise BudgetInputError(
+                "shrinkage must be a number in [0, 1] or 'auto', "
+                f"got {shrinkage!r}"
+            )
+        if returns is None:
+            raise BudgetInputError("shrinkage='auto' needs the aligned returns")
+        lam = _ledoit_wolf_intensity(returns, covariance)
+    else:
+        lam = float(shrinkage)
+    if lam == 0.0:
         return covariance
 
     symbols = list(covariance.index)
@@ -216,14 +306,16 @@ def _shrink_covariance(covariance: pd.DataFrame, *, shrinkage: float) -> pd.Data
         block = covariance.loc[moving, moving]
         sub = block.div(sigma[moving], axis=0).div(sigma[moving], axis=1)
         correlation.loc[moving, moving] = sub
-        count = len(moving)
+        moving_count = len(moving)
         diagonal = math.fsum(float(sub.at[symbol, symbol]) for symbol in moving)
-        rho_bar = (float(sub.to_numpy().sum()) - diagonal) / (count * (count - 1))
+        rho_bar = (
+            float(sub.to_numpy().sum()) - diagonal
+        ) / (moving_count * (moving_count - 1))
 
     target = pd.DataFrame(rho_bar, index=symbols, columns=symbols, dtype="float64")
     for symbol in symbols:
         target.at[symbol, symbol] = 1.0 if symbol in moving else 0.0
-    shrunk = (1.0 - shrinkage) * correlation + shrinkage * target
+    shrunk = (1.0 - lam) * correlation + lam * target
     return shrunk.mul(sigma, axis=0).mul(sigma, axis=1)
 
 
@@ -277,7 +369,7 @@ def risk_budget(
     volumes: Optional[pd.DataFrame] = None,
     window: int = TRADING_DAYS,
     min_observations: int = 60,
-    shrinkage: float = 0.0,
+    shrinkage: float | Literal["auto"] = 0.0,
     sector_of: Optional[Mapping[str, str]] = None,
 ) -> BudgetReport:
     """Spend one drawdown budget across a whole book of names.
@@ -293,6 +385,11 @@ def risk_budget(
     maps that book to the weights the report returns, so the reported
     volatility is the budget arithmetic that chose the scale, not the
     volatility of the final scaled book.
+
+    ``shrinkage`` is a caller's ``λ`` in ``[0, 1]`` or ``"auto"`` for the
+    Ledoit & Wolf (2004) constant-correlation fit on the same aligned return
+    window; the fitted value is what ``shrinkage_applied`` and the report hash
+    carry.
     """
 
     stamp = _aware(as_of)
@@ -317,12 +414,21 @@ def risk_budget(
         raise BudgetInputError("min_notional must not be negative")
     if window < min_observations or min_observations < 2:
         raise BudgetInputError("window must be at least min_observations >= 2")
-    if isinstance(shrinkage, bool) or not isinstance(shrinkage, (int, float)):
+    if isinstance(shrinkage, str):
+        if shrinkage != "auto":
+            raise BudgetInputError(
+                "shrinkage must be a number in [0, 1] or 'auto', "
+                f"got {shrinkage!r}"
+            )
+    elif isinstance(shrinkage, bool) or not isinstance(shrinkage, (int, float)):
         raise BudgetInputError(
-            f"shrinkage must be a number in [0, 1], got {shrinkage!r}"
+            "shrinkage must be a number in [0, 1] or 'auto', "
+            f"got {shrinkage!r}"
         )
-    if not 0.0 <= shrinkage <= 1.0:
-        raise BudgetInputError(f"shrinkage must be in [0, 1], got {shrinkage!r}")
+    elif not 0.0 <= shrinkage <= 1.0:
+        raise BudgetInputError(
+            f"shrinkage must be in [0, 1] or 'auto', got {shrinkage!r}"
+        )
 
     close, volume = _prepare(prices, volumes)
     # The panel is the caller's; `as_of` is the only clock. A bar after it is
@@ -391,7 +497,11 @@ def risk_budget(
             f"{min_observations} sessions (aligned observations: {observations})"
         )
     covariance = aligned.cov()
-    covariance = _shrink_covariance(covariance, shrinkage=shrinkage)
+    if shrinkage == "auto":
+        applied_shrinkage = _ledoit_wolf_intensity(aligned, covariance)
+    else:
+        applied_shrinkage = float(shrinkage)
+    covariance = _shrink_covariance(covariance, shrinkage=applied_shrinkage)
     flat_names = [
         symbol for symbol in symbols if float(covariance.at[symbol, symbol]) == 0.0
     ]
@@ -569,7 +679,7 @@ def risk_budget(
         max_contribution=max_contribution,
         status=status,
         names=tuple(names),
-        shrinkage_applied=float(shrinkage),
+        shrinkage_applied=float(applied_shrinkage),
         sector_weights=sector_weights,
     )
     digest = budget_digest(budget_payload(report))

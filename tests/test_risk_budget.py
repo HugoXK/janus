@@ -7,6 +7,7 @@ import json
 import math
 from datetime import datetime, timezone
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -536,3 +537,319 @@ def test_a_name_flat_over_the_aligned_window_reports_zero_variance_not_nan() -> 
 def test_shrinkage_refuses_a_value_that_is_not_a_number(shrinkage) -> None:
     with pytest.raises(BudgetInputError, match="must be a number in"):
         _book(shrinkage=shrinkage)
+
+
+# --- #912: shrinkage="auto" (Ledoit & Wolf 2004 constant-correlation fit) ----
+
+
+THREE_PATTERNS = {
+    "AAA": A_PATTERN,
+    "BBB": B_PATTERN,
+    "CCC": [0.005, -0.002, 0.004, -0.001],
+}
+THREE_FORECASTS = {"AAA": 0.70, "BBB": 0.60, "CCC": 0.65}
+
+
+def _three_book(**overrides):
+    kwargs = dict(
+        prices=_panel(THREE_PATTERNS),
+        forecasts=THREE_FORECASTS,
+    )
+    kwargs.update(overrides)
+    return _book(**kwargs)
+
+
+def _reference_ledoit_wolf(returns: pd.DataFrame, *, clip: bool = True) -> float:
+    """Independent implementation of Ledoit & Wolf (2004) covCor.
+
+    Computed from the return window alone so the test does not call the
+    production helper it checks.
+    """
+
+    moving = [
+        symbol
+        for symbol in returns.columns
+        if float(returns[symbol].var(ddof=1)) > 0.0
+    ]
+    if len(moving) < 3:
+        return 0.0
+    values = returns[moving].to_numpy(dtype="float64")
+    values = values - values.mean(axis=0)
+    sample_size = len(values) - 1
+    sample = (values.T @ values) / sample_size
+    sigma = np.sqrt(np.diag(sample))
+    correlation = sample / np.outer(sigma, sigma)
+    np.fill_diagonal(correlation, 0.0)
+    count = len(moving)
+    rho_bar = float(correlation.sum() / (count * (count - 1)))
+    target = rho_bar * np.outer(sigma, sigma)
+    np.fill_diagonal(target, np.diag(sample))
+    gamma = float(np.sum((sample - target) ** 2))
+    if gamma <= 0.0:
+        return 0.0
+    squared = values * values
+    moment = (squared.T @ squared) / sample_size
+    pi_hat = float(np.sum(moment - sample * sample))
+    rho_hat = float(np.trace(moment - sample * sample))
+    theta = ((values**3).T @ values) / sample_size - np.diag(sample)[:, None] * sample
+    np.fill_diagonal(theta, 0.0)
+    ratio = (1.0 / sigma)[:, None] * sigma[None, :]
+    rho_hat += rho_bar * float(np.sum(ratio * theta))
+    lam = (pi_hat - rho_hat) / (gamma * sample_size)
+    if not clip:
+        return float(lam)
+    return float(min(1.0, max(0.0, lam)))
+
+
+def _panel_from_returns(
+    rows: list[list[float]], symbols: tuple[str, ...] = ("AAA", "BBB", "CCC")
+) -> pd.DataFrame:
+    dates = pd.bdate_range(end="2026-02-27", periods=len(rows) + 1, tz="UTC")
+    columns = {}
+    for column, symbol in enumerate(symbols):
+        closes = [100.0]
+        for row in rows:
+            closes.append(closes[-1] * (1.0 + row[column]))
+        columns[symbol] = closes
+    return pd.DataFrame(columns, index=dates)
+
+
+# Scaled copies of fixtures whose raw covCor intensity is below 0 and above 1;
+# every return fits a real price series (1 + r > 0), and the fit is unchanged
+# by the common scale factor.
+CLIP_LOW_RETURNS = [
+    [0.00692, -0.00434, 0.01502],
+    [-0.01106, 0.00158, 0.00504],
+    [0.00148, 0.00334, 0.02002],
+    [-0.00408, 0.00068, 0.01262],
+    [-0.02522, 0.01252, -0.2],
+    [-0.2, 0.01244, -0.0025],
+]
+CLIP_HIGH_RETURNS = [
+    [0.00902, 0.00308, 0.00506],
+    [-0.00502, -0.00852, -0.0093],
+    [0.01732, 0.01668, 0.0143],
+    [-0.00898, -0.00116, -0.00498],
+    [0.00874, 0.01598, 0.01576],
+    [0.00526, 0.0016, 0.00722],
+]
+
+
+def test_auto_shrinkage_is_the_reference_ledoit_wolf_intensity() -> None:
+    returns = _panel(THREE_PATTERNS).pct_change().dropna()
+    expected = _reference_ledoit_wolf(returns)
+
+    report = _three_book(shrinkage="auto")
+
+    # Golden value from a fixture pinned before this PR; the oracle is the
+    # independent recomputation, this pin catches a fixture drifting.
+    assert expected == pytest.approx(0.91234177215195, abs=1e-12)
+    assert 0.0 < report.shrinkage_applied < 1.0
+    assert report.shrinkage_applied == pytest.approx(expected, abs=1e-12)
+    assert report.to_dict()["shrinkage_applied"] == pytest.approx(expected, abs=1e-12)
+
+
+def test_auto_shrinkage_is_reproducible_by_hand_with_its_reported_lambda() -> None:
+    auto = _three_book(shrinkage="auto")
+    manual = _three_book(shrinkage=auto.shrinkage_applied)
+    again = _three_book(shrinkage="auto")
+
+    assert auto.to_dict() == manual.to_dict()
+    assert auto.budget_hash == manual.budget_hash
+    assert again.to_dict() == auto.to_dict()
+
+
+def test_auto_shrinkage_on_two_names_is_the_default_report() -> None:
+    returns = _panel({"AAA": A_PATTERN, "BBB": B_PATTERN}).pct_change().dropna()
+    auto = _book(shrinkage="auto")
+    default = _book()
+
+    assert _reference_ledoit_wolf(returns) == 0.0
+    assert auto.shrinkage_applied == pytest.approx(0.0, abs=1e-12)
+    assert auto.to_dict() == default.to_dict()
+
+
+def test_auto_shrinkage_clips_a_negative_fit_to_zero() -> None:
+    rows = CLIP_LOW_RETURNS
+    returns = _panel_from_returns(rows).pct_change().dropna()
+    raw = _reference_ledoit_wolf(returns, clip=False)
+    assert raw < 0.0
+
+    covariance = returns.cov()
+    direct = _shrink_covariance(covariance, shrinkage="auto", returns=returns)
+    pd.testing.assert_frame_equal(direct, covariance)
+
+    auto = _book(
+        prices=_panel_from_returns(rows),
+        forecasts=THREE_FORECASTS,
+        shrinkage="auto",
+        window=6,
+        min_observations=2,
+    )
+    manual = _book(
+        prices=_panel_from_returns(rows),
+        forecasts=THREE_FORECASTS,
+        shrinkage=0.0,
+        window=6,
+        min_observations=2,
+    )
+    assert auto.shrinkage_applied == 0.0
+    assert auto.to_dict() == manual.to_dict()
+
+
+def test_auto_shrinkage_clips_a_fit_above_one_to_one() -> None:
+    rows = CLIP_HIGH_RETURNS
+    returns = _panel_from_returns(rows).pct_change().dropna()
+    raw = _reference_ledoit_wolf(returns, clip=False)
+    assert raw > 1.0
+
+    covariance = returns.cov().to_numpy()
+    sigma = np.sqrt(np.diag(covariance))
+    correlation = covariance / np.outer(sigma, sigma)
+    np.fill_diagonal(correlation, 0.0)
+    rho_bar = float(correlation.sum() / 6.0)
+    target = rho_bar * np.outer(sigma, sigma)
+    np.fill_diagonal(target, np.diag(covariance))
+
+    direct = _shrink_covariance(
+        returns.cov(), shrinkage="auto", returns=returns
+    )
+    np.testing.assert_allclose(direct.to_numpy(), target, atol=1e-15)
+
+    auto = _book(
+        prices=_panel_from_returns(rows),
+        forecasts=THREE_FORECASTS,
+        shrinkage="auto",
+        window=6,
+        min_observations=2,
+    )
+    manual = _book(
+        prices=_panel_from_returns(rows),
+        forecasts=THREE_FORECASTS,
+        shrinkage=1.0,
+        window=6,
+        min_observations=2,
+    )
+    assert auto.shrinkage_applied == 1.0
+    assert auto.to_dict() == manual.to_dict()
+
+
+def test_auto_shrinkage_ignores_a_flat_name_and_stays_finite() -> None:
+    patterns = {**THREE_PATTERNS, "DDD": [0.0]}
+    returns = _panel(patterns).pct_change().dropna()
+    covariance = returns.cov()
+    expected = _reference_ledoit_wolf(returns.drop(columns=["DDD"]))
+
+    auto = _shrink_covariance(covariance, shrinkage="auto", returns=returns)
+    manual = _shrink_covariance(covariance, shrinkage=expected)
+
+    assert np.isfinite(auto.to_numpy()).all()
+    assert (auto["DDD"] == 0.0).all()
+    assert (auto.loc["DDD"] == 0.0).all()
+    pd.testing.assert_frame_equal(auto, manual)
+
+
+def test_auto_shrinkage_fits_only_moving_names_in_the_aligned_window() -> None:
+    # BBB moves early and is flat late; CCC and DDD only exist late, so the
+    # aligned window has one flat name (BBB) and three moving ones. The fit
+    # must match the reference computed on the moving columns alone.
+    dates = pd.bdate_range(end="2026-02-27", periods=81, tz="UTC")
+    aaa = [100.0]
+    for index in range(80):
+        aaa.append(aaa[-1] * (1.0 + A_PATTERN[index % len(A_PATTERN)]))
+    bbb = [100.0]
+    for index in range(40):
+        bbb.append(bbb[-1] * (1.0 + B_PATTERN[index % len(B_PATTERN)]))
+    bbb += [bbb[-1]] * 40
+    columns: dict[str, list[float | None]] = {"AAA": aaa, "BBB": bbb}
+    late = {
+        "CCC": [0.005, -0.002, 0.004, -0.001],
+        "DDD": [-0.004, 0.003, -0.002, 0.001],
+    }
+    for symbol, pattern in late.items():
+        closes = [50.0]
+        series = {}
+        for index in range(40, 80):
+            closes.append(correct := closes[-1] * (1.0 + pattern[(index - 40) % 4]))
+            series[dates[index + 1]] = correct
+        columns[symbol] = [series.get(stamp) for stamp in dates]
+    prices = pd.DataFrame(columns, index=dates)
+
+    aligned = pd.DataFrame(
+        {
+            symbol: prices[symbol].dropna().pct_change().dropna().tail(60)
+            for symbol in prices.columns
+        }
+    ).dropna()
+    expected = _reference_ledoit_wolf(aligned.drop(columns=["BBB"]))
+    report = _book(
+        prices=prices,
+        forecasts={"AAA": 0.70, "BBB": 0.60, "CCC": 0.65, "DDD": 0.62},
+        shrinkage="auto",
+        min_observations=30,
+    )
+
+    assert expected > 0.0
+    assert report.status == "zero_variance"
+    assert report.shrinkage_applied == pytest.approx(expected, abs=1e-12)
+    assert math.isfinite(report.sigma_p) and report.sigma_p > 0.0
+    assert "nan" not in json.dumps(report.to_dict())
+
+
+def test_auto_shrinkage_is_zero_for_a_single_name_or_identical_correlations() -> None:
+    base = pd.Series([0.01, -0.02, 0.015, -0.005, 0.03, -0.01, 0.002, -0.004])
+    single = pd.DataFrame({"AAA": base})
+    single_cov = single.cov()
+    proportional = pd.DataFrame({"AAA": base, "BBB": 2 * base, "CCC": 3 * base})
+    proportional_cov = proportional.cov()
+
+    single_result = _shrink_covariance(
+        single_cov, shrinkage="auto", returns=single
+    )
+    proportional_result = _shrink_covariance(
+        proportional_cov, shrinkage="auto", returns=proportional
+    )
+
+    assert np.isfinite(single_result.to_numpy()).all()
+    pd.testing.assert_frame_equal(single_result, single_cov)
+    assert np.isfinite(proportional_result.to_numpy()).all()
+    pd.testing.assert_frame_equal(proportional_result, proportional_cov)
+
+
+def test_auto_shrinkage_with_two_moving_names_returns_the_sample_covariance() -> None:
+    patterns = {"AAA": A_PATTERN, "BBB": B_PATTERN, "CCC": [0.0]}
+    returns = _panel(patterns).pct_change().dropna()
+    covariance = returns.cov()
+
+    assert _reference_ledoit_wolf(returns) == 0.0
+    shrunk = _shrink_covariance(covariance, shrinkage="auto", returns=returns)
+    pd.testing.assert_frame_equal(shrunk, covariance)
+
+
+def test_auto_shrinkage_directly_refuses_when_the_returns_window_is_missing() -> None:
+    covariance = _panel(THREE_PATTERNS).pct_change().dropna().cov()
+
+    with pytest.raises(BudgetInputError, match="needs the aligned returns"):
+        _shrink_covariance(covariance, shrinkage="auto")
+
+
+@pytest.mark.parametrize("shrinkage", ["AUTO", "banana", None, True, [0.5]])
+def test_auto_shrinkage_refuses_a_value_that_is_neither_a_number_nor_auto(
+    shrinkage,
+) -> None:
+    with pytest.raises(
+        BudgetInputError,
+        match=r"shrinkage must be a number in \[0, 1\] or 'auto'",
+    ):
+        _three_book(shrinkage=shrinkage)
+
+
+@pytest.mark.parametrize("shrinkage", [-0.1, 1.1, float("nan"), float("inf")])
+def test_numeric_shrinkage_outside_the_unit_interval_names_both_options(
+    shrinkage: float,
+) -> None:
+    with pytest.raises(
+        BudgetInputError,
+        match=r"shrinkage must be in \[0, 1\] or 'auto'",
+    ):
+        _three_book(shrinkage=shrinkage)

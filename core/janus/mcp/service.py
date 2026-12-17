@@ -10,7 +10,7 @@ import shlex
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional, cast
 
 import pandas as pd
 
@@ -504,7 +504,7 @@ class JanusService:
         confidence: float = 0.95,
         max_weight: float = 0.10,
         participation_rate: float = 0.10,
-        shrinkage: float = 0.0,
+        shrinkage: float | str = 0.0,
         sector_of: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
         """Return the risk-budget report as the same payload `--json` prints.
@@ -512,7 +512,9 @@ class JanusService:
         The panel arrives as CSV text rather than a path: an MCP caller has no
         filesystem, and a path argument would turn a read tool into an arbitrary
         file reader. Everything else is the CLI's call, unchanged — this method
-        must not grow arithmetic of its own.
+        must not grow arithmetic of its own. ``shrinkage`` passes through as a
+        number in ``[0, 1]`` or ``"auto"``; invalid values raise
+        ``BudgetInputError`` from the module, never silently become ``0``.
         """
 
         self.require_read("janus_portfolio_budget")
@@ -523,6 +525,13 @@ class JanusService:
             panel, volumes = load_panel_csv(io.StringIO(prices_csv))
         except FactorInputError as exc:
             raise ValueError(f"prices_csv: {exc}") from exc
+        # Any string other than "auto" is passed through unchanged so the
+        # module's BudgetInputError names the allowed values (never silently 0).
+        shrinkage_arg: float | Literal["auto"]
+        if shrinkage == "auto":
+            shrinkage_arg = "auto"
+        else:
+            shrinkage_arg = cast(float, shrinkage)
         report = risk_budget(
             forecasts,
             panel,
@@ -534,7 +543,7 @@ class JanusService:
             confidence=confidence,
             max_weight=max_weight,
             participation_rate=participation_rate,
-            shrinkage=shrinkage,
+            shrinkage=shrinkage_arg,
             sector_of=sector_of,
         )
         return serve(

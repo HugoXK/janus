@@ -18,7 +18,7 @@ import pytest
 from janus.analysis.factors import load_panel_csv
 from janus.mcp.service import JanusService
 from janus.memory.store import JanusStore
-from janus.portfolio.risk_budget import budget_payload, risk_budget
+from janus.portfolio.risk_budget import BudgetInputError, budget_payload, risk_budget
 
 AS_OF = "2026-02-27T00:00:00+00:00"
 FORECASTS = {"AAA": 0.62, "BBB": 0.55}
@@ -125,4 +125,81 @@ def test_a_sector_map_that_misses_a_name_is_refused_by_name() -> None:
             equity=1_000_000.0,
             forecasts=FORECASTS,
             sector_of={"AAA": "tech"},
+        )
+
+
+# --- #912: shrinkage="auto" ------------------------------------------------
+
+
+def three_name_panel_csv(periods: int = 90) -> str:
+    dates = pd.bdate_range(end="2026-02-27", periods=periods)
+    patterns = {
+        "AAA": [0.01, 0.0, -0.01, 0.0],
+        "BBB": [0.0, 0.02, 0.0, -0.02],
+        "CCC": [0.005, -0.002, 0.004, -0.001],
+    }
+    rows = []
+    for symbol, pattern in patterns.items():
+        closes = [100.0]
+        for index in range(periods - 1):
+            closes.append(closes[-1] * (1.0 + pattern[index % len(pattern)]))
+        for stamp, close in zip(dates, closes):
+            rows.append(
+                {
+                    "date": stamp.strftime("%Y-%m-%d"),
+                    "symbol": symbol,
+                    "close": close,
+                    "volume": 1_000_000.0,
+                }
+            )
+    return pd.DataFrame(rows).to_csv(index=False)
+
+
+def test_auto_shrinkage_runs_through_the_service_and_matches_the_module() -> None:
+    csv = three_name_panel_csv()
+    forecasts = {"AAA": 0.62, "BBB": 0.55, "CCC": 0.60}
+
+    payload = _service().portfolio_budget(
+        prices_csv=csv,
+        as_of=AS_OF,
+        equity=1_000_000.0,
+        forecasts=forecasts,
+        shrinkage="auto",
+    )
+
+    panel, volumes = load_panel_csv(io.StringIO(csv))
+    report = risk_budget(
+        forecasts,
+        panel,
+        volumes=volumes,
+        as_of=datetime.fromisoformat(AS_OF),
+        equity=1_000_000.0,
+        drawdown_budget=0.15,
+        horizon_days=20,
+        confidence=0.95,
+        max_weight=0.10,
+        participation_rate=0.10,
+        shrinkage="auto",
+    )
+    expected = {**budget_payload(report), "budget_hash": report.budget_hash}
+    assert {key: value for key, value in payload.items() if key != "provenance"} == (
+        expected
+    )
+    assert payload["provenance"] == "computed"
+    assert 0.0 < payload["shrinkage_applied"] < 1.0
+    assert payload["shrinkage_applied"] == pytest.approx(
+        report.shrinkage_applied, abs=1e-15
+    )
+    assert "NaN" not in json.dumps(payload, allow_nan=False)
+
+
+@pytest.mark.parametrize("shrinkage", ["AUTO", "banana", 1.5])
+def test_auto_shrinkage_refuses_unsupported_values_by_name(shrinkage) -> None:
+    with pytest.raises(BudgetInputError, match=r"shrinkage must be .*auto"):
+        _service().portfolio_budget(
+            prices_csv=panel_csv(),
+            as_of=AS_OF,
+            equity=1_000_000.0,
+            forecasts=FORECASTS,
+            shrinkage=shrinkage,
         )

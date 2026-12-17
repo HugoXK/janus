@@ -328,6 +328,60 @@ class PortfolioLedger:
             state_hash=_digest(state_payload),
         )
 
+    def history(self, account_id: str, *, as_of: datetime) -> dict[str, Any]:
+        """Replay ``state`` at every event cut up to ``as_of`` plus ``as_of``.
+
+        The cut list is the distinct ``portfolio_event.as_of`` timestamps of
+        this account at or before ``as_of`` in ascending time order, followed
+        by the terminal ``as_of`` (deduplicated when it equals the last event
+        time). Each point is ``self.state(account_id, as_of=cut)``; no calendar
+        stepping and no second valuation arithmetic. A point carries the
+        ``as_of``, ``nav``, ``cash``, ``high_water_mark``, ``drawdown``,
+        ``unpriced`` and ``state_hash`` fields, each equal to the same-named
+        field of ``state(account_id, as_of=cut).to_dict()``.
+
+        ``history_hash`` is the SHA-256 of the canonical JSON of ``points``
+        (``json.dumps(points, sort_keys=True, separators=(",", ":"))``); it
+        covers ``points`` only, not the surrounding payload.
+        """
+
+        stamp = _aware(as_of)
+        # state() validates the account and the opening bound before any cut
+        # is replayed; a later event never enters because the query stops at
+        # the same explicit as_of bound.
+        self.state(account_id, as_of=stamp)
+        rows = self.store.connection.execute(
+            "SELECT DISTINCT as_of FROM portfolio_event"
+            " WHERE account_id = ? AND as_of <= ? ORDER BY as_of",
+            (account_id, _stamp_text(stamp)),
+        ).fetchall()
+        cuts = [_aware(str(row["as_of"])) for row in rows]
+        if not cuts or cuts[-1] != stamp:
+            cuts.append(stamp)
+        points: list[dict[str, Any]] = []
+        currency = ""
+        for cut in cuts:
+            state = self.state(account_id, as_of=cut)
+            currency = state.currency
+            points.append(
+                {
+                    "as_of": state.as_of.isoformat(),
+                    "nav": state.nav,
+                    "cash": state.cash,
+                    "high_water_mark": state.high_water_mark,
+                    "drawdown": state.drawdown,
+                    "unpriced": list(state.unpriced),
+                    "state_hash": state.state_hash,
+                }
+            )
+        return {
+            "account_id": account_id,
+            "currency": currency,
+            "as_of": stamp.isoformat(),
+            "points": points,
+            "history_hash": _digest(points),
+        }
+
     @staticmethod
     def _value_cents(
         cash_cents: int,
