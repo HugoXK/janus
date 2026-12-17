@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -169,6 +170,84 @@ def test_the_committed_fixture_reproduces_the_documented_negative_result() -> No
     assert report["score"]["ci_high"] == pytest.approx(0.021308470505198088)
     assert report["folds_fitted"] == 22
     assert report["eligible_instants"] == 22
+
+
+def test_documented_out_of_sample_negative_result_matches_the_evaluation() -> None:
+    analysis = Path(__file__).resolve().parent.parent / "docs" / "ANALYSIS.md"
+    prices_path = "tests/fixtures/regime/prices.csv"
+    forecasts_path = "tests/fixtures/regime/forecasts.csv"
+    text = analysis.read_text(encoding="utf-8")
+    heading = "### Out-of-sample evaluation"
+    assert heading in text, f"{analysis} is missing the {heading!r} section"
+    section = text.split(heading, 1)[1].split("\n### ", 1)[0]
+    normalized = " ".join(section.split())
+
+    for path in (prices_path, forecasts_path):
+        assert path in section, (
+            f"{analysis} does not name fixture path {path} in {heading!r}"
+        )
+    command = (
+        "uv run janus regime evaluate \\\n"
+        f"  --prices {prices_path} \\\n"
+        f"  --forecasts {forecasts_path}"
+    )
+    assert command in section, (
+        f"{analysis} does not carry the exact reproduction command in {heading!r}"
+    )
+
+    numbers = {
+        "verdict": re.search(r"verdict=(inconclusive|hmm_better|rule_better)", section),
+        "delta": re.search(r"delta=(-?\d+\.\d{4})", section),
+        "ci": re.search(
+            r"95% CI \[(-?\d+\.\d{4}), ([+-]?\d+\.\d{4})\]", section
+        ),
+        "folds_fitted": re.search(r"folds_fitted=(\d+)", section),
+        "eligible_instants": re.search(r"eligible_instants=(\d+)", section),
+    }
+    for name, match in numbers.items():
+        assert match is not None, (
+            f"{analysis} does not document {name} in {heading!r}"
+        )
+
+    report = evaluate_regime_slices(_samples(), _prices())
+    score = report["score"]
+    assert numbers["verdict"].group(1) == "inconclusive", (
+        f"{analysis} must document the verdict as inconclusive"
+    )
+    assert score["verdict"] == numbers["verdict"].group(1), (
+        f"{analysis} documents verdict={numbers['verdict'].group(1)}, "
+        f"but the evaluated verdict is {score['verdict']}"
+    )
+    assert score["delta"] is not None and score["ci_low"] is not None and score["ci_high"] is not None, (
+        f"{analysis} documents a delta and CI, but the evaluated report has none"
+    )
+    evaluated = {
+        "delta": round(float(score["delta"]), 4),
+        "ci_low": round(float(score["ci_low"]), 4),
+        "ci_high": round(float(score["ci_high"]), 4),
+        "folds_fitted": report["folds_fitted"],
+        "eligible_instants": report["eligible_instants"],
+    }
+    documented = {
+        "delta": float(numbers["delta"].group(1)),
+        "ci_low": float(numbers["ci"].group(1)),
+        "ci_high": float(numbers["ci"].group(2)),
+        "folds_fitted": int(numbers["folds_fitted"].group(1)),
+        "eligible_instants": int(numbers["eligible_instants"].group(1)),
+    }
+    assert documented == evaluated, (
+        f"{analysis} documents {documented}, but the evaluated report rounds to {evaluated}"
+    )
+
+    assert "`rule_based@1.0.0` stays the dashboard/default label" in normalized, (
+        f"{analysis} must state that `rule_based@1.0.0` stays the dashboard/default label"
+    )
+    assert "research-only, not promoted" in normalized, (
+        f"{analysis} must state that the HMM stays research-only, not promoted"
+    )
+    assert "`gaussian-hmm` / `regime-hmm-v1`" in normalized, (
+        f"{analysis} must name the HMM model and version as research-only"
+    )
 
 
 def test_report_counts_refits_separately_from_labelled_instants() -> None:
