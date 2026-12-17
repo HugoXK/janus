@@ -201,3 +201,37 @@ def test_doctor_keeps_an_explicit_db_verbatim_with_a_dsn_configured(
     assert payload.exit_code == 0, payload.output
     assert json.loads(payload.output)["database"] == str(path)
     assert "hunter2" not in payload.output
+
+
+def test_doctor_treats_a_blank_api_token_as_generated(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_API_TOKEN", " ")
+    path = tmp_path / "janus.db"
+
+    text = runner.invoke(app, ["doctor", "--db", str(path), "--as-of", CUT_ISO])
+    assert text.exit_code == 0, text.output
+    assert (
+        "api auth:      token generated at janus serve start, printed once"
+        in text.output
+    )
+
+    payload = runner.invoke(
+        app, ["doctor", "--db", str(path), "--as-of", CUT_ISO, "--json"]
+    )
+    assert payload.exit_code == 0, payload.output
+    assert json.loads(payload.output)["serve_auth"] == "generated"
+
+
+def test_doctor_reports_a_non_blank_api_token_as_env_in_json(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("JANUS_API_TOKEN", "do-not-print-this")
+    path = tmp_path / "janus.db"
+
+    payload = runner.invoke(
+        app, ["doctor", "--db", str(path), "--as-of", CUT_ISO, "--json"]
+    )
+    assert payload.exit_code == 0, payload.output
+    assert json.loads(payload.output)["serve_auth"] == "env"
+    assert "do-not-print-this" not in payload.output
