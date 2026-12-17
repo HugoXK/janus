@@ -66,10 +66,13 @@ janus persona evolve scenarios.json \
   line is text-mode only. On `no_promotion`, `versioned_id`,
   `versioned_version` and `versioned_digest` name the row a promotion *would*
   have written — nothing is stored, so on that decision they are hypothetical.
-- `--proposer agentdescent` is the optional dependency seam: it imports the
-  `evolution` extra and fails with `error [dependency_missing]` and the install
-  hint when it is absent. This card does not let AgentDescent rewrite numeric
-  weights; supply `--candidate` for a reproducible run.
+- `--proposer agentdescent` runs the offline deterministic proposer over rows
+  resolved at or before `--fitness-cut` and needs the optional `evolution`
+  extra (absent: `error [dependency_missing]`, exit 1, with the install hint).
+  `--candidate` is fixture-only and is refused with this proposer. The
+  unchanged `(--fitness-cut, --as-of]` gate still decides promotion;
+  `agentdescent_failed`, `agentdescent_unmappable` and
+  `agentdescent_tasks_invalid` exit 2, while `promotion_conflict` stays exit 1.
 
 ## Data commands
 

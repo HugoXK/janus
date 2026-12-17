@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
@@ -45,7 +46,9 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from ..forecast.calibration import brier_score, log_loss
 from ..memory.models import Persona
 from .lineage import persona_digest
+from .profile import DIMENSIONS
 from .tournament import TournamentScenario, persona_probability
+from .weighting import FEATURE_DIMENSIONS, PersonaPolicy
 
 if TYPE_CHECKING:
     from ..memory.store import JanusStore
@@ -272,6 +275,194 @@ def require_agentdescent() -> Any:
             f"to use --proposer agentdescent, or pass --candidate",
         ) from exc
     return agentdescent
+
+
+AGENTDESCENT_MIN_TASKS = 4
+AGENTDESCENT_STEP = 0.1
+
+
+def _validated_profile(payload: Any, *, source: str) -> dict[str, float]:
+    """Validate a profile artifact and return its keys in DIMENSIONS order."""
+
+    if not isinstance(payload, Mapping):
+        raise EvolutionError(
+            "agentdescent_unmappable",
+            f"{source} must be a JSON object, got {type(payload).__name__}",
+        )
+    keys = set(payload)
+    if keys != set(DIMENSIONS):
+        missing = sorted(set(DIMENSIONS) - keys)
+        extra = sorted(str(key) for key in keys - set(DIMENSIONS))
+        raise EvolutionError(
+            "agentdescent_unmappable",
+            f"{source} keys must be exactly DIMENSIONS; missing={missing} extra={extra}",
+        )
+    profile: dict[str, float] = {}
+    for dimension in DIMENSIONS:
+        raw = payload[dimension]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise EvolutionError(
+                "agentdescent_unmappable",
+                f"{source}[{dimension!r}] must be a finite number in [0, 1], got {raw!r}",
+            )
+        value = float(raw)
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise EvolutionError(
+                "agentdescent_unmappable",
+                f"{source}[{dimension!r}] must be a finite number in [0, 1], got {raw!r}",
+            )
+        profile[dimension] = value
+    return profile
+
+
+def _parse_profile_artifact(rendered: Any) -> dict[str, float]:
+    if not isinstance(rendered, str):
+        raise EvolutionError(
+            "agentdescent_unmappable",
+            f"rendered artifact must be text, got {type(rendered).__name__}",
+        )
+    try:
+        parsed = json.loads(rendered)
+    except (TypeError, ValueError) as exc:
+        raise EvolutionError(
+            "agentdescent_unmappable", f"rendered artifact is not JSON: {exc}"
+        ) from exc
+    return _validated_profile(parsed, source="rendered profile")
+
+
+def agentdescent_artifact(profile: Mapping[str, Any]) -> str:
+    """The canonical profile JSON text used as AgentDescent's artifact."""
+
+    return json.dumps(
+        _validated_profile(profile, source="profile"),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def candidate_from_agentdescent(
+    result: Any, incumbent: Persona, *, as_of: datetime
+) -> Persona:
+    """Map an AgentDescent result to a candidate without mutating the incumbent.
+
+    Reads only ``rendered``, ``error``, ``final_reward``, ``initial_reward``,
+    ``stop_reason`` and ``len(history)``; the rendered digest covers the
+    canonical profile JSON, so reordered keys map to the same persona digest.
+    """
+
+    if result.error is not None:
+        raise EvolutionError("agentdescent_failed", str(result.error))
+    profile = _parse_profile_artifact(result.rendered)
+    rendered = agentdescent_artifact(profile)
+    public_version = incumbent.version.split("+", 1)[0].strip()
+    if not public_version:
+        raise EvolutionError(
+            "version_invalid",
+            f"incumbent {incumbent.id} has no public version in {incumbent.version!r}",
+        )
+    rules = dict(incumbent.rules)
+    rules["agentdescent"] = {
+        "rendered_digest": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
+        "final_reward": float(result.final_reward),
+        "initial_reward": result.initial_reward,
+        "stop_reason": str(result.stop_reason),
+        "rounds": len(result.history),
+    }
+    return Persona(
+        id=f"{incumbent.id}@agentdescent",
+        name=f"{incumbent.name} (AgentDescent)",
+        profile=profile,
+        weights=PersonaPolicy(profile).feature_weights(),
+        rules=rules,
+        version=public_version,
+        created_at=as_of,
+    )
+
+
+def agentdescent_tasks(
+    scenarios: Sequence[TournamentScenario], *, fitness_cut: datetime
+) -> list[Any]:
+    """Build AgentDescent tasks from training rows only (resolved_at <= cut)."""
+
+    _require_aware(fitness_cut, "fitness_cut")
+    rows = sorted(
+        (scenario for scenario in scenarios if scenario.resolved_at <= fitness_cut),
+        key=lambda scenario: scenario.id,
+    )
+    if len(rows) < AGENTDESCENT_MIN_TASKS:
+        raise EvolutionError(
+            "agentdescent_tasks_invalid",
+            f"need at least {AGENTDESCENT_MIN_TASKS} training scenarios resolved "
+            f"at or before {fitness_cut.isoformat()}, got {len(rows)}",
+        )
+    ids = [scenario.id for scenario in rows]
+    if len(ids) != len(set(ids)):
+        duplicates = sorted({sid for sid in ids if ids.count(sid) > 1})
+        raise EvolutionError(
+            "agentdescent_tasks_invalid", f"duplicate training scenario ids: {duplicates}"
+        )
+    module = require_agentdescent()
+    tasks = []
+    for scenario in rows:
+        prompt = json.dumps(
+            scenario.features, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        tasks.append(
+            module.Task(
+                id=scenario.id,
+                prompt=prompt,
+                meta={"features": dict(scenario.features), "outcome": scenario.outcome},
+            )
+        )
+    return tasks
+
+
+def agentdescent_run(rendered: str, task: Any) -> str:
+    """Offline AgentDescent run callable: probability of the rendered profile."""
+
+    profile = _parse_profile_artifact(rendered)
+    probe = Persona(
+        id="agentdescent-probe",
+        name="agentdescent-probe",
+        profile=profile,
+        weights=PersonaPolicy(profile).feature_weights(),
+    )
+    return _canonical({"probability": float(persona_probability(task.meta["features"], probe))})
+
+
+def agentdescent_reward(task: Any, output: str) -> float:
+    """Offline AgentDescent reward: Brier score against the scenario outcome."""
+
+    probability = float(json.loads(output)["probability"])
+    return 1.0 - (probability - float(task.meta["outcome"])) ** 2
+
+
+def agentdescent_propose(rendered: str, task: Any, output: str, reward: float) -> str | None:
+    """Offline deterministic proposer: one bounded step on one dimension."""
+
+    profile = _parse_profile_artifact(rendered)
+    mapped = [
+        (abs(float(value)), str(feature), FEATURE_DIMENSIONS[str(feature)])
+        for feature, value in task.meta["features"].items()
+        if str(feature) in FEATURE_DIMENSIONS
+    ]
+    if not mapped:
+        return None
+    mapped.sort(key=lambda item: (-item[0], item[1], item[2]))
+    dimension = mapped[0][2]
+    baseline = float(reward)
+    best_text: str | None = None
+    best_reward = baseline
+    for step in (AGENTDESCENT_STEP, -AGENTDESCENT_STEP):
+        trial = dict(profile)
+        trial[dimension] = min(1.0, max(0.0, profile[dimension] + step))
+        trial_text = agentdescent_artifact(trial)
+        trial_reward = agentdescent_reward(task, agentdescent_run(trial_text, task))
+        if trial_reward > best_reward:
+            best_reward = trial_reward
+            best_text = trial_text
+    return best_text
 
 
 def _require_instant(value: Any, name: str) -> datetime:
