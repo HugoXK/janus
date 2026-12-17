@@ -31,6 +31,21 @@ are never part of the sdist (`[tool.hatch.build.targets.sdist]` excludes them),
 and `tests/test_packaging_build_root.py` proves the build still works when they
 are present.
 
+## Proving a test fails on another tree
+
+`pyproject.toml` puts this repository's `core/` at the front of pytest's import
+path, so a plain `uv run pytest` always imports the working tree. To show that
+a new test also passes (or fails) on another tree, run it through the wrapper:
+
+```bash
+scripts/pytest-tree.sh /path/to/other/tree tests/test_the_probe.py -q
+```
+
+It points `PYTHONPATH` at `<tree>/core`, clears pytest's `pythonpath` override,
+leaves the tree under test untouched, and prints `resolved: <janus.__file__>`
+so the report shows which tree was imported. A directory without
+`core/janus/__init__.py` is refused with `tree_not_janus: <tree>` and exit 2.
+
 ## First contribution
 
 Everything you need to land a docs or test PR is on two pages:
