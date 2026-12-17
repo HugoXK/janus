@@ -56,13 +56,19 @@ def _project(
 
     uri = f"file:{quote(str(store), safe='/')}?mode=ro"
     try:
-        if not store.exists():
-            return [], 0, NO_AUDIT_TABLE
+        store.stat()
+    except FileNotFoundError:
+        return [], 0, NO_AUDIT_TABLE
+    except OSError:
+        # Path.exists() swallows an unreachable parent's stat refusal on some
+        # Python versions, so it cannot tell absent from unreadable (#842).
+        return [], 0, STORE_UNREADABLE
+    try:
         connection = sqlite3.connect(uri, uri=True)
     except (sqlite3.DatabaseError, OSError):
-        # A caller store the export cannot stat or open is a trail it cannot
-        # read. It must be named like an absent one, not abort every other
-        # caller's rows (#842).
+        # A caller store the export cannot open is a trail it cannot read. It
+        # must be named like an absent one, not abort every other caller's
+        # rows (#842).
         return [], 0, STORE_UNREADABLE
     connection.row_factory = sqlite3.Row
     try:
