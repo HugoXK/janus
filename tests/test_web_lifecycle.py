@@ -59,7 +59,7 @@ def _seed(store: JanusStore) -> Thesis:
 
 
 def _serve(store: JanusStore):
-    server = make_server(store, port=0)
+    server = make_server(store, port=0, allow_unauthenticated=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread, f"http://127.0.0.1:{server.server_address[1]}"
