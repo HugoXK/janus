@@ -1038,7 +1038,7 @@ def doctor(
         "providers": {
             "tiingo_api_key": bool(settings.providers.get("tiingo_api_key")),
         },
-        "serve_auth": "env" if os.environ.get(SERVE_AUTH_ENV) else "generated",
+        "serve_auth": "env" if _configured_serve_token() is not None else "generated",
         "config_failures": config_failures,
         "panels": panels,
     }
@@ -1777,6 +1777,15 @@ def snapshot(
 SERVE_AUTH_ENV = "JANUS_API_TOKEN"
 
 
+def _configured_serve_token() -> Optional[str]:
+    """Return the configured ``JANUS_API_TOKEN`` when it is not blank (#895)."""
+
+    configured = os.environ.get(SERVE_AUTH_ENV)
+    if configured and configured.strip():
+        return configured
+    return None
+
+
 def _serve_api_token(team_auth: Optional[Any]) -> tuple[Optional[str], str]:
     """Resolve the credential `janus serve` runs under: token (or None) and mode.
 
@@ -1790,8 +1799,8 @@ def _serve_api_token(team_auth: Optional[Any]) -> tuple[Optional[str], str]:
 
     if team_auth is not None:
         return None, "team"
-    configured = os.environ.get(SERVE_AUTH_ENV)
-    if configured:
+    configured = _configured_serve_token()
+    if configured is not None:
         return configured, "env"
     return secrets.token_urlsafe(32), "generated"
 

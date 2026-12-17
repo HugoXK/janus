@@ -698,6 +698,10 @@ def make_server(
     team_auth: Optional[TeamAuth] = None,
     allow_unauthenticated: bool = False,
 ) -> ThreadingHTTPServer:
+    if token is not None and not token.strip():
+        # A blank credential would otherwise authorize the guessable
+        # "Authorization: Bearer " header; treat it as no token (#895).
+        token = None
     if token is not None and team_auth is not None:
         raise ValueError("pass either token or team_auth, not both")
     if allow_unauthenticated:

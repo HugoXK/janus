@@ -1037,3 +1037,110 @@ def test_serve_refuses_tokenless_and_forwards_allow_unauthenticated(
     assert captured["token"] is None
     assert captured["team_auth"] is None
     assert captured["allow_unauthenticated"] is True
+
+
+# -- #895: a blank token is no token ------------------------------------------
+
+
+@pytest.mark.parametrize("token", ["", " ", "   ", "\t", "\n", " \t\n "])
+def test_make_server_refuses_blank_token_without_binding(monkeypatch, token) -> None:
+    bound: list[tuple] = []
+    monkeypatch.setattr(
+        "janus.server.ThreadingHTTPServer",
+        lambda *args, **kwargs: bound.append((args, kwargs)),
+    )
+    with pytest.raises(
+        ValueError, match="refusing to serve without authentication"
+    ):
+        make_server(JanusStore(":memory:"), port=0, token=token)
+    assert bound == []
+
+
+def test_make_server_blank_token_matches_none_for_allow_unauthenticated() -> None:
+    with pytest.raises(ValueError, match=r"0\.0\.0\.0"):
+        make_server(
+            JanusStore(":memory:"),
+            host="0.0.0.0",
+            port=0,
+            token="",
+            allow_unauthenticated=True,
+        )
+    server = make_server(
+        JanusStore(":memory:"), port=0, token="", allow_unauthenticated=True
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        assert _get(f"{url}/api/as_of") == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_make_server_blank_token_matches_none_for_team_auth() -> None:
+    server = make_server(
+        JanusStore(":memory:"), port=0, token=" ", team_auth=_team_auth()
+    )
+    server.server_close()
+
+
+def test_blank_bearer_header_is_rejected_with_a_real_token() -> None:
+    server = make_server(JanusStore(":memory:"), port=0, token="t")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _get(f"{url}/api/as_of", token="")
+        assert excinfo.value.code == 401
+        assert _get(f"{url}/api/as_of", token="t") == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\t\n"])
+def test_serve_api_token_treats_blank_env_as_unset(monkeypatch, blank) -> None:
+    monkeypatch.setenv("JANUS_API_TOKEN", blank)
+    generated, mode = _serve_api_token(None)
+    assert mode == "generated"
+    assert generated is not None and len(generated) >= 32
+
+
+def test_serve_api_token_keeps_non_blank_env_verbatim(monkeypatch) -> None:
+    monkeypatch.setenv("JANUS_API_TOKEN", "  from-env  ")
+    assert _serve_api_token(None) == ("  from-env  ", "env")
+
+
+def test_serve_treats_a_blank_env_token_as_generated(monkeypatch, capsys) -> None:
+    captured: dict = {}
+
+    class FakeServer:
+        server_address = ("127.0.0.1", 12345)
+
+        def serve_forever(self) -> None:
+            raise KeyboardInterrupt
+
+        def server_close(self) -> None:
+            return None
+
+    def fake_make_server(store, **kwargs):
+        captured.update(kwargs)
+        return FakeServer()
+
+    monkeypatch.setattr("janus.server.make_server", fake_make_server)
+    monkeypatch.setattr(cli_module, "_open_store", lambda db: JanusStore(":memory:"))
+    monkeypatch.setenv("JANUS_API_TOKEN", " ")
+
+    cli_module.serve(
+        host="127.0.0.1", port=0, db=None, team_tokens=None, audit_log=None
+    )
+
+    out = capsys.readouterr().out
+    assert "janus api auth: generated token for this run (shown once)" in out
+    assert "token from JANUS_API_TOKEN" not in out
+    assert captured["token"] is not None and captured["token"].strip() != ""
+    assert captured["token"] in out
