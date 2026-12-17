@@ -180,6 +180,39 @@ def _api(path: str) -> Any:
         raise RuntimeError(f"GitHub API {exc.code}: {exc.reason}") from exc
 
 
+class PaginationCapError(RuntimeError):
+    """A bounded read hit its page cap while the next page still had rows."""
+
+
+def _pages(api: Any, path: str, *, cap: int) -> list[dict[str, Any]]:
+    """Read every page of ``path`` up to ``cap`` full pages.
+
+    A short page is the real end. When ``cap`` full pages have been read the
+    reader probes page ``cap + 1``: if rows remain, the list is incomplete and
+    the caller must refuse instead of treating a prefix as the whole list. That
+    direction is the fail-open one for GitHub, which returns comments, timeline
+    events and reviews oldest-first: a cap drops the newest rows, exactly where
+    a block or the newest verdict would be.
+    """
+
+    rows: list[dict[str, Any]] = []
+    for page in range(1, cap + 1):
+        chunk = api(f"{path}?per_page=100&page={page}")
+        if not isinstance(chunk, list) or not chunk:
+            return rows
+        rows.extend(chunk)
+        if len(chunk) < 100:
+            return rows
+    extra = api(f"{path}?per_page=100&page={cap + 1}")
+    if isinstance(extra, list) and extra:
+        raise PaginationCapError(
+            "pagination cap exceeded; the complete list was not read "
+            f"({path}: page {cap + 1} still has {len(extra)} row(s) beyond "
+            f"the {cap}-page cap)"
+        )
+    return rows
+
+
 strip_noise = seat_token.strip_noise
 
 
@@ -215,21 +248,16 @@ def bound_verdict(body: str, head: str) -> Optional[str]:
 
 
 def _issue_comments(pr_number: str) -> list[dict[str, Any]]:
-    """Every issue comment, following pagination.
+    """Every issue comment, following pagination up to ten pages.
 
     The claim comment is not guaranteed to be on page one, and a claim the gate
-    cannot see reads as "no seat", which would refuse a legitimate PASS.
+    cannot see reads as "no seat", which would refuse a legitimate PASS. The cap
+    is probed with one more page: a full tenth page with rows after it raises
+    ``PaginationCapError`` so a newest verdict past the cap is refused rather
+    than shadowed by an older visible one.
     """
 
-    rows: list[dict[str, Any]] = []
-    for page in range(1, 11):
-        chunk = _api(f"/issues/{pr_number}/comments?per_page=100&page={page}")
-        if not isinstance(chunk, list) or not chunk:
-            break
-        rows.extend(chunk)
-        if len(chunk) < 100:
-            break
-    return rows
+    return _pages(_api, f"/issues/{pr_number}/comments", cap=10)
 
 
 def _newest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -330,13 +358,15 @@ def evaluate() -> tuple[bool, str]:
     if author == reviewer:
         return False, f"reviewer {reviewer} is the PR author; identities must be separate"
 
-    comments = _issue_comments(pr_number)
+    try:
+        comments = _issue_comments(pr_number)
+        reviews = _pages(_api, f"/pulls/{pr_number}/reviews", cap=20)
+    except PaginationCapError as exc:
+        return False, str(exc)
     # Pass the API rows through: `seat_token` owns the author rule, and it needs
     # the comment id to name an ignored claim by author instead of dropping it
     # silently (#559 item 4).
     claim_comments = comments
-
-    reviews = _api(f"/pulls/{pr_number}/reviews?per_page=100")
     # A dismissed review is not a verdict (#875). Its body still carries the
     # verdict and token it was submitted with, so feeding it to `seat_token.verify`
     # turned a dismissed ghost's stale token into the gate's failure and shadowed

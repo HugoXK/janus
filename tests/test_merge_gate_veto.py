@@ -743,3 +743,67 @@ def test_author_cannot_retract_an_allowlisted_identitys_block(monkeypatch) -> No
         timeline=[],
     )
     assert merge_gate.security_veto("15", AUTHOR) is not None
+
+
+# --- a capped paginated read must refuse, not read as "no block" ------------
+
+
+def test_a_block_after_the_twentieth_comment_page_is_refused(monkeypatch) -> None:
+    filler = [_comment("note", "2026-11-29T00:00:00Z", "HugoXK-bot") for _ in range(100)]
+    late_block = _comment(
+        "Security-block: " + HEAD, "2026-11-29T00:10:00Z", "HugoXK-bot"
+    )
+
+    def fake_api(path: str):
+        if path.startswith("/pulls/"):
+            return {"user": {"login": AUTHOR}, "head": {"sha": HEAD}, "labels": []}
+        if "/timeline" in path:
+            return []
+        if "/comments" in path:
+            page = int(path.rsplit("&page=", 1)[1])
+            if page <= 20:
+                return filler
+            if page == 21:
+                return [late_block]
+            return []
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+
+    veto = merge_gate.security_veto("15", AUTHOR)
+
+    assert veto is not None
+    assert "pagination cap exceeded; the complete list was not read" in veto
+
+
+def test_a_label_event_after_the_twentieth_timeline_page_is_refused(monkeypatch) -> None:
+    filler = [
+        {"event": "commented", "created_at": "2026-11-29T00:00:00Z"}
+        for _ in range(100)
+    ]
+    late_label = _labelled("security-block", "2026-11-29T01:00:00Z")
+
+    def fake_api(path: str):
+        if path.startswith("/pulls/"):
+            return {
+                "user": {"login": AUTHOR},
+                "head": {"sha": HEAD},
+                "labels": [{"name": "security-block"}],
+            }
+        if "/timeline" in path:
+            page = int(path.rsplit("&page=", 1)[1])
+            if page <= 20:
+                return filler
+            if page == 21:
+                return [late_label]
+            return []
+        if "/comments" in path:
+            return []
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+
+    veto = merge_gate.security_veto("15", AUTHOR)
+
+    assert veto is not None
+    assert "pagination cap exceeded; the complete list was not read" in veto

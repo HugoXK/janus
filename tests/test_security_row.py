@@ -806,3 +806,113 @@ def test_comment_rerun_names_a_missing_pull_request_run(monkeypatch) -> None:
 
     assert "no pull_request run exists" in message
     assert HEAD in message
+
+
+# --- readers must reach the real end or refuse ------------------------------
+
+
+def test_a_floor_path_on_the_eleventh_file_page_raises_the_tier(monkeypatch) -> None:
+    pages = {
+        page: [{"filename": f"core/f{page}_{index}.py"} for index in range(100)]
+        for page in range(1, 11)
+    }
+    pages[11] = [{"filename": ".github/scripts/merge_gate.py"}]
+
+    def fake_api(path: str):
+        if "/files" in path:
+            return pages.get(int(path.rsplit("page=", 1)[1]), [])
+        if path.startswith("/pulls/"):
+            return {
+                "user": {"login": "HugoXK"},
+                "head": {"sha": HEAD},
+                "labels": [{"name": "risk:T1"}],
+            }
+        if "/reviews" in path:
+            raise AssertionError("the floor must settle the tier before reviews")
+        if "/timeline" in path:
+            return []
+        if "/comments" in path:
+            return []
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+
+    assert ".github/scripts/merge_gate.py" in merge_gate.changed_paths("12")
+    ok, detail = merge_gate.security_row("12")
+    assert ok is False
+    assert "risk floor: T2 > declared T1 (.github/scripts/merge_gate.py)" in detail
+
+
+def test_a_floor_path_after_the_thirtieth_file_page_is_refused(monkeypatch) -> None:
+    filler = [{"filename": f"core/f{index}.py"} for index in range(100)]
+
+    def fake_api(path: str):
+        if "/files" in path:
+            page = int(path.rsplit("page=", 1)[1])
+            if page <= 30:
+                return filler
+            if page == 31:
+                return [{"filename": ".github/scripts/merge_gate.py"}]
+            return []
+        if path.startswith("/pulls/"):
+            return {
+                "user": {"login": "HugoXK"},
+                "head": {"sha": HEAD},
+                "labels": [{"name": "risk:T1"}],
+            }
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+
+    ok, detail = merge_gate.security_row("12")
+    assert ok is False
+    assert "pagination cap exceeded; the complete list was not read" in detail
+
+
+def test_a_post_review_downgrade_after_the_twentieth_timeline_page_is_refused(
+    monkeypatch,
+) -> None:
+    filler = [
+        {"event": "commented", "created_at": "2026-12-04T00:00:00Z"}
+        for _ in range(100)
+    ]
+    late_flip = [
+        {
+            "event": "unlabeled",
+            "label": {"name": "risk:T2"},
+            "created_at": "2026-12-04T02:30:00Z",
+        },
+        {
+            "event": "labeled",
+            "label": {"name": "risk:T1"},
+            "created_at": "2026-12-04T03:00:00Z",
+        },
+    ]
+
+    def fake_api(path: str):
+        if "/files" in path:
+            return [{"filename": "core/janus/server.py"}]
+        if path.startswith("/pulls/"):
+            return {
+                "user": {"login": "HugoXK"},
+                "head": {"sha": HEAD},
+                "labels": [{"name": "risk:T1"}],
+            }
+        if "/timeline" in path:
+            page = int(path.rsplit("page=", 1)[1])
+            if page <= 20:
+                return filler
+            if page == 21:
+                return late_flip
+            return []
+        if "/reviews" in path:
+            raise AssertionError("the timeline cap must refuse before reviews")
+        if "/comments" in path:
+            return []
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(merge_gate, "_api", fake_api)
+
+    ok, detail = merge_gate.security_row("12")
+    assert ok is False
+    assert "pagination cap exceeded; the complete list was not read" in detail
