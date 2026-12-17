@@ -39,7 +39,16 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
-from review_gate import _api, evaluate
+from review_gate import PaginationCapError, _api, _pages, evaluate
+
+# Comments, timeline events and reviews are unbounded on GitHub; the gate keeps
+# a bounded read so a required check cannot run up an unbounded API bill, but
+# `_pages` probes the page after the cap and raises when rows remain, so a
+# partial list is refused rather than read as complete. `/pulls/{n}/files` has
+# a real API ceiling of 3000 files = 30 pages; the same probe makes a 3001st
+# row an explicit refusal instead of a silent drop.
+PAGE_CAP = 20
+FILES_PAGE_CAP = 30
 
 # Who may lift a veto by comment: an explicit, named set — never "anyone who is
 # not the author" (public issue comments are writable by anyone) and never a
@@ -207,41 +216,27 @@ def _claims_clear(body: str) -> bool:
 
 
 def _timeline(pr_number: str) -> list[dict[str, Any]]:
-    """Every timeline event, following pagination.
+    """Every timeline event, following pagination up to ``PAGE_CAP`` pages.
 
     The `labeled` event that carries a veto's timestamp is not necessarily on the
     first page: on a busy PR it can be hundreds of events back. Reading only page
-    one would make a present label look timestamp-less, so paginate until a short
-    page (capped, to bound a required check's API traffic).
+    one would make a present label look timestamp-less. A full cap with rows
+    after it raises ``PaginationCapError`` (``_pages``) so a hidden event fails
+    closed instead of reading as absent.
     """
 
-    rows: list[dict[str, Any]] = []
-    for page in range(1, 21):
-        chunk = _api(f"/issues/{pr_number}/timeline?per_page=100&page={page}")
-        if not isinstance(chunk, list) or not chunk:
-            break
-        rows.extend(chunk)
-        if len(chunk) < 100:
-            break
-    return rows
+    return _pages(_api, f"/issues/{pr_number}/timeline", cap=PAGE_CAP)
 
 
 def _comments(pr_number: str) -> list[dict[str, Any]]:
-    """Every issue comment, following pagination.
+    """Every issue comment, following pagination up to ``PAGE_CAP`` pages.
 
     Same reason as the timeline: a block written on page two would otherwise be
     invisible, which is fail-open — the one direction a veto must never fail.
+    A cap reached with a non-empty next page raises ``PaginationCapError``.
     """
 
-    rows: list[dict[str, Any]] = []
-    for page in range(1, 21):
-        chunk = _api(f"/issues/{pr_number}/comments?per_page=100&page={page}")
-        if not isinstance(chunk, list) or not chunk:
-            break
-        rows.extend(chunk)
-        if len(chunk) < 100:
-            break
-    return rows
+    return _pages(_api, f"/issues/{pr_number}/comments", cap=PAGE_CAP)
 
 
 def _stamp(row: dict[str, Any]) -> str:
@@ -299,36 +294,24 @@ def changed_paths(pr_number: str) -> list[str]:
 
     A rename has to count on the old path as well as the new one or moving a
     floor file out of the way would launder the change. A delete still reports
-    its `filename`, so it is covered by the same read.
+    its `filename`, so it is covered by the same read. The files endpoint holds
+    up to 3000 files (30 pages); a full 30th page with rows after it raises
+    ``PaginationCapError`` rather than dropping a floor path that sits past it.
     """
 
     paths: list[str] = []
-    for page in range(1, 11):
-        chunk = _api(f"/pulls/{pr_number}/files?per_page=100&page={page}")
-        if not isinstance(chunk, list) or not chunk:
-            break
-        for row in chunk:
-            for key in ("filename", "previous_filename"):
-                value = row.get(key)
-                if value:
-                    paths.append(str(value))
-        if len(chunk) < 100:
-            break
+    for row in _pages(_api, f"/pulls/{pr_number}/files", cap=FILES_PAGE_CAP):
+        for key in ("filename", "previous_filename"):
+            value = row.get(key)
+            if value:
+                paths.append(str(value))
     return paths
 
 
 def _reviews(pr_number: str) -> list[dict[str, Any]]:
     """Every review, following pagination (same cap as the timeline)."""
 
-    rows: list[dict[str, Any]] = []
-    for page in range(1, 21):
-        chunk = _api(f"/pulls/{pr_number}/reviews?per_page=100&page={page}")
-        if not isinstance(chunk, list) or not chunk:
-            break
-        rows.extend(chunk)
-        if len(chunk) < 100:
-            break
-    return rows
+    return _pages(_api, f"/pulls/{pr_number}/reviews", cap=PAGE_CAP)
 
 
 def _row_body_problem(body: str) -> Optional[str]:
@@ -459,6 +442,15 @@ def _labelled_block_at(pr_number: str) -> Optional[str]:
 
 
 def security_veto(pr_number: str, author: str) -> Optional[str]:
+    """Return the veto reason, failing closed when a paginated read is capped."""
+
+    try:
+        return _security_veto(pr_number, author)
+    except PaginationCapError as exc:
+        return f"security veto stands: {exc}"
+
+
+def _security_veto(pr_number: str, author: str) -> Optional[str]:
     """Return a reason string when a live security block stands, else ``None``.
 
     Two independent sources feed it: the label (with its own timestamp) and
@@ -563,6 +555,15 @@ def security_veto(pr_number: str, author: str) -> Optional[str]:
 
 
 def security_row(pr_number: str) -> tuple[bool, str]:
+    """Return the row verdict, refusing when a paginated read is capped."""
+
+    try:
+        return _security_row(pr_number)
+    except PaginationCapError as exc:
+        return False, str(exc)
+
+
+def _security_row(pr_number: str) -> tuple[bool, str]:
     """Require a clearance row that names the live head for a tiered PR.
 
     The tier is ``max(declared label, floor(changed paths))`` (#409): a PR that

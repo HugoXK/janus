@@ -626,3 +626,104 @@ def test_the_gate_and_the_merge_script_agree_on_the_seat_count() -> None:
     spec.loader.exec_module(check_verdict)
     for labels in ([], ["risk:T1"], ["risk:T2"], ["risk:T3"], ["risk:T3", "risk:T1"]):
         assert check_verdict.seats_required(labels) == seat_token.seats_required(labels)
+
+
+# --- a page cap must refuse, not read as "no verdict" -----------------------
+#
+# GitHub returns comments and reviews oldest-first, so the rows a cap drops are
+# the newest ones: a newer REQUEST_CHANGES or the latest verdict comment. The
+# cap probe (`_pages`) requests cap+1 pages explicitly; a full cap followed by
+# an empty probe page is complete, a non-empty probe page refuses.
+
+
+def test_pages_probes_the_page_after_a_full_cap_and_refuses() -> None:
+    calls: list[str] = []
+
+    def api(path: str):
+        calls.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        return [{"id": page * 100 + index} for index in range(100)] if page <= 3 else []
+
+    with pytest.raises(
+        review_gate.PaginationCapError,
+        match="pagination cap exceeded; the complete list was not read",
+    ):
+        review_gate._pages(api, "/pulls/15/reviews", cap=2)
+    assert any("page=3" in path for path in calls), calls
+
+
+def test_pages_accepts_a_full_cap_when_the_probe_page_is_empty() -> None:
+    calls: list[str] = []
+
+    def api(path: str):
+        calls.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        return [{"id": index} for index in range(100)] if page <= 2 else []
+
+    rows = review_gate._pages(api, "/pulls/15/reviews", cap=2)
+
+    assert len(rows) == 200
+    assert any("page=3" in path for path in calls), calls
+
+
+def test_a_request_changes_review_on_page_two_beats_a_page_one_pass(monkeypatch) -> None:
+    older_pass = _review(f"Verdict: PASS at {HEAD}")
+    older_pass["submitted_at"] = "2026-11-29T00:00:00Z"
+    older_pass["id"] = 1
+    newer_changes = {
+        "user": {"login": "HugoXK-bot"},
+        "state": "CHANGES_REQUESTED",
+        "body": f"Verdict: REQUEST_CHANGES at {HEAD}",
+        "commit_id": HEAD,
+        "submitted_at": "2026-11-29T00:00:09Z",
+        "id": 500,
+    }
+    filler = [
+        {
+            "user": {"login": "someone-else"},
+            "state": "COMMENTED",
+            "body": f"review chatter {index}",
+            "commit_id": HEAD,
+            "submitted_at": "2026-11-29T00:00:01Z",
+            "id": 100 + index,
+        }
+        for index in range(99)
+    ]
+    pages = {1: [*filler, older_pass], 2: [newer_changes]}
+    seen: list[str] = []
+    monkeypatch.setenv("GH_REPO", "HugoXK/janus")
+    monkeypatch.setenv("PR", "15")
+    monkeypatch.setenv("REVIEWER_LOGIN", "HugoXK-bot")
+
+    def fake_api(path: str):
+        if path == "/pulls/15":
+            return {"user": {"login": "HugoXK"}, "head": {"sha": HEAD}}
+        if path.startswith("/pulls/15/reviews"):
+            seen.append(path)
+            return pages.get(int(path.rsplit("page=", 1)[1]), [])
+        if path.startswith("/issues/15/comments"):
+            return [_publication(), _claim()]
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(review_gate, "_api", fake_api)
+
+    ok, detail = review_gate.evaluate()
+
+    assert ok is False
+    assert "REQUEST_CHANGES" in detail
+    assert any("reviews?per_page=100&page=2" in path for path in seen), seen
+
+
+def test_a_verdict_comment_after_the_tenth_page_is_refused_not_shadowed(
+    monkeypatch,
+) -> None:
+    seen: list[str] = []
+    pages = {page: _chatter(100) for page in range(1, 12)}
+    pages[11] = [_comment(f"Verdict: REQUEST_CHANGES at {HEAD}")]
+    _install_pages(monkeypatch, pages, seen)
+
+    ok, detail = review_gate.evaluate()
+
+    assert ok is False
+    assert "pagination cap exceeded; the complete list was not read" in detail
+    assert any("per_page=100&page=11" in path for path in seen), seen
