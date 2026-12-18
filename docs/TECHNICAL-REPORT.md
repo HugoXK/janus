@@ -77,7 +77,10 @@ block is scored over a fixed synthetic settled set of six predictions.
 
 - **Synthetic and committed samples only.** The calibration numbers come from a
   six-row synthetic settled set; the baseline numbers come from one committed
-  pack. Neither describes real markets.
+  pack. Neither describes real markets. The real-data harness is exercised on a
+  committed synthetic fixture in
+  [docs/REAL-DATA-RUNBOOK.md](REAL-DATA-RUNBOOK.md); operator-supplied panels
+  are not committed and are not part of the numbers in this report.
 - **One pack, one split.** The BeliefBench pack is `dev` split; a holdout number
   would need the digest-verified holdout pack, which this report does not claim.
 - **No transaction costs, fills or execution.** Nothing here is a strategy
