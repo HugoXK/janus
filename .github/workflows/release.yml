@@ -85,7 +85,7 @@ jobs:
       - run: uv build
       - run: npm ci && npm pack --pack-destination ../dist
         working-directory: dsh-plugin
-      - run: uv run python scripts/generate_sbom.py --output dist/SBOM.json
+      - run: uv run python scripts/generate_sbom.py --python-lock uv.lock --output dist/SBOM.json
       # The wheel and the npm tarball must install from the same bytes that are
       # about to be published, in containers that share nothing with the runner.
       - name: install the wheel in a clean container

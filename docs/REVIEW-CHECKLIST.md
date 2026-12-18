@@ -84,6 +84,23 @@ drift apart.
 7. **Never commit to the branch under review.** A reviewer who needs a change
    asks for it; the author pushes it.
 
+## Verifying a release signature locally
+
+The manifest records each artifact digest and the `SBOM.json` digest; the
+signature proves who signed the manifest bytes. `release verify` treats every
+file under `dist/` as an artifact, so keep `MANIFEST.sig.rsa` beside `dist/`,
+not inside it. Given the published public key and signature:
+
+```sh
+uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
+  --sig-asym MANIFEST.sig.rsa --public-key release-public.pem \
+  --expect-tag v0.2.0
+```
+
+Exit `0` means the artifact bytes, the SBOM digest and the signature match;
+exit `1` is a mismatch verdict and exit `2` is bad input (for example a missing
+key or an unreadable manifest). The private key is never needed to verify.
+
 ## Merger, before merging
 
 1. **The verdict is a PASS on the PR's current head SHA.**

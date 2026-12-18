@@ -250,3 +250,26 @@ def test_security_workflow_passes_the_lockfile_to_the_sbom_job() -> None:
     assert any(
         "--python-lock uv.lock" in call and "--output sbom.json" in call for call in calls
     ), calls
+
+
+def test_release_wiring_passes_the_lockfile_to_the_sbom_generator() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+        encoding="utf-8"
+    )
+    calls = [
+        line.strip()
+        for line in workflow.splitlines()
+        if "scripts/generate_sbom.py" in line
+    ]
+    assert calls, "release.yml no longer invokes the SBOM generator"
+    assert any(
+        "--python-lock uv.lock" in call and "--output dist/SBOM.json" in call
+        for call in calls
+    ), calls
+
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    release = makefile.split("\nrelease:\n", 1)[1].split("\n\n", 1)[0]
+    assert (
+        "scripts/generate_sbom.py --python-lock uv.lock --output dist/SBOM.json"
+        in release
+    )
