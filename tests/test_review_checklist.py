@@ -154,3 +154,17 @@ def test_the_merge_script_is_the_only_merge_path() -> None:
     checklist = read_checklist()
     assert "Merge only through the script" in checklist
     assert "scripts/merge-pr.sh" in (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+
+
+def test_the_checklist_shows_how_to_verify_a_release_signature() -> None:
+    checklist = read_checklist()
+    for argument in (
+        "janus release verify",
+        "--dist",
+        "--manifest",
+        "--sig-asym",
+        "MANIFEST.sig.rsa",
+        "--public-key",
+        "--expect-tag",
+    ):
+        assert argument in checklist, argument
