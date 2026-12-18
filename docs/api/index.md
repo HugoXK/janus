@@ -158,6 +158,8 @@ module that is present in the tree but missing here.
 
 ::: janus.eval.real_pack
 
+::: janus.eval.real_report
+
 ::: janus.eval.registry
 
 ::: janus.eval.stockbench
