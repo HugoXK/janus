@@ -113,9 +113,9 @@ retention deletes them; nothing re-dedupes or re-enriches them in place.
 `janus retention apply` (see `docs/DATA_MODEL.md`) is the aging path shipped
 here — there is no one-shot backfill.
 
-`ingest_window(as_of, lookback_hours=72)` is the planned entry point for a
-scheduler-driven window: it returns `(as_of - lookback, as_of)` and rejects a
-naive `as_of`. No caller in `core/` wires it yet; the scheduler's
+`ingest_window(as_of, lookback_hours=72)` returns `(as_of - lookback, as_of)`
+and rejects a naive `as_of`. It is the window helper behind
+`janus ingest --as-of ... --lookback-hours ...` below; the scheduler's
 `run(start, end)` still takes an explicit window.
 
 ## Command line
@@ -184,6 +184,26 @@ or an unknown source is exit `2`, a licence refusal is exit `3` and leaves no
 observation row, and a per-entity fetch failure is a dead letter with exit `1`
 while the rest of the batch is still stored. Add `--json` for the
 machine-readable summary.
+
+A rolling window replaces `--start/--end` with one cut and a lookback:
+
+```bash
+# Last 72 hours ending at the cut (the default lookback).
+janus ingest --source yfinance --entities SPY,QQQ \
+  --as-of 2026-12-08T00:00:00Z
+
+# Last 24 hours ending at the cut, machine-readable summary.
+janus ingest --source gdelt --entities ACME \
+  --as-of 2026-12-08T00:00:00Z --lookback-hours 24 --json
+```
+
+`--as-of` is mutually exclusive with `--start/--end`; `--lookback-hours`
+(default `72`) requires `--as-of` and must be a positive integer. Mixing them,
+passing `--lookback-hours` without `--as-of`, a non-positive or non-integer
+lookback, or a naive `--as-of` exits `2` (`typer.BadParameter`). The window is
+`ingest_window(T, H) = [T-H, T]`, inclusive at both ends. It uses the same
+adapter build, scheduler licence gate, retries, concurrency, dead-letter path
+and JSON summary as `--start/--end`; no second write path exists.
 
 `janus ingest` stores observations; it does not compute dashboards. The second
 step materialises the vectors the console reads from *those* rows. For the

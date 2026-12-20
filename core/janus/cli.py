@@ -1882,8 +1882,22 @@ def ingest(
     entities: str = typer.Option(
         ..., "--entities", help="Comma-separated entity ids the source should fetch"
     ),
-    start: str = typer.Option(..., "--start", help="First instant, inclusive"),
-    end: str = typer.Option(..., "--end", help="Last instant, inclusive"),
+    start: Optional[str] = typer.Option(
+        None, "--start", help="First instant, inclusive; not with --as-of"
+    ),
+    end: Optional[str] = typer.Option(
+        None, "--end", help="Last instant, inclusive; not with --as-of"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Rolling-window end timestamp; mutually exclusive with --start/--end",
+    ),
+    lookback_hours: Optional[int] = typer.Option(
+        None,
+        "--lookback-hours",
+        help="Hours before --as-of (default 72; requires --as-of)",
+    ),
     feed: Optional[list[str]] = typer.Option(
         None, "--feed", help="RSS/Atom feed URL; repeat for more than one"
     ),
@@ -1913,11 +1927,31 @@ def ingest(
     aborting the rest of the batch.
     """
 
+    from .data.gdelt_enrich import ingest_window
     from .data.licensing import LicenseRefusal
     from .data.registry import SourceUnavailable, build_source
 
-    first = _window_option(start, "--start")
-    last = _window_option(end, "--end", end_of_day=True)
+    if as_of is not None:
+        if start is not None or end is not None:
+            raise typer.BadParameter(
+                "--as-of cannot be combined with --start/--end"
+            )
+        stamp = _as_of_option(as_of)
+        hours = 72 if lookback_hours is None else lookback_hours
+        if hours < 1:
+            raise typer.BadParameter(
+                "--lookback-hours must be a positive integer"
+            )
+        first, last = ingest_window(stamp, hours)
+    else:
+        if lookback_hours is not None:
+            raise typer.BadParameter("--lookback-hours requires --as-of")
+        if start is None or end is None:
+            raise typer.BadParameter(
+                "--start and --end are required unless --as-of is given"
+            )
+        first = _window_option(start, "--start")
+        last = _window_option(end, "--end", end_of_day=True)
     if first > last:
         raise typer.BadParameter("--start must not be after --end")
     if concurrency < 1:
