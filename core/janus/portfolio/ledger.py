@@ -14,13 +14,15 @@ import hashlib
 import json
 import math
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterator, Optional
 from uuid import uuid4
 
+from ..data.fx import CURRENCY_RULE, FxError, FxRateStore
 from ..memory.audit import AuditChain
+from ..memory.security_master import SecurityMaster
 from ..memory.store import JanusStore
 
 SIDES = ("buy", "sell")
@@ -80,6 +82,24 @@ def _money(cents: int) -> float:
     return round(cents / 100.0, MONEY_DECIMALS)
 
 
+def _report_code(value: Any) -> Optional[str]:
+    """Validate an optional report currency with the FX store's code rule."""
+
+    if value is None:
+        return None
+    if not isinstance(value, str) or not CURRENCY_RULE.fullmatch(value):
+        raise FxError(
+            "fx_code_invalid",
+            f"report_currency {value!r} is not a three-letter uppercase currency code",
+        )
+    return value
+
+
+def _rounded(value: float) -> float:
+    rounded = round(value, MONEY_DECIMALS)
+    return 0.0 if rounded == 0.0 else rounded
+
+
 @dataclass(frozen=True)
 class Position:
     symbol: str
@@ -110,9 +130,13 @@ class PortfolioState:
     drawdown: float
     unpriced: tuple[str, ...]
     state_hash: str
+    report_currency: Optional[str] = None
+    nav_report: Optional[float] = None
+    cash_report: Optional[float] = None
+    fx_rates: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "account_id": self.account_id,
             "currency": self.currency,
             "as_of": self.as_of.isoformat(),
@@ -128,6 +152,12 @@ class PortfolioState:
             "unpriced": list(self.unpriced),
             "state_hash": self.state_hash,
         }
+        if self.report_currency is not None:
+            payload["report_currency"] = self.report_currency
+            payload["nav_report"] = self.nav_report
+            payload["cash_report"] = self.cash_report
+            payload["fx_rates"] = [dict(entry) for entry in self.fx_rates]
+        return payload
 
 
 @dataclass
@@ -191,13 +221,22 @@ class PortfolioLedger:
             )
         return events
 
-    def state(self, account_id: str, *, as_of: datetime) -> PortfolioState:
+    def state(
+        self,
+        account_id: str,
+        *,
+        as_of: datetime,
+        report_currency: Optional[str] = None,
+    ) -> PortfolioState:
         stamp = _aware(as_of)
+        report = _report_code(report_currency)
         currency, opened = self._account(account_id)
         if stamp.isoformat() < opened:
             raise PortfolioError(
                 f"as_of {stamp.isoformat()} precedes account opening {opened}"
             )
+        if report == currency:
+            report = None
 
         events = self._events(account_id, _stamp_text(stamp))
         if not events or events[0]["kind"] != "open":
@@ -314,6 +353,17 @@ class PortfolioLedger:
             "drawdown": drawdown,
             "unpriced": sorted(unpriced),
         }
+        nav_report: Optional[float] = None
+        cash_report: Optional[float] = None
+        fx_rates: list[dict[str, Any]] = []
+        if report is not None:
+            nav_report, cash_report, fx_rates = self._report_values(
+                account_currency=currency,
+                report_currency=report,
+                stamp=stamp,
+                cash=cash,
+                positions=positions,
+            )
         return PortfolioState(
             account_id=account_id,
             currency=currency,
@@ -326,9 +376,117 @@ class PortfolioLedger:
             drawdown=drawdown,
             unpriced=tuple(sorted(unpriced)),
             state_hash=_digest(state_payload),
+            report_currency=report,
+            nav_report=nav_report,
+            cash_report=cash_report,
+            fx_rates=fx_rates,
         )
 
-    def history(self, account_id: str, *, as_of: datetime) -> dict[str, Any]:
+    def _report_values(
+        self,
+        *,
+        account_currency: str,
+        report_currency: str,
+        stamp: datetime,
+        cash: float,
+        positions: dict[str, Position],
+    ) -> tuple[float, float, list[dict[str, Any]]]:
+        fx = FxRateStore(self.store)
+        master = SecurityMaster(self.store)
+        rates: dict[tuple[str, str], dict[str, Any]] = {}
+        cash_value = self._convert_amount(
+            fx,
+            cash,
+            account_currency,
+            report_currency,
+            stamp,
+            "cash",
+            rates,
+        )
+        position_total = 0.0
+        for symbol, position in sorted(positions.items()):
+            security = master.resolve(symbol, stamp)
+            if security is None:
+                local_currency = account_currency
+            else:
+                local_currency = security.currency
+                if not isinstance(local_currency, str) or not CURRENCY_RULE.fullmatch(
+                    local_currency
+                ):
+                    raise FxError(
+                        "fx_code_invalid",
+                        f"position {symbol} currency {local_currency!r} is not a "
+                        "three-letter uppercase currency code",
+                    )
+            if position.mark is None:  # pragma: no cover - a position needs a fill
+                raise PortfolioIntegrityError(f"position {symbol} has no valuation")
+            local_cents = _cents(Decimal(str(position.mark)) * position.quantity)
+            position_total += self._convert_amount(
+                fx,
+                local_cents / 100.0,
+                local_currency,
+                report_currency,
+                stamp,
+                f"position {symbol}",
+                rates,
+            )
+        nav_value = cash_value + position_total
+        if not math.isfinite(nav_value):
+            raise FxError("fx_amount_invalid", "report NAV is not finite")
+        ordered = [dict(rates[key]) for key in sorted(rates)]
+        return (
+            _rounded(nav_value),
+            _rounded(cash_value),
+            ordered,
+        )
+
+    @staticmethod
+    def _convert_amount(
+        fx: FxRateStore,
+        amount: float,
+        source: str,
+        report: str,
+        stamp: datetime,
+        context: str,
+        rates: dict[tuple[str, str], dict[str, Any]],
+    ) -> float:
+        if (
+            isinstance(amount, bool)
+            or not isinstance(amount, (int, float))
+            or not math.isfinite(float(amount))
+        ):
+            raise FxError(
+                "fx_amount_invalid",
+                f"{context}: amount {amount!r} is not a finite number",
+            )
+        value = float(amount)
+        if source == report:
+            return value
+        try:
+            converted = fx.convert(value, source, report, stamp)
+        except FxError as exc:
+            raise FxError(exc.code, f"{context}: {exc.detail}") from exc
+        converted_value = converted["converted"]
+        if not math.isfinite(converted_value):
+            raise FxError(
+                "fx_amount_invalid",
+                f"{context}: converted amount is not finite",
+            )
+        rates[(converted["base"], converted["quote"])] = {
+            "base": converted["base"],
+            "quote": converted["quote"],
+            "rate": converted["rate"],
+            "rate_as_of": converted["rate_as_of"],
+        }
+        return float(converted_value)
+
+    def history(
+        self,
+        account_id: str,
+        *,
+        as_of: datetime,
+        report_currency: Optional[str] = None,
+    ) -> dict[str, Any]:
         """Replay ``state`` at every event cut up to ``as_of`` plus ``as_of``.
 
         The cut list is the distinct ``portfolio_event.as_of`` timestamps of
@@ -340,16 +498,22 @@ class PortfolioLedger:
         ``unpriced`` and ``state_hash`` fields, each equal to the same-named
         field of ``state(account_id, as_of=cut).to_dict()``.
 
+        With a cross-currency ``report_currency`` each point also carries
+        ``nav_report`` and ``cash_report`` computed from that cut's visible FX
+        and security master, and the envelope adds ``report_currency`` and
+        ``fx_rates``; ``history_hash`` covers the points as returned.
+
         ``history_hash`` is the SHA-256 of the canonical JSON of ``points``
         (``json.dumps(points, sort_keys=True, separators=(",", ":"))``); it
         covers ``points`` only, not the surrounding payload.
         """
 
         stamp = _aware(as_of)
+        report = _report_code(report_currency)
         # state() validates the account and the opening bound before any cut
         # is replayed; a later event never enters because the query stops at
         # the same explicit as_of bound.
-        self.state(account_id, as_of=stamp)
+        self.state(account_id, as_of=stamp, report_currency=report)
         rows = self.store.connection.execute(
             "SELECT DISTINCT as_of FROM portfolio_event"
             " WHERE account_id = ? AND as_of <= ? ORDER BY as_of",
@@ -360,27 +524,41 @@ class PortfolioLedger:
             cuts.append(stamp)
         points: list[dict[str, Any]] = []
         currency = ""
+        report_used: Optional[str] = None
+        rates: dict[tuple[str, str, str], dict[str, Any]] = {}
         for cut in cuts:
-            state = self.state(account_id, as_of=cut)
+            state = self.state(account_id, as_of=cut, report_currency=report)
             currency = state.currency
-            points.append(
-                {
-                    "as_of": state.as_of.isoformat(),
-                    "nav": state.nav,
-                    "cash": state.cash,
-                    "high_water_mark": state.high_water_mark,
-                    "drawdown": state.drawdown,
-                    "unpriced": list(state.unpriced),
-                    "state_hash": state.state_hash,
-                }
-            )
-        return {
+            point = {
+                "as_of": state.as_of.isoformat(),
+                "nav": state.nav,
+                "cash": state.cash,
+                "high_water_mark": state.high_water_mark,
+                "drawdown": state.drawdown,
+                "unpriced": list(state.unpriced),
+                "state_hash": state.state_hash,
+            }
+            if state.report_currency is not None:
+                report_used = state.report_currency
+                point["nav_report"] = state.nav_report
+                point["cash_report"] = state.cash_report
+                for entry in state.fx_rates:
+                    key = (entry["base"], entry["quote"], entry["rate_as_of"])
+                    rates[key] = entry
+            points.append(point)
+        payload: dict[str, Any] = {
             "account_id": account_id,
             "currency": currency,
             "as_of": stamp.isoformat(),
             "points": points,
             "history_hash": _digest(points),
         }
+        if report_used is not None:
+            payload["report_currency"] = report_used
+            payload["fx_rates"] = [
+                dict(rates[key]) for key in sorted(rates)
+            ]
+        return payload
 
     @staticmethod
     def _value_cents(

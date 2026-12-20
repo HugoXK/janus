@@ -70,7 +70,15 @@ janus fx history --base USD --quote HKD [--before ...] [--limit 20] [--json]
   `--source` column records where a rate came from.
 - **No forward fill beyond the cut.** A rate is visible from its `as_of`
   forward, but a query before the first row is a typed miss, not zero.
-- **Store only.** Portfolio NAV is single-currency per account today; using FX
-  to value a cross-market book is a follow-up, not a behavior of this command.
+- **Portfolio reporting uses the store, read-only.** `janus portfolio show` and
+  `janus portfolio history` accept `--report-currency CODE` to convert NAV and
+  cash at the `as_of` cut. Holdings are valued in their `SecurityMaster`
+  currency (falling back to the account currency when no master row is visible),
+  cash stays in the account currency, and every amount is converted with
+  `rate()`/`convert()` using only rows visible at that cut. A direct pair is
+  preferred; the inverse direction is supported; cross-rates are not
+  synthesized. Missing rates or invalid/unknown currency codes raise the typed
+  `FxError` and the CLI exits `3`, naming the pair or symbol. The ledger itself
+  and its sizing/rebalance commands remain in the account currency.
 - **No advice, no execution.** Rates support research replay; they are not a
   trading or hedging signal.
