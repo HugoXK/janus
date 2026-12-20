@@ -82,6 +82,7 @@ into the read models:
 | Command | What it writes | Docs |
 | --- | --- | --- |
 | `janus ingest` | Observations from one shipped adapter via the scheduler | `docs/INGESTION.md` |
+| `janus sources poll-run` | One pass over the sources `poll-plan` marks due | `docs/INGESTION.md` |
 | `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
 
 `janus ingest` takes `--source` and `--entities`, plus either an explicit
@@ -91,6 +92,16 @@ with an offset) or `--as-of` with optional `--lookback-hours` (default 72).
 `--vintage` serves FRED. Unknown sources and missing provider keys are exit `2`;
 a licence refusal is exit `3`; a dead letter is reported while the rest of the
 batch is stored and the command exits `1`. `--json` emits the run summary.
+
+`janus sources poll-run --as-of T [--source NAME]... [--lookback-hours H]
+--entities ... [--feed ...] [--dry-run] [--json]` runs only the due rows of
+`sources poll-plan` over `[T-H, T]`. A real run requires `--entities` with at
+least one entity id; `--dry-run` may omit it. Every selected adapter is
+preflighted before the first run; `--dry-run` constructs no adapter and writes
+nothing, and no due source exits `0` with `no sources due` or JSON `[]`.
+Invalid input and preflight failures exit `2`, a licence refusal exits `3`
+(taking precedence over source/store failures), and source or store failures
+exit `1`.
 
 `--from-store` reads observations, never the clock: the vector is built from
 rows visible at `--as-of`, and too little history is an exit `2` refusal. The
