@@ -235,6 +235,7 @@ jobs:
             tests/test_mcp_dashboard_resources.py \
             tests/test_mcp_as_of_carrier.py \
             tests/test_mcp_feature_catalog.py \
+            tests/test_mcp_retrieval.py \
             tests/test_mcp_paging.py \
             tests/test_mcp_resources.py \
             tests/test_mcp_compat.py \

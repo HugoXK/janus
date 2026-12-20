@@ -1,0 +1,5 @@
+name = "janus_retrieve_search"
+scope = "read"
+as_of = "required"
+description = "Search the point-in-time retrieval index for citable chunks visible at as_of"
+order = 38

@@ -62,6 +62,8 @@ The default store is the configured SQLite database. Tests inject
 | `janus_security_resolve` | `required` | Resolve a symbol to its security master row at an as-of time |
 | `janus_universe_members` | `required` | Return the point-in-time members of a universe; one bounded page (see *Bounds on tool inputs and outputs*) |
 | `janus_feature_catalog` | `required` | Feature catalog (entries, hidden count and catalog_hash) visible at an as-of time |
+| `janus_retrieve_search` | `required` | Search the point-in-time retrieval index for citable chunks visible at as_of |
+| `janus_retrieve_cite` | `required` | Cite the exact span of one retrieval chunk visible at as_of |
 <!-- END GENERATED: mcp-tools -->
 A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
 timezone) and, when it is omitted, answers as of now. The current instant is
@@ -76,6 +78,14 @@ than `janus_thesis_list` for the same argument (#538 N1).
 `as_of`, and `janus_source_citation` refuses to quote that evidence at all
 (`evidence_published_after_cut`): what the cut could not see is not handed
 back, not even as an excerpt.
+`janus_retrieve_search` returns one bounded page (`as_of` UTC-normalized,
+`hits`, `limit`, `offset`, `returned`, `has_more`) under the same
+`available_at <= as_of` rule as `janus retrieve search`; `janus_retrieve_cite`
+refuses a chunk from a document not visible at `as_of`
+(`retrieval_document_not_visible`) and reports an unknown chunk as
+`retrieval_chunk_not_found`. Both read the index whose server-side path is
+`JANUS_RETRIEVAL_INDEX`; no tool argument names a path, and an unset or empty
+setting returns `retrieval_index_unavailable`.
 ## Resources
 
 | URI | Payload |
@@ -255,6 +265,7 @@ declaration is missing.
 | `JANUS_MCP_DEFAULT_LIMIT` | Rows a list-shaped tool returns when the caller omits `limit`; default `200`. |
 | `JANUS_MCP_MAX_LIMIT` | Largest `limit` a caller may ask for; default `1000`, hard ceiling `10000`. |
 | `JANUS_MCP_MAX_TOOL_FILE_BYTES` | Largest file input a file tool will open; default `8388608` (8 MiB), hard ceiling `67108864` (64 MiB). |
+| `JANUS_RETRIEVAL_INDEX` | Server-side path of the JSON retrieval index read by `janus_retrieve_search` and `janus_retrieve_cite`; no tool accepts a path. Unset or empty returns `retrieval_index_unavailable`; a missing, corrupt, or oversized index returns `retrieval_index_invalid`. |
 
 Tokens are hashed with SHA-256 on load and never appear in errors, audit rows,
 or tool responses. A missing or bad token fails closed with `token_invalid`; an

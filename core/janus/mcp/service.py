@@ -70,6 +70,9 @@ def _member_key(model_version: str, horizon: str) -> str:
 # ever carried one model cannot look like a three-family ensemble.
 FORECAST_FAMILIES = ("logistic", "quantile", "regime")
 
+#: Server-side only: the retrieval MCP tools never accept an index path (#923).
+RETRIEVAL_INDEX_ENV = "JANUS_RETRIEVAL_INDEX"
+
 
 def _forecast_family(prediction: Any) -> str:
     """Classify one prediction row into :data:`FORECAST_FAMILIES`."""
@@ -342,6 +345,20 @@ class TemporalVisibilityError(ValueError):
     Carries a stable ``code`` so the MCP error payload says which rule refused
     (``observation_not_visible_at_cut`` for spans, ``evidence_published_after_cut``
     for citations) instead of a generic ``internal_error`` (#532/#533).
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class RetrievalToolError(ValueError):
+    """A retrieval MCP tool refused for a stable, documented reason (#923).
+
+    ``retrieval_index_unavailable`` names an unconfigured index rather than an
+    empty result; ``retrieval_chunk_not_found`` is the cite lookup miss. A
+    corrupt or missing configured index reuses ``IndexFormatError``'s
+    ``retrieval_index_invalid`` code.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -622,6 +639,106 @@ class JanusService:
         from ..analysis.feature_catalog import FeatureCatalog
 
         return FeatureCatalog(self.store).catalog(_strict_time(as_of))
+
+    # ------------------------------------------------------------------
+    # Point-in-time retrieval (#923)
+    # ------------------------------------------------------------------
+    def _retrieval_index(self):
+        """Load the operator-configured index; no tool argument names a path."""
+
+        from ..retrieval.index import RetrievalIndex
+
+        raw = os.environ.get(RETRIEVAL_INDEX_ENV, "")
+        configured = raw.strip()
+        if not configured:
+            raise RetrievalToolError(
+                "retrieval_index_unavailable",
+                f"{RETRIEVAL_INDEX_ENV} is not set; the retrieval index is unavailable",
+            )
+        return RetrievalIndex.load(configured)
+
+    def retrieve_search(
+        self,
+        query: str,
+        as_of: str | datetime,
+        entity: Optional[str] = None,
+        source: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """One bounded page of cut-visible retrieval hits (#923).
+
+        The visibility rule is ``RetrievalIndex.search()``'s own
+        ``available_at <= as_of``; the index path comes only from
+        ``JANUS_RETRIEVAL_INDEX``. The index has no offset argument, so one row
+        past the page is fetched and the window is sliced here; ``has_more``
+        says whether that extra row exists.
+        """
+
+        self.require_read("janus_retrieve_search")
+        from ..retrieval.index import DocumentError
+
+        stamp = _strict_time(as_of)
+        if not isinstance(query, str):
+            raise DocumentError("query must be a string")
+        if not query.strip():
+            raise DocumentError("query must not be empty")
+        page = check_limit(limit)
+        start = check_offset(offset)
+        index = self._retrieval_index()
+        hits = index.search(
+            query,
+            as_of=stamp,
+            limit=start + page + 1,
+            entity_id=entity,
+            source=source,
+        )
+        window = hits[start : start + page]
+        return {
+            "as_of": stamp.isoformat(),
+            "hits": [hit.to_dict() for hit in window],
+            "limit": page,
+            "offset": start,
+            "returned": len(window),
+            "has_more": len(hits) > start + page,
+        }
+
+    def retrieve_cite(
+        self, chunk_id: str, as_of: str | datetime
+    ) -> dict[str, Any]:
+        """Cite one retrieval chunk, refusing evidence after the cut (#923).
+
+        The document's ``available_at`` (the later of ``published_at`` and
+        ``observed_at``) is checked before the citation is built, so a chunk
+        from a future or backfilled document never returns its excerpt. The
+        success payload is ``Citation.to_dict()`` plus ``requested_as_of``.
+        """
+
+        self.require_read("janus_retrieve_cite")
+        from ..retrieval.index import DocumentError
+
+        stamp = _strict_time(as_of)
+        index = self._retrieval_index()
+        if not isinstance(chunk_id, str) or not chunk_id.strip():
+            raise RetrievalToolError(
+                "retrieval_chunk_not_found", f"unknown retrieval chunk {chunk_id!r}"
+            )
+        try:
+            chunk = index.chunk(chunk_id)
+        except DocumentError as exc:
+            raise RetrievalToolError(
+                "retrieval_chunk_not_found", f"unknown retrieval chunk {chunk_id!r}"
+            ) from exc
+        document = index.document(chunk.doc_id)
+        if document.available_at > stamp:
+            raise TemporalVisibilityError(
+                "retrieval_document_not_visible",
+                f"retrieval chunk {chunk_id!r} belongs to a document available at "
+                f"{document.available_at.isoformat()}, after as_of {stamp.isoformat()}",
+            )
+        citation = index.citation(chunk_id).to_dict()
+        citation["requested_as_of"] = stamp.isoformat()
+        return citation
 
     def list_theses(
         self,
