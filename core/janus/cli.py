@@ -80,6 +80,8 @@ from .analysis.earnings import (
     EarningsInputError,
     EarningsQuality,
     analyze_margins,
+    cash_quality,
+    cfo_coverage,
     margin_stability,
     quality_hash,
     restatements,
@@ -7642,6 +7644,9 @@ def fundamentals_quality(
     try:
         analysis = analyze_margins(observations, as_of=stamp, periods=periods)
         stability = margin_stability(analysis.periods)
+        cash_rows = cash_quality(
+            observations, as_of=stamp, periods=analysis.periods
+        )
         result = EarningsQuality(
             entity_id=entity_id,
             as_of=stamp,
@@ -7650,6 +7655,8 @@ def fundamentals_quality(
             total_periods=analysis.total_periods,
             stability=stability,
             restatements=tuple(restatements(observations, as_of=stamp)),
+            cash_quality=cash_rows,
+            cfo_coverage=cfo_coverage(cash_rows),
         )
     except EarningsInputError as exc:
         typer.echo(f"error: {exc}", err=True)
@@ -7661,19 +7668,32 @@ def fundamentals_quality(
     if as_json:
         _emit_json(result.to_dict())
     else:
+        cash_by_period = {row.period_end: row for row in result.cash_quality}
         for period in result.periods:
+            cash = cash_by_period.get(period.period_end)
+            cfo = "n/a" if cash is None or cash.operating_cash_flow is None else f"{cash.operating_cash_flow:.6f}"
+            accruals = "n/a" if cash is None or cash.accruals is None else f"{cash.accruals:.6f}"
+            conversion = (
+                "n/a"
+                if cash is None or cash.cash_conversion is None
+                else f"{cash.cash_conversion:.7f}"
+            )
             typer.echo(
                 f"{period.period_end.isoformat()} "
                 f"revenue {period.revenue:.6f} net_income {period.net_income:.6f} "
                 f"margin {period.margin:.7f} obs {period.observation_id} "
-                f"filed {period.filed.isoformat()}"
+                f"filed {period.filed.isoformat()} "
+                f"cfo {cfo} accruals {accruals} cash_conversion {conversion}"
             )
         suffix = (
             f"on {len(result.periods)} periods"
             if not result.excluded
             else f"on {len(result.periods)} of {result.total_periods} periods"
         )
-        typer.echo(f"margin_stability {result.stability:.8f} {suffix}")
+        typer.echo(
+            f"margin_stability {result.stability:.8f} {suffix} "
+            f"cfo_coverage {result.cfo_coverage}"
+        )
         if result.restatements:
             for item in result.restatements:
                 percent = "n/a" if item.pct_delta is None else f"{item.pct_delta:.4f}%"

@@ -675,16 +675,34 @@ missing`, stability reports `on 3 of 4 periods`, and the command exits 3 with
 the named period rather than silently dropping it. A zero revenue is `invalid
 input`, never `inf` or `NaN`.
 
+**Cash quality.** Operating cash flow uses the same cut-visible vintage rule:
+for each margin period, `NetCashProvidedByUsedInOperatingActivities` is
+preferred over `NetCashProvidedByUsedInOperatingActivitiesContinuingOperations`,
+and the latest visible filing of the chosen concept wins. A zero reported value
+is a real value and is used as filed; a period with no visible cash-flow fact
+gets `operating_cash_flow: null` rather than a fabricated number. Each
+`cash_quality` row aligns with a margin row in `periods` and carries
+`period_end`, `operating_cash_flow`, `accruals`, `cash_conversion`, and
+`reason`:
+
+- `accruals = net_income - operating_cash_flow` (null when cash flow is null).
+- `cash_conversion = operating_cash_flow / net_income` only when
+  `net_income > 0`; otherwise it is null with a `reason`
+  (`net income non-positive`). A missing cash-flow fact leaves all three fields
+  null and sets `reason` to `operating cash flow missing`.
+- `cfo_coverage` is `covered/total` over the margin rows in `periods`: periods
+  with a non-null `operating_cash_flow` divided by `len(periods)`. A period
+  missing cash flow stays in `periods` and does not trigger exit 3; only the
+  existing missing revenue/net income or too-few-periods cases do.
+
 **Restatements.** Every `(concept, period_end)` with more than one visible
 vintage produces a row with both values, both observation ids, both filing
-dates, the delta, and the percentage delta. Rows are ordered by `(concept,
-period_end, first_filed)`. The footer carries the entity, the `as_of` used, and
-a `quality_hash` over the margin and restatement rows, so a snapshot is
-addressable without re-deriving it.
-
-Accruals, cash conversion, and revision breadth are not computed here: they need
-operating cash flow (`NetCashProvidedByUsedInOperatingActivities`), which
-`DEFAULT_CONCEPTS` does not ingest yet.
+dates, the delta, and the percentage delta; this includes both operating
+cash-flow concepts. Rows are ordered by `(concept, period_end, first_filed)`
+and follow the same `published_at <= as_of` cut, so a CFO restatement filed
+after `as_of` is invisible. The footer carries the entity, the `as_of` used, and
+a `quality_hash` over the margin, restatement, and cash-quality rows plus
+`cfo_coverage`, so a snapshot is addressable without re-deriving it.
 
 ## Feature drift and the SLO gate
 
