@@ -113,10 +113,10 @@ retention deletes them; nothing re-dedupes or re-enriches them in place.
 `janus retention apply` (see `docs/DATA_MODEL.md`) is the aging path shipped
 here — there is no one-shot backfill.
 
-`ingest_window(as_of, lookback_hours=72)` is the planned entry point for a
-scheduler-driven window: it returns `(as_of - lookback, as_of)` and rejects a
-naive `as_of`. No caller in `core/` wires it yet; the scheduler's
-`run(start, end)` still takes an explicit window.
+`ingest_window(as_of, lookback_hours=72)` returns `(as_of - lookback, as_of)`
+and rejects a naive `as_of`. It is the window helper behind
+`janus ingest --as-of ... --lookback-hours ...` and `janus sources poll-run`
+below; the scheduler's `run(start, end)` still takes an explicit window.
 
 ## Command line
 
@@ -184,6 +184,69 @@ or an unknown source is exit `2`, a licence refusal is exit `3` and leaves no
 observation row, and a per-entity fetch failure is a dead letter with exit `1`
 while the rest of the batch is still stored. Add `--json` for the
 machine-readable summary.
+
+A rolling window replaces `--start/--end` with one cut and a lookback:
+
+```bash
+# Last 72 hours ending at the cut (the default lookback).
+janus ingest --source yfinance --entities SPY,QQQ \
+  --as-of 2026-12-08T00:00:00Z
+
+# Last 24 hours ending at the cut, machine-readable summary.
+janus ingest --source gdelt --entities ACME \
+  --as-of 2026-12-08T00:00:00Z --lookback-hours 24 --json
+```
+
+`--as-of` is mutually exclusive with `--start/--end`; `--lookback-hours`
+(default `72`) requires `--as-of` and must be a positive integer. Mixing them,
+passing `--lookback-hours` without `--as-of`, a non-positive or non-integer
+lookback, or a naive `--as-of` exits `2` (`typer.BadParameter`). The window is
+`ingest_window(T, H) = [T-H, T]`, inclusive at both ends. It uses the same
+adapter build, scheduler licence gate, retries, concurrency, dead-letter path
+and JSON summary as `--start/--end`; no second write path exists.
+
+### Polling due sources
+
+`janus sources poll-plan --as-of T` is read-only. `janus sources poll-run` is
+its execution companion: it reads the same
+`IngestionScheduler.poll_plan(as_of=T)` plan, selects only rows with
+`due is True` that also match any repeatable `--source NAME` filter, and runs
+each one through `IngestionScheduler` over `ingest_window(T, H) = [T-H, T]`
+(default `H=72`):
+
+```bash
+# Run every due source over the rolling window.
+janus sources poll-run --as-of 2026-12-08T00:00:00Z --entities ACME --json
+
+# Run only two due sources with a 24-hour window.
+janus sources poll-run --as-of 2026-12-08T00:00:00Z \
+  --source yfinance --source gdelt --entities SPY,ACME --lookback-hours 24
+
+# Read-only preview of the due plan.
+janus sources poll-run --as-of 2026-12-08T00:00:00Z --dry-run --json
+```
+
+Each result line (or JSON object) carries the source, window `start`/`end`,
+`status`, `run_id`, `fetched`, `stored`, `failed`, `dead_letters`,
+`store_failed`, and `refused`; a licence refusal also carries `refusal_code`.
+All due adapters are built with `build_source()` before the first source runs:
+if any selected adapter raises `SourceUnavailable` (unknown source or missing
+provider key) or `OSError`, the command exits `2` naming the source, closes any
+already-built adapters, and writes no run or observation for any source. A
+licence refusal still writes no observation and is reported in the output;
+source or store failures exit `1`. An all-clear run exits `0`. When nothing is
+due (including after filtering), the command exits `0`, prints
+`no sources due` or JSON `[]`, and writes no fabricated run record. Unknown
+`--source` names exit `2` naming the value before anything runs. One invocation
+runs one pass and exits: no daemon, timer or loop; no new tables or migrations;
+`poll-plan` output and its exit `3` no-data behavior are unchanged.
+
+`--dry-run` returns before adapter construction and before any scheduler call,
+so it makes no network or provider-key request and writes no observation,
+`ingestion_run`, refusal or dead-letter row. Text lines show `source`, `start`,
+`end`, `due=true`, `dry_run=true`; JSON rows carry `source`, `start`, `end`,
+`due: true`, and `dry_run: true`. Invalid options and unknown `--source` still
+exit `2` under `--dry-run`.
 
 `janus ingest` stores observations; it does not compute dashboards. The second
 step materialises the vectors the console reads from *those* rows. For the

@@ -1880,8 +1880,22 @@ def ingest(
     entities: str = typer.Option(
         ..., "--entities", help="Comma-separated entity ids the source should fetch"
     ),
-    start: str = typer.Option(..., "--start", help="First instant, inclusive"),
-    end: str = typer.Option(..., "--end", help="Last instant, inclusive"),
+    start: Optional[str] = typer.Option(
+        None, "--start", help="First instant, inclusive; not with --as-of"
+    ),
+    end: Optional[str] = typer.Option(
+        None, "--end", help="Last instant, inclusive; not with --as-of"
+    ),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Rolling-window end timestamp; mutually exclusive with --start/--end",
+    ),
+    lookback_hours: Optional[int] = typer.Option(
+        None,
+        "--lookback-hours",
+        help="Hours before --as-of (default 72; requires --as-of)",
+    ),
     feed: Optional[list[str]] = typer.Option(
         None, "--feed", help="RSS/Atom feed URL; repeat for more than one"
     ),
@@ -1911,11 +1925,31 @@ def ingest(
     aborting the rest of the batch.
     """
 
+    from .data.gdelt_enrich import ingest_window
     from .data.licensing import LicenseRefusal
     from .data.registry import SourceUnavailable, build_source
 
-    first = _window_option(start, "--start")
-    last = _window_option(end, "--end", end_of_day=True)
+    if as_of is not None:
+        if start is not None or end is not None:
+            raise typer.BadParameter(
+                "--as-of cannot be combined with --start/--end"
+            )
+        stamp = _as_of_option(as_of)
+        hours = 72 if lookback_hours is None else lookback_hours
+        if hours < 1:
+            raise typer.BadParameter(
+                "--lookback-hours must be a positive integer"
+            )
+        first, last = ingest_window(stamp, hours)
+    else:
+        if lookback_hours is not None:
+            raise typer.BadParameter("--lookback-hours requires --as-of")
+        if start is None or end is None:
+            raise typer.BadParameter(
+                "--start and --end are required unless --as-of is given"
+            )
+        first = _window_option(start, "--start")
+        last = _window_option(end, "--end", end_of_day=True)
     if first > last:
         raise typer.BadParameter("--start must not be after --end")
     if concurrency < 1:
@@ -7184,6 +7218,213 @@ def sources_poll_plan(
         return
     for row in plan:
         typer.echo(_poll_plan_line(row))
+
+
+@sources_app.command("poll-run")
+def sources_poll_run(
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    source_filter: Optional[list[str]] = typer.Option(
+        None, "--source", help="Run only this source; repeat for more than one"
+    ),
+    lookback_hours: Optional[int] = typer.Option(
+        None, "--lookback-hours", help="Hours before --as-of (default 72)"
+    ),
+    entities: Optional[str] = typer.Option(
+        None, "--entities", help="Comma-separated entity ids for each due source"
+    ),
+    feed: Optional[list[str]] = typer.Option(
+        None, "--feed", help="RSS/Atom feed URL; repeat for more than one"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show the due plan and write nothing"
+    ),
+    db: Optional[str] = typer.Option(
+        None, "--db", help="SQLite path (default: from config)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Run every due source once against its rolling window.
+
+    Only ``poll_plan(as_of)`` rows with ``due is True`` are selected, optionally
+    narrowed by ``--source``. All selected adapters are built before the first
+    run, so a missing provider key or unknown source leaves the store untouched.
+    ``--dry-run`` stops before adapter construction and writes nothing.
+    """
+
+    from .data.gdelt_enrich import ingest_window
+    from .data.licensing import LicenseRefusal
+    from .data.registry import SOURCE_NAMES, SourceUnavailable, build_source
+    from .data.scheduler import IngestionScheduler
+
+    stamp = _as_of_option(as_of)
+    hours = 72 if lookback_hours is None else lookback_hours
+    if hours < 1:
+        raise typer.BadParameter("--lookback-hours must be a positive integer")
+    wanted = _parse_entities(entities) if entities is not None else []
+
+    selected_filter: Optional[set[str]] = None
+    if source_filter:
+        names: list[str] = []
+        for raw in source_filter:
+            key = raw.strip().lower()
+            if key not in SOURCE_NAMES:
+                raise typer.BadParameter(
+                    f"unknown source {raw!r}; choose from {', '.join(SOURCE_NAMES)}"
+                )
+            if key not in names:
+                names.append(key)
+        selected_filter = set(names)
+
+    first, last = ingest_window(stamp, hours)
+    start_text = first.astimezone(timezone.utc).isoformat()
+    end_text = last.astimezone(timezone.utc).isoformat()
+    settings = load_settings()
+    store = _open_store(db or settings.database)
+    try:
+        try:
+            plan = IngestionScheduler(store).poll_plan(as_of=stamp)
+        except SourceHealthError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        selected = [
+            row
+            for row in plan
+            if row["due"] is True
+            and (
+                selected_filter is None
+                or str(row["source"]).strip().lower() in selected_filter
+            )
+        ]
+        if not selected:
+            if as_json:
+                _emit_json([])
+            else:
+                typer.echo("no sources due")
+            return
+
+        if dry_run:
+            dry_rows = [
+                {
+                    "source": str(row["source"]),
+                    "start": start_text,
+                    "end": end_text,
+                    "due": True,
+                    "dry_run": True,
+                }
+                for row in selected
+            ]
+            if as_json:
+                _emit_json(dry_rows)
+            else:
+                for row in dry_rows:
+                    typer.echo(
+                        f"{row['source']} start={row['start']} end={row['end']} "
+                        f"due=true dry_run=true"
+                    )
+            return
+
+        adapters: dict[str, object] = {}
+        try:
+            for row in selected:
+                name = str(row["source"])
+                try:
+                    adapters[name] = build_source(name, settings, feeds=feed)
+                except SourceUnavailable as exc:
+                    raise typer.BadParameter(f"source {name!r}: {exc}") from exc
+                except OSError as exc:
+                    raise typer.BadParameter(
+                        f"source {name!r}: cannot prepare the source cache: {exc}"
+                    ) from exc
+        except BaseException:
+            for adapter in adapters.values():
+                close = getattr(adapter, "close", None)
+                if callable(close):
+                    close()
+            raise
+
+        rows: list[dict[str, object]] = []
+        remaining = dict(adapters)
+        try:
+            for row in selected:
+                name = str(row["source"])
+                adapter = remaining.pop(name)
+                result = _ingest_once(
+                    adapter,
+                    store=store,
+                    entities=wanted,
+                    first=first,
+                    last=last,
+                    retries=3,
+                    concurrency=1,
+                    settings=settings,
+                )
+                if isinstance(result, LicenseRefusal):
+                    rows.append(
+                        {
+                            "source": result.source,
+                            "start": start_text,
+                            "end": end_text,
+                            "status": "refused",
+                            "run_id": result.run_id,
+                            "fetched": 0,
+                            "stored": 0,
+                            "failed": 0,
+                            "dead_letters": 0,
+                            "store_failed": 0,
+                            "refused": True,
+                            "refusal_code": result.code,
+                        }
+                    )
+                    continue
+                rows.append(
+                    {
+                        "source": result.source,
+                        "start": start_text,
+                        "end": end_text,
+                        "status": (
+                            "failed"
+                            if result.store_failed
+                            else "partial"
+                            if result.failed
+                            else "completed"
+                        ),
+                        "run_id": result.run_id,
+                        "fetched": result.fetched,
+                        "stored": result.stored,
+                        "failed": result.failed,
+                        "dead_letters": result.dead_letters,
+                        "store_failed": result.store_failed,
+                        "refused": False,
+                    }
+                )
+        finally:
+            for adapter in remaining.values():
+                close = getattr(adapter, "close", None)
+                if callable(close):
+                    close()
+
+        if as_json:
+            _emit_json(rows)
+        else:
+            for row in rows:
+                line = (
+                    f"{row['source']} start={row['start']} end={row['end']} "
+                    f"status={row['status']} run_id={row['run_id']} "
+                    f"fetched={row['fetched']} stored={row['stored']} "
+                    f"failed={row['failed']} dead_letters={row['dead_letters']} "
+                    f"store_failed={row['store_failed']} "
+                    f"refused={'true' if row['refused'] else 'false'}"
+                )
+                if row["refused"]:
+                    line += f" refusal_code={row['refusal_code']}"
+                typer.echo(line)
+
+        if any(row["refused"] for row in rows):
+            raise typer.Exit(code=3)
+        if any(row["failed"] or row["store_failed"] for row in rows):
+            raise typer.Exit(code=1)
+    finally:
+        store.close()
 
 
 @macro_app.command("calendar")

@@ -389,6 +389,23 @@ a source `load_runs` marks invalid) has `status=insufficient data` and null
 (`n/a` in text) for every other field — never a fabricated `0`, `100`, or
 300-second interval.
 
+`janus sources poll-run --as-of <ISO> [--source NAME]... [--lookback-hours H]
+[--entities ...] [--feed ...] [--dry-run] [--json]` is the execution companion
+to `poll-plan`: it reads the same plan and runs only `due is True` rows (and
+only those matching any `--source` filter) through `IngestionScheduler`, each
+over `ingest_window(T, H) = [T-H, T]` (default `72` hours). It preflights every
+selected adapter with `build_source()` before the first run: an unknown source
+or missing provider key exits `2` naming the source, with no run or observation
+written for any source. Each result reports the source, window, `status`,
+`run_id`, fetch/store/failure counts, `refused`, and `refusal_code` on a licence
+refusal; a refusal leaves no observation row. Exit codes are `0` when all runs
+succeed or nothing is due (`no sources due` / JSON `[]`), `1` on source or
+store failures, `2` on invalid input or preflight failure, and `3` on a licence
+refusal. `--dry-run` returns the due rows (`source`, `start`, `end`, `due`,
+`dry_run: true`) without constructing adapters, making requests, or writing any
+row. The command runs one pass and exits; it adds no daemon, table, or
+migration.
+
 ### Macro releases and vintages (#113)
 
 A macro value is stored as an observation whose `kind` is `macro` and whose
