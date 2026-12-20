@@ -342,10 +342,10 @@ def test_poll_run_source_filter_repeats_and_no_due_is_exit_zero(
     store = JanusStore(db)
     before = _counts(store)
 
-    not_due = _invoke_poll_run(db, "--source", "fred", "--json")
+    not_due = _invoke_poll_run(db, "--source", "fred", "--entities", "ACME", "--json")
     assert not_due.exit_code == 0, not_due.output
     assert json.loads(not_due.stdout) == []
-    text = _invoke_poll_run(db, "--source", "fred")
+    text = _invoke_poll_run(db, "--source", "fred", "--entities", "ACME")
     assert text.exit_code == 0, text.output
     assert "no sources due" in _plain(text.output)
 
@@ -368,11 +368,39 @@ def test_poll_run_no_due_does_not_write_or_build(
     store = JanusStore(db)
     before = _counts(store)
 
-    result = _invoke_poll_run(db, "--source", "fred", "--lookback-hours", "72", "--json")
+    result = _invoke_poll_run(
+        db, "--source", "fred", "--lookback-hours", "72", "--entities", "ACME", "--json"
+    )
 
     assert result.exit_code == 0, result.output
     assert built == []
     assert json.loads(result.stdout) == []
+    assert _counts(store) == before
+
+
+def test_poll_run_requires_entities_without_dry_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _seed_plan(tmp_path / "janus.db")
+    built: list[str] = []
+    _patch_build(monkeypatch, {"yfinance": FakeSource("yfinance")}, built=built)
+    store = JanusStore(db)
+    before = _counts(store)
+
+    for extra in ((), ("--entities", "")):
+        result = _invoke_poll_run(db, *extra)
+        assert result.exit_code == 2, result.output
+        assert "--entities" in _plain(result.output)
+    assert built == []
+    assert _counts(store) == before
+
+    preview = _invoke_poll_run(db, "--dry-run", "--json")
+    assert preview.exit_code == 0, preview.output
+    assert [row["source"] for row in json.loads(preview.stdout)] == [
+        "gdelt",
+        "yfinance",
+    ]
+    assert built == []
     assert _counts(store) == before
 
 

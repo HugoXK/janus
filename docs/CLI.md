@@ -94,12 +94,14 @@ a licence refusal is exit `3`; a dead letter is reported while the rest of the
 batch is stored and the command exits `1`. `--json` emits the run summary.
 
 `janus sources poll-run --as-of T [--source NAME]... [--lookback-hours H]
-[--entities ...] [--feed ...] [--dry-run] [--json]` runs only the due rows of
-`sources poll-plan` over `[T-H, T]`. Every selected adapter is preflighted
-before the first run; `--dry-run` constructs no adapter and writes nothing, and
-no due source exits `0` with `no sources due` or JSON `[]`. Invalid input and
-preflight failures exit `2`, a licence refusal exits `3`, and source or store
-failures exit `1`.
+--entities ... [--feed ...] [--dry-run] [--json]` runs only the due rows of
+`sources poll-plan` over `[T-H, T]`. A real run requires `--entities` with at
+least one entity id; `--dry-run` may omit it. Every selected adapter is
+preflighted before the first run; `--dry-run` constructs no adapter and writes
+nothing, and no due source exits `0` with `no sources due` or JSON `[]`.
+Invalid input and preflight failures exit `2`, a licence refusal exits `3`
+(taking precedence over source/store failures), and source or store failures
+exit `1`.
 
 `--from-store` reads observations, never the clock: the vector is built from
 rows visible at `--as-of`, and too little history is an exit `2` refusal. The

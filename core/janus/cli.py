@@ -7230,7 +7230,7 @@ def sources_poll_run(
         None, "--lookback-hours", help="Hours before --as-of (default 72)"
     ),
     entities: Optional[str] = typer.Option(
-        None, "--entities", help="Comma-separated entity ids for each due source"
+        None, "--entities", help="Comma-separated entity ids; required unless --dry-run"
     ),
     feed: Optional[list[str]] = typer.Option(
         None, "--feed", help="RSS/Atom feed URL; repeat for more than one"
@@ -7246,9 +7246,12 @@ def sources_poll_run(
     """Run every due source once against its rolling window.
 
     Only ``poll_plan(as_of)`` rows with ``due is True`` are selected, optionally
-    narrowed by ``--source``. All selected adapters are built before the first
-    run, so a missing provider key or unknown source leaves the store untouched.
-    ``--dry-run`` stops before adapter construction and writes nothing.
+    narrowed by ``--source``. A real run requires ``--entities`` with at least
+    one entity id, since every adapter fetches per entity; ``--dry-run`` may
+    omit it to preview the plan. All selected adapters are built before the
+    first run, so a missing provider key or unknown source leaves the store
+    untouched. ``--dry-run`` reads the plan but constructs no adapter and
+    writes nothing.
     """
 
     from .data.gdelt_enrich import ingest_window
@@ -7274,6 +7277,9 @@ def sources_poll_run(
             if key not in names:
                 names.append(key)
         selected_filter = set(names)
+
+    if not dry_run and not wanted:
+        raise typer.BadParameter("--entities is required unless --dry-run is used")
 
     first, last = ingest_window(stamp, hours)
     start_text = first.astimezone(timezone.utc).isoformat()

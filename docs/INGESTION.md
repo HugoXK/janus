@@ -226,23 +226,33 @@ janus sources poll-run --as-of 2026-12-08T00:00:00Z \
 janus sources poll-run --as-of 2026-12-08T00:00:00Z --dry-run --json
 ```
 
+A real run requires `--entities` with at least one entity id, because every
+shipped adapter fetches per entity; an empty run would record a zero-fetch
+`completed` run and advance the source's poll backoff. Omitting `--entities`
+(or passing an empty list) without `--dry-run` exits `2` naming `--entities`.
+`--dry-run` may omit it.
+
 Each result line (or JSON object) carries the source, window `start`/`end`,
 `status`, `run_id`, `fetched`, `stored`, `failed`, `dead_letters`,
 `store_failed`, and `refused`; a licence refusal also carries `refusal_code`.
-All due adapters are built with `build_source()` before the first source runs:
+All selected adapters (the due rows matching any `--source` filter) are built
+with `build_source()` before the first source runs:
 if any selected adapter raises `SourceUnavailable` (unknown source or missing
 provider key) or `OSError`, the command exits `2` naming the source, closes any
 already-built adapters, and writes no run or observation for any source. A
 licence refusal still writes no observation and is reported in the output;
-source or store failures exit `1`. An all-clear run exits `0`. When nothing is
+source or store failures exit `1`, and a licence refusal (`3`) takes precedence
+when both occur. An all-clear run exits `0`. When nothing is
 due (including after filtering), the command exits `0`, prints
 `no sources due` or JSON `[]`, and writes no fabricated run record. Unknown
 `--source` names exit `2` naming the value before anything runs. One invocation
 runs one pass and exits: no daemon, timer or loop; no new tables or migrations;
 `poll-plan` output and its exit `3` no-data behavior are unchanged.
 
-`--dry-run` returns before adapter construction and before any scheduler call,
-so it makes no network or provider-key request and writes no observation,
+`--dry-run` still opens the store and calls the read-only `poll_plan(as_of=T)`
+to read the due rows (a new `--db` path gets the schema), then returns before
+adapter construction and before the scheduler's run path. It therefore makes no
+network or provider-key request and writes no observation,
 `ingestion_run`, refusal or dead-letter row. Text lines show `source`, `start`,
 `end`, `due=true`, `dry_run=true`; JSON rows carry `source`, `start`, `end`,
 `due: true`, and `dry_run: true`. Invalid options and unknown `--source` still
