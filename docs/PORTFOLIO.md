@@ -103,8 +103,8 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio init ACCOUNT --cash N --as-of T` | open the paper account |
 | `janus portfolio fill ACCOUNT SYMBOL buy\|sell QTY --price P --source S --as-of T` | record a fill (`--fees` is an absolute amount) |
 | `janus portfolio mark ACCOUNT SYMBOL --price P --source S --as-of T` | record an explicit valuation |
-| `janus portfolio show ACCOUNT --as-of T [--json]` | replay the book |
-| `janus portfolio history ACCOUNT --as-of T [--json \| --csv]` | export the NAV series at explicit cuts |
+| `janus portfolio show ACCOUNT --as-of T [--report-currency CODE] [--json]` | replay the book, optionally converting NAV to a report currency |
+| `janus portfolio history ACCOUNT --as-of T [--report-currency CODE] [--json \| --csv]` | export the NAV series at explicit cuts, optionally converted per cut |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
 | `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L\|auto --sectors FILE] [--json]` | spend one drawdown budget across the book |
 | `janus portfolio risk --prices FILE --weights FILE --as-of T [--equity E --confidence C --horizon N --window W --min-observations K --factors FILE --stress FILE] [--json]` | VaR/CVaR, component risk, factor betas and stress for an explicit book |
@@ -112,8 +112,8 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
 Exit codes: `2` for usage or a malformed input file, `3` for an unknown account,
-a state conflict, or a time that moves backwards, and `1` when `check` reports a
-`fail`.
+a state conflict, a time that moves backwards, an unknown or invalid currency,
+or a missing/unusable FX rate, and `1` when `check` reports a `fail`.
 
 `history` exports the replay at the distinct `portfolio_event.as_of` timestamps
 of the account at or before `--as-of`, in ascending order, plus the terminal
@@ -125,6 +125,33 @@ each point carries `as_of`, `nav`, `cash`, `high_water_mark`, `drawdown`,
 JSON of `points` alone (`sort_keys=True, separators=(",", ":")`). `--csv` writes
 the RFC4180 rows `as_of,cash,nav,high_water_mark,drawdown,unpriced,state_hash`,
 with `unpriced` joined by `;`; combining `--json` and `--csv` is exit `2`.
+
+### Reporting NAV in another currency
+
+`show` and `history` accept `--report-currency CODE` (three-letter uppercase,
+e.g. `USD`, `HKD`). Omitting it, or passing the account currency, is an
+identity: every field, hash and byte of text/JSON/CSV output matches the
+default report; no FX row is required.
+
+For a different report currency, each holding is valued in its own currency —
+the security's currency from the cut-visible `SecurityMaster` row, falling back
+to the account currency when that instrument has no master row — and cash is
+the account currency. Each amount is converted at the `as_of` cut using only
+the point-in-time `janus fx` store (`rate()`/`convert()`), so a later rate can
+never fill an earlier history point and an earlier rate is never back-filled
+into a later one. A direct rate is preferred; the exact inverse of the opposite
+pair is accepted. Cross-rates are not synthesized. Missing rates, unknown or
+invalid currency codes, and unconvertible amounts raise a typed `FxError` and
+exit `3`, naming the pair or symbol; there is no silent `1:1` or zero.
+
+`show` adds `report_currency`, `nav_report`, `cash_report` and sorted/deduped
+`fx_rates` (entries `{base, quote, rate, rate_as_of}`) to JSON and names the
+report NAV in text. The original replay, `nav`, `cash` and `state_hash` remain
+the account-currency values. Each `history` point adds `nav_report` and
+`cash_report` converted at that point's own cut; the top level adds
+`report_currency` and a sorted/deduped `fx_rates` across the points, and
+`history_hash` covers the points as actually reported. Converted `--csv` appends
+`report_currency,nav_report,cash_report`; unconverted output is unchanged.
 
 Limits file (`--limits FILE`), with sectors optional but required to check
 concentration:
@@ -248,9 +275,11 @@ Four limitations, stated because they change what the number means:
    fill simulation, and no execution path; `fill` records what the caller says
    happened. This is why the module can never claim a realized return.
 2. **Long-only, no margin.** The ledger is long-only: no shorts, no financing,
-   single currency per account, cash does not earn interest. A point-in-time FX
-   store exists (`janus fx`), but portfolio NAV does not yet convert between
-   currencies.
+   cash does not earn interest, and the ledger's base account currency is
+   single-currency. `portfolio show`/`history --report-currency` can translate
+   NAV and cash for reporting using cut-visible FX, but fills, marks, risk
+   budgets and rebalance plans remain in the account currency and are not
+   converted.
 3. **Valuation only from explicit marks.** A position without a mark event is
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.

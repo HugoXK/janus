@@ -8340,6 +8340,12 @@ def _print_portfolio_state(state: Any) -> None:
         f"high_water_mark={state.high_water_mark:.6f} "
         f"drawdown={state.drawdown:.12f} state_hash={state.state_hash}"
     )
+    if state.report_currency is not None:
+        typer.echo(
+            f"report_currency={state.report_currency} "
+            f"nav_report={state.nav_report:.6f} "
+            f"cash_report={state.cash_report:.6f}"
+        )
     if state.unpriced:
         typer.echo("unpriced=" + ",".join(state.unpriced))
 
@@ -8450,19 +8456,28 @@ def portfolio_mark(
 def portfolio_show(
     account: str = typer.Argument(..., help="Account id"),
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    report_currency: Optional[str] = typer.Option(
+        None, "--report-currency", help="Report currency code, e.g. HKD"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Replay the ledger at or before --as-of."""
 
+    from .data.fx import FxError
     from .portfolio.ledger import PortfolioError
 
     stamp = _as_of_option(as_of)
     store = _open_store(db)
     try:
-        state = _portfolio_ledger(store).state(account, as_of=stamp)
+        state = _portfolio_ledger(store).state(
+            account, as_of=stamp, report_currency=report_currency
+        )
     except PortfolioError as exc:
         typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except FxError as exc:
+        typer.echo(f"portfolio: error [{exc.code}]: {exc.detail}", err=True)
         raise typer.Exit(code=3) from exc
     finally:
         store.close()
@@ -8476,6 +8491,9 @@ def portfolio_show(
 def portfolio_history(
     account: str = typer.Argument(..., help="Account id"),
     as_of: str = typer.Option(..., "--as-of", help="Terminal point-in-time timestamp"),
+    report_currency: Optional[str] = typer.Option(
+        None, "--report-currency", help="Report currency code, e.g. HKD"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
     as_csv: bool = typer.Option(False, "--csv", help="Emit RFC4180 CSV"),
@@ -8484,6 +8502,7 @@ def portfolio_history(
 
     from io import StringIO
 
+    from .data.fx import FxError
     from .portfolio.ledger import PortfolioError
 
     if as_json and as_csv:
@@ -8491,45 +8510,66 @@ def portfolio_history(
     stamp = _as_of_option(as_of)
     store = _open_store(db)
     try:
-        payload = _portfolio_ledger(store).history(account, as_of=stamp)
+        payload = _portfolio_ledger(store).history(
+            account, as_of=stamp, report_currency=report_currency
+        )
     except PortfolioError as exc:
         typer.echo(f"portfolio: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except FxError as exc:
+        typer.echo(f"portfolio: error [{exc.code}]: {exc.detail}", err=True)
         raise typer.Exit(code=3) from exc
     finally:
         store.close()
     if as_json:
         _emit_json(payload)
         return
+    report_active = "report_currency" in payload
     if as_csv:
         buffer = StringIO()
         writer = csv.writer(buffer, lineterminator="\r\n")
-        writer.writerow(
-            [
-                "as_of",
-                "cash",
-                "nav",
-                "high_water_mark",
-                "drawdown",
-                "unpriced",
-                "state_hash",
-            ]
-        )
+        header = [
+            "as_of",
+            "cash",
+            "nav",
+            "high_water_mark",
+            "drawdown",
+            "unpriced",
+            "state_hash",
+        ]
+        if report_active:
+            header.extend(["report_currency", "nav_report", "cash_report"])
+        writer.writerow(header)
         for point in payload["points"]:
-            writer.writerow(
-                [
-                    point["as_of"],
-                    point["cash"],
-                    point["nav"],
-                    point["high_water_mark"],
-                    point["drawdown"],
-                    ";".join(point["unpriced"]),
-                    point["state_hash"],
-                ]
-            )
+            row = [
+                point["as_of"],
+                point["cash"],
+                point["nav"],
+                point["high_water_mark"],
+                point["drawdown"],
+                ";".join(point["unpriced"]),
+                point["state_hash"],
+            ]
+            if report_active:
+                row.extend(
+                    [
+                        payload["report_currency"],
+                        point["nav_report"],
+                        point["cash_report"],
+                    ]
+                )
+            writer.writerow(row)
         typer.echo(buffer.getvalue(), nl=False)
         return
     for point in payload["points"]:
-        typer.echo(f"{point['as_of']} nav={point['nav']}")
+        line = f"{point['as_of']} nav={point['nav']}"
+        if report_active:
+            line += (
+                f" report_currency={payload['report_currency']} "
+                f"nav_report={point['nav_report']} "
+                f"cash_report={point['cash_report']}"
+            )
+        typer.echo(line)
 
 
 @portfolio_app.command("size")
