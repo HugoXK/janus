@@ -8,6 +8,13 @@ Release v0.2.0
 
 ### Added
 
+- Data: `janus ingest --as-of T [--lookback-hours H]` runs a rolling window
+  `[T-H, T]` (default 72 hours) through the existing scheduler path and refuses
+  mixing with `--start/--end` with exit 2; `janus sources poll-run --as-of T`
+  executes only the due rows of `poll-plan` (a real run requires `--entities`;
+  `--dry-run` may omit it) with adapter preflight, per-source results, a
+  read-only `--dry-run` that builds no adapter, and exit 0 when nothing is due.
+  No new tables, migrations, or daemon (#924).
 - Console: the coverage table, the belief ledger and the panel value list render
   one page at a time. Coverage shows 50 entities per page and the ledger 25
   beliefs per page, with `Previous`/`Next` and `x–y of N · page i/j`; a long
