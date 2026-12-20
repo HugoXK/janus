@@ -601,6 +601,43 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_retrieve_search(
+        query: str,
+        as_of: str,
+        entity: Optional[str] = None,
+        source: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Search the point-in-time retrieval index for citable chunks.
+
+        The index path is server-side configuration (``JANUS_RETRIEVAL_INDEX``)
+        and no tool argument names a path. ``query`` must be non-empty; ``as_of``
+        must be timezone-aware. The result is one bounded page with ``as_of``,
+        ``hits``, ``limit``, ``offset``, ``returned`` and ``has_more``.
+        """
+        return service.retrieve_search(
+            query,
+            as_of,
+            entity=entity,
+            source=source,
+            limit=limit,
+            offset=offset,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_retrieve_cite(chunk_id: str, as_of: str) -> dict[str, Any]:
+        """Cite the exact span of one retrieval chunk visible at ``as_of``.
+
+        The required, timezone-aware cut refuses a chunk from a document whose
+        availability is after it (``retrieval_document_not_visible``); an
+        unknown chunk returns ``retrieval_chunk_not_found``.
+        """
+        return service.retrieve_cite(chunk_id, as_of)
+
+    @server.tool()
+    @_guarded
     def janus_scenario_tree(
         entity_id: str,
         horizon: str,

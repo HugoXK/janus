@@ -1,0 +1,5 @@
+name = "janus_retrieve_cite"
+scope = "read"
+as_of = "required"
+description = "Cite the exact span of one retrieval chunk visible at as_of"
+order = 39
