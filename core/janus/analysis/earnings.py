@@ -22,6 +22,10 @@ REVENUE_CONCEPTS = (
     "RevenueFromContractWithCustomerExcludingAssessedTax",
 )
 NET_INCOME_CONCEPT = "NetIncomeLoss"
+CFO_CONCEPTS = (
+    "NetCashProvidedByUsedInOperatingActivities",
+    "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+)
 MIN_STABILITY_PERIODS = 3
 
 
@@ -50,6 +54,24 @@ class NetMarginPeriod:
             "margin": self.margin,
             "observation_id": self.observation_id,
             "filed": self.filed.isoformat(),
+        }
+
+
+@dataclass(frozen=True)
+class CashQualityPeriod:
+    period_end: date
+    operating_cash_flow: Optional[float]
+    accruals: Optional[float]
+    cash_conversion: Optional[float]
+    reason: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "period_end": self.period_end.isoformat(),
+            "operating_cash_flow": self.operating_cash_flow,
+            "accruals": self.accruals,
+            "cash_conversion": self.cash_conversion,
+            "reason": self.reason,
         }
 
 
@@ -108,6 +130,8 @@ class EarningsQuality:
     total_periods: int
     stability: float
     restatements: tuple[Restatement, ...]
+    cash_quality: tuple[CashQualityPeriod, ...] = ()
+    cfo_coverage: str = "0/0"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,6 +143,8 @@ class EarningsQuality:
             "stability": self.stability,
             "stability_periods": len(self.periods),
             "restatements": [item.to_dict() for item in self.restatements],
+            "cash_quality": [item.to_dict() for item in self.cash_quality],
+            "cfo_coverage": self.cfo_coverage,
             "quality_hash": quality_hash(self),
         }
 
@@ -275,6 +301,75 @@ def margin_series(
     return list(analyze_margins(observations, as_of=as_of, periods=periods).periods)
 
 
+def cash_quality(
+    observations: Sequence[Observation],
+    *,
+    as_of: datetime,
+    periods: Sequence[NetMarginPeriod],
+) -> tuple[CashQualityPeriod, ...]:
+    """CFO, accruals, and cash conversion for each margin period at ``as_of``.
+
+    The latest visible vintage per ``(concept, period_end)`` is chosen and the
+    first concept in :data:`CFO_CONCEPTS` wins, so a preferred-concept fact is
+    never replaced by a continuing-operations fact. Missing cash flow yields
+    ``None`` fields with a reason instead of a fabricated number; conversion is
+    defined only for positive net income.
+    """
+
+    _require_aware(as_of)
+    facts = _facts(observations, as_of=as_of)
+    latest = _latest_by_key(facts)
+    cfo_by_period: dict[date, _Fact] = {}
+    for (concept, period_end), fact in latest.items():
+        if concept not in CFO_CONCEPTS:
+            continue
+        current = cfo_by_period.get(period_end)
+        if current is None or CFO_CONCEPTS.index(concept) < CFO_CONCEPTS.index(
+            current.concept
+        ):
+            cfo_by_period[period_end] = fact
+
+    rows: list[CashQualityPeriod] = []
+    for period in periods:
+        cfo_fact = cfo_by_period.get(period.period_end)
+        cfo = None if cfo_fact is None else cfo_fact.value
+        if cfo is None:
+            rows.append(
+                CashQualityPeriod(
+                    period_end=period.period_end,
+                    operating_cash_flow=None,
+                    accruals=None,
+                    cash_conversion=None,
+                    reason="operating cash flow missing",
+                )
+            )
+            continue
+        accruals = period.net_income - cfo
+        if period.net_income > 0:
+            conversion: Optional[float] = cfo / period.net_income
+            reason: Optional[str] = None
+        else:
+            conversion = None
+            reason = "net income non-positive"
+        rows.append(
+            CashQualityPeriod(
+                period_end=period.period_end,
+                operating_cash_flow=cfo,
+                accruals=accruals,
+                cash_conversion=conversion,
+                reason=reason,
+            )
+        )
+    return tuple(rows)
+
+
+def cfo_coverage(cash: Sequence[CashQualityPeriod]) -> str:
+    """``covered/total`` over the margin periods in ``cash``."""
+
+    covered = sum(1 for item in cash if item.operating_cash_flow is not None)
+    return f"{covered}/{len(cash)}"
+
+
 def margin_stability(periods: Sequence[NetMarginPeriod]) -> float:
     """Population standard deviation of net margin."""
 
@@ -341,6 +436,11 @@ def quality_hash(result: EarningsQuality) -> str:
         "periods": [period.to_dict() for period in result.periods],
         "stability": result.stability,
         "restatements": [item.to_dict() for item in result.restatements],
+        "cash_quality": [
+            item.to_dict()
+            for item in sorted(result.cash_quality, key=lambda row: row.period_end)
+        ],
+        "cfo_coverage": result.cfo_coverage,
     }
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

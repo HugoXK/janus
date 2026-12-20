@@ -9,7 +9,7 @@ import pytest
 
 from janus.data.base import DataUnavailable
 from janus.data.blob import LocalBlobStore
-from janus.data.sec_edgar import SECEdgarSource
+from janus.data.sec_edgar import DEFAULT_CONCEPTS, SECEdgarSource
 from janus.memory.models import ObservationKind
 from janus.memory.store import JanusStore
 
@@ -177,3 +177,138 @@ def test_unknown_ticker_is_explicit(tmp_path: Path) -> None:
             datetime(2025, 10, 1, tzinfo=timezone.utc),
             datetime(2026, 3, 1, tzinfo=timezone.utc),
         )
+
+
+CFO_CONCEPTS = (
+    "NetCashProvidedByUsedInOperatingActivities",
+    "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+)
+
+
+def test_default_concepts_include_operating_cash_flow_and_keep_existing() -> None:
+    for concept in CFO_CONCEPTS:
+        assert concept in DEFAULT_CONCEPTS
+    for concept in (
+        "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "Revenues",
+        "NetIncomeLoss",
+        "EarningsPerShareDiluted",
+        "Assets",
+        "Liabilities",
+        "CashAndCashEquivalentsAtCarryingValue",
+        "OperatingIncomeLoss",
+        "GrossProfit",
+    ):
+        assert concept in DEFAULT_CONCEPTS
+    assert len(set(DEFAULT_CONCEPTS)) == len(DEFAULT_CONCEPTS)
+
+
+def _cfo_source(tmp_path: Path) -> SECEdgarSource:
+    submissions = {
+        "cik": "0000320193",
+        "name": "Apple Inc.",
+        "filings": {
+            "recent": {
+                "accessionNumber": [],
+                "filingDate": [],
+                "form": [],
+                "primaryDocument": [],
+                "primaryDocDescription": [],
+                "reportDate": [],
+                "items": [],
+            }
+        },
+    }
+    facts = {
+        "cik": 320193,
+        "entityName": "Apple Inc.",
+        "facts": {
+            "us-gaap": {
+                "NetCashProvidedByUsedInOperatingActivities": {
+                    "units": {
+                        "USD": [
+                            {
+                                "end": "2025-12-31",
+                                "val": 30.0,
+                                "filed": "2026-01-15",
+                                "accn": "0000320193-26-000001",
+                                "form": "10-Q",
+                            },
+                            {
+                                "end": "2025-12-31",
+                                "val": 35.0,
+                                "filed": "2026-02-15",
+                                "accn": "0000320193-26-000002",
+                                "form": "10-K",
+                            },
+                        ]
+                    }
+                },
+                "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations": {
+                    "units": {
+                        "USD": [
+                            {
+                                "end": "2025-12-31",
+                                "val": 28.0,
+                                "filed": "2026-01-15",
+                                "accn": "0000320193-26-000001",
+                                "form": "10-Q",
+                            }
+                        ]
+                    }
+                },
+            }
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "submissions/CIK0000320193" in url:
+            return httpx.Response(200, json=submissions)
+        if "companyfacts/CIK0000320193" in url:
+            return httpx.Response(200, json=facts)
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return SECEdgarSource(
+        user_agent="janus-test",
+        client=client,
+        blob_store=LocalBlobStore(tmp_path / "blobs"),
+    )
+
+
+def test_cfo_vintages_are_ingested_as_filed_and_stay_cut_visible(tmp_path: Path) -> None:
+    source = _cfo_source(tmp_path)
+    rows = source.fetch(
+        "0000320193",
+        datetime(2025, 10, 1, tzinfo=timezone.utc),
+        datetime(2026, 3, 1, tzinfo=timezone.utc),
+    )
+    facts = [row for row in rows if row.kind is ObservationKind.fundamental]
+    assert len(facts) == 3
+    assert {row.value["concept"] for row in facts} == set(CFO_CONCEPTS)
+    main = [
+        row
+        for row in facts
+        if row.value["concept"] == "NetCashProvidedByUsedInOperatingActivities"
+    ]
+    assert {row.value["value"] for row in main} == {30.0, 35.0}
+    assert len({row.id for row in main}) == 2
+    assert len({row.published_at for row in main}) == 2
+
+    store = JanusStore(":memory:")
+    for row in rows:
+        store.insert_observation(row)
+
+    before = store.query_observations_as_of(
+        "0000320193",
+        datetime(2026, 1, 31, tzinfo=timezone.utc),
+        kind=ObservationKind.fundamental,
+    )
+    after = store.query_observations_as_of(
+        "0000320193",
+        datetime(2026, 3, 1, tzinfo=timezone.utc),
+        kind=ObservationKind.fundamental,
+    )
+    assert {row.value["value"] for row in before} == {30.0, 28.0}
+    assert {row.value["value"] for row in after} == {30.0, 28.0, 35.0}

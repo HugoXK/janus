@@ -25,6 +25,8 @@ DEFAULT_CONCEPTS = (
     "CashAndCashEquivalentsAtCarryingValue",
     "OperatingIncomeLoss",
     "GrossProfit",
+    "NetCashProvidedByUsedInOperatingActivities",
+    "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
 )
 
 
