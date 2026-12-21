@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 import pytest
 from typer.testing import CliRunner
@@ -19,6 +20,13 @@ T1 = "2026-03-02T00:00:00+00:00"
 T2 = "2026-03-03T00:00:00+00:00"
 DEFAULT_HASH = "b53540c84101104966333ed6bbe6c97d0fe427c060fa550b7f3802dc0b897921"
 runner = CliRunner()
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Strip ANSI styling: under CI Typer forces colour and the rich highlighter
+    splits option names into separately styled runs."""
+    return _ANSI.sub("", text)
 
 
 @pytest.fixture
@@ -306,7 +314,7 @@ def test_cli_default_output_is_unchanged(cli_db, tmp_path) -> None:
 def test_cli_rejects_invalid_cost_bps(cli_db, tmp_path, args, code, message) -> None:
     result = _rebalance_cli(cli_db, tmp_path, *args)
     assert result.exit_code == code, result.output
-    assert message in result.output
+    assert message in _plain(result.output)
 
 
 def test_cli_rebalance_still_rejects_naive_as_of(cli_db, tmp_path) -> None:
