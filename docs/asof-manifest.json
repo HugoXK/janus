@@ -563,6 +563,9 @@
   "transcript import": {
     "time_free": "Import one point-in-time earnings-call transcript \u2014 transcripts are append-only records addressed by id"
   },
+  "transcript prune": {
+    "time_free": "Prune calls whose published_at and observed_at are both before --before \u2014 transcripts are append-only records addressed by id"
+  },
   "transcript turns": {
     "as_of": "--as-of"
   },

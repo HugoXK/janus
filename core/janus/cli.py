@@ -5546,6 +5546,37 @@ def transcript_turns(
             typer.echo(f"{row.ordinal} {row.speaker} [{row.section}] {row.text[:80]}")
 
 
+@transcript_app.command("prune")
+def transcript_prune(
+    before: str = typer.Option(..., "--before", help="Cut timestamp (both clocks)"),
+    entity: Optional[str] = typer.Option(None, "--entity", help="Only prune this entity"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report counts without writing"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Prune calls whose published_at and observed_at are both before --before."""
+
+    cut = _stamp_option(before, "--before")
+    if entity is not None and not entity.strip():
+        raise typer.BadParameter("--entity must be a non-empty id")
+    try:
+        result = TranscriptStore(_open_store(db)).prune(
+            before=cut, entity_id=entity, dry_run=dry_run
+        )
+    except TranscriptError as exc:
+        typer.echo(f"error [transcript]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        _emit_json(result)
+    elif result["dry_run"]:
+        typer.echo(
+            f"dry-run: would prune transcripts={result['transcripts']} "
+            f"turns={result['turns']} (nothing written)"
+        )
+    else:
+        typer.echo(f"pruned transcripts={result['transcripts']} turns={result['turns']}")
+
+
 @app.command()
 def migrate(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
