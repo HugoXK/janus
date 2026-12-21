@@ -1,7 +1,8 @@
 """MCP consensus latest and revision tools (#933).
 
 Both tools reuse the core ``ConsensusStore.require()`` / ``revision()`` rules
-and return the same rows/documents as the CLI, with stable typed errors:
+and return the same rows/documents as the CLI (plus the MCP ``provenance``
+marker), with stable typed errors:
 missing consensus, same-stamp ambiguity, insufficient revision history and
 invalid inputs. They are read-scope only and take no path argument.
 """
@@ -125,7 +126,9 @@ def test_latest_pages_the_require_order_and_matches_cli_rows(tmp_path) -> None:
         "offset",
         "returned",
         "has_more",
+        "provenance",
     }
+    assert all_rows["provenance"] == "stored"
     assert all_rows["requested_as_of"] == T1_ISO
     assert all_rows["mode"] == "published"
     assert all_rows["offset"] == 0
@@ -280,7 +283,7 @@ def test_revision_matches_core_and_cli_bytes(tmp_path) -> None:
         metric="eps",
         period="2026Q1",
     ).to_dict()
-    assert payload == expected
+    assert payload == {**expected, "provenance": "stored"}
     assert set(payload) == {
         "entity_id",
         "metric",
@@ -294,6 +297,7 @@ def test_revision_matches_core_and_cli_bytes(tmp_path) -> None:
         "previous_id",
         "current_id",
         "as_of",
+        "provenance",
     }
     assert payload["previous"] == 1.20
     assert payload["current"] == 1.30
@@ -319,8 +323,9 @@ def test_revision_matches_core_and_cli_bytes(tmp_path) -> None:
     )
     assert result.exit_code == 0, result.output
     cli_payload = json.loads(result.stdout)
-    assert payload == cli_payload
-    assert json.dumps(payload, sort_keys=True, allow_nan=False) == json.dumps(
+    without_marker = {k: v for k, v in payload.items() if k != "provenance"}
+    assert without_marker == cli_payload
+    assert json.dumps(without_marker, sort_keys=True, allow_nan=False) == json.dumps(
         cli_payload, sort_keys=True, allow_nan=False
     )
 

@@ -559,6 +559,11 @@ Every tool and resource serves text the caller did not write. `core/janus/mcp/te
 does two mechanical things on the way out, and one marker, so a reader can see
 what happened:
 
+The consensus tools (`janus_consensus_latest`, `janus_consensus_revision`,
+`janus_consensus_surprise`) and `janus_transcript_turns` are on this boundary
+since #958: their rows are scrubbed and capped, and the page or response carries
+`provenance` (`stored` for latest/revision/turns, `computed` for surprise).
+
 **Removed format controls.** Each removed code point becomes `U+FFFD`, never
 disappears, so the loss is visible and offsets stay stable. Removed: C0 controls
 except `\n` and `\t`, `DEL` (`U+007F`), C1 controls (`U+0080`–`U+009F`),
