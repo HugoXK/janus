@@ -12,6 +12,7 @@ already drifted once; they do not try to parse prose.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -20,11 +21,13 @@ import typer
 from janus.cli import app
 from janus.config import Settings
 from janus.data.registry import PROVIDER_KEYS, SOURCE_NAMES, SourceUnavailable, build_source
+from janus.server import PANEL_HINTS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 README = REPO_ROOT / "README.md"
 README_ZH = REPO_ROOT / "README.zh.md"
 MCP = REPO_ROOT / "docs" / "MCP.md"
+SERVER = REPO_ROOT / "core" / "janus" / "server.py"
 SECURITY = REPO_ROOT / "docs" / "SECURITY-THREAT-MODEL.md"
 PORTFOLIO = REPO_ROOT / "docs" / "PORTFOLIO.md"
 BACKLOG = REPO_ROOT / "docs" / "BACKLOG.md"
@@ -35,6 +38,7 @@ VERSION_LINE = re.compile(r'^__version__ = "([^"]+)"$', re.MULTILINE)
 TOOL_ROW = re.compile(r"^\| `(janus_[a-z0-9_]+)` \|", re.MULTILINE)
 ROADMAP_ITEM = re.compile(r"^- \[([ x])\] ", re.MULTILINE)
 REGISTERED_TOOLS = re.compile(r"\b(\d+) tools are registered")
+API_GET_ROW = re.compile(r"^\|\s*`GET\s+(/api/[^`\s]+)`\s*\|", re.MULTILINE)
 
 
 def _version() -> str:
@@ -45,6 +49,63 @@ def _version() -> str:
 
 def _tool_files() -> set[str]:
     return {path.stem for path in TOOLS.glob("janus_*.toml")}
+
+
+def _is_parsed_path(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "path"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "parsed"
+    )
+
+
+def _registered_api_get_routes() -> set[str]:
+    """``/api/*`` GET routes handled by ``JanusHandler._handle_get``.
+
+    Reads the dispatch conditions from source instead of guessing from prose.
+    The one prefix branch resolves its last segment against ``PANEL_HINTS``.
+    """
+
+    tree = ast.parse(SERVER.read_text(encoding="utf-8"))
+    handler = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == "_handle_get"
+    )
+    routes: set[str] = set()
+    for node in ast.walk(handler):
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        if (
+            isinstance(test, ast.Compare)
+            and len(test.ops) == 1
+            and len(test.comparators) == 1
+            and isinstance(test.ops[0], ast.Eq)
+            and _is_parsed_path(test.left)
+            and isinstance(test.comparators[0], ast.Constant)
+            and isinstance(test.comparators[0].value, str)
+            and test.comparators[0].value.startswith("/api/")
+        ):
+            routes.add(test.comparators[0].value)
+        elif (
+            isinstance(test, ast.Call)
+            and isinstance(test.func, ast.Attribute)
+            and test.func.attr == "startswith"
+            and _is_parsed_path(test.func.value)
+            and len(test.args) == 1
+            and isinstance(test.args[0], ast.Constant)
+            and isinstance(test.args[0].value, str)
+            and test.args[0].value.startswith("/api/")
+        ):
+            prefix = test.args[0].value
+            assert prefix == "/api/panels/", (
+                f"unrecognised /api prefix in server dispatch: {prefix!r}"
+            )
+            routes.update(f"{prefix}{panel}" for panel in PANEL_HINTS)
+    return routes
 
 
 def _cli_surface() -> tuple[int, int]:
@@ -117,6 +178,17 @@ def test_mcp_tool_table_matches_registered_tool_files() -> None:
 
     assert documented == registered, (
         "docs/MCP.md and core/janus/mcp/tools disagree: "
+        f"documented-only={sorted(documented - registered)} "
+        f"registered-only={sorted(registered - documented)}"
+    )
+
+
+def test_mcp_http_api_table_matches_registered_get_routes() -> None:
+    documented = set(API_GET_ROW.findall(MCP.read_text(encoding="utf-8")))
+    registered = _registered_api_get_routes()
+
+    assert documented == registered, (
+        "docs/MCP.md HTTP panel API table and core/janus/server.py disagree: "
         f"documented-only={sorted(documented - registered)} "
         f"registered-only={sorted(registered - documented)}"
     )
