@@ -567,6 +567,13 @@ touched, and a policy with no rules and no default exits 1 instead of treating
 and leaves every row in place. The configured time and zone document when the
 external scheduler should fire; they are validated here, not enforced.
 
+The same file may declare an optional `[audit_checkpoint]` table (`at`,
+`timezone`, `out`, optional `key_id`) for `janus audit checkpoint --schedule`.
+`out` resolves relative to the schedule file; `--dry-run` reports the head and
+`as_of` without a key or a write. The signing key path is not stored in the
+table (use `--key` or `JANUS_AUDIT_KEY`). A missing table, unknown key, or
+invalid `at`/`timezone`/`out`/`key_id` exits 2 before touching the store.
+
 Rule values are typed, not coerced. A rule's `source` and `kind` must be
 strings, `kind` must name a known observation kind (`price`, `fundamental`,
 `news`, `macro`, `filing`, `sentiment`) or the `*` wildcard, and both `days`

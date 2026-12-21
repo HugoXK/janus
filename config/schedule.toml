@@ -21,3 +21,13 @@ days = 2555
 source = "rss"
 kind = "news"
 days = 365
+
+# Optional signed audit checkpoint. An outside scheduler can call
+# `janus audit checkpoint --schedule config/schedule.toml --dry-run` before the
+# real run. The signing key path is never stored here: pass `--key` or set
+# JANUS_AUDIT_KEY.
+[audit_checkpoint]
+at = "04:00"
+timezone = "UTC"
+out = "audit-anchor.json"
+key_id = "local"

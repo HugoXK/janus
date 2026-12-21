@@ -78,6 +78,28 @@ An anchor is not a timestamp authority. It proves that the holder of the private
 key signed this checkpoint; a verifier that needs "not before" freshness must
 combine it with an external timestamp or an object-storage immutability policy.
 
+### Scheduled anchors {#scheduled-anchors}
+
+`config/schedule.toml` may also carry an optional `[audit_checkpoint]` table
+with `at`, `timezone`, `out` and an optional `key_id`. The outside scheduler can
+preview or sign from it:
+
+```sh
+janus audit checkpoint --schedule config/schedule.toml --dry-run
+janus audit checkpoint --schedule config/schedule.toml --key release-ed25519.pem
+```
+
+`out` resolves relative to the schedule file unless it is absolute. `--dry-run`
+needs no key, writes nothing and reports the head (`count`, `head_seq`,
+`head_hash`), `out`, `as_of` and the resolved timezone. Every run logs one
+`audit_checkpoint_run` event carrying `at`, `as_of`, `head_seq`, `head_hash`,
+`count`, `out`, `timezone` and `dry_run`; `timezone` is empty on the legacy
+`--out` path. The key file path is deliberately **not** in the
+table: supply `--key` or `JANUS_AUDIT_KEY`, and `--key-id` wins over the table's
+`key_id`. A missing schedule/table, a malformed `at` or `timezone`, an empty
+`out`/`key_id`, or any unknown key (including `key`) is a usage error (exit 2)
+before the store or output file is touched.
+
 `--as-of <T>` verifies only the contiguous prefix recorded at or before `T`, and
 the reported `count`, `head_seq` and `head_hash` are that prefix's head, not the
 global one — a row appended (or tampered with) after the cut cannot change what

@@ -200,7 +200,7 @@ def test_cli_checkpoint_and_verify_round_trip(tmp_path: Path) -> None:
         ],
     )
     assert signed.exit_code == 0, signed.output
-    payload = json.loads(_plain(signed.output))
+    payload = json.loads(_plain(signed.stdout))
     assert payload["status"] == "signed"
     assert payload["count"] == 3
     assert payload["key_id"] == "release"

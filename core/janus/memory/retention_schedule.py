@@ -40,6 +40,7 @@ DEFAULT_SCHEDULE_PATH = Path("config/schedule.toml")
 _AT_RE = re.compile(r"^(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d)$")
 _RULE_KEYS = {"source", "kind", "days"}
 _SCHEDULE_KEYS = {"at", "timezone", "default_days", "rules"}
+_AUDIT_SCHEDULE_KEYS = {"at", "timezone", "out", "key_id"}
 _KINDS = {member.value for member in ObservationKind}
 
 
@@ -194,6 +195,102 @@ def load_schedule(path: Optional[Path] = None) -> RetentionSchedule:
         timezone=str(section["timezone"]),
         rules=rules,
         default_max_age_days=default_days,
+        source=origin,
+    )
+
+
+@dataclass(frozen=True)
+class AuditCheckpointSchedule:
+    """The optional `[audit_checkpoint]` schedule entry.
+
+    The signing key path is deliberately absent: it belongs in ``--key`` or
+    ``JANUS_AUDIT_KEY``, never in a file that is copied around with the
+    repository.
+    """
+
+    at: str
+    timezone: str
+    out: str
+    key_id: str = "local"
+    source: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.at, str) or not _AT_RE.match(self.at):
+            raise RetentionScheduleError(
+                f"audit_checkpoint.at must be HH:MM in 24-hour form, got {self.at!r}"
+            )
+        if not isinstance(self.timezone, str) or not self.timezone.strip():
+            raise RetentionScheduleError(
+                "audit_checkpoint.timezone must not be empty"
+            )
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise RetentionScheduleError(
+                f"unknown audit_checkpoint.timezone {self.timezone!r}: {exc}"
+            ) from exc
+        if not isinstance(self.out, str) or not self.out.strip():
+            raise RetentionScheduleError(
+                "audit_checkpoint.out must be a non-empty string"
+            )
+        if not isinstance(self.key_id, str) or not self.key_id.strip():
+            raise RetentionScheduleError(
+                "audit_checkpoint.key_id must be a non-empty string"
+            )
+
+    @property
+    def out_path(self) -> Path:
+        """Resolve `out` relative to the schedule file, unless it is absolute."""
+
+        candidate = Path(self.out)
+        if candidate.is_absolute():
+            return candidate
+        base = Path(self.source).parent if self.source else Path(".")
+        return base / candidate
+
+
+def load_audit_checkpoint_schedule(path: Path) -> AuditCheckpointSchedule:
+    """Read the optional `[audit_checkpoint]` table without touching retention.
+
+    `load_schedule()` remains strict about `[retention]`; this loader only
+    validates the checkpoint table, so the two can share `config/schedule.toml`
+    without making either table mandatory for the other entry point.
+    """
+
+    schedule_path = Path(path)
+    origin = str(schedule_path)
+    if not schedule_path.exists():
+        raise RetentionScheduleError(f"schedule file not found: {origin}")
+    if tomllib is None:  # pragma: no cover - only on minimal Python builds
+        raise RetentionScheduleError(
+            "TOML schedule requires Python 3.11+ or the 'tomli' package"
+        )
+    with schedule_path.open("rb") as handle:
+        try:
+            payload = tomllib.load(handle)
+        except tomllib.TOMLDecodeError as exc:
+            raise RetentionScheduleError(f"{origin}: invalid TOML: {exc}") from exc
+    section = payload.get("audit_checkpoint")
+    if not isinstance(section, dict):
+        raise RetentionScheduleError(
+            f"{origin}: missing [audit_checkpoint] table"
+        )
+    unknown = set(section) - _AUDIT_SCHEDULE_KEYS
+    if unknown:
+        raise RetentionScheduleError(
+            f"{origin}: [audit_checkpoint] has unknown key(s) "
+            f"{', '.join(sorted(unknown))}"
+        )
+    for required in ("at", "timezone", "out"):
+        if required not in section:
+            raise RetentionScheduleError(
+                f"{origin}: [audit_checkpoint] is missing {required!r}"
+            )
+    return AuditCheckpointSchedule(
+        at=section["at"],
+        timezone=section["timezone"],
+        out=section["out"],
+        key_id=section.get("key_id", "local"),
         source=origin,
     )
 
