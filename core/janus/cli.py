@@ -3385,15 +3385,33 @@ def _share_signer(key_id: str):
     return ShareSigner(secret, key_id=key_id)
 
 
+_REVOKED_FILE_LIMIT = 1024 * 1024
+
+
+def _load_revoked_json(path: Path) -> object:
+    """Read ``--revoked FILE`` with a bounded read, then parse JSON (#970)."""
+
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(_REVOKED_FILE_LIMIT + 1)
+    except OSError as exc:
+        raise typer.BadParameter(f"--revoked: cannot read {path}: {exc}") from exc
+    if len(raw) > _REVOKED_FILE_LIMIT:
+        raise typer.BadParameter(
+            f"--revoked: {path} exceeds the {_REVOKED_FILE_LIMIT}-byte size limit"
+        )
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise typer.BadParameter(f"--revoked: cannot read {path}: {exc}") from exc
+
+
 def _revoked_key_ids(path: Optional[Path]) -> Optional[frozenset[str]]:
     """Load ``--revoked FILE``: a JSON array of non-empty key id strings (#934)."""
 
     if path is None:
         return None
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise typer.BadParameter(f"--revoked: cannot read {path}: {exc}") from exc
+    document = _load_revoked_json(path)
     if not isinstance(document, list) or not all(
         isinstance(item, str) and item for item in document
     ):
@@ -3410,10 +3428,7 @@ def _revoked_fingerprints(path: Optional[Path]) -> Optional[frozenset[str]]:
 
     if path is None:
         return None
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise typer.BadParameter(f"--revoked: cannot read {path}: {exc}") from exc
+    document = _load_revoked_json(path)
     if not isinstance(document, list) or not all(
         isinstance(item, str)
         and len(item) == FINGERPRINT_HEX_LENGTH

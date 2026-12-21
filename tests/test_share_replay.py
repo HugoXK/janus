@@ -457,6 +457,7 @@ def test_share_cli_bad_revoked_files_exit_2_without_consuming(tmp_path: Path) ->
         "not-strings.json": "[1, 2]",
         "empty-string.json": '[""]',
         "string.json": '"local"',
+        "oversized.json": "[" + " " * (1024 * 1024) + "]",
     }
     cases = [tmp_path / "missing.json"]
     for name, content in bad_contents.items():
@@ -496,3 +497,27 @@ def test_share_cli_bad_revoked_files_exit_2_without_consuming(tmp_path: Path) ->
         )
         assert accept.exit_code == 2, (path, accept.output)
         assert _db_counts(db) == before
+
+
+def test_share_cli_revoked_file_at_the_cap_still_parses(tmp_path: Path) -> None:
+    _db, request_id, envelope_path = _cli_setup(tmp_path)
+    env = {"JANUS_SHARE_SECRET": "test-secret"}
+    content = json.dumps(["local"])
+    revoked = tmp_path / "revoked-cap.json"
+    revoked.write_text(content + " " * (1024 * 1024 - len(content)), encoding="utf-8")
+    assert revoked.stat().st_size == 1024 * 1024
+    verify = runner.invoke(
+        app,
+        [
+            "share",
+            "verify",
+            str(envelope_path),
+            "--request-id",
+            request_id,
+            "--revoked",
+            str(revoked),
+        ],
+        env=env,
+    )
+    assert verify.exit_code == 4, verify.output
+    assert verify.output.strip() == "revoked"
