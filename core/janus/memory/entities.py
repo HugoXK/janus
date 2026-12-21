@@ -102,7 +102,7 @@ def audit_entity_ids(store: JanusStore) -> dict[str, Any]:
         nonconforming = 0
         samples: set[str] = set()
         for (value,) in connection.execute(
-            f"SELECT entity_id FROM {quoted}"
+            f"SELECT entity_id FROM {quoted}"  # noqa: S608  # table name comes from sqlite_master and is double-quote escaped; no caller text
         ).fetchall():
             rows += 1
             if isinstance(value, str) and _ENTITY_ID_RE.fullmatch(value):
