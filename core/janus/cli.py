@@ -2953,7 +2953,7 @@ def audit_verify(
 
     stamp = _as_of_option(as_of) if as_of else None
     load_settings()
-    chain = AuditChain(_open_store(db))
+    chain = AuditChain(_open_existing_store(db))
     try:
         if public_key is not None and checkpoint is None:
             raise typer.BadParameter(
@@ -3860,7 +3860,7 @@ def entity_audit_ids(
 ) -> None:
     """Read-only audit of stored entity_id values outside the charset."""
 
-    report = audit_entity_ids(_open_store(db))
+    report = audit_entity_ids(_open_existing_store(db))
     if as_json:
         typer.echo(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -10366,7 +10366,7 @@ def license_audit(
     load_settings()
     entries = [
         entry
-        for entry in AuditChain(_open_store(db)).entries(as_of=stamp)
+        for entry in AuditChain(_open_existing_store(db)).entries(as_of=stamp)
         if entry.kind in LICENSE_AUDIT_KINDS
     ]
     payload = [
