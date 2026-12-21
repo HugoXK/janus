@@ -144,13 +144,63 @@ def _update_uv_lock(root: Path, version: str) -> None:
     raise ValueError(f"could not find root package version in {path}")
 
 
+def _find_heading(lines: list[str], heading: str) -> int | None:
+    for index, line in enumerate(lines):
+        if line.strip() == heading or line.startswith(heading + " "):
+            return index
+    return None
+
+
+def changelog_section(root: Path, version: str) -> str:
+    """Return the `## [version]` section of CHANGELOG.md, without trailing blanks."""
+
+    path = root / "CHANGELOG.md"
+    heading = f"## [{version}]"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ValueError(f"could not read {path}: {exc}") from exc
+    start = _find_heading(lines, heading)
+    if start is None:
+        raise ValueError(f"{path} has no {heading} section")
+    end = next(
+        (index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")),
+        len(lines),
+    )
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    return "\n".join(lines[start:end])
+
+
 def _update_changelog(path: Path, version: str, message: str) -> None:
     heading = f"## [{version}]"
     text = path.read_text(encoding="utf-8") if path.exists() else "# Changelog\n"
-    if heading in text:
-        return
-    entry = f"{heading}\n\n{message or 'Release ' + version}\n\n"
     lines = text.splitlines()
+    if _find_heading(lines, heading) is not None:
+        return
+    intro = message or "Release " + version
+    unreleased = _find_heading(lines, "## [Unreleased]")
+    if unreleased is not None:
+        end = next(
+            (
+                index
+                for index in range(unreleased + 1, len(lines))
+                if lines[index].startswith("## ")
+            ),
+            len(lines),
+        )
+        body = lines[unreleased + 1 : end]
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        section = [heading, "", intro]
+        if body:
+            section += ["", *body]
+        lines[unreleased:end] = [lines[unreleased], "", *section, ""]
+        path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        return
+    entry = f"{heading}\n\n{intro}\n\n"
     insert_at = 1 if lines and lines[0].startswith("# ") else 0
     lines.insert(insert_at, "\n" + entry.rstrip())
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
@@ -205,8 +255,20 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DIR",
         help="Move the wheel and sdist from dist/ into DIR for the PyPI upload",
     )
+    parser.add_argument(
+        "--changelog-section",
+        metavar="VERSION",
+        help="Print the CHANGELOG.md section for VERSION (for the GitHub release body)",
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if args.changelog_section:
+        try:
+            print(changelog_section(root, args.changelog_section))
+        except ValueError as exc:
+            print(f"changelog section failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
     # Staging only moves files, so it runs before the version check rather than
     # depending on the version files being present.
     if args.stage_pypi:

@@ -126,3 +126,79 @@ def test_bump_without_uv_lock_still_works(tmp_path) -> None:
     bump_version(root, "1.2.3", write=True)
 
     assert not (root / "uv.lock").exists()
+
+
+def _changelog_with_unreleased() -> str:
+    return (
+        "# Changelog\n"
+        "\n"
+        "## [Unreleased]\n"
+        "\n"
+        "### Added\n"
+        "\n"
+        "- A new feature (#101)\n"
+        "\n"
+        "### Fixed\n"
+        "\n"
+        "- A fixed bug (#102)\n"
+        "\n"
+        "## [0.1.0]\n"
+        "\n"
+        "Release v0.1.0\n"
+    )
+
+
+def test_bump_folds_unreleased_into_the_new_version(tmp_path) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text(_changelog_with_unreleased(), encoding="utf-8")
+
+    bump_version(root, "0.2.0", write=True, changelog_message="Release v0.2.0")
+
+    text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert (
+        "## [Unreleased]\n\n## [0.2.0]\n\nRelease v0.2.0\n\n"
+        "### Added\n\n- A new feature (#101)\n\n"
+        "### Fixed\n\n- A fixed bug (#102)\n\n"
+        "## [0.1.0]\n"
+    ) in text
+    assert text.count("A new feature (#101)") == 1
+    assert text.count("A fixed bug (#102)") == 1
+    assert (
+        text.index("## [Unreleased]")
+        < text.index("## [0.2.0]")
+        < text.index("## [0.1.0]")
+    )
+
+
+def test_bump_leaves_empty_unreleased_as_a_two_line_section(tmp_path) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n## [0.1.0]\n\nRelease v0.1.0\n",
+        encoding="utf-8",
+    )
+
+    bump_version(root, "0.2.0", write=True, changelog_message="Release v0.2.0")
+
+    text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## [Unreleased]\n\n## [0.2.0]\n\nRelease v0.2.0\n\n## [0.1.0]\n" in text
+
+
+def test_changelog_section_selects_the_release_section(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text(_changelog_with_unreleased(), encoding="utf-8")
+
+    assert main(["--root", str(root), "--changelog-section", "0.1.0"]) == 0
+    out = capsys.readouterr().out
+    assert "## [0.1.0]" in out
+    assert "Release v0.1.0" in out
+    assert "## [Unreleased]" not in out
+
+    assert main(["--root", str(root), "--changelog-section", "9.9.9"]) == 1
+    assert "has no ## [9.9.9] section" in capsys.readouterr().err
+
+
+def test_changelog_section_without_a_changelog_file_fails(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+
+    assert main(["--root", str(root), "--changelog-section", "0.1.0"]) == 1
+    assert "CHANGELOG.md" in capsys.readouterr().err

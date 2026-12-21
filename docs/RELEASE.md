@@ -175,7 +175,9 @@ order is the failure containment:
 
 1. **`gate`** — `scripts/release.py --expect-tag "${GITHUB_REF_NAME#v}"` must
    pass, and the same command with the deliberately wrong tag
-   `0.0.0-not-a-release` must fail. Nothing is pushed before this job is green,
+   `0.0.0-not-a-release` must fail. The tag's `CHANGELOG.md` must also carry a
+   `## [X]` section for the version (`--changelog-section`), so a release page
+   cannot publish without its change list. Nothing is pushed before this job is green,
    so a mismatched tag cannot produce a partial release. The refusing run is a
    dry-run proof kept in the workflow log, not a second release path. The job
    also reads the tag commit's `tests-ok` check run once
@@ -225,7 +227,8 @@ order is the failure containment:
    `docker run --rm … demo`, checking the first line is `Janus demo`.
 6. **`publish-github`** — uploads the wheel, sdist, npm tarball, SBOM and signed
    manifest as release assets and writes the release notes, which record the
-   sha256 of every artifact including the wheel.
+   sha256 of every artifact including the wheel and then append the tag's
+   `## [X]` CHANGELOG section. Its checkout sets `persist-credentials: false`.
 
 Permissions are scoped per job, not inherited: the workflow declares
 `contents: read`, `publish-github` is the only job that raises it to

@@ -27,3 +27,10 @@ The slot is filled at most once. The 13:00Z catch-up (and any manual dispatch
 after the slot) refuses with `slot-shipped` when the newest tag was created at
 or after the Friday 12:00Z boundary, so a late run cannot ship a second release
 in the same week.
+
+`scripts/release.py --bump X --write` updates the version files and the editable
+root package entry in `uv.lock`, so `uv sync --locked` jobs do not fail on a
+stale lock after a version bump. Any bullets accumulated under `[Unreleased]` in
+`CHANGELOG.md` move verbatim into the new `## [X]` section (keeping subsections
+such as `### Added`), leaving `[Unreleased]` empty; the tag gate requires that
+section and the GitHub release body appends it after the artifact digest table.

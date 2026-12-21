@@ -124,6 +124,20 @@ def test_the_release_notes_record_the_wheel_digest() -> None:
         assert artifact in github
 
 
+def test_the_release_notes_carry_the_changelog_section() -> None:
+    gate = job("gate")
+    github = job("publish-github")
+
+    # The tag gate refuses a tag whose CHANGELOG has no section for that
+    # version, before anything is built or published.
+    assert "--changelog-section" in gate
+    # The release page appends the folded [X] section after the artifact table.
+    assert "actions/checkout@" in github
+    assert "persist-credentials: false" in github
+    assert "--changelog-section" in github
+    assert github.index("--changelog-section") < github.index("action-gh-release")
+
+
 def test_pypi_receives_a_distributions_only_directory() -> None:
     """`twine check`/`twine upload` glob over every entry in packages-dir."""
 
