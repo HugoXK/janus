@@ -688,16 +688,19 @@ class JanusService:
         catalog's own visibility rule (recorded at or before the cut, not yet
         deprecated) is not reimplemented here. The cut is strict because a
         catalog view is defined by its instant; a naive or unparseable stamp is
-        refused by name rather than read as UTC.
+        refused by name rather than read as UTC. The MCP response passes through
+        the served-text layer (`provenance: stored`).
         """
 
         self.require_read("janus_feature_catalog")
         from ..analysis.feature_catalog import FeatureCatalog
 
-        return FeatureCatalog(self.store).catalog(_feature_time(as_of))
+        return serve(
+            FeatureCatalog(self.store).catalog(_feature_time(as_of)), "stored"
+        )
 
     def feature_entry(self, name: str, as_of: str | datetime, version: str = "v1", require_fresh: bool = False) -> dict[str, Any]:
-        """One catalog entry at the required as-of cut (#965); same payload as CLI."""
+        """One catalog entry at the required as-of cut (#965); CLI payload, shaped for MCP."""
 
         self.require_read("janus_feature_entry")
         from ..analysis.feature_catalog import FeatureCatalog
@@ -705,10 +708,15 @@ class JanusService:
         entry_name = _feature_text(name, "name")
         entry_version = _feature_text(version, "version")
         stamp = _feature_time(as_of)
-        return FeatureCatalog(self.store).show(entry_name, stamp, version=entry_version, require_fresh=require_fresh)
+        return serve(
+            FeatureCatalog(self.store).show(
+                entry_name, stamp, version=entry_version, require_fresh=require_fresh
+            ),
+            "stored",
+        )
 
     def feature_values(self, entity_id: str, as_of: str | datetime, version: str = "v1", names: Optional[list[str]] = None) -> dict[str, Any]:
-        """One materialized vector at the required cut (#966); same payload as CLI.
+        """One materialized vector at the required cut (#966); CLI payload, shaped for MCP.
 
         A missing vector or an absent requested name is ``feature_not_materialized``;
         ``names`` is trimmed, deduplicated and blanks ignored (empty list reads all).
@@ -739,20 +747,23 @@ class JanusService:
             missing = [name for name in wanted if name not in snapshot["features"]]
             if missing:
                 raise FeatureToolError("feature_not_materialized", f"not found: {', '.join(missing)} for {entity} at {stamp.isoformat()} version {feature_version}")
-        return {
-            "as_of": snapshot["as_of"],
-            "version": feature_version,
-            "features": snapshot["features"],
-            "features_hash": snapshot["features_hash"],
-            "source_hash": snapshot["source_hash"],
-        }
+        return serve(
+            {
+                "as_of": snapshot["as_of"],
+                "version": feature_version,
+                "features": snapshot["features"],
+                "features_hash": snapshot["features_hash"],
+                "source_hash": snapshot["source_hash"],
+            },
+            "stored",
+        )
 
     def feature_history(self, entity_id: str, name: str, as_of: str | datetime, version: str = "v1", limit: Optional[int] = None, offset: int = 0) -> dict[str, Any]:
         """One feature's newest-first history at the required cut (#967).
 
-        Rows match CLI; one read of ``offset + page + 1`` rows gives exact
-        ``has_more``; past the tail is an empty page, no rows is
-        ``feature_history_not_found``.
+        Rows match CLI and pass through the MCP served-text layer; one read of
+        ``offset + page + 1`` rows gives exact ``has_more``; past the tail is an
+        empty page, no rows is ``feature_history_not_found``.
         """
 
         self.require_read("janus_feature_history")
@@ -768,17 +779,20 @@ class JanusService:
         if not rows:
             raise FeatureToolError("feature_history_not_found", f"not found: {entity} {feature_name} at {stamp.isoformat()} version {feature_version}")
         window = rows[start : start + page]
-        return {
-            "entity_id": entity,
-            "requested_as_of": stamp.isoformat(),
-            "name": feature_name,
-            "version": feature_version,
-            "rows": window,
-            "limit": page,
-            "offset": start,
-            "returned": len(window),
-            "has_more": len(rows) > start + page,
-        }
+        return serve(
+            {
+                "entity_id": entity,
+                "requested_as_of": stamp.isoformat(),
+                "name": feature_name,
+                "version": feature_version,
+                "rows": window,
+                "limit": page,
+                "offset": start,
+                "returned": len(window),
+                "has_more": len(rows) > start + page,
+            },
+            "stored",
+        )
 
     # ------------------------------------------------------------------
     # Point-in-time retrieval (#923)

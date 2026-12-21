@@ -567,6 +567,11 @@ The consensus tools (`janus_consensus_latest`, `janus_consensus_revision`,
 since #958: their rows are scrubbed and capped, and the page or response carries
 `provenance` (`stored` for latest/revision/turns, `computed` for surprise).
 
+The feature read surface (`janus_feature_catalog`, `janus://features`,
+`janus_feature_entry`, `janus_feature_values`, `janus_feature_history`) is on
+this boundary since #973: catalog entries, values snapshots and history rows are
+scrubbed and capped, and each response or page carries `provenance: stored`.
+
 **Removed format controls.** Each removed code point becomes `U+FFFD`, never
 disappears, so the loss is visible and offsets stay stable. Removed: C0 controls
 except `\n` and `\t`, `DEL` (`U+007F`), C1 controls (`U+0080`–`U+009F`),
@@ -922,4 +927,6 @@ not invent data.
   `janus_feature_history` (required `as_of`, optional `limit`/`offset`): the
   same newest-first row objects in a paginated envelope with exact `has_more`,
   an offset past the tail is a legal empty page, and an empty cut is refused as
-  `feature_history_not_found`.
+  `feature_history_not_found`. All four tools and the resource are shaped
+  through the served-text boundary above (`provenance: stored`, format controls
+  visible as `U+FFFD`, long fields capped and named in `truncated_fields`).
