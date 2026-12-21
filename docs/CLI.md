@@ -307,8 +307,17 @@ verifies twice: it prints `valid signature` (exit 0) or `invalid signature`
 the envelope's nonce in the store, so a second use is refused:
 
 ```bash
-janus share accept envelope.json --request-id share-123 [--key-id local] [--db JANUS_DB]
+janus share accept envelope.json --request-id share-123 [--key-id local] [--db JANUS_DB] [--revoked FILE]
 ```
+
+Both commands accept `--revoked FILE`, where `FILE` is a JSON array of non-empty
+key-id strings (an empty array is valid). After the signature and payload hash
+check and before the nonce/approval checks, an envelope whose `identity.key_id`
+is listed is refused as `revoked` and writes nothing (`share verify` prints
+`revoked` and exits 4; `share accept` prints `revoked: ...` and exits 4). A
+missing, unreadable or malformed `--revoked` file is a usage error (exit 2)
+before the store is opened. Without `--revoked` the output and exit codes are
+unchanged.
 
 | Verdict | Exit | Meaning |
 | --- | --- | --- |
@@ -316,6 +325,7 @@ janus share accept envelope.json --request-id share-123 [--key-id local] [--db J
 | `malformed` | 2 | not an envelope this version understands, a field is absent, or `expires_at` is not after `approved_at` |
 | `invalid_signature` | 4 | the signature does not cover these bytes, or the envelope names another request |
 | `expired` | 4 | `expires_at` is at or before the current instant |
+| `revoked` | 4 | the envelope's key id is in `--revoked`; no nonce or audit row is written |
 | `replayed` | 4 | this nonce was already accepted; nothing is written |
 
 An envelope issued before the nonce and expiry fields existed is `malformed` and

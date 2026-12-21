@@ -1583,3 +1583,27 @@ def test_ac6_sign_refuses_an_approved_request_without_a_stamp(tmp_path: Path) ->
     result = _gate_cli(tmp_path, "sign", request_id, "--identity", str(identity))
     assert result.exit_code == 2 and "approval_missing" in result.output
     assert not (tmp_path / f"{request_id}.bundle.json").exists()
+
+
+def test_hmac_revocation_does_not_change_the_ed25519_bundle_verifier(
+    tmp_path: Path,
+) -> None:
+    """#934 is scoped to the HMAC envelope path; the bundle path stays as is."""
+
+    import inspect
+
+    from janus.share.signing import verify_bundle as _verify_bundle
+
+    assert "revoked_key_ids" not in inspect.signature(_verify_bundle).parameters
+    log = _audit(tmp_path)
+    identity = _identity()
+    request = _request()
+    request_share(request, tmp_path, log, at=REQUESTED_AT)
+    approve(request.id, "reviewer", tmp_path, log, at=REQUESTED_AT)
+    signed = sign_approved(
+        request.id, identity, tmp_path, log, at=REQUESTED_AT + timedelta(minutes=5)
+    )
+    verdict = verify_bundle(
+        signed, _trusted(identity), now=REQUESTED_AT + timedelta(minutes=5)
+    )
+    assert verdict.status == "valid"

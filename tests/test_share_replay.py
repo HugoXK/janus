@@ -285,6 +285,30 @@ def test_nonce_rows_are_append_only() -> None:
     assert len(_rows(store, "SELECT * FROM share_nonce")) == 1
 
 
+def test_revoked_accept_writes_nothing_and_unrevoked_accepts_once() -> None:
+    store, service, signer = _service()
+    request_id, envelope = _approved(service, signer)
+    nonce_before = _rows(store, "SELECT * FROM share_nonce")
+    audit_before = _rows(store, "SELECT * FROM share_audit")
+
+    verdict = service.accept(
+        envelope, request_id=request_id, revoked_key_ids={"bot-social"}
+    )
+    assert verdict.status == "revoked"
+    assert _rows(store, "SELECT * FROM share_nonce") == nonce_before
+    assert _rows(store, "SELECT * FROM share_audit") == audit_before
+
+    # The same envelope is still acceptable once when the key is not revoked.
+    accepted = service.accept(envelope, request_id=request_id, revoked_key_ids=[])
+    assert accepted.valid
+    assert len(_rows(store, "SELECT * FROM share_nonce")) == 1
+    replayed = service.accept(
+        envelope, request_id=request_id, revoked_key_ids={"other-key"}
+    )
+    assert replayed.status == "replayed"
+    assert len(_rows(store, "SELECT * FROM share_nonce")) == 1
+
+
 def test_verify_still_does_not_consume() -> None:
     store, service, signer = _service()
     request_id, envelope = _approved(service, signer)
@@ -363,3 +387,112 @@ def test_share_verify_cli_keeps_its_pure_signature_output(tmp_path: Path) -> Non
 
     assert result.exit_code == 0, result.output
     assert result.output.strip() == "valid signature"
+
+
+def _db_counts(db: Path) -> tuple[list, list]:
+    connection = sqlite3.connect(db)
+    try:
+        nonce = connection.execute("SELECT * FROM share_nonce").fetchall()
+        audit = connection.execute("SELECT * FROM share_audit").fetchall()
+        return nonce, audit
+    finally:
+        connection.close()
+
+
+def test_share_cli_revoked_key_id_exits_4_and_writes_nothing(tmp_path: Path) -> None:
+    db, request_id, envelope_path = _cli_setup(tmp_path)
+    env = {"JANUS_SHARE_SECRET": "test-secret"}
+    revoked = tmp_path / "revoked.json"
+    revoked.write_text(json.dumps(["local"]), encoding="utf-8")
+    empty = tmp_path / "empty-revoked.json"
+    empty.write_text("[]", encoding="utf-8")
+
+    verify_args = ["share", "verify", str(envelope_path), "--request-id", request_id]
+    no_flag = runner.invoke(app, verify_args, env=env)
+    assert no_flag.exit_code == 0, no_flag.output
+    assert no_flag.output.strip() == "valid signature"
+    assert runner.invoke(
+        app, [*verify_args, "--revoked", str(empty)], env=env
+    ).output.strip() == "valid signature"
+    revoked_verify = runner.invoke(
+        app, [*verify_args, "--revoked", str(revoked)], env=env
+    )
+    assert revoked_verify.exit_code == 4, revoked_verify.output
+    assert revoked_verify.output.strip() == "revoked"
+
+    before = _db_counts(db)
+    accept_args = [
+        "share",
+        "accept",
+        str(envelope_path),
+        "--request-id",
+        request_id,
+        "--db",
+        str(db),
+    ]
+    refused = runner.invoke(
+        app, [*accept_args, "--revoked", str(revoked)], env=env
+    )
+    assert refused.exit_code == 4, refused.output
+    assert refused.output.startswith("revoked: ")
+    assert "is revoked" in refused.output
+    assert _db_counts(db) == before
+
+    accepted = runner.invoke(app, [*accept_args, "--revoked", str(empty)], env=env)
+    assert accepted.exit_code == 0, accepted.output
+    assert accepted.output.startswith("valid")
+    replayed = runner.invoke(
+        app, [*accept_args, "--revoked", str(empty)], env=env
+    )
+    assert replayed.exit_code == 4, replayed.output
+    assert replayed.output.startswith("replayed")
+
+
+def test_share_cli_bad_revoked_files_exit_2_without_consuming(tmp_path: Path) -> None:
+    db, request_id, envelope_path = _cli_setup(tmp_path)
+    env = {"JANUS_SHARE_SECRET": "test-secret"}
+    bad_contents = {
+        "bad-json.json": "{not json",
+        "not-array.json": '{"key": "local"}',
+        "not-strings.json": "[1, 2]",
+        "empty-string.json": '[""]',
+        "string.json": '"local"',
+    }
+    cases = [tmp_path / "missing.json"]
+    for name, content in bad_contents.items():
+        path = tmp_path / name
+        path.write_text(content, encoding="utf-8")
+        cases.append(path)
+    before = _db_counts(db)
+    for path in cases:
+        verify = runner.invoke(
+            app,
+            [
+                "share",
+                "verify",
+                str(envelope_path),
+                "--request-id",
+                request_id,
+                "--revoked",
+                str(path),
+            ],
+            env=env,
+        )
+        assert verify.exit_code == 2, (path, verify.output)
+        accept = runner.invoke(
+            app,
+            [
+                "share",
+                "accept",
+                str(envelope_path),
+                "--request-id",
+                request_id,
+                "--db",
+                str(db),
+                "--revoked",
+                str(path),
+            ],
+            env=env,
+        )
+        assert accept.exit_code == 2, (path, accept.output)
+        assert _db_counts(db) == before

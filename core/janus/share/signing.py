@@ -75,6 +75,28 @@ def _parse_time(value: datetime | str, *, name: str = "as_of") -> datetime:
     return stamp.astimezone(timezone.utc)
 
 
+def _revoked_key_id_set(revoked_key_ids: Any) -> frozenset[str]:
+    """Validate the caller-supplied revocation set for the HMAC path (#934).
+
+    ``None`` means no revocation input. A collection of non-empty strings is
+    accepted; a bare string or any empty/non-string element is refused rather
+    than guessed at.
+    """
+
+    if revoked_key_ids is None:
+        return frozenset()
+    if isinstance(revoked_key_ids, (str, bytes)):
+        raise ValueError("revoked_key_ids must be a collection of key ids")
+    try:
+        values = list(revoked_key_ids)
+    except TypeError as exc:
+        raise ValueError("revoked_key_ids must be a collection of key ids") from exc
+    for value in values:
+        if not isinstance(value, str) or not value:
+            raise ValueError("revoked_key_ids must contain only non-empty strings")
+    return frozenset(values)
+
+
 class ShareSigner:
     """Sign a share envelope with the local bot-social identity.
 
@@ -160,16 +182,22 @@ class ShareSigner:
         *,
         request_id: str,
         now: datetime | None = None,
+        revoked_key_ids: Any = None,
     ) -> "Verdict":
         """One named status for one envelope, and nothing written.
 
         ``valid`` / ``expired`` / ``invalid_signature`` / ``malformed`` are the
-        four outcomes the acceptance path reports (#460 AC2). The signature is
-        checked before the clock, so an edited ``expires_at`` reads
-        ``invalid_signature`` and never ``expired``: a forged instant must not
-        be able to claim the honesty of a merely stale one.
+        four outcomes the acceptance path reports (#460 AC2), plus ``revoked``
+        when the caller's ``revoked_key_ids`` names this envelope's key (#934).
+        The signature is checked before the clock, so an edited ``expires_at``
+        reads ``invalid_signature`` and never ``expired``: a forged instant must
+        not be able to claim the honesty of a merely stale one. Revocation is
+        checked after the signature and payload hash and before the nonce or
+        approval clock, so a forged envelope still reads ``invalid_signature``
+        and a revoked+expired one reads ``revoked``.
         """
 
+        revoked = _revoked_key_id_set(revoked_key_ids)
         if not isinstance(envelope, dict):
             return Verdict("malformed", "envelope must be a JSON object")
         for name in ENVELOPE_FIELDS:
@@ -213,6 +241,8 @@ class ShareSigner:
             return Verdict("malformed", f"payload is not canonical JSON: {exc}")
         if body.get("payload_hash") != expected_payload_hash:
             return Verdict("invalid_signature", "payload_hash does not match the payload")
+        if identity.get("key_id") in revoked:
+            return Verdict("revoked", f"key_id {self.key_id} is revoked")
         nonce = envelope["nonce"]
         if not isinstance(nonce, str) or not NONCE_PATTERN.fullmatch(nonce):
             return Verdict("malformed", "nonce must be 32 lowercase hex characters")
@@ -242,6 +272,7 @@ class ShareSigner:
         *,
         request_id: str,
         now: datetime | None = None,
+        revoked_key_ids: Any = None,
     ) -> bool:
         """Verify an envelope and bind it to the request it was issued for.
 
@@ -251,7 +282,12 @@ class ShareSigner:
         named status use :meth:`check`.
         """
 
-        return self.check(envelope, request_id=request_id, now=now).valid
+        return self.check(
+            envelope,
+            request_id=request_id,
+            now=now,
+            revoked_key_ids=revoked_key_ids,
+        ).valid
 
     def require_valid(
         self,
@@ -259,8 +295,14 @@ class ShareSigner:
         *,
         request_id: str,
         now: datetime | None = None,
+        revoked_key_ids: Any = None,
     ) -> dict[str, Any]:
-        verdict = self.check(envelope, request_id=request_id, now=now)
+        verdict = self.check(
+            envelope,
+            request_id=request_id,
+            now=now,
+            revoked_key_ids=revoked_key_ids,
+        )
         if not verdict.valid:
             raise ShareVerificationError(
                 "share signature is invalid or bound to another request "

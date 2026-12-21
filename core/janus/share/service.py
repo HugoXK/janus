@@ -277,13 +277,19 @@ class ShareService:
         request_id: str,
         signer: Optional[ShareSigner] = None,
         now: datetime | None = None,
+        revoked_key_ids: Any = None,
     ) -> bool:
         signer = signer or self.signer
         if signer is None:
             raise ValueError("a share signer is required for verification")
         if not request_id:
             raise ValueError("request_id is required to verify a share envelope")
-        return signer.verify(envelope, request_id=request_id, now=now)
+        return signer.verify(
+            envelope,
+            request_id=request_id,
+            now=now,
+            revoked_key_ids=revoked_key_ids,
+        )
 
     def accept(
         self,
@@ -293,6 +299,7 @@ class ShareService:
         now: datetime | None = None,
         signer: Optional[ShareSigner] = None,
         actor: str = "local",
+        revoked_key_ids: Any = None,
     ) -> Verdict:
         """Consume an envelope once: the nonce row is the replay store.
 
@@ -315,7 +322,12 @@ class ShareService:
             raise ValueError("a share signer is required for acceptance")
         if not request_id:
             raise ValueError("request_id is required to accept a share envelope")
-        verdict = signer.check(envelope, request_id=request_id, now=now)
+        verdict = signer.check(
+            envelope,
+            request_id=request_id,
+            now=now,
+            revoked_key_ids=revoked_key_ids,
+        )
         if not verdict.valid:
             # A denial is not acceptance evidence: no nonce row, no audit row.
             return verdict
