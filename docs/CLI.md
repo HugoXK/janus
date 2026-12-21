@@ -335,7 +335,7 @@ must be re-issued; `accept` never adopts one silently.
 
 `janus version --json` emits a stable object with `version` and
 `schema_version`, so packaging and deployment checks do not parse the text
-form. The text form (`janus 0.2.0 (schema 6)`) is unchanged.
+form. The text form (`janus 0.3.0 (schema 6)`) is unchanged.
 
 ## Team workspaces
 

@@ -81,3 +81,124 @@ def test_expect_tag_match_and_mismatch(tmp_path, capsys):
     # version in the version slot; asserting the full line catches a swap.
     assert "tag v9.9.9 does not match version 0.1.0" in err
     assert "tag v0.1.0" not in err
+
+
+def _uv_lock() -> str:
+    return (
+        'version = 1\n'
+        'requires-python = ">=3.12"\n'
+        '\n'
+        '[[package]]\n'
+        'name = "janus-market"\n'
+        'version = "0.1.0"\n'
+        'source = { editable = "." }\n'
+        '\n'
+        '[[package]]\n'
+        'name = "janus-market"\n'
+        'version = "9.9.9"\n'
+        'source = { registry = "https://example.invalid/simple" }\n'
+    )
+
+
+def test_bump_updates_only_the_uv_lock_root_package(tmp_path) -> None:
+    root = _root(tmp_path)
+    (root / "uv.lock").write_text(_uv_lock())
+
+    bump_version(root, "1.2.3", write=True, changelog_message="Big release")
+
+    text = (root / "uv.lock").read_text()
+    assert 'name = "janus-market"\nversion = "1.2.3"\nsource = { editable = "." }' in text
+    assert 'name = "janus-market"\nversion = "9.9.9"' in text
+
+
+def test_dry_run_does_not_update_uv_lock(tmp_path) -> None:
+    root = _root(tmp_path)
+    (root / "uv.lock").write_text(_uv_lock())
+
+    bump_version(root, "2.0.0", write=False)
+
+    assert (root / "uv.lock").read_text() == _uv_lock()
+
+
+def test_bump_without_uv_lock_still_works(tmp_path) -> None:
+    root = _root(tmp_path)
+
+    bump_version(root, "1.2.3", write=True)
+
+    assert not (root / "uv.lock").exists()
+
+
+def _changelog_with_unreleased() -> str:
+    return (
+        "# Changelog\n"
+        "\n"
+        "## [Unreleased]\n"
+        "\n"
+        "### Added\n"
+        "\n"
+        "- A new feature (#101)\n"
+        "\n"
+        "### Fixed\n"
+        "\n"
+        "- A fixed bug (#102)\n"
+        "\n"
+        "## [0.1.0]\n"
+        "\n"
+        "Release v0.1.0\n"
+    )
+
+
+def test_bump_folds_unreleased_into_the_new_version(tmp_path) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text(_changelog_with_unreleased(), encoding="utf-8")
+
+    bump_version(root, "0.2.0", write=True, changelog_message="Release v0.2.0")
+
+    text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert (
+        "## [Unreleased]\n\n## [0.2.0]\n\nRelease v0.2.0\n\n"
+        "### Added\n\n- A new feature (#101)\n\n"
+        "### Fixed\n\n- A fixed bug (#102)\n\n"
+        "## [0.1.0]\n"
+    ) in text
+    assert text.count("A new feature (#101)") == 1
+    assert text.count("A fixed bug (#102)") == 1
+    assert (
+        text.index("## [Unreleased]")
+        < text.index("## [0.2.0]")
+        < text.index("## [0.1.0]")
+    )
+
+
+def test_bump_leaves_empty_unreleased_as_a_two_line_section(tmp_path) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n## [0.1.0]\n\nRelease v0.1.0\n",
+        encoding="utf-8",
+    )
+
+    bump_version(root, "0.2.0", write=True, changelog_message="Release v0.2.0")
+
+    text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## [Unreleased]\n\n## [0.2.0]\n\nRelease v0.2.0\n\n## [0.1.0]\n" in text
+
+
+def test_changelog_section_selects_the_release_section(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text(_changelog_with_unreleased(), encoding="utf-8")
+
+    assert main(["--root", str(root), "--changelog-section", "0.1.0"]) == 0
+    out = capsys.readouterr().out
+    assert "## [0.1.0]" in out
+    assert "Release v0.1.0" in out
+    assert "## [Unreleased]" not in out
+
+    assert main(["--root", str(root), "--changelog-section", "9.9.9"]) == 1
+    assert "has no ## [9.9.9] section" in capsys.readouterr().err
+
+
+def test_changelog_section_without_a_changelog_file_fails(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+
+    assert main(["--root", str(root), "--changelog-section", "0.1.0"]) == 1
+    assert "CHANGELOG.md" in capsys.readouterr().err
