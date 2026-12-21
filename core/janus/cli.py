@@ -191,6 +191,7 @@ from .memory.retention import (
 )
 from .memory.retention_schedule import (
     RetentionScheduleError,
+    load_audit_checkpoint_schedule,
     load_schedule,
     run_scheduled_retention,
 )
@@ -3195,7 +3196,17 @@ def _audit_signing_key(key: Optional[str]) -> tuple[str, str]:
 
 @audit_app.command("checkpoint")
 def audit_checkpoint(
-    out: Path = typer.Option(..., "--out", help="Destination anchor JSON file"),
+    out: Optional[Path] = typer.Option(
+        None, "--out", help="Destination anchor JSON file"
+    ),
+    schedule: Optional[Path] = typer.Option(
+        None,
+        "--schedule",
+        help="Schedule file whose optional [audit_checkpoint] table is used",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Preview the checkpoint without signing or writing"
+    ),
     as_of: Optional[str] = typer.Option(
         None,
         "--as-of",
@@ -3217,41 +3228,97 @@ def audit_checkpoint(
 
     The anchor is small enough to publish, email or copy to object storage. A
     verifier needs only the public key, so possession of the store is no longer
-    enough to rewrite history unseen.
+    enough to rewrite history unseen. With ``--schedule`` the optional
+    ``[audit_checkpoint]`` table supplies the wall-clock target, key id and
+    output path; the key itself still comes from ``--key`` or the environment.
     """
 
+    from .logging import log_event
     from .memory.audit_sign import sign_checkpoint, write_anchor
 
-    source, default_key_id = _audit_signing_key(key)
+    if out is not None and schedule is not None:
+        raise typer.BadParameter(
+            "--out and --schedule are mutually exclusive; provide exactly one"
+        )
+    if out is None and schedule is None:
+        raise typer.BadParameter("provide exactly one of --out or --schedule")
+    scheduled = None
+    if schedule is not None:
+        try:
+            scheduled = load_audit_checkpoint_schedule(schedule)
+        except RetentionScheduleError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        target = scheduled.out_path
+    else:
+        assert out is not None
+        target = out
     stamp = _as_of_option(as_of) if as_of else None
+    run_at = datetime.now(timezone.utc)
+    cut = stamp if stamp is not None else run_at
+    source: Optional[str] = None
+    fallback_key_id = "local"
+    if not dry_run:
+        source, fallback_key_id = _audit_signing_key(key)
+    effective_key_id = (
+        key_id
+        or (scheduled.key_id if scheduled is not None else fallback_key_id)
+    )
     load_settings()
     chain = AuditChain(_open_store(db))
     try:
-        checkpoint = chain.checkpoint(as_of=stamp)
-        anchor = sign_checkpoint(
-            checkpoint,
-            source,
-            key_id=key_id or default_key_id,
+        checkpoint = chain.checkpoint(
+            as_of=cut if (scheduled is not None or dry_run) else stamp
         )
+        anchor = None
+        if not dry_run:
+            assert source is not None
+            anchor = sign_checkpoint(
+                checkpoint,
+                source,
+                key_id=effective_key_id,
+            )
     except AuditError as exc:
         typer.echo(f"audit checkpoint refused: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    write_anchor(anchor, out)
+    if anchor is not None:
+        write_anchor(anchor, target)
+    log_event(
+        "audit_checkpoint_run",
+        at=_utc_stamp(run_at),
+        as_of=_utc_stamp(cut),
+        head_seq=checkpoint.head_seq,
+        head_hash=checkpoint.head_hash,
+        count=checkpoint.count,
+        out=str(target),
+        timezone=scheduled.timezone if scheduled is not None else "",
+        dry_run=dry_run,
+    )
     payload = {
-        "status": "signed",
-        "algorithm": anchor["algorithm"],
-        "key_id": anchor["key_id"],
+        "status": "dry_run" if dry_run else "signed",
+        "algorithm": anchor["algorithm"] if anchor is not None else "ed25519",
+        "key_id": anchor["key_id"] if anchor is not None else effective_key_id,
         "count": checkpoint.count,
         "head_seq": checkpoint.head_seq,
         "head_hash": checkpoint.head_hash,
-        "out": str(out),
+        "out": str(target),
     }
+    if schedule is not None or dry_run:
+        payload["as_of"] = _utc_stamp(cut)
+        payload["dry_run"] = dry_run
+        payload["timezone"] = scheduled.timezone if scheduled is not None else ""
     if as_json:
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    elif dry_run:
+        typer.echo(
+            f"audit checkpoint dry-run: count={checkpoint.count} "
+            f"head_seq={checkpoint.head_seq} head_hash={checkpoint.head_hash} "
+            f"out={target} as_of={_utc_stamp(cut)} "
+            f"timezone={payload['timezone']} dry_run=true"
+        )
     else:
         typer.echo(
             f"audit anchor signed: {checkpoint.count} entries, "
-            f"head {checkpoint.head_hash[:12]} key {anchor['key_id']} -> {out}"
+            f"head {checkpoint.head_hash[:12]} key {payload['key_id']} -> {target}"
         )
 
 
