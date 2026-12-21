@@ -654,7 +654,8 @@ def build_server(
         Infinity is ``consensus_input_invalid`` before any arithmetic). A key
         with no consensus at the cut is ``consensus_not_found``; disagreeing
         points on the same clock stamp are ``consensus_ambiguous``. The payload
-        is ``Surprise.to_dict()``, the same document as
+        is ``Surprise.to_dict()`` through the served-text layer, with
+        ``provenance: computed``; its domain fields match
         ``janus consensus surprise --json``.
         """
         return service.consensus_surprise(
@@ -739,7 +740,9 @@ def build_server(
         ``as_of`` is required and timezone-aware; ``mode`` is ``published`` or
         ``observed``; speaker/section filters are case-insensitive. A missing
         call at the cut is ``transcript_not_found``; a call with no matching
-        turns is an empty page. Text is returned verbatim and no path argument
+        turns is an empty page. Text is served through the served-text layer
+        (format controls become U+FFFD, long fields are capped and named in
+        ``truncated_fields``, with ``provenance: stored``), and no path argument
         is accepted.
         """
         return service.transcript_turns(

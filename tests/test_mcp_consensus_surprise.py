@@ -1,8 +1,9 @@
 """MCP consensus surprise tool (#935).
 
 ``janus_consensus_surprise`` exposes ``analysis.consensus.surprise()`` as one
-read-scope tool: it reuses the same publish/observation clocks and returns
-``Surprise.to_dict()`` unchanged, so the payload is the CLI ``--json`` document.
+read-scope tool: it reuses the same publish/observation clocks and serves
+``Surprise.to_dict()`` with its ``computed`` provenance marker, so the domain
+payload is the CLI ``--json`` document.
 Inputs are validated before the core call, so a bool/string/NaN/Infinity actual
 or a naive ``as_of`` never reaches the arithmetic and every failure carries a
 stable, path-free code through the MCP boundary.
@@ -152,8 +153,8 @@ def test_surprise_matches_core_for_beat_miss_and_inline(
         mode="published",
     ).to_dict()
 
-    assert payload == expected
-    assert set(payload) == EXPECTED_KEYS
+    assert payload == {**expected, "provenance": "computed"}
+    assert set(payload) == EXPECTED_KEYS | {"provenance"}
     assert payload["direction"] == direction
     assert payload["estimate"] == 1.30
     assert payload["actual"] == actual
@@ -181,7 +182,7 @@ def test_guidance_uses_the_range_midpoint() -> None:
         mode="published",
     ).to_dict()
 
-    assert payload == expected
+    assert payload == {**expected, "provenance": "computed"}
     assert payload["estimate"] == 1.20
     assert payload["direction"] == "beat"
 
@@ -218,8 +219,9 @@ def test_mcp_payload_equals_cli_json(tmp_path, actual: float) -> None:
 
     assert result.exit_code == 0, result.output
     cli_payload = json.loads(result.stdout)
-    assert payload == cli_payload
-    assert json.dumps(payload, sort_keys=True, allow_nan=False) == json.dumps(
+    without_marker = {k: v for k, v in payload.items() if k != "provenance"}
+    assert without_marker == cli_payload
+    assert json.dumps(without_marker, sort_keys=True, allow_nan=False) == json.dumps(
         cli_payload, sort_keys=True, allow_nan=False
     )
 
@@ -250,8 +252,8 @@ def test_mcp_tool_returns_the_same_document_as_the_service() -> None:
         mode="published",
     ).to_dict()
 
-    assert payload == expected
-    assert set(payload) == EXPECTED_KEYS
+    assert payload == {**expected, "provenance": "computed"}
+    assert set(payload) == EXPECTED_KEYS | {"provenance"}
     assert "error" not in payload
 
 

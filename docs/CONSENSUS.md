@@ -109,8 +109,11 @@ and the filters that excluded the data when the data was there.
 
 `janus_consensus_surprise` exposes the same read as a read-scope MCP tool:
 `janus_consensus_surprise(entity_id, metric, period, actual, as_of, kind="estimate", mode="published")`.
-It calls `surprise()` directly and returns `Surprise.to_dict()` unchanged — the
-same fields as `janus consensus surprise --json`. `as_of` is required and
+It calls `surprise()` directly and serves `Surprise.to_dict()` through the
+served-text boundary (`core/janus/mcp/text.py`, see `docs/MCP.md`): format
+controls in string fields become `U+FFFD`, long fields are capped and named in
+`truncated_fields`, and the response carries `provenance: computed`. Its domain
+fields match `janus consensus surprise --json`. `as_of` is required and
 timezone-aware, `mode` is `published` or `observed`, and `actual` must be a
 finite number: a bool, string, NaN or Infinity is refused before any arithmetic
 runs. Failures use stable codes: `consensus_input_invalid` for those inputs,
@@ -123,18 +126,20 @@ nothing and takes no path argument.
 and
 `janus_consensus_revision(entity_id, metric, period, as_of, kind="estimate", mode="published")`
 expose the other two reads, calling `ConsensusStore.require()` and
-`revision()` directly and returning the same rows/`Revision.to_dict()` as
-`janus consensus show --json` and `janus consensus revision --json`. `kind`
-is `estimate` or `guidance`; filters are optional on `latest` and required on
-`revision`.
+`revision()` directly (the CLI reads the store unchanged). Both MCP reads go
+through the served-text boundary: stored strings are scrubbed and capped, cuts
+are named in `truncated_fields`, and the response/page carries
+`provenance: stored`. `kind` is `estimate` or `guidance`; filters are optional
+on `latest` and required on `revision`.
 
 `janus_consensus_latest` returns a bounded page:
 `{"entity_id", "requested_as_of", "mode", "rows", "limit", "offset",
-"returned", "has_more"}`, where `rows` equals the CLI list sliced to
-`[offset:offset+limit]`. The default page is 200 rows; an out-of-range `limit`
-or negative `offset` is refused with `limit_out_of_range` /
-`offset_out_of_range`, never clamped. `janus_consensus_revision` returns
-`Revision.to_dict()` with `as_of` normalised to the requested cut.
+"returned", "has_more", "provenance"}`, where `rows` are the served form of the
+CLI list sliced to `[offset:offset+limit]`; the CLI rows themselves are
+unchanged. The default page is 200 rows; an out-of-range `limit` or negative
+`offset` is refused with `limit_out_of_range` / `offset_out_of_range`, never
+clamped. `janus_consensus_revision` returns the served `Revision.to_dict()` with
+`as_of` normalised to the requested cut and `provenance: stored`.
 
 Failures use the same stable codes as `janus_consensus_surprise`:
 `consensus_input_invalid` for a naive `as_of`, unknown `mode`/`kind` or empty

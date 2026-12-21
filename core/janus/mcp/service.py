@@ -790,10 +790,10 @@ class JanusService:
         """Score ``actual`` against the latest consensus estimate at ``as_of``.
 
         Mirrors ``janus consensus surprise --json``: one call to
-        ``analysis.consensus.surprise()`` with the same clocks, returning
-        ``Surprise.to_dict()`` unchanged. Inputs are validated here so a bool,
-        string, NaN or Infinity never reaches the arithmetic and a naive or
-        unparseable ``as_of`` is refused by name
+        ``analysis.consensus.surprise()`` with the same clocks, served through
+        the served-text layer with ``provenance: computed``. Inputs are
+        validated here so a bool, string, NaN or Infinity never reaches the
+        arithmetic and a naive or unparseable ``as_of`` is refused by name
         (``consensus_input_invalid``). ``mode`` is ``published`` (what the
         world knew) or ``observed`` (what this system had ingested).
         """
@@ -864,7 +864,7 @@ class JanusService:
             raise ConsensusToolError("consensus_ambiguous", str(exc)) from exc
         except ConsensusFormatError as exc:
             raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
-        return result.to_dict()
+        return serve(result.to_dict(), "computed")
 
     # ------------------------------------------------------------------
     # Consensus latest/revision (#933)
@@ -954,16 +954,19 @@ class JanusService:
         except ConsensusError as exc:
             raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
         window = points[start : start + page]
-        return {
-            "entity_id": entity_id,
-            "requested_as_of": stamp.isoformat(),
-            "mode": mode,
-            "rows": [point.to_dict() for point in window],
-            "limit": page,
-            "offset": start,
-            "returned": len(window),
-            "has_more": len(points) > start + page,
-        }
+        return serve(
+            {
+                "entity_id": entity_id,
+                "requested_as_of": stamp.isoformat(),
+                "mode": mode,
+                "rows": [point.to_dict() for point in window],
+                "limit": page,
+                "offset": start,
+                "returned": len(window),
+                "has_more": len(points) > start + page,
+            },
+            "stored",
+        )
 
     def consensus_revision(
         self,
@@ -1028,7 +1031,7 @@ class JanusService:
             raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
         except ConsensusError as exc:
             raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
-        return result.to_dict()
+        return serve(result.to_dict(), "stored")
 
     # ------------------------------------------------------------------
     # Transcript turns (#936)
@@ -1048,7 +1051,7 @@ class JanusService:
         Reuses ``TranscriptStore.turns()`` for the clock cut, filters and
         ordering. A missing call at the cut is ``transcript_not_found``; a call
         whose turns the filters exclude is a legitimate empty page. Rows are
-        ``TranscriptTurn.to_dict()`` unchanged; text is served verbatim.
+        ``TranscriptTurn.to_dict()`` passed through the served-text layer.
         """
 
         self.require_read("janus_transcript_turns")
@@ -1103,16 +1106,19 @@ class JanusService:
         except TranscriptError as exc:
             raise TranscriptToolError("transcript_input_invalid", str(exc)) from exc
         window = rows[start : start + page]
-        return {
-            "entity_id": entity_id,
-            "requested_as_of": stamp.isoformat(),
-            "mode": mode,
-            "rows": [row.to_dict() for row in window],
-            "limit": page,
-            "offset": start,
-            "returned": len(window),
-            "has_more": len(rows) > start + page,
-        }
+        return serve(
+            {
+                "entity_id": entity_id,
+                "requested_as_of": stamp.isoformat(),
+                "mode": mode,
+                "rows": [row.to_dict() for row in window],
+                "limit": page,
+                "offset": start,
+                "returned": len(window),
+                "has_more": len(rows) > start + page,
+            },
+            "stored",
+        )
 
     def list_theses(
         self,

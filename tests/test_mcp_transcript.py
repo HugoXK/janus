@@ -2,8 +2,8 @@
 
 ``janus_transcript_turns`` is the read-only MCP path over
 ``TranscriptStore.turns()``: it keeps the published/observed clock cut, the
-speaker/section filters and the stable row order, serves ``text`` verbatim and
-returns bounded pages. A missing call at the cut is a typed error; a call whose
+speaker/section filters and the stable row order, serves rows through the
+MCP text-shaping layer and returns bounded pages. A missing call at the cut is a typed error; a call whose
 turns the filters exclude is a legitimate empty page.
 """
 
@@ -22,6 +22,7 @@ from janus.mcp.auth import AuthorizationError, Authorizer, TokenRegistry
 from janus.mcp.limits import InputBoundsError
 from janus.mcp.server import build_server
 from janus.mcp.service import JanusService, TranscriptToolError
+from janus.mcp.text import scrub_tree
 from janus.memory.store import JanusStore
 
 T0 = datetime(2026, 2, 1, tzinfo=timezone.utc)
@@ -109,7 +110,9 @@ def test_published_vs_observed_clock_and_row_order(tmp_path) -> None:
         "offset",
         "returned",
         "has_more",
+        "provenance",
     }
+    assert published["provenance"] == "stored"
     assert published["requested_as_of"] == T0_ISO
     assert published["mode"] == "published"
     assert published["offset"] == 0
@@ -126,11 +129,12 @@ def test_published_vs_observed_clock_and_row_order(tmp_path) -> None:
         turn.to_dict()
         for turn in TranscriptStore(store).turns("ACME", as_of=T0)
     ]
-    assert published["rows"] == core_rows
-    # The stored text is served unchanged: the ingest-time trim is preserved,
-    # the zero-width space is not stripped and nothing is truncated.
-    assert published["rows"][0]["text"] == ZWSP_TEXT.strip()
-    assert "\u200b" in published["rows"][0]["text"]
+    assert published["rows"] == scrub_tree(core_rows)
+    # Stored bytes keep the zero-width space; the served row shows U+FFFD.
+    assert core_rows[0]["text"] == ZWSP_TEXT.strip()
+    assert "\u200b" in core_rows[0]["text"]
+    assert "\u200b" not in published["rows"][0]["text"]
+    assert "\ufffd" in published["rows"][0]["text"]
 
     observed = service.transcript_turns("ACME", T0_ISO, mode="observed")
     assert observed["mode"] == "observed"
@@ -168,7 +172,8 @@ def test_published_vs_observed_clock_and_row_order(tmp_path) -> None:
         ],
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == published["rows"]
+    assert json.loads(result.stdout) == core_rows
+    assert published["rows"] == scrub_tree(core_rows)
 
 
 def test_filters_and_pagination_with_empty_page() -> None:
