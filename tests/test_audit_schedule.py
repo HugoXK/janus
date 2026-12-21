@@ -307,6 +307,48 @@ def test_cli_naive_as_of_is_refused_before_writing(tmp_path: Path) -> None:
     assert not (tmp_path / "audit-anchor.json").exists()
 
 
+def test_legacy_checkpoint_uses_run_instant_and_logs_one_event(
+    tmp_path: Path, caplog
+) -> None:
+    db = tmp_path / "janus.db"
+    _chain(db)
+    store = JanusStore(str(db))
+    AuditChain(store).append(
+        "override",
+        "future",
+        {"reason": "future"},
+        recorded_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    store.close()
+    private, _ = _keys(tmp_path)
+    anchor = tmp_path / "anchor.json"
+    caplog.set_level(logging.INFO, logger="janus")
+
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--out",
+            str(anchor),
+            "--key",
+            str(private),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(_plain(result.stdout))["count"] == 3
+    assert anchor.exists()
+
+    events = _events(caplog)
+    assert len(events) == 1
+    assert events[0]["timezone"] == ""
+    assert events[0]["dry_run"] is False
+    assert events[0]["count"] == 3
+
+
 def test_cli_checkpoint_requires_exactly_one_target(tmp_path: Path) -> None:
     db = tmp_path / "janus.db"
     _chain(db)

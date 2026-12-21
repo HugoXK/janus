@@ -3266,9 +3266,7 @@ def audit_checkpoint(
     load_settings()
     chain = AuditChain(_open_store(db))
     try:
-        checkpoint = chain.checkpoint(
-            as_of=cut if (scheduled is not None or dry_run) else stamp
-        )
+        checkpoint = chain.checkpoint(as_of=cut)
         anchor = None
         if not dry_run:
             assert source is not None
