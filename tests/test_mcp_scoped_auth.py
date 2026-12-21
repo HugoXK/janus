@@ -579,6 +579,9 @@ READ_INVOCATIONS = {
     "janus_retrieve_cite": lambda service: service.retrieve_cite(
         "doc#0", _READ_AS_OF
     ),
+    "janus_consensus_surprise": lambda service: service.consensus_surprise(
+        "ACME", "eps", "2026Q1", 1.4, _READ_AS_OF
+    ),
 }
 
 

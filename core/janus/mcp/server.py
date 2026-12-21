@@ -638,6 +638,37 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_consensus_surprise(
+        entity_id: str,
+        metric: str,
+        period: str,
+        actual: Any,
+        as_of: str,
+        kind: str = "estimate",
+        mode: str = "published",
+    ) -> dict[str, Any]:
+        """Score an actual result against the latest consensus estimate at ``as_of``.
+
+        ``as_of`` is required and timezone-aware; ``mode`` is ``published`` or
+        ``observed``; ``actual`` must be a finite number (a bool, string, NaN or
+        Infinity is ``consensus_input_invalid`` before any arithmetic). A key
+        with no consensus at the cut is ``consensus_not_found``; disagreeing
+        points on the same clock stamp are ``consensus_ambiguous``. The payload
+        is ``Surprise.to_dict()``, the same document as
+        ``janus consensus surprise --json``.
+        """
+        return service.consensus_surprise(
+            entity_id,
+            metric,
+            period,
+            actual,
+            as_of,
+            kind=kind,
+            mode=mode,
+        )
+
+    @server.tool()
+    @_guarded
     def janus_scenario_tree(
         entity_id: str,
         horizon: str,

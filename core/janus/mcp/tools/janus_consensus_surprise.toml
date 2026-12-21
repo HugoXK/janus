@@ -1,0 +1,5 @@
+name = "janus_consensus_surprise"
+scope = "read"
+as_of = "required"
+description = "Score an actual result against the latest consensus estimate at as_of"
+order = 42
