@@ -649,7 +649,7 @@ plugin. It is read-only:
 | --- | --- |
 | `GET /health` | Version and schema version |
 | `GET /openapi.json` | OpenAPI 3.1 contract for the local API |
-| `GET /metrics` | Request counters, error count, per-path counts, uptime |
+| `GET /metrics` | Request counters, error count, per-path counts, uptime, latency; optional `?percentile=` (finite 0<q<1) and `?slo_target=` (finite 0<t<=1) append fields, invalid/empty/out-of-range returns 400 `invalid_query` |
 | `GET /api/diagnosis` | Row counts visible at `?as_of=`, latest visible row and panel provenance |
 | `GET /api/entities` | Entity coverage index: union of entities with observations and entities with visible theses, cut at `?as_of=` |
 | `GET /api/as_of` | Observations published at or before `as_of` |
