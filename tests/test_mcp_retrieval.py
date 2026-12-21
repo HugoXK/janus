@@ -431,3 +431,93 @@ def test_no_tool_argument_accepts_an_index_path(
         service.retrieve_search("guidance", T1_ISO, path=str(tmp_path / "other.json"))
     with pytest.raises(TypeError):
         service.retrieve_cite("d1#0", T1_ISO, index_path=str(tmp_path / "other.json"))
+
+
+def test_retrieval_payloads_are_shaped_and_normal_citations_keep_their_spans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shaped_text = "ACME\u202e guidance\u200b " + " ".join(["alpha"] * 2000)
+    index = RetrievalIndex(
+        [
+            Document(
+                doc_id="shaped",
+                entity_id="ACME",
+                source="filings",
+                published_at=T0,
+                title="ACME\u202e guidance\u200b",
+                text=shaped_text,
+            ),
+            Document(
+                doc_id="normal",
+                entity_id="BETA",
+                source="news",
+                published_at=T0,
+                title="BETA outlook",
+                text="BETA guidance is steady.",
+            ),
+        ],
+        chunk_chars=20_000,
+    )
+    path = tmp_path / "retrieval.index.json"
+    index.save(path)
+    monkeypatch.setenv(ENV, str(path))
+    server = _server()
+
+    search = _call(
+        server, "janus_retrieve_search", query="guidance", as_of=T1_ISO
+    )
+    assert search["provenance"] == "stored"
+    ordered_docs = [hit["doc_id"] for hit in search["hits"]]
+    hits = {hit["doc_id"]: hit for hit in search["hits"]}
+    shaped = hits["shaped"]
+    shaped_index = ordered_docs.index("shaped")
+    assert "\ufffd" in shaped["title"]
+    assert "\u202e" not in shaped["title"] and "\u200b" not in shaped["title"]
+    assert shaped["text"].startswith("ACME\ufffd guidance\ufffd ")
+    assert "[truncated " in shaped["text"]
+    assert shaped["citation"]["excerpt"].startswith("ACME\ufffd guidance\ufffd ")
+    assert "[truncated " in shaped["citation"]["excerpt"]
+    assert "provenance" not in shaped["citation"]
+    assert f"hits.{shaped_index}.text" in search["truncated_fields"]
+    assert f"hits.{shaped_index}.citation.excerpt" in search["truncated_fields"]
+    assert shaped["start"] == 0
+    assert shaped["end"] == len(shaped_text)
+    assert "\u202e" not in shaped["text"] and "\u200b" not in shaped["text"]
+    # #923's SearchHit key set is unchanged: provenance lives on the page.
+    assert set(shaped) == {
+        "chunk_id",
+        "doc_id",
+        "entity_id",
+        "source",
+        "title",
+        "published_at",
+        "score",
+        "start",
+        "end",
+        "text",
+        "citation",
+    }
+
+    normal = hits["normal"]
+    assert normal["title"] == "BETA outlook"
+    assert normal["text"] == "BETA guidance is steady."
+    assert "truncated" not in normal["text"]
+
+    shaped_cite = _call(
+        server, "janus_retrieve_cite", chunk_id="shaped#0", as_of=T1_ISO
+    )
+    assert shaped_cite["provenance"] == "stored"
+    assert shaped_cite["excerpt"].startswith("ACME\ufffd guidance\ufffd ")
+    assert "[truncated " in shaped_cite["excerpt"]
+    assert shaped_cite["truncated_fields"] == ["excerpt"]
+    assert shaped_cite["start"] == 0
+    assert shaped_cite["end"] == len(shaped_text)
+
+    normal_cite = _call(
+        server, "janus_retrieve_cite", chunk_id="normal#0", as_of=T1_ISO
+    )
+    assert normal_cite["provenance"] == "stored"
+    assert normal_cite["excerpt"] == "BETA guidance is steady."
+    assert normal_cite["start"] == 0
+    assert normal_cite["end"] == len("BETA guidance is steady.")
+    assert "truncated_fields" not in normal_cite

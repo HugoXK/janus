@@ -694,14 +694,17 @@ class JanusService:
             source=source,
         )
         window = hits[start : start + page]
-        return {
-            "as_of": stamp.isoformat(),
-            "hits": [hit.to_dict() for hit in window],
-            "limit": page,
-            "offset": start,
-            "returned": len(window),
-            "has_more": len(hits) > start + page,
-        }
+        return serve(
+            {
+                "as_of": stamp.isoformat(),
+                "hits": [hit.to_dict() for hit in window],
+                "limit": page,
+                "offset": start,
+                "returned": len(window),
+                "has_more": len(hits) > start + page,
+            },
+            "stored",
+        )
 
     def retrieve_cite(
         self, chunk_id: str, as_of: str | datetime
@@ -738,7 +741,7 @@ class JanusService:
             )
         citation = index.citation(chunk_id).to_dict()
         citation["requested_as_of"] = stamp.isoformat()
-        return citation
+        return serve(citation, "stored")
 
     def list_theses(
         self,

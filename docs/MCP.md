@@ -85,7 +85,12 @@ refuses a chunk from a document not visible at `as_of`
 (`retrieval_document_not_visible`) and reports an unknown chunk as
 `retrieval_chunk_not_found`. Both read the index whose server-side path is
 `JANUS_RETRIEVAL_INDEX`; no tool argument names a path, and an unset or empty
-setting returns `retrieval_index_unavailable`.
+setting returns `retrieval_index_unavailable`. Both payloads go through the
+shared `serve` helper in `core/janus/mcp/text.py` (#939): the search page and
+citation carry `provenance`, hit `title`/`text` and citation `excerpt` are
+scrubbed and capped at `MAX_SERVED_FIELD_CHARS`, and `truncated_fields` names
+each cut. A citation keeps its original `start`/`end` offsets; this closes the
+retrieval exception #938 left open.
 ## Resources
 
 | URI | Payload |

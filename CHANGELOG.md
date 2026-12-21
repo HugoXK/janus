@@ -115,6 +115,12 @@ Release v0.2.0
 
 ### Security
 
+- MCP: `janus_retrieve_search` and `janus_retrieve_cite` payloads now pass
+  through the shared `serve` presentation layer (`core/janus/mcp/text.py`), so
+  hit `title`/`text` and citation `excerpt` are scrubbed of format controls
+  with visible U+FFFD replacements, capped at `MAX_SERVED_FIELD_CHARS` with
+  `truncated_fields` naming each cut, and marked `provenance: stored`; a
+  citation keeps its original `start`/`end` offsets (#939).
 - MCP: one store per caller behind `JANUS_MCP_ISOLATION` (#574, #575). With the
   switch on, `build_server` authenticates the configured `JANUS_MCP_TOKEN` once
   and opens `<JANUS_HOME>/callers/<id>/janus.db` beside a `caller.json` that
