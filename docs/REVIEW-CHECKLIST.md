@@ -94,7 +94,7 @@ not inside it. Given the published public key and signature:
 ```sh
 uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
   --sig-asym MANIFEST.sig.rsa --public-key release-public.pem \
-  --expect-tag v0.2.0
+  --expect-tag v0.3.0
 ```
 
 Exit `0` means the artifact bytes, the SBOM digest and the signature match;

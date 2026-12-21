@@ -17,14 +17,14 @@
   <img alt="DSH" src="https://img.shields.io/badge/DSH-plugin-3B5BFD">
   <img alt="MCP" src="https://img.shields.io/badge/MCP-server-6366f1">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache_2.0-green"></a>
-  <img alt="Status" src="https://img.shields.io/badge/status-0.2.0%20research-blue">
+  <img alt="Status" src="https://img.shields.io/badge/status-0.3.0%20research-blue">
 </p>
 
 <p align="center">English | <a href="README.zh.md">中文</a></p>
 
 ---
 
-> **Status:** `v0.2.0` research release. The point-in-time store (SQLite and
+> **Status:** `v0.3.0` research release. The point-in-time store (SQLite and
 > PostgreSQL), indicator engine, prediction ledger, calibration service,
 > scenario and quantile forecasts, review/counterfactual loop, paper portfolio,
 > DSH plugin, web console, 42-tool MCP server, point-in-time retrieval index,
@@ -593,7 +593,7 @@ uv.lock          the resolved dependency set every job installs
 
 ## Roadmap
 
-The historical 50-issue plan lives in [docs/BACKLOG.md](docs/BACKLOG.md). The v0.2.0 release notes are in [CHANGELOG.md](CHANGELOG.md); the v0.1.0 plan remains in [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md).
+The historical 50-issue plan lives in [docs/BACKLOG.md](docs/BACKLOG.md). The v0.3.0 release notes are in [CHANGELOG.md](CHANGELOG.md); the v0.1.0 plan remains in [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md).
 
 - [x] Repository scaffold
 - [x] Domain contracts and JSON Schema
@@ -726,7 +726,7 @@ changes the next forecast.
 Point-in-time correctness and calibration. The LLM is not the hard part.
 
 **Is it production-ready?**
-It is a `v0.2.0` research release: the invariants and gates are tested, the
+It is a `v0.3.0` research release: the invariants and gates are tested, the
 walk-forward harness ships with a synthetic fixture, and no real-market
 performance has been published. Use it to explore and to keep an auditable
 research record, not to manage money.
@@ -738,8 +738,8 @@ Version strings are checked across `pyproject.toml`, `core/janus/__init__.py`,
 
 ```bash
 python3 scripts/release.py --root .          # check
-python3 scripts/release.py --bump 0.2.0      # dry-run
-python3 scripts/release.py --bump 0.2.0 --write --message "..."  # apply
+python3 scripts/release.py --bump 0.3.0      # dry-run
+python3 scripts/release.py --bump 0.3.0 --write --message "..."  # apply
 make release                                  # check + wheel/sdist + DSH tarball + SBOM + manifest
 make release-image                            # local Docker image
 ```

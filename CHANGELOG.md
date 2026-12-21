@@ -1,10 +1,57 @@
 # Changelog
 
-## [0.2.0]
-
-Release v0.2.0
-
 ## [Unreleased]
+
+## [0.3.0]
+
+Release v0.3.0
+
+**Highlights** — the first release since v0.2.0 (2026-12-04): 239 merged pull
+requests. Every item below is a read or a write the repository already tests;
+nothing here is a performance claim.
+
+- **Console**: the no-build console became a point-in-time research desk —
+  entity index, entity record, belief page and ledger, a cited read-out with
+  structured values and recorded probabilities, a belief-alert card, belief
+  lifecycle history, paged coverage and ledger lists, a data-health line, and
+  fixture values labelled as samples at the value (#659, #840, #847, #851,
+  #855, #856, #859, #861, #863, #865, #867, #869).
+- **Store**: a PostgreSQL backend behind the same store contract, with a dialect
+  translator, migrations v1–v24 applied through it, and a required CI job that
+  runs the contract suite against both engines (#871, #872, #873).
+- **Data**: a rolling `janus ingest --as-of/--lookback-hours` window and
+  `janus sources poll-run` for due sources (#924); AkShare, Tushare and BaoStock
+  price adapters (#729); intraday yfinance bars (#738); HK ticker currency
+  (#775); point-in-time FX (#801); a markets registry with UTC trading-day and
+  session bounds (#804, #805); per-source licence entitlement windows (#789); a
+  scheduler poll plan (#917).
+- **Analysis and portfolio**: accruals and cash conversion (#925); VaR/CVaR,
+  component risk, factor betas and stress (#783); a constrained mean-variance
+  and risk-parity allocator (#733); covariance shrinkage with a sector roll-up;
+  NAV in a chosen currency at as-of FX (#922).
+- **Forecast and evaluation**: a regime model card with walk-forward evaluation
+  and drift provenance (#737); versioned packs and a multi-pack leaderboard
+  (#739); leaderboards signed with detached Ed25519 (#786); a real-data
+  walk-forward BeliefBench report (#730); research-agent trace scoring (#791).
+- **Persona**: a held-out gate, a deterministic replay row and an AgentDescent
+  proposer behind it (#45, #571, #573, #771, #806).
+- **Retrieval and MCP**: a point-in-time lexical index with exact citation spans
+  (#779) and its read tools (#923); `janus_consensus_surprise` (#935); per-caller
+  stores by default (#421); OIDC RS256 bearer tokens (#781). 42 tools are
+  registered.
+- **Team and security**: named callers with per-caller stores (#735), pending
+  approvals decided across caller stores (#816), one deterministic MCP audit
+  export (#818), signed approval decisions (#817), Ed25519 audit checkpoints
+  (#777), a third reviewer seat (#843), and a server that refuses to start
+  without authentication (#880).
+- **Operations and release**: backup verification and restore (#811), audit
+  verification at a cut (#523, #524), reproducible builds with an SBOM resolved
+  from `uv.lock` and asymmetric manifest signing (#734, #763, #764), and a
+  weekly version planner (#414).
+
+The full list is the 68 entries below; 239 pull requests merged since v0.2.0 and
+not every one carries an entry, so the complete diff is at
+`https://github.com/HugoXK/janus/compare/v0.2.0...v0.3.0`.
 
 ### Added
 
@@ -112,220 +159,6 @@ Release v0.2.0
   banner plus the MCP hints now name the command that actually writes a panel.
   `--end YYYY-MM-DD` includes that whole UTC day, and yfinance's exclusive end
   is translated so a daily ingest does not silently drop the final session.
-
-### Security
-
-- MCP: `janus_retrieve_search` and `janus_retrieve_cite` payloads now pass
-  through the shared `serve` presentation layer (`core/janus/mcp/text.py`), so
-  hit `title`/`text` and citation `excerpt` are scrubbed of format controls
-  with visible U+FFFD replacements, capped at `MAX_SERVED_FIELD_CHARS` with
-  `truncated_fields` naming each cut, and marked `provenance: stored`; a
-  citation keeps its original `start`/`end` offsets (#939).
-- MCP: one store per caller behind `JANUS_MCP_ISOLATION` (#574, #575). With the
-  switch on, `build_server` authenticates the configured `JANUS_MCP_TOKEN` once
-  and opens `<JANUS_HOME>/callers/<id>/janus.db` beside a `caller.json` that
-  records the id exactly as configured, so two ids that slug alike (`Foo` vs
-  `foo`) are a typed `caller_id_collision` rather than one shared database, and
-  an escaping, over-long or empty id is refused by name with no directory
-  created. Each constructed server appends exactly one `server.start` audit row
-  carrying the store digest (`sha256(abspath)[:12]`), never the path or the
-  token. A missing or unknown token fails closed with `token_invalid`; with the
-  switch unset the shared store is unchanged.
-- Security: a blocking SAST job and `make sast` (#474). `ruff check --select S`
-  (flake8-bandit shapes) runs over `core/janus` and `scripts`, pinned once as
-  `ruff==0.17.6` in both `.github/workflows/security.yml` (job
-  `static-analysis`, no `continue-on-error`) and the `Makefile` target, so a
-  change to one side alone is a red test (`tests/test_sast_gate.py`). All 42
-  findings at the merge base are resolved: eleven `assert`s in production paths
-  became explicit `raise`s (an `assert` is stripped under `-O`), RSS parsing
-  moved to `defusedxml` so an entity-expansion feed is refused with
-  `unsafe RSS/Atom feed`, the dynamic table name in `memory/maintenance.py` is
-  double-quoted before it is interpolated, and the remaining thirty carry
-  `# noqa: S<code>  # <reason>` on the line with the reason stated (twenty-one
-  SQL, four seeded PRNG, two best-effort `except`, one token prefix, two in
-  `scripts/check-verdict.py`). The job is red-on-failure but not a required
-  context in branch protection yet; that ask is #461.
-- MCP: the two row-list resources are bounded pages that say so (#493).
-  `janus://theses` and `janus://forecasts` used to serialise the whole table;
-  they now return at most `JANUS_MCP_DEFAULT_LIMIT` rows (200 by default) in the
-  tool envelope — `{"rows", "limit", "returned", "has_more", "uri"}` — and a body
-  that came back full also carries `truncated: true` and a `hint` naming the tool
-  that pages further (`janus_thesis_list` / `janus_forecast_list`) with the
-  `offset` to pass. On a short page the `truncated` key is absent, so a reader
-  tests for the key rather than for a falsy value. The scope check still runs
-  before the bound, and two reads of one store are byte-identical.
-- MCP: bound tool inputs and outputs (#422). List results default to one page of
-  200 rows, a `limit` above 1000 (or a negative one) is refused with
-  `limit_out_of_range` naming the ceiling instead of being clamped silently, and
-  file tools (`janus_bundle_verify`, both scenario loaders) `stat` before they
-  open so an input above 8 MiB is refused with `payload_too_large` without being
-  read. `JANUS_MCP_DEFAULT_LIMIT`, `JANUS_MCP_MAX_LIMIT` and
-  `JANUS_MCP_MAX_TOOL_FILE_BYTES` raise the bounds; each is validated at load
-  and a bad value raises `LimitsConfigError` naming the variable. The bound is
-  enforced in `JanusService`, so bypassing the MCP wrapper is not a way around
-  it. `janus_as_of_query` now reports the page it applied
-  (`{"rows", "limit", "offset", "returned", "has_more"}`).
-- MCP: error payloads no longer carry absolute local paths (#423). Every
-  non-authorization failure becomes `{"error": {"code", "message",
-  "correlation_id"}}` with the configured roots and any remaining absolute path
-  token (Unix or Windows) replaced by `<path>`; the full text with the real path
-  is logged at `DEBUG` under the same correlation id. Codes are stable per
-  exception class (`bundle_input_invalid`, `path_missing`, `path_invalid`,
-  `path_denied`, `key_missing`, `internal_error`). A verifier's "not intact"
-  answer stays a verdict.
-- MCP: successful reads are audited (#424). An allowed read appends one
-  `mcp_audit` row with `decision="allowed"`, so the trail can answer "did caller
-  X read `janus://theses`" and not only "who was refused". `JANUS_MCP_AUDIT_READS`
-  (`on` by default) suppresses allowed rows only — a denial is always recorded —
-  and `janus mcp audit --decision allowed|denied|all` filters presentation while
-  keeping `--as-of` and `(recorded_at, seq)` ordering.
-- Local API: `janus serve` no longer starts open. With no credential it
-  generates a token, prints it once, and refuses `/api/*` without it; the
-  `/metrics` per-path map is capped and a 400 now carries a stable error code
-  and the `request_id`, never the exception text (#319).
-- Merge gate: the clearance tier is `max(declared label, floor(changed paths))`,
-  so editing the gate, a workflow, the merge scripts, CODEOWNERS, the Makefile or
-  a gate test forces T2 and is reported instead of silently accepted; a T2/T3
-  label replaced by `risk:T1` after the newest review on the live head is refused
-  without a row covering that head (#409).
-- Review gate: a PASS is accepted only when its `Seat-token:` hashes to the claim
-  comment's `Seat-token-sha256:` for the same seat and head; `Written-by:` is
-  attribution, not authorization, and a token is void once the head moves
-  (#399).
-- Share audit log: every append takes the log lock, and a NUL-spliced or
-  non-record line fails closed with a documented, manual recovery path instead of
-  being truncated (#398, #406).
-- Merge path: `scripts/merge-pr.sh` runs only verified copies of its five gate
-  scripts (#413). Each file is read from the contents API at `main`, compared
-  with the local blob, written to a private `mktemp -d` and executed from there
-  with `env -u PYTHONPATH python3 -s`, so a drifted rollup, verdict checker or
-  `merge_gate.py` closure refuses with `refusing to gate with a stale copy`
-  instead of printing a green merge. The run also calls `scripts/check-verdict.py`
-  before merging, re-reads the head after gating, and prints one
-  `gate script <path> blob <api-blob> sha256 <64-hex>` line per copy for the
-  merge record.
-- Share envelopes: the HMAC path now carries a signed `nonce` and a 24h
-  `expires_at` (strictly after `approved_at`), and `janus share accept` records
-  the nonce in `share_nonce` exactly once, returning `replayed` on a second use
-  — including across processes, since the nonce is the table's primary key
-  (#460). `share verify` still consumes nothing, and prints the same two lines.
-  An envelope issued before this change has no nonce and is `malformed`: it has
-  to be re-issued, not accepted once more.
-
-### Fixed
-- Console: the desk marks a contract fixture where the value is, not only in
-  the banner above the row. When a panel is not materialized the regime,
-  breadth and volatility KPIs, the Situation card and the Sector map carry a
-  `sample` chip, and the Situation caption says "contract fixture, not stored
-  data" instead of claiming the values are the materialization's own. Stored
-  KPIs (calibration, coverage) never carry the chip, so the row shows the
-  provenance split; the masthead status prefixes the fixture regime with
-  `sample` too (#865).
-- Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
-  instead of forcing the page to scroll sideways below the ~520px breakpoint.
-  The digest is printed in full (`overflow-wrap: anywhere`); only the layout
-  changes (#861).
-- Console: the desk's coverage KPI leads with the bare count and carries
-  `entities · N theses · M probabilities` in its note. It used to render
-  `126 entities` as one 25px mono string in a 1/5-width column that clips with
-  an ellipsis, so a normal store showed `126 entit…` — the number the card
-  exists to show was the part that overflowed (#859).
-- Console: the cited read-out's coverage number is computed from the read-out
-  it sits beside. `template_narration` counts only the facts that rest on a
-  stored row, so a card whose sentences all say "Data is insufficient" reports
-  `0.00` instead of the constant `1.00` it used to print, while a fully backed
-  read-out still reports `1.00`. The number is a pure function of the brief at
-  the requested cut, so the same store and the same cut always give the same
-  figure (#847, #848).
-- Web console: the desk no longer offers tickers the store does not have. An
-  empty watchlist suggests up to three entities that actually have visible rows
-  at the cut (never `ACME`/`NVDA`), and an empty store shows
-  `janus quickstart --real` instead. The Panels `STOCK` tab now has an entity
-  selector sourced from the same visible coverage and refuses to read without
-  a chosen entity, so the missing-`entity_id` 400 and its useless Retry button
-  are gone; a chosen entity survives view changes and a missing vector still
-  reads as `not_materialized` (#845).
-- HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
-  (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
-  cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
-  store's visibility predicates, and `observations` keeps its file total beside
-  the cut count `visible_observations` (#840).
-- Brief: `thesis alerts` follows the watchlist. The section read every open
-  thesis in the store, so a brief for one entity listed beliefs about other
-  names — on the entity page's read-out, 60 unrelated beliefs against none for
-  the entity. A non-empty watchlist now scopes the section; an unscoped brief
-  (no `--watchlist`, no `[data] watchlist`) still reads the whole store, and
-  the empty-section line says which of the two it is (#863).
-- Web console: a fresh or unmaterialized store no longer auto-renders the
-  contract fixture. The desk shows an honest empty state with copyable ingest
-  and materialize commands, and the sample payload loads only after an explicit
-  "Preview sample payload" click, keeping its banner. The fixture stays a UI
-  and contract-test tool, never the default first screen (#836).
-- HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
-  `?as_of=` cut they accept instead of answering the uncut view (#593). A
-  naive or unparseable stamp is refused with `400 invalid_request` through the
-  same strict-time rule the MCP cut readers use, and `openapi.json` now lists
-  the parameter on all three paths, so the published contract matches the
-  request parser.
-- RSS: a `Retry-After` header longer than `RETRY_AFTER_MAX_DIGITS` (8) is
-  treated as missing instead of reaching `int()`, so a 4301-digit value no
-  longer raises `ValueError` past the retry ladder; zero padding inside the
-  bound is still honoured (#477).
-- Archive verify: a JSON-valid but non-object `manifest.json` (`[]`, `null`,
-  `"x"`) and a non-object entry value are named errors (`invalid manifest:
-  ...`) instead of `AttributeError` tracebacks, on both the CLI and the MCP
-  service path (#345).
-- Release: a symlink cycle is `unsafe path:` (exit `2`) on every supported Python
-  (#475). `pathlib` stops raising `RuntimeError` on 3.13+, so a `loop -> loop`
-  entry in `dist/` was reported as `missing: loop`, `input_errors == []`, exit
-  `1` — a pre-flight check passing on a path it could not verify. The verifier
-  now also `stat`s the entry and treats `ELOOP` as bad input, which covers a
-  self-loop, two links pointing at each other, and a loop behind a symlinked
-  directory. A link to a file inside `dist/` is unchanged: still `missing:`,
-  exit `1`. `test (3.14)` joins the CI matrix so the next regression is caught
-  per PR instead of only by Nightly.
-- Store: an as-of read compares the instant, not the ISO text (#464). An
-  `as_of` carrying a non-UTC offset (`2026-01-02T01:00:00+08:00`) is normalized
-  to UTC before it is compared with the stored `...+00:00` columns, so the same
-  instant spelled `Z`, `+00:00` or `+08:00` returns the same rows instead of
-  reading future rows. The cut covers `query_observations_as_of` (both
-  `published` and `observed` modes and the validity window),
-  `search_observations`, the macro read, and the quality report's entity list,
-  which now goes through the store's single as-of entry instead of its own
-  `published_at <= ?`. A naive timestamp is still passed through as written: the
-  store does not guess a zone. The other readers that compare stored timestamps
-  (source health, threads, security master, MCP approvals, transcripts,
-  persona evidence, portfolio ledger, review casefile) already normalized to UTC
-  and are unchanged.
-- Briefs: the scheduled-run dispatcher refuses an unknown job kind (#465). The
-  last branch used to be an unconditional drift build, so a fourth kind added to
-  `JOB_KINDS` without a matching branch would have emitted a drift document
-  labelled with the new kind instead of failing. It is now
-  `if schedule.job == "drift-check":`, then `assert_never(schedule.job)` under
-  `TYPE_CHECKING`, then `raise ValueError("unknown job kind: ...")`. `job` is a
-  `Literal`, so adding a kind without a branch is a `mypy` error
-  (`Argument 1 to "assert_never" has incompatible type "Literal[...]"`), and a
-  forged runtime value still raises `ValueError` naming the kind. An unknown
-  kind writes no document and no successful run-log line.
-- Feature history ordering is documented as what it is (#402 N5):
-  `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
-  key `(entity_id, as_of, name, version)` and the query's fixed entity/name/
-  version make `as_of` unique inside one history, so a tie cannot occur. The
-  dead `name ASC` tie-break is gone and a test pins the total order and the
-  primary key that guarantees it.
-- Observability: a misconfigured `JANUS_TRACES` warns once and degrades instead
-  of becoming a file in the working directory — `banana` or a bare `spans.jsonl`
-  no longer creates a span file, and `otel` without the `[otel]` extra warns
-  instead of raising out of the CLI. A failure after a span opened now ends that
-  span before the null sink is installed, so a host SDK never sees a start
-  without an end. An aware `as_of`, or an ISO-8601 string carrying an offset, is
-  stamped in one sortable UTC form; a naive value is refused, never coerced. Docs enumerate the accepted forms and each refusal
-  (#400).
-- CLI: a bare `janus` prints its help and exits 2 again; the eager `--version`
-  callback had made a typo'd invocation exit 0 with no output.
-
-### Added
-
 - Web console: the desk becomes a multi-scene research console. **Entities** is
   a coverage index from the new `/api/entities` route: it unions entities with
   a stored observation and entities with a visible belief at the masthead cut,
@@ -517,6 +350,241 @@ Release v0.2.0
   `as_of` instead of a fixed sample instant, and a naive instant is a `400`.
   The OpenAPI document now names `as_of` on all three panel routes, not only
   the stock route.
+- Release automation (#58): a `v*` tag publishes `ghcr.io/hugoxk/janus:<tag>`
+  for `linux/amd64` and `linux/arm64` (asserted with `docker buildx imagetools
+  inspect`), runs the image's `demo` and checks the golden `Janus demo` header,
+  publishes the wheel and sdist to PyPI from a distributions-only directory with
+  OIDC trusted publishing (no long-lived token), installs the wheel and the DSH
+  plugin tarball in clean containers, and records each artifact's sha256 in the release notes. A gate
+  job refuses a mismatched tag before anything is pushed, and PyPI runs before
+  GHCR so a failed upload leaves no image tag claiming the version
+  (`docs/RELEASE.md`).
+- CLI: `janus --version` prints the same line as `janus version`, so the release
+  install check needs no subcommand.
+- dx: `scripts/check_dup_carrier.py` reports a card that two open PRs both claim
+  (#515). It reads the open PR list, takes every `Fixes #n` line
+  (case-insensitive, including the `Fixes #413, #353` continuation form and the
+  serial comma, never `Refs`; a `Fixes` line inside a fenced or indented code
+  block or an HTML comment is an example, not a claim), and prints one line per
+  collision — `n=480 n=482 fixes=#454` — exiting `1`; a clean set prints nothing
+  and exits `0`; an unreadable list — 403, bad JSON, a timeout, a truncated body
+  or a body that is not UTF-8 — exits `2` with the reason on stderr, so a failed
+  lookup never reads as clean. `--json`
+  emits `{"collisions": [{"cards": [...], "fixes": n}], "prs": m}` for a consumer.
+  It is an inspection, not a gate: it is not wired into `merge-pr.sh`,
+  `merge_gate.py`, `review_gate.py` or CI, because making it one is a gate change
+  that needs the Owner's signature.
+
+### Fixed
+
+- Console: the desk marks a contract fixture where the value is, not only in
+  the banner above the row. When a panel is not materialized the regime,
+  breadth and volatility KPIs, the Situation card and the Sector map carry a
+  `sample` chip, and the Situation caption says "contract fixture, not stored
+  data" instead of claiming the values are the materialization's own. Stored
+  KPIs (calibration, coverage) never carry the chip, so the row shows the
+  provenance split; the masthead status prefixes the fixture regime with
+  `sample` too (#865).
+- Console: the 64-hex `features_hash` on the panels view wraps inside its sheet
+  instead of forcing the page to scroll sideways below the ~520px breakpoint.
+  The digest is printed in full (`overflow-wrap: anywhere`); only the layout
+  changes (#861).
+- Console: the desk's coverage KPI leads with the bare count and carries
+  `entities · N theses · M probabilities` in its note. It used to render
+  `126 entities` as one 25px mono string in a 1/5-width column that clips with
+  an ellipsis, so a normal store showed `126 entit…` — the number the card
+  exists to show was the part that overflowed (#859).
+- Console: the cited read-out's coverage number is computed from the read-out
+  it sits beside. `template_narration` counts only the facts that rest on a
+  stored row, so a card whose sentences all say "Data is insufficient" reports
+  `0.00` instead of the constant `1.00` it used to print, while a fully backed
+  read-out still reports `1.00`. The number is a pure function of the brief at
+  the requested cut, so the same store and the same cut always give the same
+  figure (#847, #848).
+- Web console: the desk no longer offers tickers the store does not have. An
+  empty watchlist suggests up to three entities that actually have visible rows
+  at the cut (never `ACME`/`NVDA`), and an empty store shows
+  `janus quickstart --real` instead. The Panels `STOCK` tab now has an entity
+  selector sourced from the same visible coverage and refuses to read without
+  a chosen entity, so the missing-`entity_id` 400 and its useless Retry button
+  are gone; a chosen entity survives view changes and a missing vector still
+  reads as `not_materialized` (#845).
+- HTTP API: `GET /api/diagnosis` reported `theses`/`forecasts` as file totals
+  (`COUNT(*)` over `thesis`/`prediction`) while the module promised an `as_of`
+  cut, so a belief recorded for 2027 was counted at a 2026 cut; both now use the
+  store's visibility predicates, and `observations` keeps its file total beside
+  the cut count `visible_observations` (#840).
+- Brief: `thesis alerts` follows the watchlist. The section read every open
+  thesis in the store, so a brief for one entity listed beliefs about other
+  names — on the entity page's read-out, 60 unrelated beliefs against none for
+  the entity. A non-empty watchlist now scopes the section; an unscoped brief
+  (no `--watchlist`, no `[data] watchlist`) still reads the whole store, and
+  the empty-section line says which of the two it is (#863).
+- Web console: a fresh or unmaterialized store no longer auto-renders the
+  contract fixture. The desk shows an honest empty state with copyable ingest
+  and materialize commands, and the sample payload loads only after an explicit
+  "Preview sample payload" click, keeping its banner. The fixture stays a UI
+  and contract-test tool, never the default first screen (#836).
+- HTTP API: `/api/theses`, `/api/forecasts` and `/api/calibrate` honour the
+  `?as_of=` cut they accept instead of answering the uncut view (#593). A
+  naive or unparseable stamp is refused with `400 invalid_request` through the
+  same strict-time rule the MCP cut readers use, and `openapi.json` now lists
+  the parameter on all three paths, so the published contract matches the
+  request parser.
+- RSS: a `Retry-After` header longer than `RETRY_AFTER_MAX_DIGITS` (8) is
+  treated as missing instead of reaching `int()`, so a 4301-digit value no
+  longer raises `ValueError` past the retry ladder; zero padding inside the
+  bound is still honoured (#477).
+- Archive verify: a JSON-valid but non-object `manifest.json` (`[]`, `null`,
+  `"x"`) and a non-object entry value are named errors (`invalid manifest:
+  ...`) instead of `AttributeError` tracebacks, on both the CLI and the MCP
+  service path (#345).
+- Release: a symlink cycle is `unsafe path:` (exit `2`) on every supported Python
+  (#475). `pathlib` stops raising `RuntimeError` on 3.13+, so a `loop -> loop`
+  entry in `dist/` was reported as `missing: loop`, `input_errors == []`, exit
+  `1` — a pre-flight check passing on a path it could not verify. The verifier
+  now also `stat`s the entry and treats `ELOOP` as bad input, which covers a
+  self-loop, two links pointing at each other, and a loop behind a symlinked
+  directory. A link to a file inside `dist/` is unchanged: still `missing:`,
+  exit `1`. `test (3.14)` joins the CI matrix so the next regression is caught
+  per PR instead of only by Nightly.
+- Store: an as-of read compares the instant, not the ISO text (#464). An
+  `as_of` carrying a non-UTC offset (`2026-01-02T01:00:00+08:00`) is normalized
+  to UTC before it is compared with the stored `...+00:00` columns, so the same
+  instant spelled `Z`, `+00:00` or `+08:00` returns the same rows instead of
+  reading future rows. The cut covers `query_observations_as_of` (both
+  `published` and `observed` modes and the validity window),
+  `search_observations`, the macro read, and the quality report's entity list,
+  which now goes through the store's single as-of entry instead of its own
+  `published_at <= ?`. A naive timestamp is still passed through as written: the
+  store does not guess a zone. The other readers that compare stored timestamps
+  (source health, threads, security master, MCP approvals, transcripts,
+  persona evidence, portfolio ledger, review casefile) already normalized to UTC
+  and are unchanged.
+- Briefs: the scheduled-run dispatcher refuses an unknown job kind (#465). The
+  last branch used to be an unconditional drift build, so a fourth kind added to
+  `JOB_KINDS` without a matching branch would have emitted a drift document
+  labelled with the new kind instead of failing. It is now
+  `if schedule.job == "drift-check":`, then `assert_never(schedule.job)` under
+  `TYPE_CHECKING`, then `raise ValueError("unknown job kind: ...")`. `job` is a
+  `Literal`, so adding a kind without a branch is a `mypy` error
+  (`Argument 1 to "assert_never" has incompatible type "Literal[...]"`), and a
+  forged runtime value still raises `ValueError` naming the kind. An unknown
+  kind writes no document and no successful run-log line.
+- Feature history ordering is documented as what it is (#402 N5):
+  `docs/DATA_MODEL.md` promised "ties by name", but `feature_value`'s primary
+  key `(entity_id, as_of, name, version)` and the query's fixed entity/name/
+  version make `as_of` unique inside one history, so a tie cannot occur. The
+  dead `name ASC` tie-break is gone and a test pins the total order and the
+  primary key that guarantees it.
+- CLI: a bare `janus` prints its help and exits 2 again; the eager `--version`
+  callback had made a typo'd invocation exit 0 with no output.
+
+### Security
+
+- MCP: `janus_retrieve_search` and `janus_retrieve_cite` payloads now pass
+  through the shared `serve` presentation layer (`core/janus/mcp/text.py`), so
+  hit `title`/`text` and citation `excerpt` are scrubbed of format controls
+  with visible U+FFFD replacements, capped at `MAX_SERVED_FIELD_CHARS` with
+  `truncated_fields` naming each cut, and marked `provenance: stored`; a
+  citation keeps its original `start`/`end` offsets (#939).
+- MCP: one store per caller behind `JANUS_MCP_ISOLATION` (#574, #575). With the
+  switch on, `build_server` authenticates the configured `JANUS_MCP_TOKEN` once
+  and opens `<JANUS_HOME>/callers/<id>/janus.db` beside a `caller.json` that
+  records the id exactly as configured, so two ids that slug alike (`Foo` vs
+  `foo`) are a typed `caller_id_collision` rather than one shared database, and
+  an escaping, over-long or empty id is refused by name with no directory
+  created. Each constructed server appends exactly one `server.start` audit row
+  carrying the store digest (`sha256(abspath)[:12]`), never the path or the
+  token. A missing or unknown token fails closed with `token_invalid`; with the
+  switch unset the shared store is unchanged.
+- Security: a blocking SAST job and `make sast` (#474). `ruff check --select S`
+  (flake8-bandit shapes) runs over `core/janus` and `scripts`, pinned once as
+  `ruff==0.17.6` in both `.github/workflows/security.yml` (job
+  `static-analysis`, no `continue-on-error`) and the `Makefile` target, so a
+  change to one side alone is a red test (`tests/test_sast_gate.py`). All 42
+  findings at the merge base are resolved: eleven `assert`s in production paths
+  became explicit `raise`s (an `assert` is stripped under `-O`), RSS parsing
+  moved to `defusedxml` so an entity-expansion feed is refused with
+  `unsafe RSS/Atom feed`, the dynamic table name in `memory/maintenance.py` is
+  double-quoted before it is interpolated, and the remaining thirty carry
+  `# noqa: S<code>  # <reason>` on the line with the reason stated (twenty-one
+  SQL, four seeded PRNG, two best-effort `except`, one token prefix, two in
+  `scripts/check-verdict.py`). The job is red-on-failure but not a required
+  context in branch protection yet; that ask is #461.
+- MCP: the two row-list resources are bounded pages that say so (#493).
+  `janus://theses` and `janus://forecasts` used to serialise the whole table;
+  they now return at most `JANUS_MCP_DEFAULT_LIMIT` rows (200 by default) in the
+  tool envelope — `{"rows", "limit", "returned", "has_more", "uri"}` — and a body
+  that came back full also carries `truncated: true` and a `hint` naming the tool
+  that pages further (`janus_thesis_list` / `janus_forecast_list`) with the
+  `offset` to pass. On a short page the `truncated` key is absent, so a reader
+  tests for the key rather than for a falsy value. The scope check still runs
+  before the bound, and two reads of one store are byte-identical.
+- MCP: bound tool inputs and outputs (#422). List results default to one page of
+  200 rows, a `limit` above 1000 (or a negative one) is refused with
+  `limit_out_of_range` naming the ceiling instead of being clamped silently, and
+  file tools (`janus_bundle_verify`, both scenario loaders) `stat` before they
+  open so an input above 8 MiB is refused with `payload_too_large` without being
+  read. `JANUS_MCP_DEFAULT_LIMIT`, `JANUS_MCP_MAX_LIMIT` and
+  `JANUS_MCP_MAX_TOOL_FILE_BYTES` raise the bounds; each is validated at load
+  and a bad value raises `LimitsConfigError` naming the variable. The bound is
+  enforced in `JanusService`, so bypassing the MCP wrapper is not a way around
+  it. `janus_as_of_query` now reports the page it applied
+  (`{"rows", "limit", "offset", "returned", "has_more"}`).
+- MCP: error payloads no longer carry absolute local paths (#423). Every
+  non-authorization failure becomes `{"error": {"code", "message",
+  "correlation_id"}}` with the configured roots and any remaining absolute path
+  token (Unix or Windows) replaced by `<path>`; the full text with the real path
+  is logged at `DEBUG` under the same correlation id. Codes are stable per
+  exception class (`bundle_input_invalid`, `path_missing`, `path_invalid`,
+  `path_denied`, `key_missing`, `internal_error`). A verifier's "not intact"
+  answer stays a verdict.
+- MCP: successful reads are audited (#424). An allowed read appends one
+  `mcp_audit` row with `decision="allowed"`, so the trail can answer "did caller
+  X read `janus://theses`" and not only "who was refused". `JANUS_MCP_AUDIT_READS`
+  (`on` by default) suppresses allowed rows only — a denial is always recorded —
+  and `janus mcp audit --decision allowed|denied|all` filters presentation while
+  keeping `--as-of` and `(recorded_at, seq)` ordering.
+- Local API: `janus serve` no longer starts open. With no credential it
+  generates a token, prints it once, and refuses `/api/*` without it; the
+  `/metrics` per-path map is capped and a 400 now carries a stable error code
+  and the `request_id`, never the exception text (#319).
+- Merge gate: the clearance tier is `max(declared label, floor(changed paths))`,
+  so editing the gate, a workflow, the merge scripts, CODEOWNERS, the Makefile or
+  a gate test forces T2 and is reported instead of silently accepted; a T2/T3
+  label replaced by `risk:T1` after the newest review on the live head is refused
+  without a row covering that head (#409).
+- Review gate: a PASS is accepted only when its `Seat-token:` hashes to the claim
+  comment's `Seat-token-sha256:` for the same seat and head; `Written-by:` is
+  attribution, not authorization, and a token is void once the head moves
+  (#399).
+- Share audit log: every append takes the log lock, and a NUL-spliced or
+  non-record line fails closed with a documented, manual recovery path instead of
+  being truncated (#398, #406).
+- Merge path: `scripts/merge-pr.sh` runs only verified copies of its five gate
+  scripts (#413). Each file is read from the contents API at `main`, compared
+  with the local blob, written to a private `mktemp -d` and executed from there
+  with `env -u PYTHONPATH python3 -s`, so a drifted rollup, verdict checker or
+  `merge_gate.py` closure refuses with `refusing to gate with a stale copy`
+  instead of printing a green merge. The run also calls `scripts/check-verdict.py`
+  before merging, re-reads the head after gating, and prints one
+  `gate script <path> blob <api-blob> sha256 <64-hex>` line per copy for the
+  merge record.
+- Share envelopes: the HMAC path now carries a signed `nonce` and a 24h
+  `expires_at` (strictly after `approved_at`), and `janus share accept` records
+  the nonce in `share_nonce` exactly once, returning `replayed` on a second use
+  — including across processes, since the nonce is the table's primary key
+  (#460). `share verify` still consumes nothing, and prints the same two lines.
+  An envelope issued before this change has no nonce and is `malformed`: it has
+  to be re-issued, not accepted once more.
+
+## [0.2.0]
+
+Release v0.2.0
+
+### Added
+
 - Observability: spans and structured logs (#57). `JANUS_TRACES=file:///path`
   writes one JSON span per stage (`demo` → `ingest`, `forecast`, `review`) with
   `run_id`, `entity_id`, `as_of`, parent/child nesting and a duration;
@@ -578,33 +646,17 @@ Release v0.2.0
   carries all three instead of only `as_of`. The fill is additive: a caller's
   scope (the demo's) keeps its own `run_id`, so existing span and metric keys are
   byte-identical.
-- Release automation (#58): a `v*` tag publishes `ghcr.io/hugoxk/janus:<tag>`
-  for `linux/amd64` and `linux/arm64` (asserted with `docker buildx imagetools
-  inspect`), runs the image's `demo` and checks the golden `Janus demo` header,
-  publishes the wheel and sdist to PyPI from a distributions-only directory with
-  OIDC trusted publishing (no long-lived token), installs the wheel and the DSH
-  plugin tarball in clean containers, and records each artifact's sha256 in the release notes. A gate
-  job refuses a mismatched tag before anything is pushed, and PyPI runs before
-  GHCR so a failed upload leaves no image tag claiming the version
-  (`docs/RELEASE.md`).
-- CLI: `janus --version` prints the same line as `janus version`, so the release
-  install check needs no subcommand.
-- dx: `scripts/check_dup_carrier.py` reports a card that two open PRs both claim
-  (#515). It reads the open PR list, takes every `Fixes #n` line
-  (case-insensitive, including the `Fixes #413, #353` continuation form and the
-  serial comma, never `Refs`; a `Fixes` line inside a fenced or indented code
-  block or an HTML comment is an example, not a claim), and prints one line per
-  collision — `n=480 n=482 fixes=#454` — exiting `1`; a clean set prints nothing
-  and exits `0`; an unreadable list — 403, bad JSON, a timeout, a truncated body
-  or a body that is not UTF-8 — exits `2` with the reason on stderr, so a failed
-  lookup never reads as clean. `--json`
-  emits `{"collisions": [{"cards": [...], "fixes": n}], "prs": m}` for a consumer.
-  It is an inspection, not a gate: it is not wired into `merge-pr.sh`,
-  `merge_gate.py`, `review_gate.py` or CI, because making it one is a gate change
-  that needs the Owner's signature.
 
 ### Fixed
 
+- Observability: a misconfigured `JANUS_TRACES` warns once and degrades instead
+  of becoming a file in the working directory — `banana` or a bare `spans.jsonl`
+  no longer creates a span file, and `otel` without the `[otel]` extra warns
+  instead of raising out of the CLI. A failure after a span opened now ends that
+  span before the null sink is installed, so a host SDK never sees a start
+  without an end. An aware `as_of`, or an ISO-8601 string carrying an offset, is
+  stamped in one sortable UTC form; a naive value is refused, never coerced. Docs enumerate the accepted forms and each refusal
+  (#400).
 - Case file determinism (#394): a settlement *realized* after `as_of` no longer
   rewrites the archive. `forecasts[].outcome_id` and `calibration`
   (`n`/Brier/ECE/log loss) now read the settlement view at the cut

@@ -16,14 +16,14 @@
   <img alt="DSH" src="https://img.shields.io/badge/DSH-plugin-3B5BFD">
   <img alt="MCP" src="https://img.shields.io/badge/MCP-server-6366f1">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache_2.0-green"></a>
-  <img alt="Status" src="https://img.shields.io/badge/status-0.2.0%20research-blue">
+  <img alt="Status" src="https://img.shields.io/badge/status-0.3.0%20research-blue">
 </p>
 
 <p align="center"><a href="README.md">English</a> | 中文</p>
 
 ---
 
-> **状态：** `v0.2.0` 研究版。point-in-time 存储（SQLite 与 PostgreSQL）、技术指标引擎、预测账本、校准服务、情景与分位数预测、复盘/反事实闭环、paper portfolio、DSH 插件、Web 控制台、42 个工具的 MCP server、point-in-time 检索索引和 9 个数据源适配器已经就位。尚未就位的是：已发布的真实市场成绩、托管多租户和公开 leaderboard。这是研究工具，不是投资建议，也不执行交易。
+> **状态：** `v0.3.0` 研究版。point-in-time 存储（SQLite 与 PostgreSQL）、技术指标引擎、预测账本、校准服务、情景与分位数预测、复盘/反事实闭环、paper portfolio、DSH 插件、Web 控制台、42 个工具的 MCP server、point-in-time 检索索引和 9 个数据源适配器已经就位。尚未就位的是：已发布的真实市场成绩、托管多租户和公开 leaderboard。这是研究工具，不是投资建议，也不执行交易。
 
 Janus 有两张脸。**Memory** 记录你相信过什么、当时知道什么、后来对不对；**Foresight** 把这份记录变成关于未来的、可校准的概率。
 
@@ -496,7 +496,7 @@ uv.lock          每个 job 安装的依赖解析结果
 
 ## 路线图
 
-历史的 50 个 issue 计划见 [docs/BACKLOG.md](docs/BACKLOG.md)。v0.2.0 发布说明见 [CHANGELOG.md](CHANGELOG.md)；v0.1.0 计划保留在 [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md)。
+历史的 50 个 issue 计划见 [docs/BACKLOG.md](docs/BACKLOG.md)。v0.3.0 发布说明见 [CHANGELOG.md](CHANGELOG.md)；v0.1.0 计划保留在 [docs/RELEASE_0.1.0.md](docs/RELEASE_0.1.0.md)。
 
 - [x] 仓库脚手架
 - [x] 领域契约与 JSON Schema
@@ -611,7 +611,7 @@ walk-forward、交易成本和明确样本，就不发布任何收益数字。
 point-in-time 正确性和校准。LLM 不是最难的部分。
 
 **能上生产吗？**
-它是 `v0.2.0` 研究版：不变量和门禁有测试覆盖，walk-forward 框架随仓库交付但只带
+它是 `v0.3.0` 研究版：不变量和门禁有测试覆盖，walk-forward 框架随仓库交付但只带
 合成夹具，还没有发布真实市场成绩。用来探索、保留可审计的研究记录，不要用来管钱。
 
 ## 发布
@@ -621,8 +621,8 @@ point-in-time 正确性和校准。LLM 不是最难的部分。
 
 ```bash
 python3 scripts/release.py --root .          # check
-python3 scripts/release.py --bump 0.2.0      # dry-run
-python3 scripts/release.py --bump 0.2.0 --write --message "..."  # apply
+python3 scripts/release.py --bump 0.3.0      # dry-run
+python3 scripts/release.py --bump 0.3.0 --write --message "..."  # apply
 make release                                  # check + wheel/sdist + DSH tarball + SBOM + manifest
 make release-image                            # local Docker image
 ```

@@ -87,7 +87,7 @@ uv run janus release sign-asym --manifest dist/MANIFEST.json \
 
 uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
   --sig-asym dist/MANIFEST.sig.rsa --public-key release-public.pem \
-  --expect-tag v0.2.0
+  --expect-tag v0.3.0
 ```
 
 The envelope is `{algorithm: "rsa-sha256", key_id, signature}`: `signature` is
@@ -111,7 +111,7 @@ re-signing the affected tags, never by editing a signature.
 
 ```sh
 uv run janus release verify --dist dist --manifest dist/MANIFEST.json \
-    --sig dist/MANIFEST.sig --expect-tag v0.2.0
+    --sig dist/MANIFEST.sig --expect-tag v0.3.0
 ```
 
 `--sig` checks the signature against the manifest bytes and reports
