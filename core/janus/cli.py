@@ -3250,7 +3250,8 @@ def audit_checkpoint(
             raise typer.BadParameter(str(exc)) from exc
         target = scheduled.out_path
     else:
-        assert out is not None
+        if out is None:
+            raise typer.BadParameter("provide exactly one of --out or --schedule")
         target = out
     stamp = _as_of_option(as_of) if as_of else None
     run_at = datetime.now(timezone.utc)
@@ -3269,7 +3270,11 @@ def audit_checkpoint(
         checkpoint = chain.checkpoint(as_of=cut)
         anchor = None
         if not dry_run:
-            assert source is not None
+            if source is None:
+                raise typer.BadParameter(
+                    "provide --key or set JANUS_AUDIT_KEY to a file holding an "
+                    "Ed25519 private key"
+                )
             anchor = sign_checkpoint(
                 checkpoint,
                 source,
