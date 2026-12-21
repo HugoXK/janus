@@ -9,6 +9,47 @@ def openapi_document() -> dict[str, Any]:
     json_response: dict[str, Any] = {"200": {"description": "JSON payload"}}
     security: list[dict[str, Any]] = [{"bearerAuth": []}]
     paths: dict[str, Any] = {
+        "/metrics": {
+            "get": {
+                "summary": (
+                    "Request counters (requests, errors, per-path counts), uptime, and "
+                    "optional latency percentile (percentile: 0<q<1) and SLO hit "
+                    "fields (slo_target: 0<t<=1)"
+                ),
+                "security": [],
+                "parameters": [
+                    {
+                        "name": "percentile",
+                        "in": "query",
+                        "required": False,
+                        "schema": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "exclusiveMaximum": 1,
+                        },
+                    },
+                    {
+                        "name": "slo_target",
+                        "in": "query",
+                        "required": False,
+                        "schema": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "maximum": 1,
+                        },
+                    },
+                ],
+                "responses": {
+                    "200": {"description": "JSON metrics payload"},
+                    "400": {
+                        "description": (
+                            "invalid_query: percentile or slo_target is non-numeric, "
+                            "empty, non-finite, or out of range"
+                        )
+                    },
+                },
+            }
+        },
         "/health": {
             "get": {
                 "summary": "Readiness and version",
@@ -18,6 +59,19 @@ def openapi_document() -> dict[str, Any]:
         "/api/diagnosis": {
             "get": {
                 "summary": "Store counts, latest visible row and panel provenance at a cut",
+                "security": security,
+                "parameters": [
+                    {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+                ],
+                "responses": json_response,
+            }
+        },
+        "/api/entities": {
+            "get": {
+                "summary": (
+                    "Entity coverage index: union of entities with observations and "
+                    "entities with visible theses, cut at as_of"
+                ),
                 "security": security,
                 "parameters": [
                     {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},

@@ -601,6 +601,24 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_feature_entry(name: str, as_of: str, version: str = "v1", require_fresh: bool = False) -> dict[str, Any]:
+        """One catalog entry at ``as_of``; unknown/deprecated/stale are typed refusals."""
+        return service.feature_entry(name, as_of, version=version, require_fresh=require_fresh)
+
+    @server.tool()
+    @_guarded
+    def janus_feature_values(entity_id: str, as_of: str, version: str = "v1", names: Optional[list[str]] = None) -> dict[str, Any]:
+        """One materialized vector at ``as_of``; same payload as ``janus features show``."""
+        return service.feature_values(entity_id, as_of, version=version, names=names)
+
+    @server.tool()
+    @_guarded
+    def janus_feature_history(entity_id: str, name: str, as_of: str, version: str = "v1", limit: Optional[int] = None, offset: int = 0) -> dict[str, Any]:
+        """One feature's newest-first history at ``as_of``, with exact pagination."""
+        return service.feature_history(entity_id, name, as_of, version=version, limit=limit, offset=offset)
+
+    @server.tool()
+    @_guarded
     def janus_retrieve_search(
         query: str,
         as_of: str,

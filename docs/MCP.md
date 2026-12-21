@@ -68,6 +68,9 @@ The default store is the configured SQLite database. Tests inject
 | `janus_consensus_revision` | `required` | Direction and size of the latest consensus revision at as_of |
 | `janus_consensus_surprise` | `required` | Score an actual result against the latest consensus estimate at as_of |
 | `janus_transcript_turns` | `required` | Point-in-time transcript turns at as_of as a bounded page (published/observed clocks, speaker and section filters) |
+| `janus_feature_entry` | `required` | One feature catalog entry (description, owner, lineage, freshness SLO and staleness) visible at an as-of time |
+| `janus_feature_values` | `required` | Materialized feature vector (features, hashes and as-of) visible at an as-of time, optionally filtered by names |
+| `janus_feature_history` | `required` | Materialization history of one feature at an as-of time, newest first, paginated by limit and offset |
 <!-- END GENERATED: mcp-tools -->
 A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
 timezone) and, when it is omitted, answers as of now. The current instant is
@@ -654,7 +657,7 @@ plugin. It is read-only:
 | --- | --- |
 | `GET /health` | Version and schema version |
 | `GET /openapi.json` | OpenAPI 3.1 contract for the local API |
-| `GET /metrics` | Request counters, error count, per-path counts, uptime |
+| `GET /metrics` | Request counters, error count, per-path counts, uptime, latency; optional `?percentile=` (finite 0<q<1) and `?slo_target=` (finite 0<t<=1) append fields, invalid/empty/out-of-range returns 400 `invalid_query` |
 | `GET /api/diagnosis` | Row counts visible at `?as_of=`, latest visible row and panel provenance |
 | `GET /api/entities` | Entity coverage index: union of entities with observations and entities with visible theses, cut at `?as_of=` |
 | `GET /api/as_of` | Observations published at or before `as_of` |
@@ -910,5 +913,13 @@ not invent data.
 - The feature catalog (`feature_catalog`, migration 20) is exposed as the
   `janus_feature_catalog` tool (`as_of` required) and the `janus://features`
   resource; both return the same payload as `janus features catalog --as-of
-  <T> --json` (entries, `hidden`, `catalog_hash`). `janus features entry` stays
-  CLI-only in this slice.
+  <T> --json` (entries, `hidden`, `catalog_hash`). `janus features entry` is
+  exposed as `janus_feature_entry` (required `as_of`) with the same payload.
+  `janus features show` is exposed as `janus_feature_values` (required `as_of`,
+  optional `names`) with the same payload; a cut with no materialized vector or
+  a requested name absent from the vector is refused as
+  `feature_not_materialized`. `janus features history` is exposed as
+  `janus_feature_history` (required `as_of`, optional `limit`/`offset`): the
+  same newest-first row objects in a paginated envelope with exact `has_more`,
+  an offset past the tail is a legal empty page, and an empty cut is refused as
+  `feature_history_not_found`.

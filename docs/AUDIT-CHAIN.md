@@ -42,7 +42,10 @@ janus audit verify --db ~/.janus/janus.db --checkpoint audit-2026-11-28.json
 
 `verify` recomputes every hash, checks sequence continuity, and compares each
 chained source row with the payload that was audited. `--require-complete` also
-scans `prediction` and `outcome` for rows that have no audit entry.
+scans `prediction` and `outcome` for rows that have no audit entry. It opens an
+existing store read-only: a missing store or one whose schema is behind the
+running build is refused with `store_unavailable` (exit 1), without creating or
+migrating the store.
 
 ## Off-machine anchors {#anchors}
 

@@ -21,6 +21,7 @@ import typer
 from janus.cli import app
 from janus.config import Settings
 from janus.data.registry import PROVIDER_KEYS, SOURCE_NAMES, SourceUnavailable, build_source
+from janus.api_schema import openapi_document
 from janus.server import PANEL_HINTS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +109,23 @@ def _registered_api_get_routes() -> set[str]:
     return routes
 
 
+def _registered_literal_get_routes() -> set[str]:
+    """Every literal ``parsed.path == "..."`` GET route, minus ``/openapi.json``."""
+
+    tree = ast.parse(SERVER.read_text(encoding="utf-8"))
+    handler = next(node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_handle_get")
+    routes: set[str] = set()
+    for node in ast.walk(handler):
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        if (isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1 and isinstance(test.ops[0], ast.Eq) and _is_parsed_path(test.left) and isinstance(test.comparators[0], ast.Constant) and isinstance(test.comparators[0].value, str)):
+            route = test.comparators[0].value
+            if route != "/openapi.json":
+                routes.add(route)
+    return routes
+
+
 def _cli_surface() -> tuple[int, int]:
     """``(groups, top-level commands)`` as ``janus --help`` prints them."""
 
@@ -192,6 +210,13 @@ def test_mcp_http_api_table_matches_registered_get_routes() -> None:
         f"documented-only={sorted(documented - registered)} "
         f"registered-only={sorted(registered - documented)}"
     )
+
+
+def test_openapi_document_lists_every_literal_get_route() -> None:
+    registered = _registered_literal_get_routes()
+    documented = set(openapi_document()["paths"])
+    assert "/metrics" in registered
+    assert registered <= documented, f"GET routes missing from openapi_document(): {sorted(registered - documented)}"
 
 
 def test_security_doc_reports_the_registered_tool_count() -> None:

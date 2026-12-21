@@ -1,0 +1,5 @@
+name = "janus_feature_values"
+scope = "read"
+as_of = "required"
+description = "Materialized feature vector (features, hashes and as-of) visible at an as-of time, optionally filtered by names"
+order = 45

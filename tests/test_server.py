@@ -383,6 +383,17 @@ def test_openapi_contract_lists_panel_routes(base_url) -> None:
     ]
 
 
+def test_openapi_contract_lists_metrics_route(base_url) -> None:
+    metrics = _get(f"{base_url}/openapi.json")["paths"]["/metrics"]["get"]
+    assert metrics.get("security", []) == [] and "bearerAuth" not in json.dumps(metrics)
+    assert all(part in metrics["summary"] for part in ("Request counters", "percentile", "slo_target"))
+    params = {item["name"]: item for item in metrics["parameters"]}
+    assert set(params) == {"percentile", "slo_target"} and all(item["in"] == "query" for item in params.values())
+    assert params["percentile"]["schema"] == {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}
+    assert params["slo_target"]["schema"] == {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+    assert set(metrics["responses"]) >= {"200", "400"} and "invalid_query" in metrics["responses"]["400"]["description"]
+
+
 def _assert_token_contract(token: str) -> None:
     store = JanusStore(":memory:")
     server = make_server(store, port=0, token=token)

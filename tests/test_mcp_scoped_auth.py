@@ -573,6 +573,15 @@ READ_INVOCATIONS = {
     "janus_source_citation": lambda service: service.source_citation("obs-1"),
     "janus_provenance_trace": lambda service: service.provenance_trace("obs-1"),
     "janus_feature_catalog": lambda service: service.feature_catalog(_READ_AS_OF),
+    "janus_feature_entry": lambda service: service.feature_entry(
+        "missing", _READ_AS_OF
+    ),
+    "janus_feature_values": lambda service: service.feature_values(
+        "ACME", _READ_AS_OF
+    ),
+    "janus_feature_history": lambda service: service.feature_history(
+        "ACME", "momentum", _READ_AS_OF
+    ),
     "janus_retrieve_search": lambda service: service.retrieve_search(
         "guidance", _READ_AS_OF
     ),
