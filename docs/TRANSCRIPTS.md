@@ -76,10 +76,15 @@ an empty identifier or filter, or a naive/unparseable `as_of` is refused with
 `transcript_input_invalid` before any query runs.
 
 The result is a bounded page: `{"entity_id", "requested_as_of", "mode", "rows",
-"limit", "offset", "returned", "has_more"}`, where `rows` are
-`TranscriptTurn.to_dict()` unchanged — the same shape as `janus transcript
-turns --json`, so `rows` equals the CLI list sliced to `[offset:offset+limit]`.
-An omitted `limit` is the configured page (200 by default) and an out-of-range
+"limit", "offset", "returned", "has_more", "provenance"}`, where `rows` are
+`TranscriptTurn.to_dict()` passed through the served-text boundary
+(`core/janus/mcp/text.py`, see `docs/MCP.md`): format controls in stored
+strings (at least `text`, `section`, `speaker`, `role`, `locator`) become
+`U+FFFD`, long
+fields are capped and named in `truncated_fields`, and `provenance` is
+`"stored"`. The CLI list itself is unchanged, stored bytes stay untouched, and
+pagination is the same slice of the core list. An omitted `limit` is the
+configured page (200 by default) and an out-of-range
 `limit` or negative `offset` is refused with `limit_out_of_range` /
 `offset_out_of_range`, never clamped. `has_more` says whether another page
 exists for the same cut and filters.
@@ -87,8 +92,8 @@ exists for the same cut and filters.
 A missing transcript at the cut is `transcript_not_found` (the CLI exits 1);
 a filter that matches nothing inside a visible call is a legitimate empty page
 with `returned: 0`. The tool is read-only, requires the `read` scope, writes
-nothing and takes no path argument. Text is served as stored: ingest trims
-surrounding whitespace, and the MCP path does not truncate or rewrite it.
+nothing and takes no path argument. Ingest still trims surrounding whitespace;
+only the served copy is scrubbed and capped, never the stored transcript.
 
 ## Pruning transcripts
 

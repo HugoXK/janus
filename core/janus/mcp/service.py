@@ -790,10 +790,10 @@ class JanusService:
         """Score ``actual`` against the latest consensus estimate at ``as_of``.
 
         Mirrors ``janus consensus surprise --json``: one call to
-        ``analysis.consensus.surprise()`` with the same clocks, returning
-        ``Surprise.to_dict()`` unchanged. Inputs are validated here so a bool,
-        string, NaN or Infinity never reaches the arithmetic and a naive or
-        unparseable ``as_of`` is refused by name
+        ``analysis.consensus.surprise()`` with the same clocks, served through
+        the served-text layer with ``provenance: computed``. Inputs are
+        validated here so a bool, string, NaN or Infinity never reaches the
+        arithmetic and a naive or unparseable ``as_of`` is refused by name
         (``consensus_input_invalid``). ``mode`` is ``published`` (what the
         world knew) or ``observed`` (what this system had ingested).
         """
