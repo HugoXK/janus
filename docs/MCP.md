@@ -64,6 +64,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_feature_catalog` | `required` | Feature catalog (entries, hidden count and catalog_hash) visible at an as-of time |
 | `janus_retrieve_search` | `required` | Search the point-in-time retrieval index for citable chunks visible at as_of |
 | `janus_retrieve_cite` | `required` | Cite the exact span of one retrieval chunk visible at as_of |
+| `janus_consensus_surprise` | `required` | Score an actual result against the latest consensus estimate at as_of |
 <!-- END GENERATED: mcp-tools -->
 A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
 timezone) and, when it is omitted, answers as of now. The current instant is

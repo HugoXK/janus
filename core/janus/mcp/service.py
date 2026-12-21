@@ -366,6 +366,22 @@ class RetrievalToolError(ValueError):
         self.code = code
 
 
+class ConsensusToolError(ValueError):
+    """A consensus MCP tool refused for a stable, documented reason (#935).
+
+    ``consensus_input_invalid`` covers naive/unparseable ``as_of``, an unknown
+    ``mode``/``kind``, empty identifiers and a non-finite or non-numeric
+    ``actual``; ``consensus_not_found`` is the empty read and
+    ``consensus_ambiguous`` the same-instant contradiction. Mirrors
+    ``RetrievalToolError`` so the MCP boundary reports the code instead of
+    ``internal_error``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def _dump(model: Any) -> dict[str, Any]:
     """A model as JSON, with each string leaf scrubbed of format controls.
 
@@ -739,6 +755,98 @@ class JanusService:
         citation = index.citation(chunk_id).to_dict()
         citation["requested_as_of"] = stamp.isoformat()
         return citation
+
+    # ------------------------------------------------------------------
+    # Consensus surprise (#935)
+    # ------------------------------------------------------------------
+    def consensus_surprise(
+        self,
+        entity_id: str,
+        metric: str,
+        period: str,
+        actual: Any,
+        as_of: str | datetime,
+        kind: str = "estimate",
+        mode: str = "published",
+    ) -> dict[str, Any]:
+        """Score ``actual`` against the latest consensus estimate at ``as_of``.
+
+        Mirrors ``janus consensus surprise --json``: one call to
+        ``analysis.consensus.surprise()`` with the same clocks, returning
+        ``Surprise.to_dict()`` unchanged. Inputs are validated here so a bool,
+        string, NaN or Infinity never reaches the arithmetic and a naive or
+        unparseable ``as_of`` is refused by name
+        (``consensus_input_invalid``). ``mode`` is ``published`` (what the
+        world knew) or ``observed`` (what this system had ingested).
+        """
+
+        self.require_read("janus_consensus_surprise")
+        from ..analysis.consensus import (
+            ConsensusAmbiguousError,
+            ConsensusFormatError,
+            ConsensusNotFoundError,
+            ConsensusStore,
+            surprise,
+        )
+
+        if not isinstance(as_of, (str, datetime)):
+            raise ConsensusToolError(
+                "consensus_input_invalid",
+                "as_of must be an ISO 8601 timestamp with a timezone",
+            )
+        try:
+            stamp = _strict_time(as_of)
+        except ValueError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        if mode not in ("published", "observed"):
+            raise ConsensusToolError(
+                "consensus_input_invalid", "mode must be 'published' or 'observed'"
+            )
+        if kind not in ("estimate", "guidance"):
+            raise ConsensusToolError(
+                "consensus_input_invalid", "kind must be 'estimate' or 'guidance'"
+            )
+        for name, value in (
+            ("entity_id", entity_id),
+            ("metric", metric),
+            ("period", period),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ConsensusToolError(
+                    "consensus_input_invalid", f"{name} must be a non-empty string"
+                )
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+            raise ConsensusToolError(
+                "consensus_input_invalid", "actual must be a finite number"
+            )
+        try:
+            numeric = float(actual)
+        except (OverflowError, ValueError, TypeError) as exc:
+            raise ConsensusToolError(
+                "consensus_input_invalid", "actual must be a finite number"
+            ) from exc
+        if not math.isfinite(numeric):
+            raise ConsensusToolError(
+                "consensus_input_invalid", "actual must be a finite number"
+            )
+        try:
+            result = surprise(
+                ConsensusStore(self.store),
+                entity_id,
+                as_of=stamp,
+                metric=metric,
+                period=period,
+                actual=numeric,
+                kind=kind,
+                mode=mode,
+            )
+        except ConsensusNotFoundError as exc:
+            raise ConsensusToolError("consensus_not_found", str(exc)) from exc
+        except ConsensusAmbiguousError as exc:
+            raise ConsensusToolError("consensus_ambiguous", str(exc)) from exc
+        except ConsensusFormatError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        return result.to_dict()
 
     def list_theses(
         self,

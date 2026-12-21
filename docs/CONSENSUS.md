@@ -105,6 +105,20 @@ assumed UTC, an unknown mode is a usage error, and an empty result on the chosen
 clock exits 1; the message names the clock when the timestamp is the reason,
 and the filters that excluded the data when the data was there.
 
+## MCP read path
+
+`janus_consensus_surprise` exposes the same read as a read-scope MCP tool:
+`janus_consensus_surprise(entity_id, metric, period, actual, as_of, kind="estimate", mode="published")`.
+It calls `surprise()` directly and returns `Surprise.to_dict()` unchanged — the
+same fields as `janus consensus surprise --json`. `as_of` is required and
+timezone-aware, `mode` is `published` or `observed`, and `actual` must be a
+finite number: a bool, string, NaN or Infinity is refused before any arithmetic
+runs. Failures use stable codes: `consensus_input_invalid` for those inputs,
+unknown `mode`/`kind` and empty identifiers; `consensus_not_found` for a key
+with no consensus at the cut; and `consensus_ambiguous` when points disagree on
+the same clock stamp. The tool is read-only, requires the `read` scope, writes
+nothing and takes no path argument.
+
 ## Ties are refused, not decided by a hash
 
 Two snapshots can be published at the same instant and disagree about the same
