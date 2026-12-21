@@ -27,7 +27,7 @@
 > **Status:** `v0.3.0` research release. The point-in-time store (SQLite and
 > PostgreSQL), indicator engine, prediction ledger, calibration service,
 > scenario and quantile forecasts, review/counterfactual loop, paper portfolio,
-> DSH plugin, web console, 45-tool MCP server, point-in-time retrieval index,
+> DSH plugin, web console, 46-tool MCP server, point-in-time retrieval index,
 > and 9 source adapters are in place. Not in place: a published real-market
 > result, hosted tenancy, and a public leaderboard. This is research tooling:
 > not investment advice, and it does not execute trades.
@@ -222,7 +222,7 @@ matches a taste profile. The numbers are a smoke test, not a benchmark.
 | **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, rule-based and HMM regime, sector RRG, fundamentals with accruals and cash conversion, factors, events, liquidity/capacity, VaR/CVaR and stress, covariance shrinkage, options, sentiment, transcripts, feature store, dashboard contracts | Change-point regime, deeper fundamental models |
 | **Review** | Debrief, attribution, counterfactual replay, persona tournaments, held-out persona evolution | Narrative debriefs |
 | **Taste** | 10-question profile, master priors, persona-conditioned evidence ranking, AgentDescent proposer behind the held-out gate | — |
-| **Interface** | CLI command surface (see `janus --help`), MCP server (45 tools), DSH plugin panels/commands/cron and installable PWA, no-build web console, team workspace with approvals, signed sharing, bounded read-only agent plans | Hosted/multi-user surface, deeper mobile polish |
+| **Interface** | CLI command surface (see `janus --help`), MCP server (46 tools), DSH plugin panels/commands/cron and installable PWA, no-build web console, team workspace with approvals, signed sharing, bounded read-only agent plans | Hosted/multi-user surface, deeper mobile polish |
 | **Evaluation** | BeliefBench runner, FinanceBench/FinBen/StockBench/InvestorBench adapters, leakage fuzz, metrics, baselines, versioned packs, signed leaderboard, prices-only walk-forward report harness | Operator-published real-data report, public leaderboard |
 | **Data** | Tiingo, yfinance (daily and intraday), AkShare, Tushare, BaoStock, SEC EDGAR, FRED / ALFRED, GDELT and GKG, RSS, scheduler with a poll plan, data quality, cache, blob store, trading calendars, point-in-time FX, per-source licence entitlements | Options/sentiment/transcript collectors |
 

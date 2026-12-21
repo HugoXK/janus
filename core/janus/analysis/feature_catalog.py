@@ -50,21 +50,31 @@ class CatalogError(ValueError):
 class CatalogInputError(CatalogError):
     """A field is missing, empty, of the wrong type, or not timezone-aware."""
 
+    code = "feature_input_invalid"
+
 
 class UnknownFeature(CatalogError):
     """No row for this name is visible at the requested clock."""
+
+    code = "feature_unknown"
 
 
 class UnknownVersion(CatalogError):
     """The name is visible, but not the requested version."""
 
+    code = "feature_version_unknown"
+
 
 class DeprecatedFeature(CatalogError):
     """The row is deprecated at or before the requested clock."""
 
+    code = "feature_deprecated"
+
 
 class StaleFeature(CatalogError):
     """``require_fresh`` was asked for and the feature is older than its SLO."""
+
+    code = "feature_stale"
 
 
 class CatalogConflict(CatalogError):

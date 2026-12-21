@@ -397,6 +397,43 @@ class TranscriptToolError(ValueError):
         self.code = code
 
 
+class FeatureToolError(ValueError):
+    """A feature MCP tool refused for a stable, documented reason (#965).
+
+    ``feature_input_invalid`` covers naive/unparseable ``as_of`` and empty or
+    non-string identifiers. Catalog refusals keep their own ``code`` class
+    attributes (``feature_unknown``, ``feature_version_unknown``,
+    ``feature_deprecated``, ``feature_stale``) so the MCP boundary reports the
+    code instead of ``internal_error``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _feature_time(value: str | datetime) -> datetime:
+    """Required timezone-aware cut for the feature read tools (#965)."""
+
+    if not isinstance(value, (str, datetime)):
+        raise FeatureToolError(
+            "feature_input_invalid",
+            "as_of must be an ISO 8601 timestamp with a timezone",
+        )
+    try:
+        return _strict_time(value)
+    except ValueError as exc:
+        raise FeatureToolError("feature_input_invalid", str(exc)) from exc
+
+
+def _feature_text(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise FeatureToolError(
+            "feature_input_invalid", f"{label} must be a non-empty string"
+        )
+    return value
+
+
 def _dump(model: Any) -> dict[str, Any]:
     """A model as JSON, with each string leaf scrubbed of format controls.
 
@@ -669,7 +706,35 @@ class JanusService:
         self.require_read("janus_feature_catalog")
         from ..analysis.feature_catalog import FeatureCatalog
 
-        return FeatureCatalog(self.store).catalog(_strict_time(as_of))
+        return FeatureCatalog(self.store).catalog(_feature_time(as_of))
+
+    def feature_entry(
+        self,
+        name: str,
+        as_of: str | datetime,
+        version: str = "v1",
+        require_fresh: bool = False,
+    ) -> dict[str, Any]:
+        """One catalog entry at the required, timezone-aware cut (#965).
+
+        The visibility, deprecation and staleness rules come from
+        ``FeatureCatalog.show()``; this wrapper validates the identifiers and
+        the cut and lets the catalog's typed refusals carry their stable codes.
+        The payload is the same object ``janus features entry --json`` prints.
+        """
+
+        self.require_read("janus_feature_entry")
+        from ..analysis.feature_catalog import FeatureCatalog
+
+        entry_name = _feature_text(name, "name")
+        entry_version = _feature_text(version, "version")
+        stamp = _feature_time(as_of)
+        return FeatureCatalog(self.store).show(
+            entry_name,
+            stamp,
+            version=entry_version,
+            require_fresh=require_fresh,
+        )
 
     # ------------------------------------------------------------------
     # Point-in-time retrieval (#923)

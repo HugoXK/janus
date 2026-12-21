@@ -601,6 +601,23 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_feature_entry(
+        name: str,
+        as_of: str,
+        version: str = "v1",
+        require_fresh: bool = False,
+    ) -> dict[str, Any]:
+        """One catalog entry at the required, timezone-aware ``as_of``.
+
+        Unknown name/version, deprecated and stale (under ``require_fresh``)
+        are typed refusals; the payload matches ``janus features entry --json``.
+        """
+        return service.feature_entry(
+            name, as_of, version=version, require_fresh=require_fresh
+        )
+
+    @server.tool()
+    @_guarded
     def janus_retrieve_search(
         query: str,
         as_of: str,

@@ -68,6 +68,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_consensus_revision` | `required` | Direction and size of the latest consensus revision at as_of |
 | `janus_consensus_surprise` | `required` | Score an actual result against the latest consensus estimate at as_of |
 | `janus_transcript_turns` | `required` | Point-in-time transcript turns at as_of as a bounded page (published/observed clocks, speaker and section filters) |
+| `janus_feature_entry` | `required` | One feature catalog entry (description, owner, lineage, freshness SLO and staleness) visible at an as-of time |
 <!-- END GENERATED: mcp-tools -->
 A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
 timezone) and, when it is omitted, answers as of now. The current instant is
@@ -905,5 +906,6 @@ not invent data.
 - The feature catalog (`feature_catalog`, migration 20) is exposed as the
   `janus_feature_catalog` tool (`as_of` required) and the `janus://features`
   resource; both return the same payload as `janus features catalog --as-of
-  <T> --json` (entries, `hidden`, `catalog_hash`). `janus features entry` stays
-  CLI-only in this slice.
+  <T> --json` (entries, `hidden`, `catalog_hash`). `janus features entry` is
+  exposed as `janus_feature_entry` (required `as_of`) with the same payload;
+  `janus features show` and `history` stay CLI-only in this slice.

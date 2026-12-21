@@ -23,7 +23,7 @@
 
 ---
 
-> **状态：** `v0.3.0` 研究版。point-in-time 存储（SQLite 与 PostgreSQL）、技术指标引擎、预测账本、校准服务、情景与分位数预测、复盘/反事实闭环、paper portfolio、DSH 插件、Web 控制台、45 个工具的 MCP server、point-in-time 检索索引和 9 个数据源适配器已经就位。尚未就位的是：已发布的真实市场成绩、托管多租户和公开 leaderboard。这是研究工具，不是投资建议，也不执行交易。
+> **状态：** `v0.3.0` 研究版。point-in-time 存储（SQLite 与 PostgreSQL）、技术指标引擎、预测账本、校准服务、情景与分位数预测、复盘/反事实闭环、paper portfolio、DSH 插件、Web 控制台、46 个工具的 MCP server、point-in-time 检索索引和 9 个数据源适配器已经就位。尚未就位的是：已发布的真实市场成绩、托管多租户和公开 leaderboard。这是研究工具，不是投资建议，也不执行交易。
 
 Janus 有两张脸。**Memory** 记录你相信过什么、当时知道什么、后来对不对；**Foresight** 把这份记录变成关于未来的、可校准的概率。
 
@@ -193,7 +193,7 @@ Demo 会展示：20 条可见观察、排除一条未来数据、计算 RSI、�
 | **Analysis** | RSI/MACD/ATR/Bollinger/OBV、宽度、规则与 HMM regime、行业 RRG、含应计与现金转换的基本面、因子、事件、流动性/容量、VaR/CVaR 与压力测试、协方差收缩、期权、情绪、transcript、feature store、dashboard contracts | 变点 regime、更深的基本面模型 |
 | **Review** | 复盘、归因、反事实重放、人设 tournament、hold-out 人设进化 | 叙事化复盘 |
 | **Taste** | 10 题 profile、大师先验、人设条件证据排序、hold-out 门后的 AgentDescent proposer | — |
-| **Interface** | CLI 命令面（见 `janus --help`）、MCP server（45 个工具）、DSH 插件 panel/command/cron 与可安装的 PWA、无构建 Web 控制台、带审批的团队工作区、签名分享、有界只读 agent 计划 | 托管/多用户界面、更深的移动端打磨 |
+| **Interface** | CLI 命令面（见 `janus --help`）、MCP server（46 个工具）、DSH 插件 panel/command/cron 与可安装的 PWA、无构建 Web 控制台、带审批的团队工作区、签名分享、有界只读 agent 计划 | 托管/多用户界面、更深的移动端打磨 |
 | **Evaluation** | BeliefBench runner、FinanceBench/FinBen/StockBench/InvestorBench 适配器、leakage fuzz、指标、baselines、版本化 pack、签名 leaderboard、纯价格 walk-forward 报告框架 | 由操作者发布的真实数据报告、公开 leaderboard |
 | **Data** | Tiingo、yfinance（日线与盘中）、AkShare、Tushare、BaoStock、SEC EDGAR、FRED / ALFRED、GDELT 与 GKG、RSS、带轮询计划的 scheduler、data quality、cache、blob store、交易日历、point-in-time 汇率、按源授权窗口 | 期权/情绪/transcript 采集 |
 

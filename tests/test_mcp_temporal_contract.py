@@ -72,7 +72,7 @@ def assert_contract_matches_wrappers(
 
 def test_every_tool_states_a_known_temporal_contract() -> None:
     registry = load_registry()
-    assert len(registry.tools) == 45
+    assert len(registry.tools) == 46
     for tool in registry.tools:
         assert tool.as_of in AS_OF_VALUES, tool.name
         if tool.as_of == "none":

@@ -1,0 +1,5 @@
+name = "janus_feature_entry"
+scope = "read"
+as_of = "required"
+description = "One feature catalog entry (description, owner, lineage, freshness SLO and staleness) visible at an as-of time"
+order = 44

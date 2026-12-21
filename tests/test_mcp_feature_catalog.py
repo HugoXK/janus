@@ -167,4 +167,5 @@ def test_an_unusable_as_of_is_a_named_refusal(value: str) -> None:
     assert "as_of" in str(excinfo.value)
 
     payload = _call(_server(store), "janus_feature_catalog", as_of=value)
+    assert payload["error"]["code"] == "feature_input_invalid"
     assert payload["error"]["message"].startswith("as_of")
