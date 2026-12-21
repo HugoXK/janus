@@ -13,6 +13,7 @@ from pathlib import Path
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$")
 PYPROJECT_VERSION = re.compile(r'(?m)^version\s*=\s*"([^"]+)"')
 INIT_VERSION = re.compile(r'(?m)^__version__\s*=\s*"([^"]+)"')
+UV_LOCK_VERSION = re.compile(r'^(\s*version\s*=\s*")[^"]*(")')
 
 
 DISTRIBUTION_SUFFIXES = (".whl", ".tar.gz")
@@ -105,8 +106,42 @@ def bump_version(
             else:
                 payload["version"] = version
             path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _update_uv_lock(root, version)
         _update_changelog(root / "CHANGELOG.md", version, changelog_message)
     return changes
+
+
+def _update_uv_lock(root: Path, version: str) -> None:
+    """Keep the `uv.lock` root package version in step with the release.
+
+    `--locked` rejects a lock whose editable root package still carries the
+    previous version. Only that root entry is rewritten; a dependency with the
+    same distribution name must keep its own version.
+    """
+
+    path = root / "uv.lock"
+    if not path.exists():
+        return
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    starts = [index for index, line in enumerate(lines) if line.strip() == "[[package]]"]
+    ends = starts[1:] + [len(lines)] if starts else []
+    for start, end in zip(starts, ends):
+        if not any(
+            line.strip() == 'source = { editable = "." }' for line in lines[start:end]
+        ):
+            continue
+        for index in range(start, end):
+            replaced, count = UV_LOCK_VERSION.subn(
+                lambda match: f'{match.group(1)}{version}{match.group(2)}',
+                lines[index],
+                count=1,
+            )
+            if count:
+                lines[index] = replaced
+                path.write_text("".join(lines), encoding="utf-8")
+                return
+        break
+    raise ValueError(f"could not find root package version in {path}")
 
 
 def _update_changelog(path: Path, version: str, message: str) -> None:
