@@ -779,6 +779,45 @@ MIGRATIONS: list[Migration] = [
             ON fx_rate(base, quote, as_of);
         """,
     ),
+    Migration(
+        version=25,
+        name="feature_promotion",
+        sql="""
+        -- Promotion is an append-only decision ledger, not a live pointer to a
+        -- "current" feature version: the same (feature, version, as_of) can be
+        -- recorded once, a replay with the same policy and drift hashes is
+        -- idempotent, and a different verdict at that key is a conflict rather
+        -- than an overwrite (#929).
+        CREATE TABLE IF NOT EXISTS feature_promotion (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            feature       TEXT NOT NULL,
+            version       TEXT NOT NULL,
+            decision      TEXT NOT NULL,
+            as_of         TEXT NOT NULL,
+            policy_path   TEXT NOT NULL,
+            policy_sha256 TEXT NOT NULL,
+            drift_hash    TEXT NOT NULL,
+            recorded_at   TEXT NOT NULL,
+            record_hash   TEXT NOT NULL,
+            UNIQUE (feature, version, as_of)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_feature_promotion_asof
+            ON feature_promotion(as_of, feature, version);
+
+        CREATE TRIGGER IF NOT EXISTS trg_feature_promotion_no_update
+        BEFORE UPDATE ON feature_promotion
+        BEGIN
+            SELECT RAISE(ABORT, 'feature_promotion is append-only');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_feature_promotion_no_delete
+        BEFORE DELETE ON feature_promotion
+        BEGIN
+            SELECT RAISE(ABORT, 'feature_promotion is append-only');
+        END;
+        """,
+    ),
 ]
 
 LATEST_VERSION = max(migration.version for migration in MIGRATIONS)

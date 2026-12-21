@@ -30,6 +30,8 @@ module that is present in the tree but missing here.
 
 ::: janus.analysis.feature_catalog
 
+::: janus.analysis.feature_promotion
+
 ::: janus.analysis.feature_store
 
 ::: janus.analysis.features
