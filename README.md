@@ -532,15 +532,15 @@ groups and 20 top-level commands.
 
 ## Data sources
 
-9 adapters ship and are reachable through `janus ingest --source`; 4 need
-a credential and 5 need none. Free by default — respect every provider's
+9 adapters ship and are reachable through `janus ingest --source`; 3 need
+a credential and 6 need none. Free by default — respect every provider's
 terms of service and do not redistribute licensed data.
 
 | Need | Shipped sources | Credential | Notes |
 | --- | --- | --- | --- |
 | Prices, US | `tiingo`, `yfinance` | `TIINGO_API_KEY` for Tiingo | yfinance is unofficial and can break; `--interval` reads intraday bars |
 | Prices, China / HK | `akshare`, `tushare`, `baostock` | `TUSHARE_TOKEN` for Tushare | AkShare and BaoStock need none; an HK ticker resolves its own market and currency |
-| Fundamentals / filings | `sec_edgar` | `SEC_USER_AGENT` | SEC is authoritative; a restatement keeps the as-filed fact |
+| Fundamentals / filings | `sec_edgar` | `SEC_USER_AGENT` (optional) | SEC is authoritative; a restatement keeps the as-filed fact; an unset agent falls back to a default User-Agent |
 | Macro | `fred` | `FRED_API_KEY` | `--vintage` reads the ALFRED point-in-time series |
 | News / events | `gdelt`, `rss` | none | GDELT is noisy and ships a GKG adapter; RSS needs `--feed` and revalidates with conditional GET |
 
@@ -674,7 +674,9 @@ published without a walk-forward run, transaction costs, and a stated sample.
 - Local-first by default; SQLite at `~/.janus/janus.db`, or the PostgreSQL DSN
   you name in `JANUS_DSN`.
 - The local API refuses to serve without a credential: `janus serve` generates
-  one, and the only opt-out is an explicit loopback-only flag.
+  one (or takes `JANUS_API_TOKEN` / `--team-tokens`); the only unauthenticated
+  path is the in-process `allow_unauthenticated=True` option, which is refused
+  for non-loopback hosts and exists for loopback-only tests.
 - An MCP caller without a valid token is refused with `token_invalid`; each
   caller writes to its own store, and every allowed read is audited.
 - The audit chain is tamper-evident, its checkpoints can be signed with Ed25519,

@@ -181,7 +181,6 @@ Janus 是罗马神话里的门神、过渡之神、开端与终结之神，**Jan
 | 每周发布规划器可离线分配下一个版本 | `tests/test_weekly_release.py`、`scripts/weekly_release.py` |
 | 发布清单是确定性的、可签名的，并从 `uv.lock` 解析组件 | `tests/test_release_manifest.py`、`tests/test_release_asym.py`、`tests/test_sbom_lock.py` |
 | 判断、预测与结果字段静态加密；轮换与退役中断后可续跑 | `tests/test_encryption_at_rest.py`、`janus keys` |
-| --- | --- |
 
 Demo 会展示：20 条可见观察、排除一条未来数据、计算 RSI、记录并结算一个预测、在一个玩具样本上计算 Brier / ECE、匹配一个人设。数字只是冒烟测试，不是 benchmark。
 
@@ -439,14 +438,14 @@ janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
 
 ## 数据源
 
-仓库交付 9 个适配器，都可通过 `janus ingest --source` 调用；其中 4 个需要凭证，
-5 个不需要。默认免费——遵守每个数据源的服务条款，不要转售数据。
+仓库交付 9 个适配器，都可通过 `janus ingest --source` 调用；其中 3 个需要凭证，
+6 个不需要。默认免费——遵守每个数据源的服务条款，不要转售数据。
 
 | 需要 | 已交付的数据源 | 凭证 | 注意 |
 | --- | --- | --- | --- |
 | 行情（美股） | `tiingo`、`yfinance` | Tiingo 需要 `TIINGO_API_KEY` | yfinance 非官方，会断；`--interval` 可读盘中 bar |
 | 行情（中国 / 港股） | `akshare`、`tushare`、`baostock` | Tushare 需要 `TUSHARE_TOKEN` | AkShare 与 BaoStock 不需要凭证；港股代码会解析出自己的市场与货币 |
-| 基本面 / 公告 | `sec_edgar` | `SEC_USER_AGENT` | SEC 最权威；重述不会覆盖 as-filed 事实 |
+| 基本面 / 公告 | `sec_edgar` | `SEC_USER_AGENT`（可选） | SEC 最权威；重述不会覆盖 as-filed 事实；未设置时使用默认 User-Agent |
 | 宏观 | `fred` | `FRED_API_KEY` | `--vintage` 读取 ALFRED 的 point-in-time 序列 |
 | 新闻 / 事件 | `gdelt`、`rss` | 无 | GDELT 噪声大，并带 GKG 适配器；RSS 需要 `--feed`，并用条件 GET 复验 |
 
@@ -573,7 +572,7 @@ walk-forward、交易成本和明确样本，就不发布任何收益数字。
 ## 安全与隐私
 
 - 默认本地优先；SQLite 存在 `~/.janus/janus.db`，或使用你在 `JANUS_DSN` 里指定的 PostgreSQL DSN。
-- 本地 API 没有凭证就不提供服务：`janus serve` 会自己生成一个，唯一的例外是显式的仅回环开关。
+- 本地 API 没有凭证就不提供服务：`janus serve` 会自己生成一个（或读取 `JANUS_API_TOKEN` / `--team-tokens`）；唯一的免认证路径是进程内的 `allow_unauthenticated=True` 选项，它拒绝非回环主机，只用于仅回环的测试。
 - 没有有效 token 的 MCP 调用方会以 `token_invalid` 被拒绝；每个调用方写自己的库，每一次被放行的读取都会留审计。
 - 审计链防篡改，检查点可用 Ed25519 签名，`janus team audit` 把每个调用方库的审计轨迹投影成一份导出。
 - 不保存券商凭证，不执行交易，不碰真钱。
