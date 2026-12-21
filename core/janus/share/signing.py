@@ -97,6 +97,36 @@ def _revoked_key_id_set(revoked_key_ids: Any) -> frozenset[str]:
     return frozenset(values)
 
 
+def _revoked_fingerprint_set(revoked_fingerprints: Any) -> frozenset[str]:
+    """Validate the caller-supplied revoked signer fingerprints for bundles (#931).
+
+    ``None`` means no revocation input. Each element must be a canonical
+    fingerprint: exactly ``FINGERPRINT_HEX_LENGTH`` lowercase hex characters, the
+    form :meth:`Identity.fingerprint` emits. A bare string or a malformed or
+    non-string element is refused rather than guessed at.
+    """
+
+    if revoked_fingerprints is None:
+        return frozenset()
+    if isinstance(revoked_fingerprints, (str, bytes)):
+        raise ValueError("revoked_fingerprints must be a collection of signer fingerprints")
+    try:
+        values = list(revoked_fingerprints)
+    except TypeError as exc:
+        raise ValueError("revoked_fingerprints must be a collection of signer fingerprints") from exc
+    for value in values:
+        if (
+            not isinstance(value, str)
+            or len(value) != FINGERPRINT_HEX_LENGTH
+            or any(char not in "0123456789abcdef" for char in value)
+        ):
+            raise ValueError(
+                "revoked_fingerprints must contain only "
+                f"{FINGERPRINT_HEX_LENGTH}-character lowercase hex fingerprints"
+            )
+    return frozenset(values)
+
+
 class ShareSigner:
     """Sign a share envelope with the local bot-social identity.
 
@@ -383,6 +413,7 @@ def verify_bundle(
     trusted: Mapping[str, bytes | str],
     *,
     now: datetime | None = None,
+    revoked_fingerprints: Any = None,
 ) -> Verdict:
     """Structure, signature, recomputed snapshot, sender invariants, then expiry.
 
@@ -403,8 +434,15 @@ def verify_bundle(
     the sender truncates to the second. A ``+00:00`` suffix, another offset, or
     any fractional part (``.000Z`` included) is ``malformed`` and names the
     offending field, so an external sender knows the form to emit.
+
+    ``revoked_fingerprints`` names signer fingerprints the receiver refuses. It is
+    validated up front and checked after the structure, trusted lookup, signature
+    and payload/sender invariant checks and before the expiry check: a forged
+    signature stays ``invalid_signature``, an untrusted signer stays
+    ``unknown_signer``, and a revoked+expired bundle is ``revoked``.
     """
 
+    revoked = _revoked_fingerprint_set(revoked_fingerprints)
     if isinstance(signed, Mapping):
         try:
             bundle = _signed_from_mapping(signed)
@@ -554,6 +592,8 @@ def verify_bundle(
             )
         except (TypeError, ValueError) as exc:
             return Verdict("malformed", f"{name} is not an ISO timestamp: {exc}")
+    if fingerprint in revoked:
+        return Verdict("revoked", f"signer fingerprint {fingerprint} is revoked")
     expires_at = parsed["expires_at"]
     moment = now if now is not None else datetime.now(timezone.utc)
     if moment.tzinfo is None or moment.utcoffset() is None:
