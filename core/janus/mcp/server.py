@@ -601,62 +601,21 @@ def build_server(
 
     @server.tool()
     @_guarded
-    def janus_feature_entry(
-        name: str,
-        as_of: str,
-        version: str = "v1",
-        require_fresh: bool = False,
-    ) -> dict[str, Any]:
-        """One catalog entry at the required, timezone-aware ``as_of``.
-
-        Unknown name/version, deprecated and stale (under ``require_fresh``)
-        are typed refusals; the payload matches ``janus features entry --json``.
-        """
-        return service.feature_entry(
-            name, as_of, version=version, require_fresh=require_fresh
-        )
+    def janus_feature_entry(name: str, as_of: str, version: str = "v1", require_fresh: bool = False) -> dict[str, Any]:
+        """One catalog entry at ``as_of``; unknown/deprecated/stale are typed refusals."""
+        return service.feature_entry(name, as_of, version=version, require_fresh=require_fresh)
 
     @server.tool()
     @_guarded
-    def janus_feature_values(
-        entity_id: str,
-        as_of: str,
-        version: str = "v1",
-        names: Optional[list[str]] = None,
-    ) -> dict[str, Any]:
-        """One materialized feature vector at the required, timezone-aware ``as_of``.
-
-        The payload matches ``janus features show --json``; a missing vector or
-        an absent requested name is a typed ``feature_not_materialized`` refusal.
-        """
-        return service.feature_values(
-            entity_id, as_of, version=version, names=names
-        )
+    def janus_feature_values(entity_id: str, as_of: str, version: str = "v1", names: Optional[list[str]] = None) -> dict[str, Any]:
+        """One materialized vector at ``as_of``; same payload as ``janus features show``."""
+        return service.feature_values(entity_id, as_of, version=version, names=names)
 
     @server.tool()
     @_guarded
-    def janus_feature_history(
-        entity_id: str,
-        name: str,
-        as_of: str,
-        version: str = "v1",
-        limit: Optional[int] = None,
-        offset: int = 0,
-    ) -> dict[str, Any]:
-        """One feature's materialization history at the required ``as_of``.
-
-        Newest first, with exact ``has_more`` pagination; the same row objects
-        as ``janus features history --json`` in a paginated envelope. No rows at
-        the cut is a typed ``feature_history_not_found`` refusal.
-        """
-        return service.feature_history(
-            entity_id,
-            name,
-            as_of,
-            version=version,
-            limit=limit,
-            offset=offset,
-        )
+    def janus_feature_history(entity_id: str, name: str, as_of: str, version: str = "v1", limit: Optional[int] = None, offset: int = 0) -> dict[str, Any]:
+        """One feature's newest-first history at ``as_of``, with exact pagination."""
+        return service.feature_history(entity_id, name, as_of, version=version, limit=limit, offset=offset)
 
     @server.tool()
     @_guarded

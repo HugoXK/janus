@@ -398,14 +398,7 @@ class TranscriptToolError(ValueError):
 
 
 class FeatureToolError(ValueError):
-    """A feature MCP tool refused for a stable, documented reason (#965).
-
-    ``feature_input_invalid`` covers naive/unparseable ``as_of`` and empty or
-    non-string identifiers. Catalog refusals keep their own ``code`` class
-    attributes (``feature_unknown``, ``feature_version_unknown``,
-    ``feature_deprecated``, ``feature_stale``) so the MCP boundary reports the
-    code instead of ``internal_error``.
-    """
+    """A feature MCP tool refused with a stable code (#965)."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -416,10 +409,7 @@ def _feature_time(value: str | datetime) -> datetime:
     """Required timezone-aware cut for the feature read tools (#965)."""
 
     if not isinstance(value, (str, datetime)):
-        raise FeatureToolError(
-            "feature_input_invalid",
-            "as_of must be an ISO 8601 timestamp with a timezone",
-        )
+        raise FeatureToolError("feature_input_invalid", "as_of must be an ISO 8601 timestamp with a timezone")
     try:
         return _strict_time(value)
     except ValueError as exc:
@@ -428,9 +418,7 @@ def _feature_time(value: str | datetime) -> datetime:
 
 def _feature_text(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise FeatureToolError(
-            "feature_input_invalid", f"{label} must be a non-empty string"
-        )
+        raise FeatureToolError("feature_input_invalid", f"{label} must be a non-empty string")
     return value
 
 
@@ -708,20 +696,8 @@ class JanusService:
 
         return FeatureCatalog(self.store).catalog(_feature_time(as_of))
 
-    def feature_entry(
-        self,
-        name: str,
-        as_of: str | datetime,
-        version: str = "v1",
-        require_fresh: bool = False,
-    ) -> dict[str, Any]:
-        """One catalog entry at the required, timezone-aware cut (#965).
-
-        The visibility, deprecation and staleness rules come from
-        ``FeatureCatalog.show()``; this wrapper validates the identifiers and
-        the cut and lets the catalog's typed refusals carry their stable codes.
-        The payload is the same object ``janus features entry --json`` prints.
-        """
+    def feature_entry(self, name: str, as_of: str | datetime, version: str = "v1", require_fresh: bool = False) -> dict[str, Any]:
+        """One catalog entry at the required as-of cut (#965); same payload as CLI."""
 
         self.require_read("janus_feature_entry")
         from ..analysis.feature_catalog import FeatureCatalog
@@ -729,27 +705,13 @@ class JanusService:
         entry_name = _feature_text(name, "name")
         entry_version = _feature_text(version, "version")
         stamp = _feature_time(as_of)
-        return FeatureCatalog(self.store).show(
-            entry_name,
-            stamp,
-            version=entry_version,
-            require_fresh=require_fresh,
-        )
+        return FeatureCatalog(self.store).show(entry_name, stamp, version=entry_version, require_fresh=require_fresh)
 
-    def feature_values(
-        self,
-        entity_id: str,
-        as_of: str | datetime,
-        version: str = "v1",
-        names: Optional[list[str]] = None,
-    ) -> dict[str, Any]:
-        """One materialized feature vector at the required as-of cut (#966).
+    def feature_values(self, entity_id: str, as_of: str | datetime, version: str = "v1", names: Optional[list[str]] = None) -> dict[str, Any]:
+        """One materialized vector at the required cut (#966); same payload as CLI.
 
-        The payload is the same object ``janus features show --json`` prints.
-        A cut with no materialized vector, or a request naming a feature absent
-        from the selected vector, is refused as ``feature_not_materialized``
-        rather than returning an empty success; ``names`` accepts a list, trims
-        entries and ignores blanks (an empty list reads the whole vector).
+        A missing vector or an absent requested name is ``feature_not_materialized``;
+        ``names`` is trimmed, deduplicated and blanks ignored (empty list reads all).
         """
 
         self.require_read("janus_feature_values")
@@ -761,38 +723,22 @@ class JanusService:
         wanted: Optional[list[str]] = None
         if names is not None:
             if not isinstance(names, (list, tuple)):
-                raise FeatureToolError(
-                    "feature_input_invalid", "names must be a list of feature names"
-                )
+                raise FeatureToolError("feature_input_invalid", "names must be a list of feature names")
             cleaned: list[str] = []
             for name in names:
                 if not isinstance(name, str):
-                    raise FeatureToolError(
-                        "feature_input_invalid",
-                        "names must contain only feature name strings",
-                    )
+                    raise FeatureToolError("feature_input_invalid", "names must contain only feature name strings")
                 text = name.strip()
                 if text and text not in cleaned:
                     cleaned.append(text)
             wanted = cleaned or None
-        snapshot = FeatureStore(self.store).snapshot(
-            entity, stamp, names=wanted, version=feature_version
-        )
+        snapshot = FeatureStore(self.store).snapshot(entity, stamp, names=wanted, version=feature_version)
         if snapshot is None:
-            raise FeatureToolError(
-                "feature_not_materialized",
-                f"not found: {entity} at {stamp.isoformat()} version {feature_version}",
-            )
+            raise FeatureToolError("feature_not_materialized", f"not found: {entity} at {stamp.isoformat()} version {feature_version}")
         if wanted:
-            missing = [
-                name for name in wanted if name not in snapshot["features"]
-            ]
+            missing = [name for name in wanted if name not in snapshot["features"]]
             if missing:
-                raise FeatureToolError(
-                    "feature_not_materialized",
-                    f"not found: {', '.join(missing)} for {entity} "
-                    f"at {stamp.isoformat()} version {feature_version}",
-                )
+                raise FeatureToolError("feature_not_materialized", f"not found: {', '.join(missing)} for {entity} at {stamp.isoformat()} version {feature_version}")
         return {
             "as_of": snapshot["as_of"],
             "version": feature_version,
@@ -801,23 +747,12 @@ class JanusService:
             "source_hash": snapshot["source_hash"],
         }
 
-    def feature_history(
-        self,
-        entity_id: str,
-        name: str,
-        as_of: str | datetime,
-        version: str = "v1",
-        limit: Optional[int] = None,
-        offset: int = 0,
-    ) -> dict[str, Any]:
-        """One feature's materialization history at the required as-of cut (#967).
+    def feature_history(self, entity_id: str, name: str, as_of: str | datetime, version: str = "v1", limit: Optional[int] = None, offset: int = 0) -> dict[str, Any]:
+        """One feature's newest-first history at the required cut (#967).
 
-        Rows are newest first, as in ``janus features history``; ``rows`` is the
-        same row objects that CLI prints, wrapped in a paginated envelope. The
-        page is cut from a single read of ``offset + page + 1`` newest rows so
-        ``has_more`` is exact without a second query, and an offset past the
-        tail is a legal empty page. No visible rows at all is refused as
-        ``feature_history_not_found`` rather than returning an empty success.
+        Rows match CLI; one read of ``offset + page + 1`` rows gives exact
+        ``has_more``; past the tail is an empty page, no rows is
+        ``feature_history_not_found``.
         """
 
         self.require_read("janus_feature_history")
@@ -829,19 +764,9 @@ class JanusService:
         stamp = _feature_time(as_of)
         page = check_limit(limit)
         start = check_offset(offset)
-        rows = FeatureStore(self.store).history(
-            entity,
-            feature_name,
-            version=feature_version,
-            limit=start + page + 1,
-            as_of=stamp,
-        )
+        rows = FeatureStore(self.store).history(entity, feature_name, version=feature_version, limit=start + page + 1, as_of=stamp)
         if not rows:
-            raise FeatureToolError(
-                "feature_history_not_found",
-                f"not found: {entity} {feature_name} at {stamp.isoformat()} "
-                f"version {feature_version}",
-            )
+            raise FeatureToolError("feature_history_not_found", f"not found: {entity} {feature_name} at {stamp.isoformat()} version {feature_version}")
         window = rows[start : start + page]
         return {
             "entity_id": entity,
