@@ -219,11 +219,15 @@ def accept(
     now: datetime | None = None,
     actor: str = "local",
     approval: Mapping[str, Any] | str | Path | None = None,
+    revoked_fingerprints: Any = None,
 ) -> Verdict:
     """Verify ``bundle`` and record one ``accepted`` line when it is valid.
 
     A nonce already present in the log is ``replayed`` and writes nothing; an
-    unusable bundle keeps its own verdict and also writes nothing.
+    unusable bundle keeps its own verdict and also writes nothing. A signer
+    fingerprint in ``revoked_fingerprints`` returns ``revoked`` before the audit
+    critical section, so no ``accepted`` line or nonce is written and the bundle
+    stays unconsumed.
     """
 
     document: Any = bundle
@@ -232,7 +236,9 @@ def accept(
             document = json.loads(Path(bundle).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return Verdict("malformed", f"bundle file is not readable JSON: {bundle}")
-    verdict = verify_bundle(document, trusted, now=now)
+    verdict = verify_bundle(
+        document, trusted, now=now, revoked_fingerprints=revoked_fingerprints
+    )
     if not verdict.valid:
         return verdict
     request = verdict.request
@@ -269,5 +275,14 @@ def accept_file(
     now: datetime | None = None,
     actor: str = "local",
     approval: Mapping[str, Any] | str | Path | None = None,
+    revoked_fingerprints: Any = None,
 ) -> Verdict:
-    return accept(Path(path), trusted, audit, now=now, actor=actor, approval=approval)
+    return accept(
+        Path(path),
+        trusted,
+        audit,
+        now=now,
+        actor=actor,
+        approval=approval,
+        revoked_fingerprints=revoked_fingerprints,
+    )

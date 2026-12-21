@@ -32,7 +32,7 @@ from janus.share.flow import (
     sign_approved,
 )
 from janus.share.keys import Identity
-from janus.share.signing import sign_bundle, verify_bundle
+from janus.share.signing import SignedBundle, sign_bundle, verify_bundle
 
 REQUESTED_AT = datetime(2026, 1, 15, tzinfo=timezone.utc)
 EXPIRES_AT = REQUESTED_AT + timedelta(hours=24)
@@ -1588,7 +1588,7 @@ def test_ac6_sign_refuses_an_approved_request_without_a_stamp(tmp_path: Path) ->
 def test_hmac_revocation_does_not_change_the_ed25519_bundle_verifier(
     tmp_path: Path,
 ) -> None:
-    """#934 is scoped to the HMAC envelope path; the bundle path stays as is."""
+    """#934 stays on the HMAC path; bundle revocation uses revoked_fingerprints (#931)."""
 
     import inspect
 
@@ -1607,3 +1607,83 @@ def test_hmac_revocation_does_not_change_the_ed25519_bundle_verifier(
         signed, _trusted(identity), now=REQUESTED_AT + timedelta(minutes=5)
     )
     assert verdict.status == "valid"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["0123456789abcdef", b"0123456789abcdef", ["0123456789ABCDEF"], ["0123456789abcde"], ["0123456789abcdeg"], [7], [None]],
+)
+def test_verify_bundle_refuses_a_malformed_revoked_fingerprint_set(bad: object) -> None:
+    identity = _identity()
+    signed = sign_bundle(_request(), identity)
+    with pytest.raises(ValueError, match="revoked_fingerprints"):
+        verify_bundle(signed, _trusted(identity), now=REQUESTED_AT, revoked_fingerprints=bad)  # type: ignore[arg-type]
+
+
+def test_verify_bundle_revocation_priority_and_accept_leaves_bundle_unconsumed(tmp_path: Path) -> None:
+    from janus.share.flow import accept_file
+
+    identity = _identity()
+    request = _request()
+    signed = sign_bundle(request, identity)
+    trusted = _trusted(identity)
+    fingerprint = identity.fingerprint()
+    revoked = [fingerprint]
+    late = verify_bundle(signed, trusted, now=EXPIRES_AT + timedelta(seconds=1), revoked_fingerprints=revoked)
+    assert late.status == "revoked"
+    forged = SignedBundle(payload=signed.payload, signer=signed.signer, signature=base64.b64encode(b"\x00" * 64).decode("ascii"))
+    assert verify_bundle(forged, trusted, now=REQUESTED_AT, revoked_fingerprints=revoked).status == "invalid_signature"
+    untrusted = verify_bundle(signed, {"deadbeefdeadbeef": identity.public_key_bytes()}, now=REQUESTED_AT, revoked_fingerprints=revoked)
+    assert untrusted.status == "unknown_signer"
+    assert verify_bundle(signed, trusted, now=REQUESTED_AT, revoked_fingerprints=[]).status == "valid"
+    log = _audit(tmp_path)
+    path = tmp_path / "signed.bundle.json"
+    path.write_text(json.dumps(signed.to_dict()), encoding="utf-8")
+    denied = accept(signed, trusted, log, now=REQUESTED_AT, revoked_fingerprints=revoked)
+    assert denied.status == "revoked" and fingerprint in denied.reason
+    assert identity.public_key_b64() not in denied.reason
+    assert accept_file(path, trusted, log, now=REQUESTED_AT, revoked_fingerprints=revoked).status == "revoked"
+    assert not (tmp_path / "audit.jsonl").exists()
+    other = sign_bundle(_request(), identity)
+    assert accept(other, trusted, log, now=REQUESTED_AT, revoked_fingerprints=[]).status == "valid"
+    assert accept_file(path, trusted, log, now=REQUESTED_AT, revoked_fingerprints=["0" * 16]).status == "valid"
+    accepted = [event for event in _events(tmp_path) if event["event"] == "accepted"]
+    assert [event["detail"] for event in accepted] == [other.payload["nonce"], request.nonce]
+
+
+def test_cli_gate_accept_revoked_exits_4_without_writing_and_accepts_later(tmp_path: Path) -> None:
+    request_id, bundle, trusted = _signed_bundle(tmp_path)
+    audit = tmp_path / "audit.jsonl"
+    before = audit.read_text(encoding="utf-8")
+    revoked = tmp_path / "revoked.json"
+    revoked.write_text(json.dumps([_identity().fingerprint()]), encoding="utf-8")
+    empty = tmp_path / "empty-revoked.json"
+    empty.write_text("[]", encoding="utf-8")
+    common = ["share", "gate", "accept", str(bundle), "--trusted", str(trusted), "--audit-log", str(audit), "--now", REQUESTED_AT.isoformat()]
+    stamp = tmp_path / ".approved" / f"{request_id}.approval.json"
+    refused = runner.invoke(app, [*common, "--revoked", str(revoked), "--approval", str(stamp)])
+    assert refused.exit_code == 4
+    assert refused.output.startswith("revoked: ") and _identity().fingerprint() in refused.output
+    assert "approval_verified" not in refused.output
+    assert audit.read_text(encoding="utf-8") == before
+    accepted = runner.invoke(app, [*common, "--revoked", str(empty)])
+    assert accepted.exit_code == 0 and accepted.output.strip() == "valid"
+    replayed = runner.invoke(app, [*common, "--revoked", str(empty)])
+    assert replayed.exit_code == 4 and replayed.output.startswith("replayed")
+
+
+@pytest.mark.parametrize("content", [None, "{not json", '{"a": 1}', "[1]", '["0123456789ABCDEF"]', '["0123456789abcde"]', '["0123456789abcdeg"]'])
+def test_cli_gate_accept_refuses_a_bad_revoked_file_with_exit_2(tmp_path: Path, content: str | None) -> None:
+    _request_id, bundle, trusted = _signed_bundle(tmp_path)
+    audit = tmp_path / "audit.jsonl"
+    before = audit.read_text(encoding="utf-8")
+    revoked = tmp_path / "revoked.json"
+    if content is not None:
+        revoked.write_text(content, encoding="utf-8")
+    result = runner.invoke(
+        app,
+        ["share", "gate", "accept", str(bundle), "--trusted", str(trusted), "--audit-log", str(audit), "--now", REQUESTED_AT.isoformat(), "--revoked", str(revoked)],
+    )
+    assert result.exit_code == 2
+    assert "revoked" in result.output
+    assert audit.read_text(encoding="utf-8") == before

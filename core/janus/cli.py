@@ -3333,6 +3333,30 @@ def _revoked_key_ids(path: Optional[Path]) -> Optional[frozenset[str]]:
     return frozenset(document)
 
 
+def _revoked_fingerprints(path: Optional[Path]) -> Optional[frozenset[str]]:
+    """Load ``--revoked FILE`` for ``gate accept``: signer fingerprints (#931)."""
+
+    from .share.keys import FINGERPRINT_HEX_LENGTH
+
+    if path is None:
+        return None
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise typer.BadParameter(f"--revoked: cannot read {path}: {exc}") from exc
+    if not isinstance(document, list) or not all(
+        isinstance(item, str)
+        and len(item) == FINGERPRINT_HEX_LENGTH
+        and all(char in "0123456789abcdef" for char in item)
+        for item in document
+    ):
+        raise typer.BadParameter(
+            f"--revoked: {path} must be a JSON array of "
+            f"{FINGERPRINT_HEX_LENGTH}-character lowercase hex fingerprints"
+        )
+    return frozenset(document)
+
+
 def _share_service(db: Optional[str], key_id: str):
     from .share.service import ShareService
 
@@ -3720,15 +3744,28 @@ def gate_accept(
     audit_log: Optional[str] = typer.Option(None, "--audit-log", help="JSONL audit log"),
     now: Optional[str] = typer.Option(None, "--now", help="Verification instant"),
     approval: Optional[Path] = typer.Option(None, "--approval", help="Signed approval stamp to verify with the bundle"),
+    revoked: Optional[Path] = typer.Option(
+        None, "--revoked", help="JSON array of revoked signer fingerprints"
+    ),
 ) -> None:
     """Verify a bundle, record one accepted line, refuse a replay."""
 
     from .share.flow import accept_file
 
+    # Parse --revoked before verification or any audit write: a bad file must
+    # be a usage error (exit 2) with nothing written.
+    revoked_fingerprints = _revoked_fingerprints(revoked)
     directory, audit = _share_gate(None, audit_log)
     moment = _stamp_option(now, "--now") if now is not None else None
     try:
-        verdict = accept_file(bundle, _trusted_keys(trusted), audit, now=moment, approval=approval)
+        verdict = accept_file(
+            bundle,
+            _trusted_keys(trusted),
+            audit,
+            now=moment,
+            approval=approval,
+            revoked_fingerprints=revoked_fingerprints,
+        )
     except (KeyError, ValueError, OSError) as exc:
         typer.echo(f"refused: {exc}", err=True)
         raise typer.Exit(code=2) from exc
