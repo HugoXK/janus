@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
+from typer.testing import CliRunner
 
+from janus.cli import app
 from janus.memory.store import JanusStore
 from janus.portfolio.ledger import PortfolioLedger
 from janus.portfolio.rebalance import (
@@ -14,6 +17,8 @@ from janus.portfolio.rebalance import (
 T0 = "2026-03-01T00:00:00+00:00"
 T1 = "2026-03-02T00:00:00+00:00"
 T2 = "2026-03-03T00:00:00+00:00"
+DEFAULT_HASH = "b53540c84101104966333ed6bbe6c97d0fe427c060fa550b7f3802dc0b897921"
+runner = CliRunner()
 
 
 @pytest.fixture
@@ -170,3 +175,141 @@ def test_to_dict_shape(state) -> None:
 def test_invalid_inputs_are_refused(state, targets, prices, message) -> None:
     with pytest.raises(RebalanceError, match=message):
         plan_rebalance(state, targets, prices=prices)
+
+
+
+def _recomputed_hash(payload: dict) -> str:
+    body = {k: v for k, v in payload.items() if k != "plan_hash"}
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _rebalance_cli(db, tmp_path, *extra, as_of=T2):
+    targets, prices = tmp_path / "targets.json", tmp_path / "prices.json"
+    targets.write_text(json.dumps({"AAPL": 0.5, "MSFT": 0.5}), encoding="utf-8")
+    prices.write_text(json.dumps({"AAPL": 30.0, "MSFT": 40.0}), encoding="utf-8")
+    args = ["portfolio", "rebalance", "acct", "--targets", str(targets),
+            "--prices", str(prices), "--as-of", as_of, "--db", str(db), *extra]
+    return runner.invoke(app, args)
+
+
+@pytest.fixture
+def cli_db(tmp_path):
+    db = tmp_path / "cli.sqlite"
+    store = JanusStore(db)
+    ledger = PortfolioLedger(store)
+    ledger.open_account("acct", as_of=T0, opening_cash=100_000.0)
+    ledger.record_fill("acct", as_of=T1, symbol="AAPL", side="buy", quantity=100, price=30.0, source="t")
+    store.close()
+    return db
+
+
+def test_default_cost_is_byte_identical_to_pre_cost_plan(state) -> None:
+    prices = {"AAPL": 30.0, "MSFT": 40.0}
+    plans = [
+        plan_rebalance(state, {"AAPL": 0.5, "MSFT": 0.5}, prices=prices),
+        plan_rebalance(state, {"AAPL": 0.5, "MSFT": 0.5}, prices=prices, cost_bps=0.0),
+    ]
+    expected = ('{"orders":[{"delta_weight":0.47,"notional":46980.0,"quantity":1566,'
+                '"side":"buy","symbol":"AAPL"},{"delta_weight":0.5,"notional":50000.0,'
+                '"quantity":1250,"side":"buy","symbol":"MSFT"}],"plan_hash":"'
+                + DEFAULT_HASH + '","skipped":[],"truncated":false,"turnover":0.9698}')
+    for plan in plans:
+        assert (plan.cost_bps, plan.estimated_cost) == (0.0, 0.0)
+        assert plan.plan_hash == DEFAULT_HASH
+        payload = plan.to_dict()
+        assert "cost_bps" not in payload and "estimated_cost" not in payload
+        assert json.dumps(payload, sort_keys=True, separators=(",", ":")) == expected
+
+
+def test_ten_bps_prices_final_orders_and_hash(state) -> None:
+    args = (state, {"AAPL": 0.5, "MSFT": 0.5})
+    kw = {"prices": {"AAPL": 30.0, "MSFT": 40.0}}
+    plan = plan_rebalance(*args, cost_bps=10.0, **kw)
+    assert plan.estimated_cost == 96.98  # 46.98 + 50.0
+    payload = plan.to_dict()
+    assert (payload["cost_bps"], payload["estimated_cost"]) == (10.0, 96.98)
+    assert plan.plan_hash == _recomputed_hash(payload)
+    changed = plan_rebalance(*args, cost_bps=20.0, **kw)
+    assert changed.estimated_cost == 193.96
+    assert changed.plan_hash != plan.plan_hash
+    assert changed.plan_hash == _recomputed_hash(changed.to_dict())
+
+
+def test_cost_uses_only_orders_left_after_turnover_truncation(state) -> None:
+    plan = plan_rebalance(
+        state, {"AAPL": 0.5, "MSFT": 0.5, "GOOG": 0.1},
+        prices={"AAPL": 30.0, "MSFT": 40.0, "GOOG": 100.0},
+        max_turnover=0.6, cost_bps=10.0,
+    )
+    assert [order.symbol for order in plan.orders] == ["MSFT"]
+    assert plan.turnover == pytest.approx(0.4544)
+    assert plan.estimated_cost == pytest.approx(45.44)
+
+
+def test_zero_orders_have_zero_estimated_cost(state) -> None:
+    plan = plan_rebalance(
+        state, {"AAPL": 0.12}, prices={"AAPL": 30.0},
+        min_trade_notional=200_000.0, cost_bps=10.0,
+    )
+    payload = plan.to_dict()
+    assert plan.orders == ()
+    assert (payload["cost_bps"], payload["estimated_cost"]) == (10.0, 0.0)
+    assert isinstance(payload["estimated_cost"], float)
+    assert plan.plan_hash == _recomputed_hash(payload)
+
+
+@pytest.mark.parametrize(
+    ("cost_bps", "message"),
+    [(-0.01, "non-negative"), (float("nan"), "finite"), (float("inf"), "finite"),
+     (True, "number"), ("10", "number"), (None, "number")],
+)
+def test_invalid_cost_bps_is_refused(state, cost_bps, message) -> None:
+    with pytest.raises(RebalanceError, match=message):
+        plan_rebalance(state, {"AAPL": 0.5}, prices={"AAPL": 30.0}, cost_bps=cost_bps)
+
+
+def test_cli_cost_bps_json_and_text(cli_db, tmp_path) -> None:
+    as_json = _rebalance_cli(cli_db, tmp_path, "--cost-bps", "10", "--json")
+    assert as_json.exit_code == 0, as_json.output
+    payload = json.loads(as_json.output)
+    assert (payload["cost_bps"], payload["estimated_cost"]) == (10.0, 96.98)
+    assert payload["plan_hash"] == _recomputed_hash(payload)
+    text = _rebalance_cli(cli_db, tmp_path, "--cost-bps", "10")
+    assert text.exit_code == 0, text.output
+    lines = text.output.splitlines()
+    assert "estimated_cost=96.980000" in lines
+    assert lines[-1] == f"turnover=0.969800000000 truncated=no plan_hash={payload['plan_hash']}"
+
+
+def test_cli_default_output_is_unchanged(cli_db, tmp_path) -> None:
+    as_json = _rebalance_cli(cli_db, tmp_path, "--json")
+    assert as_json.exit_code == 0, as_json.output
+    payload = json.loads(as_json.output)
+    assert payload["plan_hash"] == DEFAULT_HASH
+    assert "cost_bps" not in payload and "estimated_cost" not in payload
+    assert set(payload) == {"orders", "skipped", "turnover", "truncated", "plan_hash"}
+    text = _rebalance_cli(cli_db, tmp_path)
+    assert text.exit_code == 0, text.output
+    assert text.output.splitlines() == [
+        "order AAPL buy 1566 notional=46980.000000 delta_weight=0.470000000000",
+        "order MSFT buy 1250 notional=50000.000000 delta_weight=0.500000000000",
+        f"turnover=0.969800000000 truncated=no plan_hash={DEFAULT_HASH}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "message"),
+    [(("--cost-bps", "-1"), 3, "cost_bps"), (("--cost-bps", "nan"), 3, "cost_bps"),
+     (("--cost-bps", "abc"), 2, "cost-bps")],
+)
+def test_cli_rejects_invalid_cost_bps(cli_db, tmp_path, args, code, message) -> None:
+    result = _rebalance_cli(cli_db, tmp_path, *args)
+    assert result.exit_code == code, result.output
+    assert message in result.output
+
+
+def test_cli_rebalance_still_rejects_naive_as_of(cli_db, tmp_path) -> None:
+    result = _rebalance_cli(cli_db, tmp_path, as_of="2026-03-03T00:00:00")
+    assert result.exit_code == 2
+    assert "timezone" in result.output

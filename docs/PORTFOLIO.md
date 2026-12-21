@@ -61,8 +61,8 @@ is echoed in the output.
 ## Rebalancing
 
 `plan_rebalance(state, targets, *, prices, min_trade_notional=0.0,
-max_turnover=None)` normalises target weights to sum to one, then emits orders
-sorted by symbol. Trades below `min_trade_notional` are skipped with
+max_turnover=None, cost_bps=0.0)` normalises target weights to sum to one, then
+emits orders sorted by symbol. Trades below `min_trade_notional` are skipped with
 `reason: below_min_notional`. A sell is capped at the holding, so a zero target
 can only close a position.
 
@@ -71,6 +71,18 @@ order — the smallest deviation first — until the plan fits, with
 `reason: max_turnover`; `truncated` records that it happened. `turnover` is the
 sum of planned notional over NAV. The same inputs always produce the same
 `plan_hash`.
+
+`cost_bps` is an optional one-way linear fee in basis points (1 bps = 0.0001)
+applied to the notional of the final orders, after any `max_turnover` drops:
+`estimated_cost = round(sum(order.notional * cost_bps / 10000.0), 6)`. It
+never changes turnover or which orders are kept, and zero orders cost `0.0`.
+A non-numeric, non-finite or negative `cost_bps` raises `RebalanceError`
+(CLI exit `3`). The default `0.0` leaves JSON, text and `plan_hash`
+byte-identical to the pre-cost plan; with `cost_bps > 0`
+the JSON adds `cost_bps` and `estimated_cost`, `plan_hash` covers both fields,
+and text adds an `estimated_cost=` line. The CLI exposes it as
+`--cost-bps FLOAT` (default `0.0`); a non-numeric value is a usage error
+(exit `2`).
 
 ## Limits
 
@@ -108,7 +120,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
 | `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L\|auto --sectors FILE] [--json]` | spend one drawdown budget across the book |
 | `janus portfolio risk --prices FILE --weights FILE --as-of T [--equity E --confidence C --horizon N --window W --min-observations K --factors FILE --stress FILE] [--json]` | VaR/CVaR, component risk, factor betas and stress for an explicit book |
-| `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--json]` | plan trades to target weights |
+| `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--cost-bps BPS] [--json]` | plan trades to target weights, optionally estimating linear cost |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
 Exit codes: `2` for usage or a malformed input file, `3` for an unknown account,
