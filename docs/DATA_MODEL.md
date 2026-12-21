@@ -578,7 +578,8 @@ Rule values are typed, not coerced. A rule's `source` and `kind` must be
 strings, `kind` must name a known observation kind (`price`, `fundamental`,
 `news`, `macro`, `filing`, `sentiment`) or the `*` wildcard, and both `days`
 and `default_days` must be non-negative integers. A rule that could never match
-is refused at load time with its rule index and the offending value, ratherthan silently keeping its rows forever.
+is refused at load time with its rule index and the offending value, rather
+than silently keeping its rows forever.
 
 ## Maintenance
 

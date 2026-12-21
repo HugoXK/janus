@@ -449,3 +449,59 @@ def test_loader_rejects_unknown_key(tmp_path: Path) -> None:
     )
     with pytest.raises(RetentionScheduleError, match="unknown key"):
         load_audit_checkpoint_schedule(schedule)
+
+
+def test_legacy_out_path_output_and_payload_are_unchanged(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    _chain(db)
+    private, _ = _keys(tmp_path)
+    anchor = tmp_path / "anchor.json"
+
+    text_run = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--out",
+            str(anchor),
+            "--key",
+            str(private),
+            "--key-id",
+            "release",
+        ],
+    )
+    assert text_run.exit_code == 0, text_run.output
+    signed = json.loads(anchor.read_text(encoding="utf-8"))
+    assert _plain(text_run.stdout).splitlines() == [
+        f"audit anchor signed: 3 entries, head "
+        f"{signed['checkpoint']['head_hash'][:12]} key release -> {anchor}"
+    ]
+
+    json_run = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--out",
+            str(tmp_path / "second.json"),
+            "--key",
+            str(private),
+            "--key-id",
+            "release",
+            "--json",
+        ],
+    )
+    assert json_run.exit_code == 0, json_run.output
+    assert set(json.loads(_plain(json_run.stdout))) == {
+        "algorithm",
+        "count",
+        "head_hash",
+        "head_seq",
+        "key_id",
+        "out",
+        "status",
+    }
