@@ -801,6 +801,60 @@ class JanusService:
             "source_hash": snapshot["source_hash"],
         }
 
+    def feature_history(
+        self,
+        entity_id: str,
+        name: str,
+        as_of: str | datetime,
+        version: str = "v1",
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """One feature's materialization history at the required as-of cut (#967).
+
+        Rows are newest first, as in ``janus features history``; ``rows`` is the
+        same row objects that CLI prints, wrapped in a paginated envelope. The
+        page is cut from a single read of ``offset + page + 1`` newest rows so
+        ``has_more`` is exact without a second query, and an offset past the
+        tail is a legal empty page. No visible rows at all is refused as
+        ``feature_history_not_found`` rather than returning an empty success.
+        """
+
+        self.require_read("janus_feature_history")
+        from ..analysis.feature_store import FeatureStore
+
+        entity = _feature_text(entity_id, "entity_id")
+        feature_name = _feature_text(name, "name")
+        feature_version = _feature_text(version, "version")
+        stamp = _feature_time(as_of)
+        page = check_limit(limit)
+        start = check_offset(offset)
+        rows = FeatureStore(self.store).history(
+            entity,
+            feature_name,
+            version=feature_version,
+            limit=start + page + 1,
+            as_of=stamp,
+        )
+        if not rows:
+            raise FeatureToolError(
+                "feature_history_not_found",
+                f"not found: {entity} {feature_name} at {stamp.isoformat()} "
+                f"version {feature_version}",
+            )
+        window = rows[start : start + page]
+        return {
+            "entity_id": entity,
+            "requested_as_of": stamp.isoformat(),
+            "name": feature_name,
+            "version": feature_version,
+            "rows": window,
+            "limit": page,
+            "offset": start,
+            "returned": len(window),
+            "has_more": len(rows) > start + page,
+        }
+
     # ------------------------------------------------------------------
     # Point-in-time retrieval (#923)
     # ------------------------------------------------------------------

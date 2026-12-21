@@ -70,6 +70,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_transcript_turns` | `required` | Point-in-time transcript turns at as_of as a bounded page (published/observed clocks, speaker and section filters) |
 | `janus_feature_entry` | `required` | One feature catalog entry (description, owner, lineage, freshness SLO and staleness) visible at an as-of time |
 | `janus_feature_values` | `required` | Materialized feature vector (features, hashes and as-of) visible at an as-of time, optionally filtered by names |
+| `janus_feature_history` | `required` | Materialization history of one feature at an as-of time, newest first, paginated by limit and offset |
 <!-- END GENERATED: mcp-tools -->
 A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
 timezone) and, when it is omitted, answers as of now. The current instant is
@@ -912,5 +913,8 @@ not invent data.
   `janus features show` is exposed as `janus_feature_values` (required `as_of`,
   optional `names`) with the same payload; a cut with no materialized vector or
   a requested name absent from the vector is refused as
-  `feature_not_materialized`. `janus features history` stays CLI-only in this
-  slice.
+  `feature_not_materialized`. `janus features history` is exposed as
+  `janus_feature_history` (required `as_of`, optional `limit`/`offset`): the
+  same newest-first row objects in a paginated envelope with exact `has_more`,
+  an offset past the tail is a legal empty page, and an empty cut is refused as
+  `feature_history_not_found`.

@@ -1,0 +1,5 @@
+name = "janus_feature_history"
+scope = "read"
+as_of = "required"
+description = "Materialization history of one feature at an as-of time, newest first, paginated by limit and offset"
+order = 46

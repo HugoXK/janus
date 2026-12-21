@@ -181,7 +181,12 @@ here; `--features` is a declared JSON object of `name -> value`, while
   `(entity_id, as_of, name, version)` and this query pins entity, name and
   version, so one `as_of` cannot appear twice and there is no tie to break.
   Two runs with the same flags print identical JSON. An empty cut exits `1`
-  with `not found: ...`.
+  with `not found: ...`. The MCP tool `janus_feature_history` (required
+  `as_of`, optional `limit`/`offset`) returns the same newest-first row objects
+  in a paginated envelope with `has_more`; an offset past the tail is a legal
+  empty page, while no rows at the cut is refused as
+  `feature_history_not_found`, and `limit`/`offset` outside their bounds are
+  refused as `limit_out_of_range`/`offset_out_of_range` without clamping.
 
 Exit codes: `0` success; `1` conflict, not found, or unknown version; `2` an
 argument error — a naive `--as-of` without an offset, a missing or non-JSON
@@ -263,9 +268,10 @@ domain state — unknown name, unknown version, deprecated, or stale under
 `--require-fresh`. The MCP tool `janus_feature_catalog` (required `as_of`) and
 the `janus://features` resource return the same payload as `janus features
 catalog --as-of ISO --json`; `janus features entry` is exposed as
-`janus_feature_entry` (required `as_of`) with the same payload, and `janus
-features show` is exposed as `janus_feature_values` with the same payload;
-`janus features history` stays CLI-only in this slice.
+`janus_feature_entry` (required `as_of`) with the same payload, `janus features
+show` is exposed as `janus_feature_values` with the same payload, and `janus
+features history` is exposed as `janus_feature_history` with the same
+newest-first rows in a paginated envelope.
 
 ### `audit_entry` / `audit_meta`
 

@@ -635,6 +635,31 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_feature_history(
+        entity_id: str,
+        name: str,
+        as_of: str,
+        version: str = "v1",
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """One feature's materialization history at the required ``as_of``.
+
+        Newest first, with exact ``has_more`` pagination; the same row objects
+        as ``janus features history --json`` in a paginated envelope. No rows at
+        the cut is a typed ``feature_history_not_found`` refusal.
+        """
+        return service.feature_history(
+            entity_id,
+            name,
+            as_of,
+            version=version,
+            limit=limit,
+            offset=offset,
+        )
+
+    @server.tool()
+    @_guarded
     def janus_retrieve_search(
         query: str,
         as_of: str,
