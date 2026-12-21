@@ -24,13 +24,13 @@
 
 ---
 
-> **Status:** `v0.2.0` research release. The point-in-time store, indicator
-> engine, prediction ledger, calibration service, scenario and quantile
-> forecasts, review/counterfactual loop, paper portfolio, DSH plugin, web
-> console, 38-tool MCP server, and six free-source adapters are in place. The
-> next milestone is real-data validation, China/HK adapters, and first-run
-> ergonomics. This is research tooling: not investment advice, and it does not
-> execute trades.
+> **Status:** `v0.2.0` research release. The point-in-time store (SQLite and
+> PostgreSQL), indicator engine, prediction ledger, calibration service,
+> scenario and quantile forecasts, review/counterfactual loop, paper portfolio,
+> DSH plugin, web console, 42-tool MCP server, point-in-time retrieval index,
+> and 9 source adapters are in place. Not in place: a published real-market
+> result, hosted tenancy, and a public leaderboard. This is research tooling:
+> not investment advice, and it does not execute trades.
 
 Janus is a market agent with two faces. **Memory** records what you believed,
 what you knew, and how it turned out. **Foresight** turns that record into
@@ -50,15 +50,17 @@ local-first, point-in-time, and built to be audited.
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
+- [Environment variables](#environment-variables)
 - [The web console](#the-web-console)
 - [Demo](#demo)
+- [Command-line quickstart](#command-line-quickstart)
 - [Data sources](#data-sources)
 - [Repository layout](#repository-layout)
 - [Roadmap](#roadmap)
 - [Evaluation](#evaluation)
 - [Security and privacy](#security-and-privacy)
-- [Releases](#releases)
 - [FAQ](#faq)
+- [Releases](#releases)
 - [Contributing](#contributing)
 - [License](#license)
 - [Built with](#built-with)
@@ -156,7 +158,6 @@ No performance claims yet. The release proves the invariants:
 | BeliefBench runner and baselines | `tests/test_beliefbench.py` |
 | Temporal leakage suite catches future, restated, duplicate, and shuffled rows | `tests/test_leakage.py`, `janus eval leakage` |
 | GDELT and RSS map to observations | `tests/test_gdelt.py`, `tests/test_rss.py` |
-| Retries, dead letters, replay, and contained store failures | `tests/test_scheduler.py` |
 | Review/persona tools are exposed via CLI and MCP | `tests/test_review_interface.py` |
 | Forecast/review CLI workflows are scriptable and tested | `tests/test_cli_forecast_review.py` |
 | Counterfactual replay and persona tournaments are deterministic | `tests/test_counterfactual.py`, `tests/test_persona_tournament.py` |
@@ -166,7 +167,7 @@ No performance claims yet. The release proves the invariants:
 | Brief/snapshot CLI commands are scriptable | `tests/test_cli_brief_snapshot.py` |
 | Local API exposes request metrics and X-Request-ID | `tests/test_server.py` |
 | Local JSON API publishes an OpenAPI contract | `tests/test_server.py` |
-| DSH dock/cron reads the local JSON panel API | `tests/test_server.py` |
+| DSH panels render one API payload with no build step | `dsh-plugin/src/panel-render.ts`, `dsh-plugin/test/panel-render.test.js` |
 | Shared SQLite access is serialized across worker threads | `tests/test_store_threading.py` |
 | Conflicting facts keep both sides and resolve by an audited policy | `tests/test_conflicts.py` |
 | Fundamentals are as-filed, provenance-linked, and event flags cite ids | `tests/test_fundamentals.py` |
@@ -175,14 +176,38 @@ No performance claims yet. The release proves the invariants:
 | Transcripts are point-in-time, speaker/section-queryable, and error on missing calls | `tests/test_transcripts.py` |
 | Retention deletes only expired rows; redaction is deep and non-mutating | `tests/test_retention.py` |
 | Research reports are deterministic, as-of bounded, and cite sources | `tests/test_report.py` |
-| Retries, dead letters, and replay | `tests/test_scheduler.py` |
-| Store integrity, backup, stats, and vacuum are tested | `tests/test_maintenance.py` |
-| Quality checks catch duplicate, future, and stale data | `tests/test_quality.py` |
-| Retries, dead letters, and replay | `tests/test_scheduler.py` |
+| Retries, dead letters, replay, and contained store failures | `tests/test_scheduler.py` |
+| Store integrity, backup verification, restore, stats, and vacuum are tested | `tests/test_maintenance.py` |
 | Quality checks catch duplicate/future/stale data and are exposed via CLI + MCP | `tests/test_quality.py` |
 | Predictions are immutable and settle once | `tests/test_ledger.py` |
 | RSI stays bounded; MACD / Bollinger / OBV behave | `tests/test_indicators.py` |
 | The offline loop runs without a paid API and matches a golden file | `tests/test_demo_golden.py` |
+| The store contract runs on SQLite and PostgreSQL; an unconfigured DSN is a named skip | `tests/test_store_contract.py`, `tests/test_store_dialect.py`, `tests/test_postgres_ddl.py` |
+| Rolling-window ingest and due-source polling are pinned at the CLI | `tests/test_ingest_window.py`, `tests/test_poll_run.py`, `janus sources poll-run` |
+| A first run reports what the store holds instead of drawing a fixture | `tests/test_quickstart.py`, `tests/test_cli_doctor.py`, `tests/test_web_first_run.py` |
+| Point-in-time FX resolves at or after publication; a missing pair is a typed refusal | `tests/test_fx_rates.py`, `janus fx` |
+| Trading calendars answer venue days from as-of exception tables | `tests/test_calendar.py`, `janus calendar` |
+| Vendor entitlement windows gate ingest and egress | `tests/test_entitlements.py`, `janus license` |
+| Accruals and cash conversion are computed from as-filed fundamentals | `tests/test_fundamentals.py`, `core/janus/analysis/earnings.py` |
+| Retrieval answers from a point-in-time index and cites exact spans | `tests/test_retrieval.py`, `janus retrieve` |
+| The regime model is a point-in-time Gaussian HMM with a walk-forward card | `tests/test_regime_model.py`, `tests/test_regime_eval.py`, `janus regime` |
+| NAV is reported in a chosen currency at as-of FX | `tests/test_portfolio_fx.py` |
+| Every MCP tool declares its temporal contract; a read tool that cannot honour `as_of` fails the build | `tests/test_mcp_temporal_contract.py` |
+| MCP callers get their own store; an unauthenticated call is a named, path-free refusal | `tests/test_mcp_tenancy.py`, `tests/test_mcp_unauthenticated.py` |
+| Served MCP text is scrubbed and capped, and names the fields it truncated | `tests/test_mcp_text.py` |
+| The MCP consensus-surprise tool returns the same document as the CLI | `tests/test_mcp_consensus_surprise.py` |
+| Approvals are listed across caller stores and decided back into the owning store | `tests/test_team_approvals.py`, `tests/test_team_export.py` |
+| Audit checkpoints are signed with Ed25519 and verify with a public key alone | `tests/test_audit_sign.py` |
+| A published leaderboard carries a detached Ed25519 signature | `tests/test_leaderboard_sign.py` |
+| The walk-forward real-data report is byte-reproducible over its committed fixture | `tests/test_real_report.py`, `scripts/real_report.py` |
+| Persona evolution writes a new version only on a strict held-out improvement | `tests/test_persona_evolution.py`, `janus persona evolve` |
+| Bounded read-only research plans verify and replay | `tests/test_agent_plan.py`, `janus agent plan` |
+| The console pages its read views and states the visible range | `tests/test_web_pagination.py` |
+| A belief alert is a status the ledger recorded, not a price move | `tests/test_web_desk_alerts.py` |
+| The belief page shows the cited lifecycle log the store already keeps | `tests/test_web_lifecycle.py` |
+| The weekly release planner allocates the next version offline | `tests/test_weekly_release.py`, `scripts/weekly_release.py` |
+| The release manifest is deterministic, signed, and resolved from `uv.lock` | `tests/test_release_manifest.py`, `tests/test_release_asym.py`, `tests/test_sbom_lock.py` |
+| Thesis, prediction and outcome fields are sealed at rest; rotation and retirement resume after an interruption | `tests/test_encryption_at_rest.py`, `janus keys` |
 
 The demo shows 20 visible observations, excludes a future row, computes RSI,
 records a prediction, settles it, computes Brier / ECE on a toy sample, and
@@ -192,14 +217,14 @@ matches a taste profile. The numbers are a smoke test, not a benchmark.
 
 | Area | Now | Next |
 | --- | --- | --- |
-| **Memory** | Bitemporal store, published/observed modes, snapshots, entity graph, provenance, audit chain, retention, encrypted blobs | Near-duplicate detection, distributed/multi-writer store |
-| **Foresight** | Prediction ledger, baseline logistic and GBDT quantile models, scenario trees, conformal intervals, calibration service, online drift, settlement, model registry | Real-market validation, richer model zoo |
-| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, regime, sector RRG, fundamentals, factors, events, liquidity/capacity, options, sentiment, transcripts, feature store, dashboard contracts | HMM/change-point regime, deeper fundamental models |
-| **Review** | Debrief, attribution, counterfactual replay, persona tournaments | Narrative debriefs, persona evolution |
-| **Taste** | 10-question profile, master priors, persona-conditioned evidence ranking | AgentDescent-style persona evolution |
-| **Interface** | CLI command surface (see `janus --help`), MCP server (38 tools), DSH plugin panels/commands/cron, no-build web console, approvals, signed sharing | Hosted/multi-user surface, mobile polish |
-| **Evaluation** | BeliefBench runner, FinanceBench/FinBen/StockBench/InvestorBench adapters, leakage fuzz, metrics, baselines, leaderboard | Real-data walk-forward report, public leaderboard |
-| **Data** | Tiingo, yfinance, SEC EDGAR, FRED / ALFRED, GDELT, RSS, scheduler, data quality, cache, blob store | China/HK adapters, options/sentiment/transcript collectors, intraday |
+| **Memory** | Bitemporal store on SQLite or PostgreSQL, published/observed modes, snapshots, entity graph, provenance, audit chain with signed checkpoints, retention, field-level encryption with key rotation, point-in-time retrieval index | Near-duplicate detection, distributed/multi-writer store |
+| **Foresight** | Prediction ledger, baseline logistic and GBDT quantile models, scenario trees, conformal intervals, calibration service, online drift, settlement, model registry, regime model card | Real-market validation, richer model zoo |
+| **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, rule-based and HMM regime, sector RRG, fundamentals with accruals and cash conversion, factors, events, liquidity/capacity, VaR/CVaR and stress, covariance shrinkage, options, sentiment, transcripts, feature store, dashboard contracts | Change-point regime, deeper fundamental models |
+| **Review** | Debrief, attribution, counterfactual replay, persona tournaments, held-out persona evolution | Narrative debriefs |
+| **Taste** | 10-question profile, master priors, persona-conditioned evidence ranking, AgentDescent proposer behind the held-out gate | — |
+| **Interface** | CLI command surface (see `janus --help`), MCP server (42 tools), DSH plugin panels/commands/cron and installable PWA, no-build web console, team workspace with approvals, signed sharing, bounded read-only agent plans | Hosted/multi-user surface, deeper mobile polish |
+| **Evaluation** | BeliefBench runner, FinanceBench/FinBen/StockBench/InvestorBench adapters, leakage fuzz, metrics, baselines, versioned packs, signed leaderboard, prices-only walk-forward report harness | Operator-published real-data report, public leaderboard |
+| **Data** | Tiingo, yfinance (daily and intraday), AkShare, Tushare, BaoStock, SEC EDGAR, FRED / ALFRED, GDELT and GKG, RSS, scheduler with a poll plan, data quality, cache, blob store, trading calendars, point-in-time FX, per-source licence entitlements | Options/sentiment/transcript collectors |
 
 ## How it works
 
@@ -238,7 +263,7 @@ review. Over time the ledger answers questions a single backtest cannot:
 ┌─────────────────────────────────────────────────────────┐
 │                      DSH (TypeScript)                    │
 │  UI: Market / Sector / Stock / Thesis / Calibration      │
-│  Agent loop · cron · approvals · skill                   │
+│  Agent loop · cron · skill · installable PWA panels      │
 └───────────────────────────┬─────────────────────────────┘
                             │ MCP
 ┌───────────────────────────▼─────────────────────────────┐
@@ -250,14 +275,15 @@ review. Over time the ledger answers questions a single backtest cannot:
                             │
         ┌───────────────────┼───────────────────┐
         ▼                   ▼                   ▼
-   Free data           Local models        Optional paid
-   Tiingo/yfinance     DeepSeek/Qwen       Polygon/FMP
-   SEC/FRED/GDELT      Ollama/vLLM         (enhancements)
+   Shipped adapters    Offline by default   Optional narration
+   Tiingo/yfinance     template narration   OpenAI-compatible
+   SEC/FRED/GDELT      + local models       --provider-url
+   China/HK sources    (no key needed)      (your own key)
 ```
 
-**Why DSH as the shell.** The plugin model gives us panels, commands, cron, and
-approvals without rebuilding a UI. It also connects to FlyBot and bot-social for
-scheduling and sharing.
+**Why DSH as the shell.** The plugin model gives us panels, commands and cron
+without rebuilding a UI. Approvals, sharing and scheduling live in the Python
+core, so the shell can be replaced without losing them.
 
 **Why Python as the core.** Data ingestion, indicators, filings, backtests, and
 calibration live in the Python ecosystem. The core is usable without DSH: CLI
@@ -290,10 +316,10 @@ uv run janus quickstart --serve --real
 
 `--real` checks the source before writing anything, ingests the default US
 universe, materializes `panel:market`, `panel:sector` and one vector per entity
-from the rows it just stored. `--serve` starts the local API and opens the
-console; `--open` opens the browser on its own and starts the API too.
-`--skip-ingest` materializes rows that are already in the store; `janus doctor`
-prints the store counts and which panels exist at a cut.
+from the rows it just stored. `--serve` starts the local API; with `--real` it
+also opens the console, and `--open` opens the browser on its own and starts the
+API too. `--skip-ingest` materializes rows that are already in the store;
+`janus doctor` prints the store counts and which panels exist at a cut.
 
 Or with make:
 
@@ -338,6 +364,16 @@ wins over `config.toml`, and the default applies only when none is set.
 | `JANUS_LOG_LEVEL` | log threshold (`log_level`) | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; upper-cased |
 | `JANUS_DSN` | Postgres DSN (`dsn`) | unset | `postgresql://…`, needs the `postgres` extra; unknown schemes are refused by name |
 
+Other switches are read by the surface that owns them rather than by the
+loader: `JANUS_API_TOKEN` and `--team-tokens` for the local API,
+`JANUS_MCP_ISOLATION` and `JANUS_MCP_TOKEN(S)` for MCP callers,
+`JANUS_MASTER_KEY` (or `JANUS_MASTER_KEY_FILE`) for encryption at rest, and
+`JANUS_TRACES` / `JANUS_METRICS` for observability. Provider credentials are in
+[Data sources](#data-sources); each switch is documented next to its surface in
+[docs/MCP.md](docs/MCP.md), [docs/AUDIT-CHAIN.md](docs/AUDIT-CHAIN.md),
+[docs/COLLABORATION.md](docs/COLLABORATION.md) and
+[docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
+
 ## The web console
 
 `core/janus/web/` ships a no-build console: plain HTML, CSS and JavaScript, no
@@ -364,9 +400,13 @@ scanning question: a KPI strip for regime, breadth, volatility, calibration and
 coverage (each KPI opens the panel or page that explains it); a situation card
 with index levels and regime probabilities; a sector rotation map (RS ratio
 against RS momentum, bubbles sized by breadth) with a leader/laggard line and a
-table of exact values; the reliability diagram; the watchlist; and the latest
-beliefs. The masthead carries the `as of` time with day-step buttons and `Now`,
-and every card obeys it. A shareable hash route pins what you were reading:
+table of exact values; the reliability diagram; the watchlist; the latest stored
+rows per entity; a data-health line that names the newest row and any stale
+source; a **Belief alerts** card that lists the beliefs whose recorded status is
+`weakened` or `strengthened` at this cut (weakened first, capped at eight, and it
+says which slice of the list it drew); and the latest beliefs. The masthead
+carries the `as of` time with day-step buttons and `Now`, and every card obeys
+it. A shareable hash route pins what you were reading:
 `#/desk`, `#/entities`, `#/entity/ACME`, `#/thesis/<id>`, `#/ledger`,
 `#/panels/market`, `#/calibration`, with `?as_of=` attached to the hash. Old
 `?view=&entity=` links still resolve. `Search` (`/` or `⌘K`) searches sections,
@@ -375,12 +415,19 @@ tabs distinguishable.
 
 The drill-downs are pages, not sidebars: **Entities** is a filterable coverage
 index that unions every entity with an observation and every entity with a
-visible belief; **Entity** is one record with a stored price path, a filterable
-timeline of observations and beliefs, the forecast book and a provenance card;
-**Thesis** is one belief with its assumptions, catalysts, risks and falsifiers,
-its recorded probabilities and older/newer navigation. **Ledger** adds a
-free-text filter and an entity filter over every belief and opens each row in
-place. Every chrome string carries both an English and a Chinese reading:
+visible belief; **Entity** is one record with a cited read-out rendered as market
+state, a stored price path, a filterable timeline of observations and beliefs
+that says which slice of the history it drew, the forecast book and a provenance
+card; **Thesis** is one belief with its assumptions, catalysts, risks and
+falsifiers, its recorded probabilities, a **Status history** card that reads the
+cited, digest-linked transitions the store already keeps, and older/newer
+navigation. **Ledger** adds a free-text filter and an entity filter over every
+belief and opens each row in place. A list that can outgrow a screen pages
+instead of scrolling: the coverage index draws 50 rows, the ledger 25, and a
+panel's value list 60 points behind a `Show all N points` control, each with a
+pager that states `x–y of N · page i/j` and restarts at page one when a filter,
+search, entity or cut changes. Every chrome string carries both an English and a
+Chinese reading:
 choosing 中文 relabels the navigation, filters, buttons, empty states, aria
 text, chart axes and dates, and the choice is remembered in `janus.locale`.
 Dates are formatted deterministically for the chosen language (`7 Dec 2026`,
@@ -401,7 +448,8 @@ diagram from settled forecasts only, so an empty bucket is absent rather than a
 dot at zero. When a panel is not materialized, the desk shows an honest empty
 state with the exact ingest and materialize commands, and offers the contract
 fixture only behind an explicit "Preview sample" action; the fixture is always
-labelled and never presented as stored data. The drawing code is pure
+labelled — in the banner and at the value it stands in for — and never presented
+as stored data. The drawing code is pure
 (`core/janus/web/chart.js` and `core/janus/web/chart-reliability.js`): no
 clock, no random id, escaped payload text, and byte-identical output for the
 same payload and instant.
@@ -410,8 +458,8 @@ It calls only the documented `/api/*` routes and is read-only. With the token
 generated at startup, a same-origin deployment can inject the bearer token at
 its proxy and the browser never sees it; a local instance instead asks for the
 token once and keeps it in the tab, with an opt-in "remember on this device". The page sends a strict `default-src 'self'` policy, needs no network
-beyond its own origin, is keyboard-navigable, and holds at 375 px with
-`prefers-reduced-motion` respected.
+beyond its own origin, is keyboard-navigable, respects `prefers-reduced-motion`,
+and restacks for narrow viewports (its narrowest breakpoint is 520 px).
 
 ### Real data
 
@@ -479,20 +527,26 @@ See [docs/CONSENSUS.md](docs/CONSENSUS.md).
 
 The six core loop groups (`thesis`, `forecast`, `review`, `persona`, `features`,
 `beliefbench`), their `--json` shapes and their exit codes are in
-[docs/CLI.md](docs/CLI.md). Run `janus --help` for the full 58-group surface.
+[docs/CLI.md](docs/CLI.md). Run `janus --help` for the full surface: 47 command
+groups and 20 top-level commands.
 
 ## Data sources
 
-Free by default; paid providers are optional enhancements. Respect every
-provider's terms of service and do not redistribute licensed data.
+9 adapters ship and are reachable through `janus ingest --source`; 4 need
+a credential and 5 need none. Free by default — respect every provider's
+terms of service and do not redistribute licensed data.
 
-| Need | Default | Fallback | Notes |
+| Need | Shipped sources | Credential | Notes |
 | --- | --- | --- | --- |
-| Prices | Tiingo EOD | yfinance, Stooq | yfinance is unofficial and can break |
-| Fundamentals / filings | SEC EDGAR | FMP, Alpha Vantage | SEC is authoritative; set a User-Agent |
-| Macro | FRED / ALFRED | World Bank, IMF | Use ALFRED vintages for point-in-time |
-| News / events | GDELT | Marketaux, NewsAPI, RSS | GDELT is noisy; RSS is stable |
-| China | AkShare | BaoStock, Tushare | Scraping adapters need fallbacks |
+| Prices, US | `tiingo`, `yfinance` | `TIINGO_API_KEY` for Tiingo | yfinance is unofficial and can break; `--interval` reads intraday bars |
+| Prices, China / HK | `akshare`, `tushare`, `baostock` | `TUSHARE_TOKEN` for Tushare | AkShare and BaoStock need none; an HK ticker resolves its own market and currency |
+| Fundamentals / filings | `sec_edgar` | `SEC_USER_AGENT` | SEC is authoritative; a restatement keeps the as-filed fact |
+| Macro | `fred` | `FRED_API_KEY` | `--vintage` reads the ALFRED point-in-time series |
+| News / events | `gdelt`, `rss` | none | GDELT is noisy and ships a GKG adapter; RSS needs `--feed` and revalidates with conditional GET |
+
+Paid providers are optional enhancements and are not adapters in this
+repository. The loader also reads `NEWSAPI_API_KEY` and `MARKETAUX_API_KEY` so an
+operator's key is recognised, but no shipped adapter consumes them.
 
 Known traps: delayed or unofficial prices, restated fundamentals, survivorship
 bias, corporate actions, publisher vs ingest time, duplicate news, ticker
@@ -502,22 +556,39 @@ changes. The store keeps enough metadata to handle them explicitly.
 
 ```
 core/janus/
-  data/          adapter contracts and the free-source adapters
-  memory/        models, SQLite store, as-of helpers
-  analysis/      indicators, breadth, regime, sector
-  forecast/      prediction ledger, calibration, baseline engine
-  thesis/        thesis tracker
-  review/        debrief and attribution
-  persona/       profile vector and master priors
-  eval/          BeliefBench and walk-forward skeleton
-  mcp/           optional MCP server
+  data/          adapter contracts, the 9 source adapters, scheduler, calendars, FX, licences
+  memory/        models, SQLite and PostgreSQL backends, migrations, as-of helpers, audit chain
+  retrieval/     point-in-time lexical index with exact citation spans
+  analysis/      indicators, breadth, regime (rule-based and HMM), sector, fundamentals, liquidity
+  forecast/      prediction ledger, calibration, baseline and quantile engines
+  thesis/        thesis tracker and cited lifecycle transitions
+  review/        debrief, attribution, counterfactual replay, case files
+  persona/       profile vector, master priors, held-out evolution
+  portfolio/     paper portfolio, allocator, VaR/CVaR, risk budget
+  eval/          BeliefBench, packs, leaderboards, leakage, walk-forward report
+  mcp/           MCP server, per-caller stores, tool registry, authorizer
+  agent/         bounded read-only research plans
+  share/         approval-first signed sharing
+  brief/         scheduled brief, drift and quality jobs, narration
+  dx/            checks that keep the documented contracts executable
+  web/           no-build console served by `janus serve`
   cli.py         local CLI
+  server.py      read-only local JSON API
+  markets.py     venue registry: MIC, timezone, currency, ticker suffix
   demo.py        offline end-to-end demo
+  (top level)    config, contracts, api schema, logging, metrics, status, team, release, telemetry
 
-dsh-plugin/      DSH plugin (TypeScript): panels, commands, cron
-docs/            architecture, data model, forecasting, brand, ADRs
-tests/           point-in-time, indicator, and ledger tests
-examples/        offline demo entry point
+dsh-plugin/      DSH plugin (TypeScript): panels, commands, cron, installable PWA
+docs/            architecture, data model, forecasting, brand, ADRs, backlog records
+mkdocs.yml       documentation site: strict build, generated API reference
+tests/           point-in-time, store-contract, console and ledger tests
+examples/        offline demo entry point, case studies, calendar fixtures
+schemas/         the frozen domain JSON Schema
+config/          example brief and schedule configuration
+deploy/          cron example for the weekly release
+scripts/         release, SBOM, docs and check scripts
+.github/         CI, review and merge gates, nightly, security and release workflows
+uv.lock          the resolved dependency set every job installs
 ```
 
 ## Roadmap
@@ -565,10 +636,13 @@ The historical 50-issue plan lives in [docs/BACKLOG.md](docs/BACKLOG.md). The v0
 - [x] BeliefBench: lookahead-free evaluation
 - [x] Evaluation metrics and baselines
 - [x] V1.1: options / sentiment features
-- [ ] V1.1: AgentDescent persona evolution
-- [ ] V1.2: multi-market and China/HK adapters
+- [x] V1.1: AgentDescent persona evolution
+- [x] V1.2: multi-market and China/HK adapters
 - [x] V1.2: paper portfolio construction
-- [ ] V1.2: collaboration and hosted tenancy
+- [x] V1.2: collaboration workspace and approvals
+- [ ] V1.2: hosted tenancy
+- [ ] Public leaderboard
+- [ ] Operator-published real-data report
 
 ## Evaluation
 
@@ -580,15 +654,31 @@ Janus does not claim alpha. It claims that its forecasts can be checked.
 - evidence grounding: every claim must cite a source span;
 - point-in-time correctness: no future data, no restated facts;
 - calibration: Brier, log loss, reliability, ECE;
-- robustness: regime splits, horizon splits, persona splits.
+- robustness: horizon and tag splits, with pack coverage counted per regime.
 
 Baselines include random, always-up, and always-down; RSI-only and buy-and-hold
-are planned. No performance number is published without a walk-forward run,
-transaction costs, and a stated sample.
+are planned. Packs are versioned, a holdout pack is pinned by digest and loads
+only behind `--allow-holdout`, and a published leaderboard carries a detached
+Ed25519 signature.
+
+`scripts/real_report.py` runs a prices-only walk-forward report over five
+deterministic arms (`always_up`, `always_down`, seeded `random`, `logistic`,
+`gbdt`) with a holdout panel evaluated separately. The repository ships the
+harness and a synthetic fixture; the operator supplies the panel, and its digest
+travels with the report. See
+[docs/REAL-DATA-RUNBOOK.md](docs/REAL-DATA-RUNBOOK.md). No performance number is
+published without a walk-forward run, transaction costs, and a stated sample.
 
 ## Security and privacy
 
-- Local-first by default; SQLite at `~/.janus/janus.db`.
+- Local-first by default; SQLite at `~/.janus/janus.db`, or the PostgreSQL DSN
+  you name in `JANUS_DSN`.
+- The local API refuses to serve without a credential: `janus serve` generates
+  one, and the only opt-out is an explicit loopback-only flag.
+- An MCP caller without a valid token is refused with `token_invalid`; each
+  caller writes to its own store, and every allowed read is audited.
+- The audit chain is tamper-evident, its checkpoints can be signed with Ed25519,
+  and `janus team audit` projects every caller store's trail into one export.
 - No broker credentials, no order execution, no real money.
 - No secrets in the repository; `.env`, keys, and local data are ignored.
 - Data stays on your machine unless you explicitly export it.
@@ -610,7 +700,8 @@ No. The core loop is designed to run on free data and local models. Paid
 providers are optional.
 
 **Does it trade?**
-No. There is no broker integration in V1.
+No. There is no broker integration and no order path. `janus exec simulate`
+replays fills, costs and capacity against recorded liquidity; it places nothing.
 
 **Why the name Janus?**
 Janus is the Roman god of gates and transitions; January is named after him. The
@@ -633,25 +724,38 @@ changes the next forecast.
 Point-in-time correctness and calibration. The LLM is not the hard part.
 
 **Is it production-ready?**
-It is a `v0.2.0` research release: the invariants and gates are tested, but no
-real-market performance has been published. Use it to explore and to keep an
-auditable research record, not to manage money.
+It is a `v0.2.0` research release: the invariants and gates are tested, the
+walk-forward harness ships with a synthetic fixture, and no real-market
+performance has been published. Use it to explore and to keep an auditable
+research record, not to manage money.
 
 ## Releases
 
 Version strings are checked across `pyproject.toml`, `core/janus/__init__.py`,
-`dsh-plugin/package.json`, and `package-lock.json`.
+`dsh-plugin/package.json`, and `dsh-plugin/package-lock.json`.
 
 ```bash
 python3 scripts/release.py --root .          # check
 python3 scripts/release.py --bump 0.2.0      # dry-run
 python3 scripts/release.py --bump 0.2.0 --write --message "..."  # apply
-make release                                  # check + wheel/sdist + DSH tarball
+make release                                  # check + wheel/sdist + DSH tarball + SBOM + manifest
 make release-image                            # local Docker image
 ```
 
-The tag workflow rebuilds the Python distributions, the DSH plugin tarball, and
-the container image, then uploads artifacts to the GitHub release.
+The tag workflow rebuilds the Python distributions and the DSH plugin tarball,
+resolves an SBOM from `uv.lock`, signs the manifest in a separate job that holds
+the key, publishes to PyPI by trusted publishing, pushes a `linux/amd64` and
+`linux/arm64` image to GHCR, and writes each artifact's sha256 into the release
+notes.
+
+`scripts/weekly_release.py` plans the next version from the published tags and
+the cadence in [docs/releases/README.md](docs/releases/README.md): Friday 12:00
+UTC with a 13:00 UTC catch-up, one release per ISO week, and a tag with no
+release recorded in `docs/releases/abandoned.json` still consumes its number. It
+is pure standard library and runs offline. `janus release manifest`,
+`janus release sign-asym` and `janus release verify` build, sign and re-check a
+`dist/` byte for byte; [docs/RELEASE.md](docs/RELEASE.md) documents the signature
+an installer can verify.
 
 ## Contributing
 
