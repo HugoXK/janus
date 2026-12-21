@@ -394,6 +394,18 @@ def test_openapi_contract_lists_metrics_route(base_url) -> None:
     assert set(metrics["responses"]) >= {"200", "400"} and "invalid_query" in metrics["responses"]["400"]["description"]
 
 
+def test_openapi_contract_lists_entity_index_route(base_url) -> None:
+    operation = _get(f"{base_url}/openapi.json")["paths"]["/api/entities"]["get"]
+    assert operation["security"] == [{"bearerAuth": []}]
+    assert "Entity coverage index" in operation["summary"]
+    assert "as_of" in operation["summary"]
+    params = {item["name"]: item for item in operation["parameters"]}
+    assert set(params) == {"as_of"}
+    assert params["as_of"]["in"] == "query"
+    assert params["as_of"]["schema"] == {"type": "string", "format": "date-time"}
+    assert "200" in operation["responses"]
+
+
 def _assert_token_contract(token: str) -> None:
     store = JanusStore(":memory:")
     server = make_server(store, port=0, token=token)
