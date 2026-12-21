@@ -262,6 +262,54 @@ class TranscriptStore:
             self.store.connection.commit()
         return call
 
+    def prune(
+        self,
+        *,
+        before: datetime,
+        entity_id: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, object]:
+        """Delete calls with both ``published_at`` and ``observed_at`` before the cut."""
+        if not isinstance(before, datetime):
+            raise TranscriptFormatError("before must be a timezone-aware datetime")
+        cut = _aware(before, "before").isoformat()
+        entity: str | None = None
+        if entity_id is not None:
+            entity = entity_id.strip() if isinstance(entity_id, str) else ""
+            if not entity:
+                raise TranscriptFormatError("entity_id must be a non-empty string")
+        where = "published_at < ? AND observed_at < ?"
+        params: tuple[str, ...] = (cut, cut)
+        if entity is not None:
+            where = f"entity_id = ? AND {where}"
+            params = (entity, cut, cut)
+        with self.store.locked():
+            conn = self.store.connection
+            rows = conn.execute(
+                f"SELECT id FROM transcript WHERE {where}", params  # noqa: S608  # where is fixed fragments joined with ? placeholders, no caller text
+            ).fetchall()
+            ids = [str(row["id"]) for row in rows]
+            turns = sum(
+                int(conn.execute(
+                    "SELECT COUNT(*) FROM transcript_turn WHERE transcript_id = ?", (tid,)
+                ).fetchone()[0])
+                for tid in ids
+            )
+            if not dry_run and ids:
+                # Explicit turn deletes too: no orphans even without FK enforcement.
+                conn.executemany(
+                    "DELETE FROM transcript_turn WHERE transcript_id = ?", [(t,) for t in ids]
+                )
+                conn.executemany("DELETE FROM transcript WHERE id = ?", [(t,) for t in ids])
+                conn.commit()
+        return {
+            "before": cut,
+            "entity_id": entity,
+            "dry_run": dry_run,
+            "transcripts": len(ids),
+            "turns": turns,
+        }
+
     def get_call(self, transcript_id: str) -> TranscriptCall:
         row = self.store.connection.execute(
             "SELECT * FROM transcript WHERE id = ?", (transcript_id,)

@@ -61,15 +61,31 @@ janus transcript turns ACME --as-of 2026-02-01T14:00:00+00:00 --section qa --jso
   `as_of`, `TranscriptNotFoundError` is raised and the CLI exits 1 with a
   message instead of printing an empty list. A filter that matches nothing
   inside an existing call is a legitimate empty result.
-- SQLite foreign keys cascade turns when a transcript row is removed; nothing
-  in the CLI deletes transcripts.
+- SQLite foreign keys cascade turns when a transcript row is removed; the only
+  delete path is the explicit prune below, not automatic expiry.
+
+## Pruning transcripts
+
+`janus transcript prune --before T [--entity ID] [--dry-run] [--json]` is the
+only delete path. `--before` is required and timezone-aware (naive or
+unparseable exits 2), normalised to UTC. A call is deleted only when **both**
+`published_at` and `observed_at` are strictly earlier than the cut; a call
+published or first observed at or after it is retained. Matching `transcript`
+and `transcript_turn` rows are removed in one transaction (cascade plus explicit
+turn deletes), touching no other table. `--dry-run` returns the same counts
+with zero writes; `--entity ID` scopes the prune (blank ids exit 2); no match
+exits 0 with zero counts and a second prune is a no-op. This is an explicit
+operator cut, not observation retention: observation retention still does not
+expire transcripts, and re-importing a pruned payload stores a new
+`observed_at`.
 
 ## Limits and cost
 
 - One JSON document per call; no HTML/PDF parsing and no speaker diarization.
   The source pipeline is responsible for turning audio or filings into turns.
-- Text is stored verbatim; redaction and retention apply to observations, not to
-  these tables. Treat transcripts as sensitive research data.
+- Text is stored verbatim; redaction and retention rules apply to observations,
+  not to these tables. Treat transcripts as sensitive research data, and use
+  `janus transcript prune` for an explicit retention cut.
 - Import is O(turns) with one index-backed query per lookup; storage is
   proportional to the transcript text plus the 64-byte hashes.
 - Schema migration **13** (`transcript`, `transcript_turn`). No existing table is
