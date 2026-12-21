@@ -15,6 +15,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import typer
+
+from janus.cli import app
+from janus.config import Settings
+from janus.data.registry import PROVIDER_KEYS, SOURCE_NAMES, SourceUnavailable, build_source
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 README = REPO_ROOT / "README.md"
 README_ZH = REPO_ROOT / "README.zh.md"
@@ -39,6 +45,21 @@ def _version() -> str:
 
 def _tool_files() -> set[str]:
     return {path.stem for path in TOOLS.glob("janus_*.toml")}
+
+
+def _cli_surface() -> tuple[int, int]:
+    """``(groups, top-level commands)`` as ``janus --help`` prints them."""
+
+    command = typer.main.get_command(app)
+    children = command.commands
+    groups = sum(1 for child in children.values() if getattr(child, "commands", None))
+    return groups, len(children) - groups
+
+
+def _flattened(text: str) -> str:
+    """Whitespace collapsed, so a wrapped sentence still matches."""
+
+    return re.sub(r"\s+", " ", text)
 
 
 def _roadmap_states(text: str, heading: str) -> list[str]:
@@ -129,3 +150,96 @@ def test_release_example_uses_the_current_version() -> None:
 
     assert f"--expect-tag v{version}" in text
     assert "--expect-tag v0.1.0" not in text
+
+
+def test_readmes_state_the_registered_mcp_tool_count() -> None:
+    tools = len(_tool_files())
+    english = _flattened(README.read_text(encoding="utf-8"))
+    chinese = README_ZH.read_text(encoding="utf-8")
+
+    assert f"{tools}-tool MCP server" in english
+    assert f"MCP server ({tools} tools)" in english
+    assert f"{tools} 个工具的 MCP server" in chinese
+    assert f"MCP server（{tools} 个工具）" in chinese
+
+
+def test_readmes_state_the_cli_surface_counts() -> None:
+    groups, commands = _cli_surface()
+
+    assert f"{groups} command groups and {commands} top-level commands" in _flattened(
+        README.read_text(encoding="utf-8")
+    )
+    assert f"{groups} 个命令组与 {commands} 个顶层命令" in _flattened(
+        README_ZH.read_text(encoding="utf-8")
+    )
+
+
+def test_readmes_state_the_shipped_adapter_counts(tmp_path: Path) -> None:
+    shipped = len(SOURCE_NAMES)
+    credentialed = len(_required_credential_sources(Settings(home=tmp_path)))
+    keyless = shipped - credentialed
+
+    english = _flattened(README.read_text(encoding="utf-8"))
+    assert f"{shipped} source adapters are in place" in english
+    assert f"{shipped} adapters ship and are reachable" in english
+    assert f"{credentialed} need a credential and {keyless} need none" in english
+    # ``SEC_USER_AGENT`` is read but optional: a default User-Agent applies.
+    assert "`SEC_USER_AGENT` (optional)" in english
+
+    # Chinese prose does not use spaces, so drop them instead of collapsing.
+    chinese = re.sub(r"\s+", "", README_ZH.read_text(encoding="utf-8"))
+    assert f"{shipped}个数据源适配器已经就位" in chinese
+    assert f"仓库交付{shipped}个适配器" in chinese
+    assert f"其中{credentialed}个需要凭证，{keyless}个不需要" in chinese
+    assert "`SEC_USER_AGENT`（可选）" in chinese
+
+
+def _required_credential_sources(settings: Settings) -> set[str]:
+    """Sources that refuse to build when no provider key is configured.
+
+    ``PROVIDER_KEYS`` is not this set: ``sec_edgar`` reads ``SEC_USER_AGENT``
+    through the optional path and falls back to a default User-Agent, so a
+    credential is recommended there, not required. Probing ``build_source``
+    with empty providers derives the split from the refusal the CLI would
+    actually show an operator.
+    """
+
+    required: set[str] = set()
+    for name in PROVIDER_KEYS:
+        try:
+            build_source(name, settings)
+        except SourceUnavailable:
+            required.add(name)
+    return required
+
+
+def test_shipped_today_tables_are_row_for_row_parallel() -> None:
+    """Both shipped-today tables carry the same rows and one separator.
+
+    A stray ``| --- | --- |`` after the last row renders as a visible dashes
+    row and was missed by the heading/command guards, which do not look at
+    table bodies.
+    """
+
+    delimiter = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$")
+
+    sections = (
+        (README, "## What is shipped today"),
+        (README_ZH, "## 今天已经交付什么"),
+    )
+    counts: dict[str, tuple[int, int]] = {}
+    for path, heading in sections:
+        section = path.read_text(encoding="utf-8").split(heading, 1)[1]
+        section = section.split("\n## ", 1)[0]
+        rows = [line for line in section.splitlines() if line.startswith("|")]
+        delimiters = [line for line in rows if delimiter.match(line)]
+        assert len(delimiters) == 1, (
+            f"{path.name}: {len(delimiters)} delimiter rows in the shipped-today table"
+        )
+        counts[path.name] = (len(rows) - 1, len(delimiters))
+
+    english, _ = counts["README.md"]
+    chinese, _ = counts["README.zh.md"]
+    assert english == chinese, (
+        f"shipped-today row counts differ: README.md {english} vs README.zh.md {chinese}"
+    )
