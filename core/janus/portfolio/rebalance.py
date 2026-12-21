@@ -89,15 +89,21 @@ class RebalancePlan:
     turnover: float
     truncated: bool
     plan_hash: str
+    cost_bps: float = 0.0
+    estimated_cost: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "orders": [order.to_dict() for order in self.orders],
             "skipped": [item.to_dict() for item in self.skipped],
             "turnover": self.turnover,
             "truncated": self.truncated,
             "plan_hash": self.plan_hash,
         }
+        if self.cost_bps > 0.0:
+            payload["cost_bps"] = self.cost_bps
+            payload["estimated_cost"] = self.estimated_cost
+        return payload
 
 
 def plan_rebalance(
@@ -107,6 +113,7 @@ def plan_rebalance(
     prices: dict[str, float],
     min_trade_notional: float = 0.0,
     max_turnover: float | None = None,
+    cost_bps: float = 0.0,
 ) -> RebalancePlan:
     """Plan trades from ``state`` to ``targets``, ordered by symbol.
 
@@ -116,6 +123,10 @@ def plan_rebalance(
     ``|delta_weight|`` — the smallest deviation first — until the remaining
     turnover fits; dropped trades appear in ``skipped`` with
     ``reason: max_turnover``.
+
+    With positive ``cost_bps`` the plan adds ``cost_bps`` and
+    ``estimated_cost`` (linear cost over the final orders); both enter
+    ``plan_hash``. The default ``0.0`` leaves output and hash unchanged.
     """
 
     nav = _number(getattr(state, "nav", 0.0), "state.nav")
@@ -146,6 +157,11 @@ def plan_rebalance(
     if min_trade_notional < 0.0:
         raise RebalanceError(
             f"min_trade_notional must be non-negative, got {min_trade_notional!r}"
+        )
+    cost_bps = _number(cost_bps, "cost_bps")
+    if cost_bps < 0.0:
+        raise RebalanceError(
+            f"cost_bps must be non-negative, got {cost_bps!r}"
         )
     turnover_cap: float | None = None
     if max_turnover is not None:
@@ -230,16 +246,26 @@ def plan_rebalance(
     orders.sort(key=lambda item: item.symbol)
     skipped.sort(key=lambda item: (item.symbol, item.reason))
     turnover = round(sum(order.notional for order in orders) / nav, WEIGHT_DECIMALS)
+    estimated_cost = (
+        round(sum((order.notional * cost_bps / 10000.0 for order in orders), 0.0), 6)
+        if cost_bps > 0.0
+        else 0.0
+    )
     payload = {
         "orders": [order.to_dict() for order in orders],
         "skipped": [item.to_dict() for item in skipped],
         "turnover": turnover,
         "truncated": truncated,
     }
+    if cost_bps > 0.0:
+        payload["cost_bps"] = cost_bps
+        payload["estimated_cost"] = estimated_cost
     return RebalancePlan(
         orders=tuple(orders),
         skipped=tuple(skipped),
         turnover=turnover,
         truncated=truncated,
         plan_hash=_digest(payload),
+        cost_bps=cost_bps,
+        estimated_cost=estimated_cost,
     )

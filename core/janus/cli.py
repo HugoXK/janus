@@ -9411,6 +9411,9 @@ def portfolio_rebalance(
     max_turnover: Optional[float] = typer.Option(
         None, "--max-turnover", help="Cap turnover as a fraction of NAV"
     ),
+    cost_bps: float = typer.Option(
+        0.0, "--cost-bps", help="Cost in basis points of planned traded notional"
+    ),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path (default: from config)"),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -9431,6 +9434,7 @@ def portfolio_rebalance(
             prices=price_map,
             min_trade_notional=min_notional,
             max_turnover=max_turnover,
+            cost_bps=cost_bps,
         )
     except (PortfolioError, RebalanceError) as exc:
         typer.echo(f"portfolio: {exc}", err=True)
@@ -9448,6 +9452,8 @@ def portfolio_rebalance(
         )
     for item in plan.skipped:
         typer.echo(f"skipped {item.symbol} reason={item.reason} notional={item.notional:.6f}")
+    if plan.cost_bps > 0.0:
+        typer.echo(f"estimated_cost={plan.estimated_cost:.6f}")
     typer.echo(
         f"turnover={plan.turnover:.12f} "
         f"truncated={'yes' if plan.truncated else 'no'} plan_hash={plan.plan_hash}"
