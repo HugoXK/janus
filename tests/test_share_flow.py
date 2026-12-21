@@ -1687,3 +1687,35 @@ def test_cli_gate_accept_refuses_a_bad_revoked_file_with_exit_2(tmp_path: Path, 
     assert result.exit_code == 2
     assert "revoked" in result.output
     assert audit.read_text(encoding="utf-8") == before
+
+
+def test_cli_gate_accept_refuses_an_oversized_revoked_file_without_writing(tmp_path: Path) -> None:
+    _request_id, bundle, trusted = _signed_bundle(tmp_path)
+    audit = tmp_path / "audit.jsonl"
+    before = audit.read_text(encoding="utf-8")
+    revoked = tmp_path / "revoked.json"
+    revoked.write_bytes(b"[" + b" " * (1024 * 1024) + b"]")
+    result = runner.invoke(
+        app,
+        ["share", "gate", "accept", str(bundle), "--trusted", str(trusted), "--audit-log", str(audit), "--now", REQUESTED_AT.isoformat(), "--revoked", str(revoked)],
+    )
+    assert result.exit_code == 2
+    assert "revoked" in result.output and "size limit" in result.output
+    assert audit.read_text(encoding="utf-8") == before
+
+
+def test_cli_gate_accept_accepts_a_revoked_file_at_the_cap(tmp_path: Path) -> None:
+    _request_id, bundle, trusted = _signed_bundle(tmp_path)
+    audit = tmp_path / "audit.jsonl"
+    before = audit.read_text(encoding="utf-8")
+    content = json.dumps([_identity().fingerprint()])
+    revoked = tmp_path / "revoked-cap.json"
+    revoked.write_text(content + " " * (1024 * 1024 - len(content)), encoding="utf-8")
+    assert revoked.stat().st_size == 1024 * 1024
+    result = runner.invoke(
+        app,
+        ["share", "gate", "accept", str(bundle), "--trusted", str(trusted), "--audit-log", str(audit), "--now", REQUESTED_AT.isoformat(), "--revoked", str(revoked)],
+    )
+    assert result.exit_code == 4
+    assert result.output.startswith("revoked: ")
+    assert audit.read_text(encoding="utf-8") == before

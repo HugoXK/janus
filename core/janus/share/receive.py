@@ -5,7 +5,7 @@ receiver also needs a shape it can branch on and the sender's ``as_of`` without
 re-parsing the envelope, so :func:`receive_bundle` wraps verification in a
 structured accept/reject result. Every refusal carries one of the existing
 codes — ``malformed``, ``invalid_signature``, ``snapshot_mismatch``,
-``unknown_signer`` or ``expired`` — and the trust anchor is always the caller's
+``unknown_signer``, ``revoked`` or ``expired`` — and the trust anchor is always the caller's
 pin: the signer a bundle carries is never trusted on its own.
 """
 
@@ -51,11 +51,14 @@ def receive_bundle(
     trusted: Mapping[str, bytes | str],
     *,
     now: datetime | None = None,
+    revoked_fingerprints: Any = None,
 ) -> ReceiveResult:
     """Verify ``signed`` and return the acceptance verdict plus its ``as_of``.
 
     ``trusted`` maps a signer fingerprint to that signer's raw 32-byte Ed25519
-    public key; an empty mapping is ``unknown_signer``. The result never claims
+    public key; an empty mapping is ``unknown_signer``. A signer fingerprint in
+    ``revoked_fingerprints`` is ``revoked`` in the verifier's structure ->
+    signature -> trust -> revoked -> expiry order. The result never claims
     ``accepted`` unless the signature, the trust anchor, the recomputed snapshot,
     the sender invariants and the expiry all hold.
     """
@@ -73,7 +76,9 @@ def receive_bundle(
     else:
         envelope = signed
 
-    verdict = verify_bundle(envelope, trusted, now=now)
+    verdict = verify_bundle(
+        envelope, trusted, now=now, revoked_fingerprints=revoked_fingerprints
+    )
     if not verdict.valid:
         return ReceiveResult(status=verdict.status, reason=verdict.reason)
 

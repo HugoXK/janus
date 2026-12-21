@@ -140,6 +140,67 @@ def test_receive_reports_each_refusal_with_its_existing_code() -> None:
     assert expired.accepted is False
 
 
+def test_receive_reports_revoked_and_keeps_other_outcomes() -> None:
+    identity = _identity()
+    signed = sign_bundle(_request(), identity)
+    trusted = _trusted(identity)
+    fingerprint = identity.fingerprint()
+    revoked = [fingerprint]
+
+    denied = receive_bundle(
+        signed.to_dict(), trusted, now=REQUESTED_AT, revoked_fingerprints=revoked
+    )
+    assert denied.status == "revoked" and denied.accepted is False
+    assert fingerprint in denied.reason
+    assert identity.public_key_b64() not in denied.reason
+    assert receive_bundle(signed.to_dict(), trusted, now=REQUESTED_AT).status == "valid"
+    assert (
+        receive_bundle(signed.to_dict(), trusted, now=REQUESTED_AT, revoked_fingerprints=[])
+        .status
+        == "valid"
+    )
+    assert (
+        receive_bundle(
+            signed.to_dict(), trusted, now=REQUESTED_AT, revoked_fingerprints=["0" * 16]
+        ).status
+        == "valid"
+    )
+
+    invalid = SignedBundle(
+        payload=signed.payload,
+        signer=signed.signer,
+        signature=base64.b64encode(b"\x00" * 64).decode("ascii"),
+    )
+    assert (
+        receive_bundle(
+            invalid, trusted, now=REQUESTED_AT, revoked_fingerprints=revoked
+        ).status
+        == "invalid_signature"
+    )
+    foreign = _trusted(Identity.from_seed(bytes(range(1, 33))))
+    assert (
+        receive_bundle(
+            signed.to_dict(), foreign, now=REQUESTED_AT, revoked_fingerprints=revoked
+        ).status
+        == "unknown_signer"
+    )
+    late = REQUESTED_AT + timedelta(days=2)
+    assert receive_bundle(signed.to_dict(), trusted, now=late).status == "expired"
+    assert (
+        receive_bundle(
+            signed.to_dict(), trusted, now=late, revoked_fingerprints=revoked
+        ).status
+        == "revoked"
+    )
+    malformed = _resign({**signed.payload, "kind": "wire-transfer"}, identity)
+    assert (
+        receive_bundle(
+            malformed, trusted, now=REQUESTED_AT, revoked_fingerprints=revoked
+        ).status
+        == "malformed"
+    )
+
+
 def test_receive_refuses_an_unparseable_envelope_instead_of_raising() -> None:
     identity = _identity()
     for broken in ({}, {"algorithm": "ed25519"}, {"payload": []}):
