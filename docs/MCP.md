@@ -240,7 +240,7 @@ Three consequences of that closed id set:
 Rows written before this rule are not migrated: an id outside the pattern that is
 already stored still reads through `janus features show --entity-id`, but it
 cannot be materialized again and does not resolve at `janus://stock/{entity}`.
-Auditing such rows is a separate card.
+Audit such rows with the read-only `janus entity audit-ids [--strict] [--json] [--db PATH]`, which lists each table carrying an `entity_id` column, its nonconforming count and up to five sorted sample values without modifying or migrating any row.
 
 ## Scoped auth and write approvals
 

@@ -181,7 +181,7 @@ from .memory.maintenance import (
 )
 from .memory.audit import AuditChain, AuditCheckpoint, AuditError
 from .memory.encryption import EncryptionError
-from .memory.entities import EntityGraph
+from .memory.entities import EntityGraph, audit_entity_ids
 from .memory.migrations import apply_migrations, current_version
 from .memory.retention import (
     RetentionPolicy,
@@ -3735,6 +3735,34 @@ def entity_show(
         typer.echo(f"{entity.id} {entity.name}")
         for alias in payload["aliases"]:
             typer.echo(f"- {alias['alias']} ({alias['source']})")
+
+
+@entity_app.command("audit-ids")
+def entity_audit_ids(
+    strict: bool = typer.Option(
+        False, "--strict", help="Exit 3 when any stored entity id is outside the charset"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Read-only audit of stored entity_id values outside the charset."""
+
+    report = audit_entity_ids(_open_store(db))
+    if as_json:
+        typer.echo(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        for item in report["tables"]:
+            samples = ", ".join(repr(value) for value in item["samples"]) or "-"
+            typer.echo(
+                f"{item['table']} rows={item['rows']} "
+                f"nonconforming={item['nonconforming']} samples={samples}"
+            )
+        typer.echo(
+            f"total rows={report['total_rows']} "
+            f"nonconforming={report['total_nonconforming']}"
+        )
+    if strict and report["total_nonconforming"] > 0:
+        raise typer.Exit(code=3)
 
 
 @entity_app.command("list")
