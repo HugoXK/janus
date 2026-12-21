@@ -146,6 +146,9 @@
   "doctor": {
     "as_of": "--as-of"
   },
+  "entity audit-ids": {
+    "time_free": "Read-only audit of stored entity_id values outside the charset \u2014 the entity registry is current state rather than a time series"
+  },
   "entity list": {
     "time_free": "List entities in the graph \u2014 the entity registry is current state rather than a time series"
   },

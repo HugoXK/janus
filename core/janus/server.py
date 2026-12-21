@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -307,9 +308,33 @@ class _Metrics:
         index = max(0, min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1)))))
         return round(ordered[index], 3)
 
-    def snapshot(self) -> dict[str, Any]:
+    def _linear_quantile(self, fraction: float) -> float | None:
+        """Linearly interpolated quantile over the retained request durations.
+
+        Same formula as ``metrics.percentile`` (``position = (n - 1) * q``),
+        kept apart from ``_quantile`` so the existing nearest-rank p50/p95
+        values do not move (#928).
+        """
+
+        if not self.durations:
+            return None
+        ordered = sorted(self.durations)
+        position = (len(ordered) - 1) * fraction
+        lower = math.floor(position)
+        upper = math.ceil(position)
+        if lower == upper:
+            return round(ordered[lower], 3)
+        low = ordered[lower]
+        return round(low + (ordered[upper] - low) * (position - lower), 3)
+
+    def snapshot(
+        self,
+        *,
+        percentile: float | None = None,
+        slo_target: float | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
-            return {
+            payload: dict[str, Any] = {
                 "requests": self.requests,
                 "errors": self.errors,
                 "by_path": dict(sorted(self.by_path.items())),
@@ -320,6 +345,26 @@ class _Metrics:
                     "samples": len(self.durations),
                 },
             }
+            if percentile is not None:
+                payload["percentile"] = {
+                    "q": percentile,
+                    "value_ms": self._linear_quantile(percentile),
+                }
+            if slo_target is not None:
+                if self.requests == 0:
+                    observed = None
+                    met = None
+                else:
+                    observed = (self.requests - self.errors) / self.requests
+                    met = observed >= slo_target
+                payload["slo"] = {
+                    "target": slo_target,
+                    "observed": observed,
+                    "met": met,
+                    "requests": self.requests,
+                    "errors": self.errors,
+                }
+            return payload
 
 
 class JanusHandler(BaseHTTPRequestHandler):
@@ -474,7 +519,38 @@ class JanusHandler(BaseHTTPRequestHandler):
                 self._json(200, openapi_document())
                 return
             if parsed.path == "/metrics":
-                self._json(200, self.metrics.snapshot())
+                # Keep blanks so `?percentile=` is a 400, not an omitted key.
+                metrics_query = parse_qs(parsed.query, keep_blank_values=True)
+                percentile_q: float | None = None
+                slo_target: float | None = None
+                for key, upper_bound, inclusive, store in (
+                    ("percentile", 1.0, False, "q"),
+                    ("slo_target", 1.0, True, "slo"),
+                ):
+                    if key not in metrics_query:
+                        continue
+                    raw = metrics_query[key][-1]
+                    try:
+                        value = float(raw)
+                    except (TypeError, ValueError):
+                        value = float("nan")
+                    upper_ok = value <= upper_bound if inclusive else value < upper_bound
+                    if not math.isfinite(value) or not 0.0 < value or not upper_ok:
+                        self._json(
+                            400,
+                            {"error": "invalid_query", "parameter": key},
+                        )
+                        return
+                    if store == "q":
+                        percentile_q = value
+                    else:
+                        slo_target = value
+                self._json(
+                    200,
+                    self.metrics.snapshot(
+                        percentile=percentile_q, slo_target=slo_target
+                    ),
+                )
                 return
             if parsed.path == "/health":
                 self._json(200, self._health())

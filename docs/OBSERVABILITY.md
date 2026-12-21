@@ -86,9 +86,9 @@ stored.
 `name{label=value,...}` key per line followed by its value, or `--json` for a
 sorted object with the same keys. Reading never resets the counters, and an
 empty snapshot is exit `0` with no lines (`{}` under `--json`). The latency
-quantile and SLO helpers remain in-process for now: `metrics.percentile()` and
-`metrics.slo()` take arguments the CLI cannot infer from a snapshot, so a
-`--percentile`/`--slo` surface is a separate card. Nothing is pushed anywhere.
+quantile and SLO helpers are also reachable from the server's `/metrics` query
+parameters (`?percentile=q` and `?slo_target=t`; see below). Nothing is pushed
+anywhere.
 
 The full loader surface, including `JANUS_LOG_LEVEL` and
 `JANUS_TIMEZONE`, is in the
@@ -159,6 +159,22 @@ problem never becomes a fabricated green or a 500 on liveness.
 and the retained sample count, capped at 2,000). The budget itself lives in
 `docs/PERFORMANCE.md` and the benchmark parses that page, so the runtime figure
 and the regression gate name the same threshold.
+
+`GET /metrics` accepts two optional query parameters that append fields to the
+same JSON without changing the default response (no parameters means exactly
+`requests`, `errors`, `by_path`, `uptime_seconds` and `latency_ms`):
+
+- `?percentile=q` with finite `0 < q < 1` adds `percentile: {"q": q,
+  "value_ms": v}`, interpolated linearly (`(n-1)*q`) over the retained server
+  request durations. With no samples `value_ms` is `null`, never `0`.
+- `?slo_target=t` with finite `0 < t <= 1` adds `slo: {"target": t,
+  "observed": (requests-errors)/requests, "met": observed >= t, "requests": n,
+  "errors": e}`. With zero requests both `observed` and `met` are `null`.
+- Both may be combined. A non-number, empty value, `NaN`/`Infinity`, or an
+  out-of-range value makes the whole request `400` with
+  `{"error": "invalid_query", "parameter": "percentile"|"slo_target"}`.
+- Reading these never resets counters or samples, and `/metrics` remains
+  unauthenticated; the `/metrics` request still counts in `by_path`.
 
 ## Failure path
 

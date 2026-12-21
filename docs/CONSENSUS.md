@@ -119,6 +119,30 @@ with no consensus at the cut; and `consensus_ambiguous` when points disagree on
 the same clock stamp. The tool is read-only, requires the `read` scope, writes
 nothing and takes no path argument.
 
+`janus_consensus_latest(entity_id, as_of, mode="published", metric=None, kind=None, period=None, limit=None, offset=0)`
+and
+`janus_consensus_revision(entity_id, metric, period, as_of, kind="estimate", mode="published")`
+expose the other two reads, calling `ConsensusStore.require()` and
+`revision()` directly and returning the same rows/`Revision.to_dict()` as
+`janus consensus show --json` and `janus consensus revision --json`. `kind`
+is `estimate` or `guidance`; filters are optional on `latest` and required on
+`revision`.
+
+`janus_consensus_latest` returns a bounded page:
+`{"entity_id", "requested_as_of", "mode", "rows", "limit", "offset",
+"returned", "has_more"}`, where `rows` equals the CLI list sliced to
+`[offset:offset+limit]`. The default page is 200 rows; an out-of-range `limit`
+or negative `offset` is refused with `limit_out_of_range` /
+`offset_out_of_range`, never clamped. `janus_consensus_revision` returns
+`Revision.to_dict()` with `as_of` normalised to the requested cut.
+
+Failures use the same stable codes as `janus_consensus_surprise`:
+`consensus_input_invalid` for a naive `as_of`, unknown `mode`/`kind` or empty
+identifiers; `consensus_not_found` when no point matches at the cut;
+`consensus_ambiguous` on a contested deciding stamp; and `consensus_history_insufficient`
+for `revision` when fewer than two points exist at the cut. Both tools are read-only, require the `read`
+scope, write nothing and take no path argument.
+
 ## Ties are refused, not decided by a hash
 
 Two snapshots can be published at the same instant and disagree about the same

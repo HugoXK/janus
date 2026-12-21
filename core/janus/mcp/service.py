@@ -382,6 +382,21 @@ class ConsensusToolError(ValueError):
         self.code = code
 
 
+class TranscriptToolError(ValueError):
+    """A transcript MCP tool refused for a stable, documented reason (#936).
+
+    ``transcript_input_invalid`` covers naive/unparseable ``as_of``, an unknown
+    ``mode``, empty identifiers and non-string filters; ``transcript_not_found``
+    is the missing-call read (a matching call with no filtered turns is a
+    legitimate empty page). Mirrors ``ConsensusToolError`` so the MCP boundary
+    reports the code instead of ``internal_error``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def _dump(model: Any) -> dict[str, Any]:
     """A model as JSON, with each string leaf scrubbed of format controls.
 
@@ -850,6 +865,254 @@ class JanusService:
         except ConsensusFormatError as exc:
             raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
         return result.to_dict()
+
+    # ------------------------------------------------------------------
+    # Consensus latest/revision (#933)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _consensus_stamp(as_of: Any) -> datetime:
+        if not isinstance(as_of, (str, datetime)):
+            raise ConsensusToolError(
+                "consensus_input_invalid",
+                "as_of must be an ISO 8601 timestamp with a timezone",
+            )
+        try:
+            return _strict_time(as_of)
+        except ValueError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+
+    @staticmethod
+    def _consensus_identifier(name: str, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ConsensusToolError(
+                "consensus_input_invalid", f"{name} must be a non-empty string"
+            )
+        return value
+
+    def consensus_latest(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        mode: str = "published",
+        metric: Optional[str] = None,
+        kind: Optional[str] = None,
+        period: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """One bounded page of ``ConsensusStore.require()`` points at ``as_of``.
+
+        Reuses the core's publish/observed clocks, dedup and ambiguity rule;
+        an absent read is ``consensus_not_found`` rather than an empty success
+        page, and only the final ordered list is sliced.
+        """
+
+        self.require_read("janus_consensus_latest")
+        from ..analysis.consensus import (
+            ConsensusAmbiguousError,
+            ConsensusError,
+            ConsensusFormatError,
+            ConsensusNotFoundError,
+            ConsensusStore,
+        )
+
+        stamp = self._consensus_stamp(as_of)
+        if mode not in ("published", "observed"):
+            raise ConsensusToolError(
+                "consensus_input_invalid", "mode must be 'published' or 'observed'"
+            )
+        self._consensus_identifier("entity_id", entity_id)
+        if metric is not None:
+            self._consensus_identifier("metric", metric)
+        if kind is not None:
+            self._consensus_identifier("kind", kind)
+            if kind not in ("estimate", "guidance"):
+                raise ConsensusToolError(
+                    "consensus_input_invalid", "kind must be 'estimate' or 'guidance'"
+                )
+        if period is not None:
+            self._consensus_identifier("period", period)
+        page = check_limit(limit)
+        start = check_offset(offset)
+        try:
+            points = ConsensusStore(self.store).require(
+                entity_id,
+                as_of=stamp,
+                mode=mode,
+                metric=metric,
+                kind=kind,
+                period=period,
+            )
+        except ConsensusNotFoundError as exc:
+            raise ConsensusToolError("consensus_not_found", str(exc)) from exc
+        except ConsensusAmbiguousError as exc:
+            raise ConsensusToolError("consensus_ambiguous", str(exc)) from exc
+        except ConsensusFormatError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        except ValueError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        except ConsensusError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        window = points[start : start + page]
+        return {
+            "entity_id": entity_id,
+            "requested_as_of": stamp.isoformat(),
+            "mode": mode,
+            "rows": [point.to_dict() for point in window],
+            "limit": page,
+            "offset": start,
+            "returned": len(window),
+            "has_more": len(points) > start + page,
+        }
+
+    def consensus_revision(
+        self,
+        entity_id: str,
+        metric: str,
+        period: str,
+        as_of: str | datetime,
+        kind: str = "estimate",
+        mode: str = "published",
+    ) -> dict[str, Any]:
+        """The latest consensus revision as ``Revision.to_dict()`` (#933).
+
+        Calls ``analysis.consensus.revision()`` directly so the clocks,
+        ambiguity rule and fields match ``janus consensus revision --json``.
+        """
+
+        self.require_read("janus_consensus_revision")
+        from ..analysis.consensus import (
+            ConsensusAmbiguousError,
+            ConsensusError,
+            ConsensusFormatError,
+            ConsensusHistoryError,
+            ConsensusNotFoundError,
+            ConsensusStore,
+            revision,
+        )
+
+        stamp = self._consensus_stamp(as_of)
+        if mode not in ("published", "observed"):
+            raise ConsensusToolError(
+                "consensus_input_invalid", "mode must be 'published' or 'observed'"
+            )
+        self._consensus_identifier("entity_id", entity_id)
+        self._consensus_identifier("metric", metric)
+        self._consensus_identifier("period", period)
+        self._consensus_identifier("kind", kind)
+        if kind not in ("estimate", "guidance"):
+            raise ConsensusToolError(
+                "consensus_input_invalid", "kind must be 'estimate' or 'guidance'"
+            )
+        try:
+            result = revision(
+                ConsensusStore(self.store),
+                entity_id,
+                as_of=stamp,
+                metric=metric,
+                period=period,
+                kind=kind,
+                mode=mode,
+            )
+        except ConsensusHistoryError as exc:
+            raise ConsensusToolError(
+                "consensus_history_insufficient", str(exc)
+            ) from exc
+        except ConsensusNotFoundError as exc:
+            raise ConsensusToolError("consensus_not_found", str(exc)) from exc
+        except ConsensusAmbiguousError as exc:
+            raise ConsensusToolError("consensus_ambiguous", str(exc)) from exc
+        except ConsensusFormatError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        except ValueError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        except ConsensusError as exc:
+            raise ConsensusToolError("consensus_input_invalid", str(exc)) from exc
+        return result.to_dict()
+
+    # ------------------------------------------------------------------
+    # Transcript turns (#936)
+    # ------------------------------------------------------------------
+    def transcript_turns(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        mode: str = "published",
+        speaker: Optional[str] = None,
+        section: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """One bounded page of transcript turns at ``as_of`` (#936).
+
+        Reuses ``TranscriptStore.turns()`` for the clock cut, filters and
+        ordering. A missing call at the cut is ``transcript_not_found``; a call
+        whose turns the filters exclude is a legitimate empty page. Rows are
+        ``TranscriptTurn.to_dict()`` unchanged; text is served verbatim.
+        """
+
+        self.require_read("janus_transcript_turns")
+        from ..data.transcripts import (
+            TranscriptError,
+            TranscriptFormatError,
+            TranscriptNotFoundError,
+            TranscriptStore,
+        )
+
+        if not isinstance(entity_id, str) or not entity_id.strip():
+            raise TranscriptToolError(
+                "transcript_input_invalid", "entity_id must be a non-empty string"
+            )
+        if not isinstance(as_of, (str, datetime)):
+            raise TranscriptToolError(
+                "transcript_input_invalid",
+                "as_of must be an ISO 8601 timestamp with a timezone",
+            )
+        try:
+            stamp = _strict_time(as_of)
+        except ValueError as exc:
+            raise TranscriptToolError("transcript_input_invalid", str(exc)) from exc
+        if mode not in ("published", "observed"):
+            raise TranscriptToolError(
+                "transcript_input_invalid", "mode must be 'published' or 'observed'"
+            )
+        for name, value in (("speaker", speaker), ("section", section)):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip()
+            ):
+                raise TranscriptToolError(
+                    "transcript_input_invalid",
+                    f"{name} must be a non-empty string",
+                )
+        page = check_limit(limit)
+        start = check_offset(offset)
+        try:
+            rows = TranscriptStore(self.store).turns(
+                entity_id,
+                as_of=stamp,
+                mode=mode,
+                speaker=speaker,
+                section=section,
+            )
+        except TranscriptNotFoundError as exc:
+            raise TranscriptToolError("transcript_not_found", str(exc)) from exc
+        except TranscriptFormatError as exc:
+            raise TranscriptToolError("transcript_input_invalid", str(exc)) from exc
+        except ValueError as exc:
+            raise TranscriptToolError("transcript_input_invalid", str(exc)) from exc
+        except TranscriptError as exc:
+            raise TranscriptToolError("transcript_input_invalid", str(exc)) from exc
+        window = rows[start : start + page]
+        return {
+            "entity_id": entity_id,
+            "requested_as_of": stamp.isoformat(),
+            "mode": mode,
+            "rows": [row.to_dict() for row in window],
+            "limit": page,
+            "offset": start,
+            "returned": len(window),
+            "has_more": len(rows) > start + page,
+        }
 
     def list_theses(
         self,

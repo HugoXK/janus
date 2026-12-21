@@ -181,7 +181,7 @@ from .memory.maintenance import (
 )
 from .memory.audit import AuditChain, AuditCheckpoint, AuditError
 from .memory.encryption import EncryptionError
-from .memory.entities import EntityGraph
+from .memory.entities import EntityGraph, audit_entity_ids
 from .memory.migrations import apply_migrations, current_version
 from .memory.retention import (
     RetentionPolicy,
@@ -3315,6 +3315,24 @@ def _share_signer(key_id: str):
     return ShareSigner(secret, key_id=key_id)
 
 
+def _revoked_key_ids(path: Optional[Path]) -> Optional[frozenset[str]]:
+    """Load ``--revoked FILE``: a JSON array of non-empty key id strings (#934)."""
+
+    if path is None:
+        return None
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise typer.BadParameter(f"--revoked: cannot read {path}: {exc}") from exc
+    if not isinstance(document, list) or not all(
+        isinstance(item, str) and item for item in document
+    ):
+        raise typer.BadParameter(
+            f"--revoked: {path} must be a JSON array of non-empty strings"
+        )
+    return frozenset(document)
+
+
 def _share_service(db: Optional[str], key_id: str):
     from .share.service import ShareService
 
@@ -3448,6 +3466,9 @@ def share_verify(
     envelope_file: Path = typer.Argument(..., help="Signed share envelope JSON"),
     request_id: str = typer.Option(..., "--request-id", help="Request id the envelope must bind"),
     key_id: str = typer.Option("local", "--key-id", help="Bot-social key id"),
+    revoked_file: Optional[Path] = typer.Option(
+        None, "--revoked", help="JSON array of revoked key ids"
+    ),
 ) -> None:
     """Verify a signed share envelope against the request it claims to approve.
 
@@ -3459,9 +3480,23 @@ def share_verify(
         envelope = json.loads(envelope_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         raise typer.BadParameter("envelope must be valid JSON") from exc
-    if _share_signer(key_id).verify(envelope, request_id=request_id):
+    revoked = _revoked_key_ids(revoked_file)
+    signer = _share_signer(key_id)
+    if revoked is None:
+        if signer.verify(envelope, request_id=request_id):
+            typer.echo("valid signature")
+            return
+        typer.echo("invalid signature")
+        raise typer.Exit(code=1)
+    verdict = signer.check(
+        envelope, request_id=request_id, revoked_key_ids=revoked
+    )
+    if verdict.valid:
         typer.echo("valid signature")
         return
+    if verdict.status == "revoked":
+        typer.echo("revoked")
+        raise typer.Exit(code=4)
     typer.echo("invalid signature")
     raise typer.Exit(code=1)
 
@@ -3472,6 +3507,9 @@ def share_accept(
     request_id: str = typer.Option(..., "--request-id", help="Request id the envelope must bind"),
     key_id: str = typer.Option("local", "--key-id", help="Bot-social key id"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    revoked_file: Optional[Path] = typer.Option(
+        None, "--revoked", help="JSON array of revoked key ids"
+    ),
 ) -> None:
     """Accept a signed envelope once: record its nonce, refuse a replay."""
 
@@ -3479,9 +3517,13 @@ def share_accept(
         envelope = json.loads(envelope_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         raise typer.BadParameter("envelope must be valid JSON") from exc
+    # Parse --revoked before the store is opened: a bad file must write nothing.
+    revoked = _revoked_key_ids(revoked_file)
     service = _share_service(db, key_id)
     try:
-        verdict = service.accept(envelope, request_id=request_id)
+        verdict = service.accept(
+            envelope, request_id=request_id, revoked_key_ids=revoked
+        )
     except (KeyError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     _gate_exit(verdict)
@@ -3496,6 +3538,7 @@ GATE_EXIT_CODES = {
     "unknown_signer": 3,
     "invalid_signature": 4,
     "expired": 4,
+    "revoked": 4,
     "replayed": 4,
     "snapshot_mismatch": 4,
     "approval_verified": 0,
@@ -3735,6 +3778,34 @@ def entity_show(
         typer.echo(f"{entity.id} {entity.name}")
         for alias in payload["aliases"]:
             typer.echo(f"- {alias['alias']} ({alias['source']})")
+
+
+@entity_app.command("audit-ids")
+def entity_audit_ids(
+    strict: bool = typer.Option(
+        False, "--strict", help="Exit 3 when any stored entity id is outside the charset"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Read-only audit of stored entity_id values outside the charset."""
+
+    report = audit_entity_ids(_open_store(db))
+    if as_json:
+        typer.echo(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        for item in report["tables"]:
+            samples = ", ".join(repr(value) for value in item["samples"]) or "-"
+            typer.echo(
+                f"{item['table']} rows={item['rows']} "
+                f"nonconforming={item['nonconforming']} samples={samples}"
+            )
+        typer.echo(
+            f"total rows={report['total_rows']} "
+            f"nonconforming={report['total_nonconforming']}"
+        )
+    if strict and report["total_nonconforming"] > 0:
+        raise typer.Exit(code=3)
 
 
 @entity_app.command("list")

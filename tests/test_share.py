@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
 from janus.share.service import ShareService
-from janus.share.signing import ShareSigner, payload_hash
+from janus.share.signing import ShareSigner, ShareVerificationError, payload_hash
 
 
 def _service() -> tuple[JanusStore, ShareService, ShareSigner]:
@@ -195,3 +195,83 @@ def test_non_finite_payloads_are_rejected() -> None:
             as_of=datetime(2026, 1, 1, tzinfo=timezone.utc),
             snapshot_hash="snap",
         )
+
+
+def test_revoked_key_id_is_refused_by_check_verify_and_require_valid() -> None:
+    _, service, signer = _service()
+    request = _request(service)
+    envelope = service.approve(request.id, approver="bob").envelope
+    assert envelope is not None
+
+    verdict = signer.check(
+        envelope, request_id=request.id, revoked_key_ids={"bot-social"}
+    )
+    assert verdict.status == "revoked"
+    assert "bot-social" in verdict.reason
+    assert "is revoked" in verdict.reason
+    assert (
+        signer.verify(envelope, request_id=request.id, revoked_key_ids=["bot-social"])
+        is False
+    )
+    assert (
+        service.verify(
+            envelope, request_id=request.id, revoked_key_ids={"bot-social"}
+        )
+        is False
+    )
+    with pytest.raises(ShareVerificationError, match="revoked"):
+        signer.require_valid(
+            envelope, request_id=request.id, revoked_key_ids={"bot-social"}
+        )
+
+    # An empty revocation set is legal, and an unlisted key still verifies.
+    assert signer.verify(envelope, request_id=request.id, revoked_key_ids=[]) is True
+    assert (
+        signer.verify(
+            envelope, request_id=request.id, revoked_key_ids={"other-key"}
+        )
+        is True
+    )
+
+
+def test_revoked_validation_priority_and_other_key_ids() -> None:
+    _, service, signer = _service()
+    request = _request(service)
+    envelope = service.approve(request.id, approver="bob").envelope
+    assert envelope is not None
+
+    forged = {**envelope, "signature": "0" * 64}
+    assert (
+        signer.check(
+            forged, request_id=request.id, revoked_key_ids={"bot-social"}
+        ).status
+        == "invalid_signature"
+    )
+    approved_at = datetime.now(timezone.utc) - timedelta(days=10)
+    expired = signer.build_envelope(
+        kind="forecast",
+        payload={"prediction_id": "p1", "probability": 0.7},
+        as_of=approved_at - timedelta(hours=1),
+        snapshot_hash="snap-abc",
+        request_id=request.id,
+        approved_by="bob",
+        approved_at=approved_at,
+    )
+    assert (
+        signer.check(
+            expired, request_id=request.id, revoked_key_ids={"bot-social"}
+        ).status
+        == "revoked"
+    )
+    # A different local signer's key mismatch stays malformed.
+    assert (
+        ShareSigner("test-secret", key_id="other")
+        .check(envelope, request_id=request.id, revoked_key_ids={"bot-social"})
+        .status
+        == "malformed"
+    )
+    for bad in ([""], [None], [1], "bot-social", b"bot-social"):
+        with pytest.raises(ValueError):
+            signer.check(
+                envelope, request_id=request.id, revoked_key_ids=bad  # type: ignore[arg-type]
+            )

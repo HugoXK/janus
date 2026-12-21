@@ -17,6 +17,7 @@ from janus.memory.store import JanusStore
 from janus.server import (
     METRICS_OVERFLOW_KEY,
     METRICS_PATH_CAP,
+    _Metrics,
     make_server,
     serve,
 )
@@ -609,6 +610,98 @@ def test_metrics_key_space_stays_bounded() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+_METRICS_KEYS = {"requests", "errors", "by_path", "uptime_seconds", "latency_ms"}
+
+
+def _http_error_json(url: str) -> tuple[int, dict]:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(url)
+    error = excinfo.value
+    return error.code, json.loads(error.read().decode())
+
+
+def test_metrics_snapshot_linear_quantile_and_empty_bounds() -> None:
+    metrics = _Metrics()
+    for value in (1.0, 2.0, 3.0, 4.0):
+        metrics.record_duration(value)
+    plain = metrics.snapshot()
+    assert set(plain) == _METRICS_KEYS
+    with_q = metrics.snapshot(percentile=0.9)
+    assert with_q["percentile"] == {"q": 0.9, "value_ms": 3.7}
+    assert with_q["latency_ms"] == plain["latency_ms"]
+    with_slo = metrics.snapshot(slo_target=0.9)
+    assert with_slo["slo"] == {
+        "target": 0.9,
+        "observed": None,
+        "met": None,
+        "requests": 0,
+        "errors": 0,
+    }
+    empty = _Metrics()
+    assert empty.snapshot(percentile=0.5)["percentile"] == {
+        "q": 0.5,
+        "value_ms": None,
+    }
+
+
+def test_metrics_query_parameters(base_url) -> None:
+    first = _get(f"{base_url}/metrics")
+    assert set(first) == _METRICS_KEYS
+    _get(f"{base_url}/health")
+    both = _get(f"{base_url}/metrics?percentile=0.9&slo_target=0.5")
+    assert set(both) == _METRICS_KEYS | {"percentile", "slo"}
+    assert both["percentile"]["q"] == 0.9
+    assert isinstance(both["percentile"]["value_ms"], float)
+    assert both["slo"]["target"] == 0.5
+    assert both["slo"]["requests"] == both["requests"]
+    assert both["slo"]["errors"] == both["errors"]
+    assert both["slo"]["observed"] == (
+        both["requests"] - both["errors"]
+    ) / both["requests"]
+    assert both["slo"]["met"] == (both["slo"]["observed"] >= 0.5)
+    # Repeating a query param must not reset counters or samples.
+    again = _get(f"{base_url}/metrics?percentile=0.5")
+    assert again["requests"] > both["requests"]
+    assert again["latency_ms"]["samples"] >= both["latency_ms"]["samples"]
+    assert again["by_path"]["/metrics"] > both["by_path"]["/metrics"]
+
+
+def test_metrics_empty_samples_return_null(empty_base_url) -> None:
+    payload = _get(f"{empty_base_url}/metrics?percentile=0.9")
+    assert payload["latency_ms"]["samples"] == 0
+    assert payload["percentile"] == {"q": 0.9, "value_ms": None}
+
+
+def test_metrics_invalid_query_returns_400(base_url) -> None:
+    cases = [
+        ("percentile", ""),
+        ("percentile", "nan"),
+        ("percentile", "inf"),
+        ("percentile", "-0.1"),
+        ("percentile", "0"),
+        ("percentile", "1"),
+        ("percentile", "1.5"),
+        ("percentile", "true"),
+        ("percentile", "abc"),
+        ("slo_target", ""),
+        ("slo_target", "nan"),
+        ("slo_target", "0"),
+        ("slo_target", "-0.5"),
+        ("slo_target", "1.01"),
+        ("slo_target", "false"),
+    ]
+    for key, bad in cases:
+        code, body = _http_error_json(f"{base_url}/metrics?{key}={bad}")
+        assert code == 400
+        assert body == {"error": "invalid_query", "parameter": key}
+        assert "Traceback" not in json.dumps(body)
+    code, body = _http_error_json(
+        f"{base_url}/metrics?percentile=0.5&slo_target=bogus"
+    )
+    assert code == 400
+    assert body == {"error": "invalid_query", "parameter": "slo_target"}
 
 
 def test_400_carries_a_stable_code_and_request_id_not_exception_text(base_url) -> None:

@@ -66,6 +66,68 @@ def _entity_id_message(value: Any, *, label: str) -> str:
 
 
 
+def _quote_identifier(name: str) -> str:
+    """Quote one sqlite_master identifier for a read-only PRAGMA/SELECT (#927)."""
+
+    return '"' + name.replace('"', '""') + '"'
+
+
+def audit_entity_ids(store: JanusStore) -> dict[str, Any]:
+    """Read-only audit of stored ``entity_id`` values outside the charset (#927).
+
+    Tables are discovered from ``sqlite_master`` (never a hand-written list), in
+    name order, and only tables with an ``entity_id`` column are reported. The
+    audit issues SELECT/PRAGMA reads only: it does not insert, update, delete,
+    migrate or repair anything. Samples are the distinct nonconforming values as
+    text, sorted, capped at five per table, so repeated runs are byte-identical.
+    """
+
+    connection = store.connection
+    discovered = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'"
+        " AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    ).fetchall()
+    tables: list[dict[str, Any]] = []
+    total_rows = 0
+    total_nonconforming = 0
+    for (table,) in discovered:
+        quoted = _quote_identifier(str(table))
+        columns = {
+            str(row[1])
+            for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+        }
+        if "entity_id" not in columns:
+            continue
+        rows = 0
+        nonconforming = 0
+        samples: set[str] = set()
+        for (value,) in connection.execute(
+            f"SELECT entity_id FROM {quoted}"  # noqa: S608  # table name comes from sqlite_master and is double-quote escaped; no caller text
+        ).fetchall():
+            rows += 1
+            if isinstance(value, str) and _ENTITY_ID_RE.fullmatch(value):
+                continue
+            nonconforming += 1
+            # The stored value is shown as text; the audit reports no other column.
+            samples.add(value if isinstance(value, str) else str(value))
+        tables.append(
+            {
+                "table": str(table),
+                "rows": rows,
+                "nonconforming": nonconforming,
+                "samples": sorted(samples)[:5],
+            }
+        )
+        total_rows += rows
+        total_nonconforming += nonconforming
+    return {
+        "pattern": ENTITY_ID_PATTERN,
+        "tables": tables,
+        "total_rows": total_rows,
+        "total_nonconforming": total_nonconforming,
+    }
+
+
 def normalize_text(text: str) -> str:
     """The one canonical projection for alias and headline matching.
 
