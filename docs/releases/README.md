@@ -7,7 +7,8 @@ The next version is allocated from the highest tag that carries a **GitHub
 Release**. A tag whose publish failed still exists, so it still consumes its
 number: the planner refuses to advance past it (`unreleased-tag`) until either
 the release is published or the tag is recorded in `abandoned.json` here. That
-keeps the release feed from silently skipping a version.
+keeps the release feed from silently skipping a version. For a failed publish
+job, see [When a publish job fails](../RELEASE.md#when-a-publish-job-fails).
 
 `abandoned.json` holds tags that will never be published, with the evidence:
 
