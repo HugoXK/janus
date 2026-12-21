@@ -91,8 +91,10 @@ janus audit checkpoint --schedule config/schedule.toml --key release-ed25519.pem
 
 `out` resolves relative to the schedule file unless it is absolute. `--dry-run`
 needs no key, writes nothing and reports the head (`count`, `head_seq`,
-`head_hash`), `out`, `as_of` and the resolved timezone; every run logs one
-`audit_checkpoint_run` event. The key file path is deliberately **not** in the
+`head_hash`), `out`, `as_of` and the resolved timezone. Every run logs one
+`audit_checkpoint_run` event carrying `at`, `as_of`, `head_seq`, `head_hash`,
+`count`, `out`, `timezone` and `dry_run`; `timezone` is empty on the legacy
+`--out` path. The key file path is deliberately **not** in the
 table: supply `--key` or `JANUS_AUDIT_KEY`, and `--key-id` wins over the table's
 `key_id`. A missing schedule/table, a malformed `at` or `timezone`, an empty
 `out`/`key_id`, or any unknown key (including `key`) is a usage error (exit 2)

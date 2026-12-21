@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from janus.cli import app
 from janus.memory.audit import AuditChain
 from janus.memory.retention_schedule import (
+    DEFAULT_SCHEDULE_PATH,
     RetentionScheduleError,
     load_audit_checkpoint_schedule,
 )
@@ -98,6 +99,28 @@ def test_schedule_loader_reads_optional_table_and_resolves_out(tmp_path: Path) -
     assert schedule.out_path == tmp_path / "nested" / "anchor.json"
 
 
+def test_default_schedule_file_loads_audit_checkpoint() -> None:
+    schedule = load_audit_checkpoint_schedule(Path(DEFAULT_SCHEDULE_PATH))
+    assert schedule.at == "04:00"
+    assert schedule.timezone == "UTC"
+    assert schedule.key_id == "local"
+    assert schedule.out_path.name == "audit-anchor.json"
+
+
+def test_schedule_loader_keeps_absolute_out(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere" / "anchor.json"
+    schedule = load_audit_checkpoint_schedule(
+        _schedule(
+            tmp_path,
+            body=(
+                '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\n'
+                f'out = "{target}"\n'
+            ),
+        )
+    )
+    assert schedule.out_path == target
+
+
 def test_cli_schedule_dry_run_does_not_sign_or_write(tmp_path: Path, caplog) -> None:
     db = tmp_path / "janus.db"
     _chain(db)
@@ -139,11 +162,12 @@ def test_cli_schedule_dry_run_does_not_sign_or_write(tmp_path: Path, caplog) -> 
     assert event["as_of"].endswith("Z")
 
 
-def test_cli_schedule_signs_and_verifies(tmp_path: Path) -> None:
+def test_cli_schedule_signs_and_verifies(tmp_path: Path, caplog) -> None:
     db = tmp_path / "janus.db"
     _chain(db)
     private, public = _keys(tmp_path)
     schedule = _schedule(tmp_path)
+    caplog.set_level(logging.INFO, logger="janus")
 
     result = runner.invoke(
         app,
@@ -181,6 +205,14 @@ def test_cli_schedule_signs_and_verifies(tmp_path: Path) -> None:
         ],
     )
     assert verified.exit_code == 0, verified.output
+    assert str(private) not in result.output
+
+    events = _events(caplog)
+    assert len(events) == 1
+    assert events[0]["dry_run"] is False
+    assert events[0]["count"] == 3
+    assert events[0]["out"] == str(anchor)
+    assert events[0]["timezone"] == "UTC"
 
 
 def test_cli_schedule_without_key_refuses_and_writes_nothing(
@@ -214,6 +246,9 @@ def test_cli_schedule_without_key_refuses_and_writes_nothing(
         '[audit_checkpoint]\nat = "04:00"\ntimezone = "Mars/Olympus"\nout = "a.json"\n',
         '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\nout = ""\n',
         '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\nout = "a.json"\nkey = "private.pem"\n',
+        '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\n',
+        '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\nout = "a.json"\nkey_id = ""\n',
+        '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\nout = "a.json"\nbroken = [\n',
     ],
 )
 def test_cli_invalid_schedule_is_a_usage_error(tmp_path: Path, body: str) -> None:
@@ -232,6 +267,44 @@ def test_cli_invalid_schedule_is_a_usage_error(tmp_path: Path, body: str) -> Non
     )
     assert result.exit_code == 2, result.output
     assert not (tmp_path / "a.json").exists()
+
+
+def test_cli_missing_schedule_file_is_a_usage_error(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(tmp_path / "janus.db"),
+            "--schedule",
+            str(tmp_path / "missing.toml"),
+            "--dry-run",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "not found" in result.output.lower()
+
+
+def test_cli_naive_as_of_is_refused_before_writing(tmp_path: Path) -> None:
+    schedule = _schedule(tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(tmp_path / "janus.db"),
+            "--schedule",
+            str(schedule),
+            "--dry-run",
+            "--as-of",
+            "2026-01-01T00:00:00",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "timezone" in result.output.lower()
+    assert not (tmp_path / "audit-anchor.json").exists()
 
 
 def test_cli_checkpoint_requires_exactly_one_target(tmp_path: Path) -> None:
@@ -291,6 +364,37 @@ def test_cli_schedule_overrides_key_id_but_not_explicit_option(tmp_path: Path) -
     assert result.exit_code == 0, result.output
     assert json.loads(_plain(result.stdout))["key_id"] == "explicit"
     assert json.loads(_plain(result.stdout))["out"].endswith("audit-anchor.json")
+
+
+def test_cli_schedule_key_id_falls_back_to_table(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("JANUS_AUDIT_KEY_ID", raising=False)
+    db = tmp_path / "janus.db"
+    _chain(db)
+    private, _ = _keys(tmp_path)
+    schedule = _schedule(
+        tmp_path,
+        body=(
+            '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\n'
+            'out = "audit-anchor.json"\nkey_id = "scheduled"\n'
+        ),
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--schedule",
+            str(schedule),
+            "--key",
+            str(private),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(_plain(result.stdout))["key_id"] == "scheduled"
 
 
 def test_loader_rejects_unknown_key(tmp_path: Path) -> None:
