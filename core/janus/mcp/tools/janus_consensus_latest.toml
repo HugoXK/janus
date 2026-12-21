@@ -1,0 +1,5 @@
+name = "janus_consensus_latest"
+scope = "read"
+as_of = "required"
+description = "Latest consensus points at as_of as a bounded page on the published or observed clock"
+order = 40

@@ -1,0 +1,5 @@
+name = "janus_transcript_turns"
+scope = "read"
+as_of = "required"
+description = "Point-in-time transcript turns at as_of as a bounded page (published/observed clocks, speaker and section filters)"
+order = 43

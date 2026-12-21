@@ -1,0 +1,5 @@
+name = "janus_consensus_revision"
+scope = "read"
+as_of = "required"
+description = "Direction and size of the latest consensus revision at as_of"
+order = 41

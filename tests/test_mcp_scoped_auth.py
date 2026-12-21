@@ -582,6 +582,15 @@ READ_INVOCATIONS = {
     "janus_consensus_surprise": lambda service: service.consensus_surprise(
         "ACME", "eps", "2026Q1", 1.4, _READ_AS_OF
     ),
+    "janus_consensus_latest": lambda service: service.consensus_latest(
+        "ACME", _READ_AS_OF
+    ),
+    "janus_consensus_revision": lambda service: service.consensus_revision(
+        "ACME", "eps", "2026Q1", _READ_AS_OF
+    ),
+    "janus_transcript_turns": lambda service: service.transcript_turns(
+        "ACME", _READ_AS_OF
+    ),
 }
 
 

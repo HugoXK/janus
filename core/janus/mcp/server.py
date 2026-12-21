@@ -669,6 +669,91 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_consensus_latest(
+        entity_id: str,
+        as_of: str,
+        mode: str = "published",
+        metric: Optional[str] = None,
+        kind: Optional[str] = None,
+        period: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Latest consensus points at ``as_of`` as one bounded read page.
+
+        ``as_of`` is required and timezone-aware; ``mode`` is ``published`` or
+        ``observed``. No data is ``consensus_not_found``; same-stamp
+        disagreement is ``consensus_ambiguous``; invalid input is
+        ``consensus_input_invalid``. ``limit``/``offset`` refuse out-of-range
+        values rather than clamping.
+        """
+        return service.consensus_latest(
+            entity_id,
+            as_of,
+            mode=mode,
+            metric=metric,
+            kind=kind,
+            period=period,
+            limit=limit,
+            offset=offset,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_consensus_revision(
+        entity_id: str,
+        metric: str,
+        period: str,
+        as_of: str,
+        kind: str = "estimate",
+        mode: str = "published",
+    ) -> dict[str, Any]:
+        """Latest consensus revision for one key, as ``Revision.to_dict()``.
+
+        Calls the same core ``revision()`` as ``janus consensus revision --json``.
+        Fewer than two points is ``consensus_history_insufficient``; ambiguous
+        same-stamp points are ``consensus_ambiguous``.
+        """
+        return service.consensus_revision(
+            entity_id,
+            metric,
+            period,
+            as_of,
+            kind=kind,
+            mode=mode,
+        )
+
+    @server.tool()
+    @_guarded
+    def janus_transcript_turns(
+        entity_id: str,
+        as_of: str,
+        mode: str = "published",
+        speaker: Optional[str] = None,
+        section: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Point-in-time transcript turns as one bounded read page.
+
+        ``as_of`` is required and timezone-aware; ``mode`` is ``published`` or
+        ``observed``; speaker/section filters are case-insensitive. A missing
+        call at the cut is ``transcript_not_found``; a call with no matching
+        turns is an empty page. Text is returned verbatim and no path argument
+        is accepted.
+        """
+        return service.transcript_turns(
+            entity_id,
+            as_of,
+            mode=mode,
+            speaker=speaker,
+            section=section,
+            limit=limit,
+            offset=offset,
+        )
+
+    @server.tool()
+    @_guarded
     def janus_scenario_tree(
         entity_id: str,
         horizon: str,
