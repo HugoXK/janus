@@ -37,7 +37,7 @@ from .store import JanusStore
 
 DEFAULT_SCHEDULE_PATH = Path("config/schedule.toml")
 
-_AT_RE = re.compile(r"^(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d)$")
+_AT_RE = re.compile(r"^(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d)\Z")
 _RULE_KEYS = {"source", "kind", "days"}
 _SCHEDULE_KEYS = {"at", "timezone", "default_days", "rules"}
 _AUDIT_SCHEDULE_KEYS = {"at", "timezone", "out", "key_id"}
@@ -233,6 +233,10 @@ class AuditCheckpointSchedule:
             raise RetentionScheduleError(
                 "audit_checkpoint.out must be a non-empty string"
             )
+        if "\x00" in self.out:
+            raise RetentionScheduleError(
+                "audit_checkpoint.out must not contain a NUL byte"
+            )
         if not isinstance(self.key_id, str) or not self.key_id.strip():
             raise RetentionScheduleError(
                 "audit_checkpoint.key_id must be a non-empty string"
@@ -261,15 +265,23 @@ def load_audit_checkpoint_schedule(path: Path) -> AuditCheckpointSchedule:
     origin = str(schedule_path)
     if not schedule_path.exists():
         raise RetentionScheduleError(f"schedule file not found: {origin}")
+    if not schedule_path.is_file():
+        raise RetentionScheduleError(
+            f"schedule path is not a regular file: {origin}"
+        )
     if tomllib is None:  # pragma: no cover - only on minimal Python builds
         raise RetentionScheduleError(
             "TOML schedule requires Python 3.11+ or the 'tomli' package"
         )
-    with schedule_path.open("rb") as handle:
-        try:
+    try:
+        with schedule_path.open("rb") as handle:
             payload = tomllib.load(handle)
-        except tomllib.TOMLDecodeError as exc:
-            raise RetentionScheduleError(f"{origin}: invalid TOML: {exc}") from exc
+    except OSError as exc:
+        raise RetentionScheduleError(
+            f"schedule file cannot be read: {origin}: {exc}"
+        ) from exc
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise RetentionScheduleError(f"{origin}: invalid TOML: {exc}") from exc
     section = payload.get("audit_checkpoint")
     if not isinstance(section, dict):
         raise RetentionScheduleError(

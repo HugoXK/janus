@@ -107,6 +107,106 @@ def test_default_schedule_file_loads_audit_checkpoint() -> None:
     assert schedule.out_path.name == "audit-anchor.json"
 
 
+def test_schedule_loader_rejects_directory(tmp_path: Path) -> None:
+    directory = tmp_path / "not-a-file"
+    directory.mkdir()
+    with pytest.raises(RetentionScheduleError, match="not a regular file"):
+        load_audit_checkpoint_schedule(directory)
+
+
+def test_schedule_loader_rejects_at_with_trailing_newline(tmp_path: Path) -> None:
+    schedule = _schedule(
+        tmp_path,
+        body=(
+            '[audit_checkpoint]\nat = "04:00\\n"\ntimezone = "UTC"\n'
+            'out = "a.json"\n'
+        ),
+    )
+    with pytest.raises(RetentionScheduleError, match="HH:MM"):
+        load_audit_checkpoint_schedule(schedule)
+
+
+def test_schedule_loader_rejects_nul_in_out(tmp_path: Path) -> None:
+    schedule = _schedule(
+        tmp_path,
+        body=(
+            '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\n'
+            'out = "a\\u0000.json"\n'
+        ),
+    )
+    with pytest.raises(RetentionScheduleError, match="NUL"):
+        load_audit_checkpoint_schedule(schedule)
+
+
+def test_cli_schedule_directory_is_a_usage_error(tmp_path: Path, caplog) -> None:
+    db = tmp_path / "janus.db"
+    _chain(db)
+    directory = tmp_path / "not-a-file"
+    directory.mkdir()
+    caplog.set_level(logging.INFO, logger="janus")
+
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--schedule",
+            str(directory),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "not a regular file" in result.output.lower()
+    assert "Traceback" not in result.output
+    assert _events(caplog) == []
+    assert not (tmp_path / "audit-anchor.json").exists()
+
+
+def test_cli_schedule_nul_out_is_refused_before_signing(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    db = tmp_path / "janus.db"
+    _chain(db)
+    private, _ = _keys(tmp_path)
+    schedule = _schedule(
+        tmp_path,
+        body=(
+            '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\n'
+            'out = "audit\\u0000anchor.json"\n'
+        ),
+    )
+    calls: list[str] = []
+
+    def _must_not_sign(*args, **kwargs):
+        calls.append("signed")
+        raise AssertionError("must not resolve a key or sign")
+
+    monkeypatch.setattr("janus.cli._audit_signing_key", _must_not_sign)
+    monkeypatch.setattr("janus.memory.audit_sign.sign_checkpoint", _must_not_sign)
+    caplog.set_level(logging.INFO, logger="janus")
+
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "checkpoint",
+            "--db",
+            str(db),
+            "--schedule",
+            str(schedule),
+            "--key",
+            str(private),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "NUL" in result.output
+    assert "Traceback" not in result.output
+    assert calls == []
+    assert _events(caplog) == []
+    assert not (tmp_path / "audit-anchor.json").exists()
+
+
 def test_schedule_loader_keeps_absolute_out(tmp_path: Path) -> None:
     target = tmp_path / "elsewhere" / "anchor.json"
     schedule = load_audit_checkpoint_schedule(
@@ -243,6 +343,7 @@ def test_cli_schedule_without_key_refuses_and_writes_nothing(
     [
         '[retention]\nat = "03:30"\ntimezone = "UTC"\n',
         '[audit_checkpoint]\nat = "4:00"\ntimezone = "UTC"\nout = "a.json"\n',
+        '[audit_checkpoint]\nat = "04:00\\n"\ntimezone = "UTC"\nout = "a.json"\n',
         '[audit_checkpoint]\nat = "04:00"\ntimezone = "Mars/Olympus"\nout = "a.json"\n',
         '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\nout = ""\n',
         '[audit_checkpoint]\nat = "04:00"\ntimezone = "UTC"\nout = "a.json"\nkey = "private.pem"\n',

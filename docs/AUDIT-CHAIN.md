@@ -99,9 +99,10 @@ needs no key, writes nothing and reports the head (`count`, `head_seq`,
 `count`, `out`, `timezone` and `dry_run`; `timezone` is empty on the legacy
 `--out` path. The key file path is deliberately **not** in the
 table: supply `--key` or `JANUS_AUDIT_KEY`, and `--key-id` wins over the table's
-`key_id`. A missing schedule/table, a malformed `at` or `timezone`, an empty
-`out`/`key_id`, or any unknown key (including `key`) is a usage error (exit 2)
-before the store or output file is touched.
+`key_id`. A missing schedule/table or non-regular schedule path, a malformed
+`at` (a trailing newline is not part of `HH:MM`) or `timezone`, an empty
+`out`/`key_id`, an `out` containing a NUL byte, or any unknown key (including
+`key`) is a usage error (exit 2) before the store or output file is touched.
 
 `--as-of <T>` verifies only the contiguous prefix recorded at or before `T`, and
 the reported `count`, `head_seq` and `head_hash` are that prefix's head, not the

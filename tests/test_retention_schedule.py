@@ -82,6 +82,9 @@ def test_schedule_rejects_a_time_that_is_not_hh_mm() -> None:
     with pytest.raises(RetentionScheduleError, match="HH:MM"):
         _schedule(at="24:00")
 
+    with pytest.raises(RetentionScheduleError, match="HH:MM"):
+        _schedule(at="03:30\n")
+
 
 def test_schedule_rejects_an_unknown_timezone() -> None:
     with pytest.raises(RetentionScheduleError, match="unknown retention.timezone"):
