@@ -576,6 +576,9 @@ READ_INVOCATIONS = {
     "janus_feature_entry": lambda service: service.feature_entry(
         "missing", _READ_AS_OF
     ),
+    "janus_feature_values": lambda service: service.feature_values(
+        "ACME", _READ_AS_OF
+    ),
     "janus_retrieve_search": lambda service: service.retrieve_search(
         "guidance", _READ_AS_OF
     ),

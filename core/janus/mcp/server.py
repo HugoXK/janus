@@ -618,6 +618,23 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_feature_values(
+        entity_id: str,
+        as_of: str,
+        version: str = "v1",
+        names: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """One materialized feature vector at the required, timezone-aware ``as_of``.
+
+        The payload matches ``janus features show --json``; a missing vector or
+        an absent requested name is a typed ``feature_not_materialized`` refusal.
+        """
+        return service.feature_values(
+            entity_id, as_of, version=version, names=names
+        )
+
+    @server.tool()
+    @_guarded
     def janus_retrieve_search(
         query: str,
         as_of: str,

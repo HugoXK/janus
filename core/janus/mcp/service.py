@@ -736,6 +736,71 @@ class JanusService:
             require_fresh=require_fresh,
         )
 
+    def feature_values(
+        self,
+        entity_id: str,
+        as_of: str | datetime,
+        version: str = "v1",
+        names: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """One materialized feature vector at the required as-of cut (#966).
+
+        The payload is the same object ``janus features show --json`` prints.
+        A cut with no materialized vector, or a request naming a feature absent
+        from the selected vector, is refused as ``feature_not_materialized``
+        rather than returning an empty success; ``names`` accepts a list, trims
+        entries and ignores blanks (an empty list reads the whole vector).
+        """
+
+        self.require_read("janus_feature_values")
+        from ..analysis.feature_store import FeatureStore
+
+        entity = _feature_text(entity_id, "entity_id")
+        feature_version = _feature_text(version, "version")
+        stamp = _feature_time(as_of)
+        wanted: Optional[list[str]] = None
+        if names is not None:
+            if not isinstance(names, (list, tuple)):
+                raise FeatureToolError(
+                    "feature_input_invalid", "names must be a list of feature names"
+                )
+            cleaned: list[str] = []
+            for name in names:
+                if not isinstance(name, str):
+                    raise FeatureToolError(
+                        "feature_input_invalid",
+                        "names must contain only feature name strings",
+                    )
+                text = name.strip()
+                if text and text not in cleaned:
+                    cleaned.append(text)
+            wanted = cleaned or None
+        snapshot = FeatureStore(self.store).snapshot(
+            entity, stamp, names=wanted, version=feature_version
+        )
+        if snapshot is None:
+            raise FeatureToolError(
+                "feature_not_materialized",
+                f"not found: {entity} at {stamp.isoformat()} version {feature_version}",
+            )
+        if wanted:
+            missing = [
+                name for name in wanted if name not in snapshot["features"]
+            ]
+            if missing:
+                raise FeatureToolError(
+                    "feature_not_materialized",
+                    f"not found: {', '.join(missing)} for {entity} "
+                    f"at {stamp.isoformat()} version {feature_version}",
+                )
+        return {
+            "as_of": snapshot["as_of"],
+            "version": feature_version,
+            "features": snapshot["features"],
+            "features_hash": snapshot["features_hash"],
+            "source_hash": snapshot["source_hash"],
+        }
+
     # ------------------------------------------------------------------
     # Point-in-time retrieval (#923)
     # ------------------------------------------------------------------

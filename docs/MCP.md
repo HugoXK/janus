@@ -69,6 +69,7 @@ The default store is the configured SQLite database. Tests inject
 | `janus_consensus_surprise` | `required` | Score an actual result against the latest consensus estimate at as_of |
 | `janus_transcript_turns` | `required` | Point-in-time transcript turns at as_of as a bounded page (published/observed clocks, speaker and section filters) |
 | `janus_feature_entry` | `required` | One feature catalog entry (description, owner, lineage, freshness SLO and staleness) visible at an as-of time |
+| `janus_feature_values` | `required` | Materialized feature vector (features, hashes and as-of) visible at an as-of time, optionally filtered by names |
 <!-- END GENERATED: mcp-tools -->
 A tool declared `optional` accepts `as_of` (one ISO-8601 instant with a
 timezone) and, when it is omitted, answers as of now. The current instant is
@@ -907,5 +908,9 @@ not invent data.
   `janus_feature_catalog` tool (`as_of` required) and the `janus://features`
   resource; both return the same payload as `janus features catalog --as-of
   <T> --json` (entries, `hidden`, `catalog_hash`). `janus features entry` is
-  exposed as `janus_feature_entry` (required `as_of`) with the same payload;
-  `janus features show` and `history` stay CLI-only in this slice.
+  exposed as `janus_feature_entry` (required `as_of`) with the same payload.
+  `janus features show` is exposed as `janus_feature_values` (required `as_of`,
+  optional `names`) with the same payload; a cut with no materialized vector or
+  a requested name absent from the vector is refused as
+  `feature_not_materialized`. `janus features history` stays CLI-only in this
+  slice.

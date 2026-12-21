@@ -169,7 +169,11 @@ here; `--features` is a declared JSON object of `name -> value`, while
   [--names a,b] [--json]` prints the latest vector at or before the stamp with
   `features_hash`, `source_hash` and `as_of`. An unknown entity, or a name in
   `--names` that the vector does not carry, exits `1` with `not found: ...`;
-  an empty object is never printed as a success.
+  an empty object is never printed as a success. The MCP tool
+  `janus_feature_values` (required `as_of`, optional `names` list) returns the
+  same payload, trimming/deduplicating names and ignoring blanks; no vector at
+  the cut or a requested name absent from the selected vector is refused as
+  `feature_not_materialized`.
 - `janus features history --entity-id ID --name NAME --as-of ISO
   [--version v1] [--limit 100] [--json]` returns rows at or before the cut,
   newest first, each with its `features_hash` and `source_hash`. The order is
@@ -259,8 +263,9 @@ domain state — unknown name, unknown version, deprecated, or stale under
 `--require-fresh`. The MCP tool `janus_feature_catalog` (required `as_of`) and
 the `janus://features` resource return the same payload as `janus features
 catalog --as-of ISO --json`; `janus features entry` is exposed as
-`janus_feature_entry` (required `as_of`) with the same payload, while `janus
-features show` and `history` stay CLI-only in this slice.
+`janus_feature_entry` (required `as_of`) with the same payload, and `janus
+features show` is exposed as `janus_feature_values` with the same payload;
+`janus features history` stays CLI-only in this slice.
 
 ### `audit_entry` / `audit_meta`
 
