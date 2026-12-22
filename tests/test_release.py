@@ -202,3 +202,100 @@ def test_changelog_section_without_a_changelog_file_fails(tmp_path, capsys) -> N
 
     assert main(["--root", str(root), "--changelog-section", "0.1.0"]) == 1
     assert "CHANGELOG.md" in capsys.readouterr().err
+
+
+
+def _snapshot(root):
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+DEFAULT_CLAIMS = [
+    "repository: HugoXK/janus",
+    "workflow_ref: HugoXK/janus/.github/workflows/release.yml@refs/tags/v0.3.0",
+    "environment: pypi",
+    "sub: repo:HugoXK@87640074/janus@1469610901:environment:pypi",
+]
+
+
+def test_pypi_claims_default_for_v030(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+    before = _snapshot(root)
+
+    assert main(["--root", str(root), "--pypi-claims", "v0.3.0"]) == 0
+
+    assert capsys.readouterr().out.splitlines() == DEFAULT_CLAIMS
+    assert _snapshot(root) == before
+
+
+def test_pypi_claims_with_no_other_flag_uses_the_current_version(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+
+    assert main(["--root", str(root), "--pypi-claims"]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        line.replace("v0.3.0", "v0.1.0") for line in DEFAULT_CLAIMS
+    ]
+
+
+def test_pypi_claims_accepts_tag_option_and_a_custom_repository(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+    custom = ["--pypi-claims", "--tag", "v1.2.3", "--owner", "acme", "--repo", "widget"]
+
+    # Without IDs the exact numeric-ID sub claim cannot be derived.
+    assert main(["--root", str(root), *custom]) == 2
+    assert "--owner-id" in capsys.readouterr().err
+
+    ids = [*custom, "--owner-id", "111", "--repo-id", "222"]
+    assert main(["--root", str(root), *ids]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        "repository: acme/widget",
+        "workflow_ref: acme/widget/.github/workflows/release.yml@refs/tags/v1.2.3",
+        "environment: pypi",
+        "sub: repo:acme@111/widget@222:environment:pypi",
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--pypi-claims", ""],
+        ["--pypi-claims", "--tag", ""],
+        ["--pypi-claims", "not-a-tag"],
+        ["--pypi-claims", "0.3.0"],
+        ["--pypi-claims", "v0.3.0", "--tag", "v0.4.0"],
+    ],
+)
+def test_pypi_claims_rejects_an_empty_or_invalid_tag(tmp_path, capsys, argv) -> None:
+    root = _root(tmp_path)
+    before = _snapshot(root)
+
+    assert main(["--root", str(root), *argv]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.err and captured.out == ""
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--pypi-claims", "v0.3.0", "--write"],
+        ["--pypi-claims", "v0.3.0", "--bump", "9.9.9"],
+        ["--pypi-claims", "v0.3.0", "--bump", "9.9.9", "--write"],
+    ],
+)
+def test_pypi_claims_refuses_write_and_bump_without_touching_files(
+    tmp_path, capsys, argv
+) -> None:
+    root = _root(tmp_path)
+    before = _snapshot(root)
+
+    assert main(["--root", str(root), *argv]) == 2
+
+    assert "cannot be combined" in capsys.readouterr().err
+    assert _snapshot(root) == before

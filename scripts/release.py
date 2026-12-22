@@ -18,6 +18,49 @@ UV_LOCK_VERSION = re.compile(r'^(\s*version\s*=\s*")[^"]*(")')
 
 DISTRIBUTION_SUFFIXES = (".whl", ".tar.gz")
 
+CURRENT_OWNER = "HugoXK"
+CURRENT_REPO = "janus"
+CURRENT_OWNER_ID = "87640074"
+CURRENT_REPO_ID = "1469610901"
+PYPI_ENVIRONMENT = "pypi"
+PYPI_WORKFLOW_REF = ".github/workflows/release.yml"
+
+
+def pypi_claims(
+    tag: str,
+    *,
+    owner: str | None = None,
+    repo: str | None = None,
+    owner_id: str | None = None,
+    repo_id: str | None = None,
+) -> dict[str, str]:
+    """Return the GitHub OIDC claims the `publish-pypi` job presents to PyPI.
+
+    Every value is derived from the arguments: this preflight never calls GitHub
+    or PyPI. The `sub` claim includes the numeric owner and repository IDs in
+    the token GitHub mints, so they default to this repository's observed IDs
+    and must be supplied explicitly when `owner` or `repo` changes.
+    """
+
+    if not tag or not tag.startswith("v") or not SEMVER.match(tag[1:]):
+        raise ValueError(f"invalid release tag {tag!r}: expected v<semantic version>")
+    owner = owner or CURRENT_OWNER
+    repo = repo or CURRENT_REPO
+    if owner == CURRENT_OWNER and repo == CURRENT_REPO:
+        owner_id = owner_id or CURRENT_OWNER_ID
+        repo_id = repo_id or CURRENT_REPO_ID
+    elif not owner_id or not repo_id:
+        raise ValueError(
+            "a custom --owner/--repo also needs --owner-id and --repo-id "
+            "to print the exact OIDC sub claim"
+        )
+    return {
+        "repository": f"{owner}/{repo}",
+        "workflow_ref": f"{owner}/{repo}/{PYPI_WORKFLOW_REF}@refs/tags/{tag}",
+        "environment": PYPI_ENVIRONMENT,
+        "sub": f"repo:{owner}@{owner_id}/{repo}@{repo_id}:environment:{PYPI_ENVIRONMENT}",
+    }
+
 
 @dataclass(frozen=True)
 class VersionHit:
@@ -260,8 +303,44 @@ def main(argv: list[str] | None = None) -> int:
         metavar="VERSION",
         help="Print the CHANGELOG.md section for VERSION (for the GitHub release body)",
     )
+    parser.add_argument(
+        "--pypi-claims",
+        action="store_true",
+        help="Print the GitHub OIDC claims the release workflow presents to PyPI for TAG",
+    )
+    parser.add_argument("tag", nargs="?", metavar="TAG", help="Release tag for --pypi-claims")
+    parser.add_argument("--tag", dest="tag_option", metavar="TAG", help="Release tag")
+    parser.add_argument("--owner", default=CURRENT_OWNER, help="Repository owner")
+    parser.add_argument("--repo", default=CURRENT_REPO, help="Repository name")
+    parser.add_argument("--owner-id", help="Numeric owner ID for the OIDC sub claim")
+    parser.add_argument("--repo-id", help="Numeric repository ID for the OIDC sub claim")
     args = parser.parse_args(argv)
+    if args.pypi_claims and (args.write or args.bump is not None):
+        print("--pypi-claims cannot be combined with --write or --bump", file=sys.stderr)
+        return 2
     root = args.root.resolve()
+    if args.pypi_claims:
+        tag = args.tag_option if args.tag_option is not None else args.tag
+        if args.tag is not None and args.tag_option is not None and args.tag != args.tag_option:
+            print("--pypi-claims: give one tag, positionally or with --tag", file=sys.stderr)
+            return 2
+        if tag is None:
+            try:
+                tag = "v" + _regex_version(root / "pyproject.toml", PYPROJECT_VERSION)
+            except (OSError, ValueError) as exc:
+                print(f"pypi claims failed: cannot read the current version: {exc}", file=sys.stderr)
+                return 2
+        try:
+            claims = pypi_claims(
+                tag, owner=args.owner, repo=args.repo,
+                owner_id=args.owner_id, repo_id=args.repo_id,
+            )
+        except ValueError as exc:
+            print(f"pypi claims failed: {exc}", file=sys.stderr)
+            return 2
+        for key, value in claims.items():
+            print(f"{key}: {value}")
+        return 0
     if args.changelog_section:
         try:
             print(changelog_section(root, args.changelog_section))
