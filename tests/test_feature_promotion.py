@@ -6,10 +6,12 @@ import csv
 import hashlib
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from janus.analysis.drift import DriftDataError, load_policy
 from janus.analysis.feature_catalog import CatalogError, FeatureCatalog
@@ -20,6 +22,7 @@ from janus.analysis.feature_promotion import (
     record_hash,
 )
 from janus.analysis.feature_store import FeatureStore
+from janus.cli import app
 from janus.memory.migrations import LATEST_VERSION, MIGRATIONS
 from janus.memory.store import JanusStore
 
@@ -34,6 +37,7 @@ AS_OF_LATE_STORED = "2026-02-10T01:00:00+00:00"
 AS_OF_EARLY = "2026-02-08T00:00:00Z"
 CLOCK = datetime(2026, 2, 10, tzinfo=timezone.utc)
 RECORDED = datetime(2026, 1, 1, tzinfo=timezone.utc)
+runner = CliRunner()
 
 
 def _stamp(text: str) -> datetime:
@@ -86,6 +90,14 @@ def _seed(
             version="v1",
         )
     return db
+
+
+def _promote(*args: str):
+    return runner.invoke(app, ["features", "promote", *args])
+
+
+def _promotions(*args: str):
+    return runner.invoke(app, ["features", "promotions", *args])
 
 
 def _count(db: str) -> int:
@@ -193,6 +205,25 @@ def test_breach_blocks_and_record_refuses_the_verdict(tmp_path: Path) -> None:
     with pytest.raises(PromotionError):
         promo.record(verdict)
     assert _count(db) == 0
+
+
+def test_record_refuses_forged_verdict_fields(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    promo = FeaturePromotion(JanusStore(db))
+    passed = _evaluate(promo)
+    tampered = replace(passed, drift_hash="0" * 64)
+    with pytest.raises(PromotionError):
+        promo.record(tampered)
+    assert _count(db) == 0
+
+    breached_db = _seed(tmp_path / "breached", ("rsi_14",), source_feature="rsi_14")
+    breached_promo = FeaturePromotion(JanusStore(breached_db))
+    breached = _evaluate(breached_promo, "rsi_14")
+    assert breached.report.breached is True
+    forged = replace(breached, breached=False, decision="would_promote")
+    with pytest.raises(PromotionError):
+        breached_promo.record(forged)
+    assert _count(breached_db) == 0
 
 
 def test_record_writes_one_row_with_a_recomputable_canonical_hash(
@@ -392,3 +423,489 @@ def test_list_promotions_is_sorted_and_filterable(tmp_path: Path) -> None:
     assert [row["feature"] for row in promo.list_promotions(feature="beta")] == [
         "beta"
     ]
+
+
+def test_breach_exits_3_and_apply_writes_nothing(tmp_path: Path) -> None:
+    db = _seed(tmp_path / "breach", ("rsi_14",), source_feature="rsi_14")
+    result = _promote(
+        "--feature",
+        "rsi_14",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+    )
+    assert result.exit_code == 3, result.output
+    assert "promotion blocked — rsi_14 v1" in result.output
+    assert "decision: blocked" in result.output
+    assert "breached: true" in result.output
+    assert _count(db) == 0
+
+    as_json = _promote(
+        "--feature",
+        "rsi_14",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+        "--json",
+    )
+    assert as_json.exit_code == 3, as_json.output
+    payload = json.loads(as_json.output)
+    assert payload["decision"] == "blocked"
+    assert payload["breached"] is True
+    assert payload["report"]["breached"] is True
+    assert _count(db) == 0
+
+
+def test_pass_dry_run_prints_would_promote_and_writes_nothing(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    result = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "decision: would_promote"
+    assert _count(db) == 0
+
+    as_json = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--json",
+    )
+    assert as_json.exit_code == 0, as_json.output
+    payload = json.loads(as_json.output)
+    assert payload["decision"] == "would_promote"
+    assert payload["breached"] is False
+    assert _count(db) == 0
+
+
+def test_apply_writes_one_row_with_recomputable_record_hash(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    result = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+        "--json",
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert set(payload) == {
+        "id",
+        "feature",
+        "version",
+        "decision",
+        "as_of",
+        "policy_path",
+        "policy_sha256",
+        "drift_hash",
+        "recorded_at",
+        "record_hash",
+    }
+    assert payload["feature"] == "atr_14_pct"
+    assert payload["version"] == "v1"
+    assert payload["decision"] == "promoted"
+    assert payload["as_of"] == AS_OF_STORED
+    assert payload["policy_path"] == str(POLICY)
+    assert payload["policy_sha256"] == hashlib.sha256(POLICY.read_bytes()).hexdigest()
+    assert len(payload["drift_hash"]) == 64
+    recorded_at = datetime.fromisoformat(payload["recorded_at"])
+    assert recorded_at.tzinfo is not None
+    assert recorded_at.utcoffset() == timezone.utc.utcoffset(recorded_at)
+
+    hashed = {key: payload[key] for key in payload if key != "record_hash"}
+    expected = hashlib.sha256(
+        json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    assert payload["record_hash"] == expected
+    assert record_hash(payload) == expected
+    assert _count(db) == 1
+
+
+def test_apply_text_reports_id_and_fields(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    result = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+    )
+    assert result.exit_code == 0, result.output
+    assert "id: " in result.output
+    assert "decision: promoted" in result.output
+    assert "record_hash: " in result.output
+    assert _count(db) == 1
+
+
+def test_repeat_apply_is_idempotent(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    args = (
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+        "--json",
+    )
+    first = _promote(*args)
+    second = _promote(*args)
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert json.loads(first.output) == json.loads(second.output)
+    assert _count(db) == 1
+
+
+def test_cli_same_key_with_different_policy_or_drift_conflicts_without_writing(
+    tmp_path: Path,
+) -> None:
+    db = _seed(tmp_path)
+    args = (
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+        "--json",
+    )
+    first = _promote(*args)
+    assert first.exit_code == 0, first.output
+    stored = json.loads(first.output)
+
+    changed_policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    changed_policy["psi_max"] = 0.25
+    policy_path = tmp_path / "policy-changed.json"
+    policy_path.write_text(json.dumps(changed_policy), encoding="utf-8")
+    conflict = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(policy_path),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+    )
+    assert conflict.exit_code == 3, conflict.output
+    assert "conflict" in conflict.output
+    assert _count(db) == 1
+
+    store = JanusStore(db)
+    FeatureStore(store).materialize(
+        "E01",
+        datetime(2026, 1, 10, tzinfo=timezone.utc),
+        {"atr_14_pct": 999.0},
+        version="v1",
+        allow_revision=True,
+    )
+    drift_conflict = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+    )
+    assert drift_conflict.exit_code == 3, drift_conflict.output
+    assert "conflict" in drift_conflict.output
+    assert _count(db) == 1
+    rows = JanusStore(db).connection.execute(
+        "SELECT * FROM feature_promotion"
+    ).fetchall()
+    assert rows[0]["record_hash"] == stored["record_hash"]
+    assert rows[0]["policy_sha256"] == stored["policy_sha256"]
+    assert rows[0]["drift_hash"] == stored["drift_hash"]
+
+
+
+def test_schema_check_passes() -> None:
+    checked = runner.invoke(app, ["schema", "check"])
+    assert checked.exit_code == 0, checked.output
+
+
+def test_unknown_version_deprecated_and_missing_rows_exit_3(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    unknown = _promote(
+        "--feature",
+        "ghost",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+    )
+    assert unknown.exit_code == 3, unknown.output
+    unknown_version = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v9",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+    )
+    assert unknown_version.exit_code == 3, unknown_version.output
+    assert _count(db) == 0
+
+    deprecated_db = _seed(
+        tmp_path / "deprecated",
+        deprecated_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+    )
+    deprecated = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        deprecated_db,
+        "--apply",
+    )
+    assert deprecated.exit_code == 3, deprecated.output
+    assert "deprecated" in deprecated.output
+    assert _count(deprecated_db) == 0
+
+    no_rows_db = _seed(tmp_path / "no-rows", materialize=False)
+    no_rows = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        no_rows_db,
+        "--apply",
+    )
+    assert no_rows.exit_code == 3, no_rows.output
+    assert _count(no_rows_db) == 0
+
+
+@pytest.mark.parametrize("bad_value", ['"oops"', "true", "null", '{"a": 1}'])
+def test_non_numeric_value_exits_3_and_writes_nothing(
+    tmp_path: Path, bad_value: str
+) -> None:
+    db = _seed(tmp_path)
+    store = JanusStore(db)
+    with store.locked():
+        with store.connection:
+            store.connection.execute(
+                "UPDATE feature_value SET value = ? WHERE name = 'atr_14_pct' "
+                "AND entity_id = 'E01'",
+                (bad_value,),
+            )
+    result = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        db,
+        "--apply",
+    )
+    assert result.exit_code == 3, result.output
+    assert _count(db) == 0
+
+
+def test_insufficient_samples_and_post_cut_rows_exit_3(tmp_path: Path) -> None:
+    baseline_only = _seed(
+        tmp_path / "baseline-only",
+        row_filter=lambda row: row["as_of"] == "2026-01-10T00:00:00Z",
+    )
+    result = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF,
+        "--db",
+        baseline_only,
+        "--apply",
+    )
+    assert result.exit_code == 3, result.output
+    assert "insufficient data" in result.output
+    assert _count(baseline_only) == 0
+
+    full = _seed(tmp_path / "cut")
+    early = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        AS_OF_EARLY,
+        "--db",
+        full,
+        "--apply",
+    )
+    assert early.exit_code == 3, early.output
+    assert "insufficient data" in early.output
+    assert _count(full) == 0
+
+
+def test_naive_as_of_and_bad_policy_exit_2(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    naive = _promote(
+        "--feature",
+        "atr_14_pct",
+        "--version",
+        "v1",
+        "--policy",
+        str(POLICY),
+        "--as-of",
+        "2026-02-10T00:00:00",
+        "--db",
+        db,
+        "--apply",
+    )
+    assert naive.exit_code == 2, naive.output
+    assert _count(db) == 0
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not json", encoding="utf-8")
+    missing_key = json.loads(POLICY.read_text(encoding="utf-8"))
+    missing_key.pop("psi_max")
+    missing_path = tmp_path / "missing-key.json"
+    missing_path.write_text(json.dumps(missing_key), encoding="utf-8")
+    for policy in (bad_json, missing_path, tmp_path / "absent.json"):
+        result = _promote(
+            "--feature",
+            "atr_14_pct",
+            "--version",
+            "v1",
+            "--policy",
+            str(policy),
+            "--as-of",
+            AS_OF,
+            "--db",
+            db,
+            "--apply",
+        )
+        assert result.exit_code == 2, (policy, result.output)
+    assert _count(db) == 0
+
+
+def test_promotions_lists_rows_sorted_and_filters(tmp_path: Path) -> None:
+    db = _seed(tmp_path, ("atr_14_pct", "beta"))
+    for feature, as_of in (
+        ("beta", AS_OF),
+        ("atr_14_pct", AS_OF_LATE),
+        ("atr_14_pct", AS_OF),
+    ):
+        applied = _promote(
+            "--feature",
+            feature,
+            "--version",
+            "v1",
+            "--policy",
+            str(POLICY),
+            "--as-of",
+            as_of,
+            "--db",
+            db,
+            "--apply",
+        )
+        assert applied.exit_code == 0, applied.output
+
+    listed = _promotions("--db", db, "--json")
+    assert listed.exit_code == 0, listed.output
+    records = json.loads(listed.output)
+    assert [(row["as_of"], row["feature"], row["version"]) for row in records] == [
+        (AS_OF_STORED, "atr_14_pct", "v1"),
+        (AS_OF_STORED, "beta", "v1"),
+        (AS_OF_LATE_STORED, "atr_14_pct", "v1"),
+    ]
+    assert all(row["decision"] == "promoted" for row in records)
+
+    filtered = _promotions("--feature", "beta", "--db", db, "--json")
+    assert filtered.exit_code == 0, filtered.output
+    filtered_rows = json.loads(filtered.output)
+    assert [row["feature"] for row in filtered_rows] == ["beta"]
+
+    text = _promotions("--db", db)
+    assert text.exit_code == 0, text.output
+    assert "decision=promoted" in text.output
+    assert "atr_14_pct v1" in text.output
+    assert "beta v1" in text.output

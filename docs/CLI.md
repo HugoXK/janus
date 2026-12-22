@@ -121,6 +121,7 @@ with each command's reason in the manifest:
 
 ```
 beliefbench
+features promotions
 forecast hierarchical predict
 forecast hierarchical walk-forward
 forecast settle

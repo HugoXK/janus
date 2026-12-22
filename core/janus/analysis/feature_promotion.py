@@ -177,8 +177,21 @@ class FeaturePromotion:
     ) -> dict[str, Any]:
         """Append one ``promoted`` row, or return the existing identical row."""
 
-        if verdict.breached:
+        # Do not trust the caller-supplied convenience fields on the verdict:
+        # re-derive the gate from the report itself and verify the fingerprint
+        # before a row can be appended.
+        if verdict.breached or verdict.report.breached:
             raise PromotionError("refusing to record a breached promotion")
+        if _report_hash(verdict.report) != verdict.drift_hash:
+            raise PromotionError(
+                "refusing to record a promotion whose drift_hash does not "
+                "match its report"
+            )
+        if verdict.decision != "would_promote":
+            raise PromotionError(
+                "refusing to record a promotion whose decision is not "
+                "would_promote"
+            )
         stamp = (
             _normalize_as_of(recorded_at)
             if recorded_at is not None
