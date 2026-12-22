@@ -71,7 +71,7 @@ class PromotionVerdict:
         return {
             "feature": self.feature,
             "version": self.version,
-            "as_of": iso_z(self.as_of),
+            "as_of": _normalize_as_of(self.as_of),
             "decision": self.decision,
             "breached": self.breached,
             "policy_path": self.policy_path,
@@ -105,7 +105,13 @@ def _parse_value(feature: str, version: str, entity_id: str, as_of: str, raw: An
             f"invalid input — non-numeric value for {feature} {version} "
             f"entity {entity_id} at {as_of}"
         )
-    value = float(parsed)
+    try:
+        value = float(parsed)
+    except (OverflowError, ValueError) as exc:
+        raise DriftDataError(
+            f"invalid input — non-finite value for {feature} {version} "
+            f"entity {entity_id} at {as_of}"
+        ) from exc
     if not math.isfinite(value):
         raise DriftDataError(
             f"invalid input — non-finite value for {feature} {version} "
@@ -178,16 +184,21 @@ class FeaturePromotion:
             if recorded_at is not None
             else _normalize_as_of(utcnow())
         )
-        as_of_text = iso_z(verdict.as_of)
+        # Canonical full-precision UTC text: the stored/unique/hashed key must
+        # name the exact instant evaluate() used, including microseconds.
+        as_of_text = _normalize_as_of(verdict.as_of)
         with self.store.locked():
-            with self.store.connection:
-                connection = self.store.connection
+            connection = self.store.connection
+            # Join a transaction the caller already holds; only take the write
+            # lock and commit/rollback when this call owns the transaction.
+            owns_transaction = not connection.in_transaction
+            try:
                 if getattr(connection, "paramstyle", "qmark") == "format":
                     # Postgres: serialize id allocation inside this transaction.
                     connection.execute(
                         "LOCK TABLE feature_promotion IN EXCLUSIVE MODE"
                     )
-                else:
+                elif owns_transaction:
                     # SQLite: take the write lock before reading MAX(id).
                     connection.execute("BEGIN IMMEDIATE")
                 existing = self._by_key(verdict.feature, verdict.version, as_of_text)
@@ -196,6 +207,8 @@ class FeaturePromotion:
                         existing["policy_sha256"] == verdict.policy_sha256
                         and existing["drift_hash"] == verdict.drift_hash
                     ):
+                        if owns_transaction:
+                            connection.commit()
                         return existing
                     raise PromotionConflict(
                         f"promotion conflict — {verdict.feature} {verdict.version} "
@@ -249,7 +262,13 @@ class FeaturePromotion:
                     raise PromotionError(
                         "promotion row was inserted but could not be read back"
                     )
+                if owns_transaction:
+                    connection.commit()
                 return stored
+            except BaseException:
+                if owns_transaction:
+                    connection.rollback()
+                raise
 
     def list_promotions(
         self, *, feature: Optional[str] = None

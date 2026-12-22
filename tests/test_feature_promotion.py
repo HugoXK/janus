@@ -28,7 +28,9 @@ ROWS = FIXTURES / "rows.csv"
 POLICY = FIXTURES / "policy.json"
 POLICY_OBJ, POLICY_SHA = load_policy(POLICY)
 AS_OF = "2026-02-10T00:00:00Z"
+AS_OF_STORED = "2026-02-10T00:00:00+00:00"
 AS_OF_LATE = "2026-02-10T01:00:00Z"
+AS_OF_LATE_STORED = "2026-02-10T01:00:00+00:00"
 AS_OF_EARLY = "2026-02-08T00:00:00Z"
 CLOCK = datetime(2026, 2, 10, tzinfo=timezone.utc)
 RECORDED = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -201,7 +203,7 @@ def test_record_writes_one_row_with_a_recomputable_canonical_hash(
     record = promo.record(_evaluate(promo))
     assert isinstance(record["id"], int)
     assert record["decision"] == "promoted"
-    assert record["as_of"] == AS_OF
+    assert record["as_of"] == AS_OF_STORED
     assert record["policy_sha256"] == POLICY_SHA
     assert record["recorded_at"].endswith("+00:00")
     hashed = {
@@ -225,6 +227,50 @@ def test_repeat_record_is_idempotent(tmp_path: Path) -> None:
     )
     assert second == first
     assert _count(db) == 1
+
+
+def test_subsecond_as_of_is_stored_full_precision_and_distinct(
+    tmp_path: Path,
+) -> None:
+    db = _seed(tmp_path)
+    promo = FeaturePromotion(JanusStore(db))
+    first_clock = CLOCK.replace(microsecond=100000)
+    second_clock = CLOCK.replace(microsecond=900000)
+    first_verdict = _evaluate(promo, as_of=first_clock)
+    second_verdict = _evaluate(promo, as_of=second_clock)
+    assert first_verdict.as_of == first_clock
+    assert second_verdict.as_of == second_clock
+
+    first = promo.record(first_verdict)
+    second = promo.record(second_verdict)
+    assert first["as_of"] == "2026-02-10T00:00:00.100000+00:00"
+    assert second["as_of"] == "2026-02-10T00:00:00.900000+00:00"
+    assert [row["as_of"] for row in promo.list_promotions()] == [
+        first["as_of"],
+        second["as_of"],
+    ]
+    for row in (first, second):
+        hashed = {key: row[key] for key in row if key != "record_hash"}
+        expected = hashlib.sha256(
+            json.dumps(hashed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        assert row["record_hash"] == expected
+
+
+def test_record_joins_caller_held_transaction(tmp_path: Path) -> None:
+    db = _seed(tmp_path)
+    store = JanusStore(db)
+    promo = FeaturePromotion(store)
+    verdict = _evaluate(promo)
+    connection = store.connection
+    with store.locked():
+        connection.execute("BEGIN IMMEDIATE")
+        recorded = promo.record(verdict, recorded_at=RECORDED)
+        assert recorded["as_of"] == AS_OF_STORED
+        assert connection.in_transaction is True
+        connection.rollback()
+    assert connection.in_transaction is False
+    assert _count(db) == 0
 
 
 def test_same_key_with_different_policy_or_drift_conflicts_without_writing(
@@ -294,7 +340,8 @@ def test_naive_as_of_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "bad_value", ['"oops"', "true", "null", '{"a": 1}', "NaN", "1e999"]
+    "bad_value",
+    ['"oops"', "true", "null", '{"a": 1}', "NaN", "1e999", "1" + "0" * 400],
 )
 def test_non_numeric_or_non_finite_values_raise_drift_data_error(
     tmp_path: Path, bad_value: str
@@ -337,9 +384,9 @@ def test_list_promotions_is_sorted_and_filterable(tmp_path: Path) -> None:
         promo.record(_evaluate(promo, feature, as_of=_stamp(as_of)))
     rows = promo.list_promotions()
     assert [(row["as_of"], row["feature"], row["version"]) for row in rows] == [
-        (AS_OF, "atr_14_pct", "v1"),
-        (AS_OF, "beta", "v1"),
-        (AS_OF_LATE, "atr_14_pct", "v1"),
+        (AS_OF_STORED, "atr_14_pct", "v1"),
+        (AS_OF_STORED, "beta", "v1"),
+        (AS_OF_LATE_STORED, "atr_14_pct", "v1"),
     ]
     assert all(row["decision"] == "promoted" for row in rows)
     assert [row["feature"] for row in promo.list_promotions(feature="beta")] == [
