@@ -86,6 +86,30 @@ def test_gate_reads_tests_ok_before_the_release_job_starts() -> None:
     assert workflow.index("--tests-ok") < workflow.index("\n  release:\n")
 
 
+def test_gate_refuses_a_tag_commit_not_reachable_from_main() -> None:
+    """#997: a tag on a commit main does not contain must not release."""
+
+    workflow = read(".github/workflows/release.yml")
+    gate = job_blocks(workflow)["gate"]
+    step = gate[gate.index("- name: the tag commit must be reachable from main") :]
+
+    assert 'compare/${GITHUB_SHA}...main' in step
+    assert "--jq .status" in step
+    # Only `ahead` (main has moved on) and `identical` (same commit) pass.
+    accepted = re.search(r'case "\$status" in\n\s+([^\n)]+)\)', step)
+    assert accepted is not None
+    assert accepted.group(1) == "ahead|identical"
+    assert "is not reachable from main" in step
+    assert "could not compare" in step
+    assert "GH_TOKEN: ${{ github.token }}" in step
+    # Same job, before anything builds; existing read-only scopes only.
+    assert workflow.index("compare/${GITHUB_SHA}...main") < workflow.index("\n  release:\n")
+    assert "contents: read" in gate
+    assert "checks: read" in gate
+    assert "if: startsWith(github.ref, 'refs/tags/v')" in gate
+    assert "workflow_dispatch:" in workflow
+
+
 def test_gate_prints_the_pypi_trusted_publisher_claims() -> None:
     workflow = read(".github/workflows/release.yml")
     gate = job_blocks(workflow)["gate"]

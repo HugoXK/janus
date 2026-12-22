@@ -285,7 +285,8 @@ repository-level secret any workflow can read.
    refuses a tag that disagrees with any of them — and `tests-ok` on the tag
    commit is green: the gate reads the check run left by that commit's `main`
    CI and refuses a missing, unfinished or red run, so tag a commit whose `main`
-   CI has finished green.
+   CI has finished green. The gate also compares the tag commit with `main` and
+   refuses `diverged`/`behind`, so a tag on unmerged code cannot release.
 2. `JANUS_RELEASE_KEY` exists in the `release` environment (the `sign` job exits
    `2` without it, before anything is uploaded).
 3. Push the annotated tag `v<version>` (or dispatch the workflow with
@@ -309,6 +310,7 @@ repository-level secret any workflow can read.
 | tag matches every version file | `gate` job | any of the four files disagrees |
 | the wrong tag is refused | `gate` job (dry run) | `release.py` accepts `0.0.0-not-a-release` |
 | `tests-ok` is green on the tag commit | `gate` job | the run is missing, not completed, or its conclusion is not `success` |
+| the tag commit is reachable from `main` | `gate` job | `compare` with `main` reports `diverged`/`behind`, or the API call fails |
 | manifest and signature verify | `sign` job | one byte changed, or no key |
 | wheel installs and prints its version | `release` job, clean `python:3.12-slim` | import or console-script breakage |
 | plugin tarball installs | `release` job, clean `node:22-slim` | missing files in the npm tarball |

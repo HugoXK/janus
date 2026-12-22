@@ -67,6 +67,30 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/merge_gate.py --tests-ok "$GITHUB_SHA"
+      # A tag can point at any commit with a green CI run (e.g. dispatched on a
+      # branch), so the gate also proves main contains the tag commit (#997).
+      # `compare/<tag commit>...main` is `ahead`/`identical` when main contains
+      # the tag commit, `behind`/`diverged` when it does not; an API failure is
+      # refused too rather than treated as merged.
+      - name: the tag commit must be reachable from main
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...main" --jq .status); then
+            echo "::error::could not compare tag commit ${GITHUB_SHA} with main; refusing the release"
+            exit 1
+          fi
+          case "$status" in
+            ahead|identical)
+              echo "tag commit ${GITHUB_SHA} is reachable from main (compare status=${status})"
+              ;;
+            *)
+              echo "::error::tag commit ${GITHUB_SHA} is not reachable from main (compare status=${status:-missing})"
+              exit 1
+              ;;
+          esac
 
   release:
     name: build and release
