@@ -23,7 +23,7 @@ at the requested `as_of` time.**
 `scripts/postgres_bootstrap.py` makes the v1 DDL runnable on Postgres as a
 standalone artifact: `MIGRATIONS[0]` plus `schema_migrations`. The store's own
 migrations now cover Postgres too: opening `JanusStore("postgresql://…")` runs
-`apply_migrations`, which translates every pending migration (v1–v24) through
+`apply_migrations`, which translates every pending migration (v1–v25) through
 `janus.memory.postgres_ddl.translate` and records it in `schema_migrations`.
 A second open of a current store issues no DDL. The same store contract suite
 (`tests/test_store_contract.py`) runs on SQLite and PostgreSQL; without
@@ -774,9 +774,52 @@ footer names the policy path and its SHA-256, the `as_of` used, each pair's
 baseline and current stamps with row counts, and a `drift_hash` over the sorted
 metrics, so a verdict can be cited without pasting the input.
 
-Promotion itself is not implemented here: `main` has no promotion command, so
-wiring the verdict into one is a separate change. This module is read-only,
-pure, and does not touch the store.
+### `feature_promotion` and `janus features promote`
+
+`feature_promotion` is the append-only promotion ledger added by migration `25`.
+Each row records `feature`, `version`, `decision`, `as_of`, `policy_path`,
+`policy_sha256`, `drift_hash`, `recorded_at` and `record_hash`, with a surrogate
+`id` and `UNIQUE (feature, version, as_of)`. `UPDATE` and `DELETE` are rejected
+by the `trg_feature_promotion_no_update` and `trg_feature_promotion_no_delete`
+triggers (`RAISE(ABORT, 'feature_promotion is append-only')`), and an index on
+`(as_of, feature, version)` serves the listing order. `record_hash` is the
+SHA-256 of the canonical JSON (`sort_keys=True`, `separators=(",", ":")`) over
+every column above except `record_hash` itself (the surrogate `id` is
+included), so a stored row can be verified without trusting the database.
+
+`janus features promote --feature NAME --version VER --policy POLICY --as-of T
+[--apply] [--db] [--json]` first resolves the catalog entry at `T` (unknown
+name/version and deprecated entries exit `3`). It reads only rows already in
+`feature_value` with `name = feature AND version = version AND as_of <= T`,
+parses each `value` as a finite JSON number (non-numeric or non-finite values
+are a `DriftDataError`, exit `3`), builds `DriftRow`s and calls
+`drift.evaluate(..., as_of=T)` unchanged — no CSV import, no re-materialization
+and no rows after the cut are read. A naive `--as-of` or a missing/invalid
+policy exits `2`; insufficient samples, missing rows and catalog refusals exit
+`3`.
+
+- A breach prints the same `blocked_lines` and `decision: blocked`,
+  `breached: true`; it exits `3` and writes nothing even with `--apply`.
+- A pass without `--apply` prints only `decision: would_promote` (JSON
+  `decision: "would_promote"`) and exits `0` without writing.
+- A pass with `--apply` appends one `decision="promoted"` row and prints its
+  `id` and fields (JSON object); `recorded_at` is the current UTC time and
+  `as_of` is stored in full-precision UTC form (`+00:00`, microseconds kept).
+  Before appending, `record()` re-derives the gate from `verdict.report.breached`
+  and recomputes the report's `drift_hash` instead of trusting the caller-supplied
+  `PromotionVerdict` fields; a forged or mismatched verdict is refused with
+  `PromotionError` and no row is written. Repeating the same
+  `(feature, version, as_of)` with the same `policy_sha256` and `drift_hash`
+  returns the existing row without inserting another; a different policy hash or
+  drift hash exits `3` with a conflict and leaves the existing row unchanged.
+- `janus features promotions [--feature NAME] [--db] [--json]` lists recorded
+  rows ordered by `(as_of, feature, version, id)`; the ledger has no update or
+  delete command.
+
+The promotion gate is intentionally separate from the drift evaluator:
+`janus.analysis.drift` stays pure and store-free, while
+`janus.analysis.feature_promotion` owns the catalog check, the cut read and the
+append-only record.
 
 ## As-of semantics
 
@@ -914,5 +957,5 @@ It is a pure function over text: `MIGRATIONS` stays the single source of truth
 for the schema, and nothing here connects to a database. `apply_migrations`
 calls it for format-style connections (Postgres), splitting statements without
 treating semicolons inside `--`/`/* */` comments or quoted strings as
-separators; the `postgres` CI job exercises migration v1–v24 and the store
+separators; the `postgres` CI job exercises migration v1–v25 and the store
 contract on both engines.

@@ -8661,6 +8661,120 @@ def features_entry(
         typer.echo(f"lineage {json.dumps(source, sort_keys=True)}")
 
 
+@features_app.command("promote")
+def features_promote(
+    feature: str = typer.Option(..., "--feature", help="Catalog feature name"),
+    version: str = typer.Option(..., "--version", help="Feature-set version"),
+    policy: Path = typer.Option(..., "--policy", help="Drift policy JSON"),
+    as_of: str = typer.Option(..., "--as-of", help="Reporting clock and window bound"),
+    apply: bool = typer.Option(
+        False, "--apply", help="Record a promoted row when the gate passes"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Run the drift SLO gate over materialized values and optionally promote."""
+
+    from .analysis.feature_catalog import CatalogError
+    from .analysis.feature_promotion import FeaturePromotion, PromotionConflict
+
+    stamp = _as_of_option(as_of)
+    try:
+        drift_policy, policy_hash = load_policy(policy)
+    except DriftPolicyError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    promotions = FeaturePromotion(_open_store(db))
+    try:
+        verdict = promotions.evaluate(
+            feature,
+            version,
+            drift_policy,
+            as_of=stamp,
+            policy_path=str(policy),
+            policy_sha256=policy_hash,
+        )
+    except CatalogError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except DriftDataError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except DriftInputError as exc:
+        # Store rows are the caller's data, not a bad CLI argument; a row shape
+        # or policy/universe mismatch is a domain refusal (exit 3).
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    if verdict.breached:
+        if as_json:
+            _emit_json(verdict.to_dict())
+        else:
+            for line in blocked_lines(verdict.report):
+                typer.echo(line)
+            typer.echo("decision: blocked")
+            typer.echo("breached: true")
+        raise typer.Exit(code=3)
+
+    if not apply:
+        if as_json:
+            _emit_json(verdict.to_dict())
+        else:
+            typer.echo("decision: would_promote")
+        return
+
+    try:
+        record = promotions.record(verdict)
+    except PromotionConflict as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    if as_json:
+        _emit_json(record)
+        return
+    for field in (
+        "id",
+        "feature",
+        "version",
+        "decision",
+        "as_of",
+        "policy_path",
+        "policy_sha256",
+        "drift_hash",
+        "recorded_at",
+        "record_hash",
+    ):
+        typer.echo(f"{field}: {record[field]}")
+
+
+@features_app.command("promotions")
+def features_promotions(
+    feature: Optional[str] = typer.Option(
+        None, "--feature", help="Only list rows for this feature"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """List recorded feature promotions ordered by as_of, feature and version."""
+
+    from .analysis.feature_promotion import FeaturePromotion
+
+    records = FeaturePromotion(_open_store(db)).list_promotions(feature=feature)
+    if as_json:
+        _emit_json(records)
+        return
+    for record in records:
+        typer.echo(
+            f"{record['as_of']} {record['feature']} {record['version']} "
+            f"decision={record['decision']} id={record['id']} "
+            f"policy_path={record['policy_path']} "
+            f"policy_sha256={record['policy_sha256']} "
+            f"drift_hash={record['drift_hash']} "
+            f"recorded_at={record['recorded_at']} "
+            f"record_hash={record['record_hash']}"
+        )
+
+
 @risk_app.command("write")
 def risk_write(
     file: Path = typer.Option(..., "--file", help="Risk card JSON path"),

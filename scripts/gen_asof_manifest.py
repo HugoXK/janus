@@ -79,7 +79,7 @@ WHY = {
     "macro": "it computes from explicit inputs rather than from a store view",
     "hierarchical": "it walks a supplied tree rather than a stored view",
     "fundamentals": "it computes from supplied statements rather than a view",
-    "features": "it computes features from the arguments the caller supplies",
+    "features": "it computes features from supplied arguments, or lists the append-only promotion ledger of recorded decisions rather than selecting a point-in-time view",
     "risk": "risk cards are current attestations; it validates or verifies a card rather than selecting a view",
     "portfolio": "it operates on supplied holdings rather than on a view",
     "release": "it signs, packs, or verifies release artifacts and reads no market store",

@@ -221,6 +221,12 @@
   "features materialize": {
     "as_of": "--as-of"
   },
+  "features promote": {
+    "as_of": "--as-of"
+  },
+  "features promotions": {
+    "time_free": "List recorded feature promotions ordered by as_of, feature and version \u2014 it computes features from supplied arguments, or lists the append-only promotion ledger of recorded decisions rather than selecting a point-in-time view"
+  },
   "features show": {
     "as_of": "--as-of"
   },
