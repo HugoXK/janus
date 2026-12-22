@@ -301,6 +301,55 @@ repository-level secret any workflow can read.
 | the image runs the demo | `publish-image` job | non-zero exit or a changed golden header |
 | wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
 
+## When a publish job fails
+
+`publish-pypi` needs `sign`, `publish-image` needs `publish-pypi`, and
+`publish-github` needs `publish-image`. A red `publish-pypi` therefore skips both
+the image and the GitHub Release even when `gate`, `release` and `sign` are green.
+
+The PyPI upload uses OIDC trusted publishing. The publisher entry on PyPI is
+configured from the stable fields owner `HugoXK`, repository `janus`, workflow
+`release.yml` and environment `pypi`; GitHub derives these claims:
+
+- `repository`: `HugoXK/janus`
+- `workflow_ref`: `HugoXK/janus/.github/workflows/release.yml@refs/tags/<tag>`
+- `environment`: `pypi`
+
+The derived `sub` claim also includes the numeric owner and repository IDs; for
+the v0.3.0 run it was
+`repo:HugoXK@87640074/janus@1469610901:environment:pypi`.
+
+`invalid-publisher` means the publisher entry on PyPI does not match those
+claims. That is a PyPI-side project setting only the Owner can change; no
+repository change creates the publisher.
+
+To see which jobs failed and which were skipped, read the run's job records:
+
+```sh
+gh run view <run-id> --json jobs
+```
+
+For an immutable tag, the supported recovery is to re-run the failed jobs of the
+same tag run:
+
+```sh
+gh run rerun <run-id> --failed
+```
+
+Never move, delete or re-tag `v0.3.0` to retry a publish: the tag and its commit
+are release evidence. After the re-run, verify the release, the image and the
+PyPI version:
+
+```sh
+gh api repos/HugoXK/janus/releases/tags/<tag>
+gh release view <tag>
+docker buildx imagetools inspect ghcr.io/hugoxk/janus:<tag>
+curl -fsS https://pypi.org/pypi/janus/json
+```
+
+The last command must list the tag's version under `releases` (and report it in
+`info.version` once it is the latest release).
+
 ## Compatibility matrix
 
 | Component | Supported |
