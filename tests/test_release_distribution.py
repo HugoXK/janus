@@ -60,10 +60,19 @@ def test_a_mismatched_tag_is_refused_by_a_dry_run() -> None:
     assert "exit 1" in gate
 
 
-def test_a_pypi_failure_cannot_leave_a_ghcr_tag() -> None:
+def test_a_pypi_failure_is_reported_without_holding_back_the_release() -> None:
+    """#990: PyPI is a report, not a gate; the image and GitHub Release still run."""
+
     assert WORKFLOW.index("\n  publish-pypi:\n") < WORKFLOW.index("\n  publish-image:\n")
-    assert "needs: publish-pypi" in job("publish-image")
+    assert "needs: sign" in job("publish-image")
+    assert "needs: publish-pypi" not in job("publish-image")
     assert "needs: publish-image" in job("publish-github")
+    assert "needs: publish-pypi" not in job("publish-github")
+    report = job("report-pypi")
+    assert "needs: publish-pypi" in report
+    assert "if: always()" in report
+    assert "needs.publish-pypi.result" in report
+    assert "GITHUB_STEP_SUMMARY" in report
 
 
 def test_the_image_is_pushed_to_ghcr_for_both_platforms() -> None:

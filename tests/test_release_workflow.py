@@ -104,14 +104,38 @@ def test_gate_does_not_run_the_suite_a_second_time() -> None:
     assert "continue-on-error" not in workflow
 
 
-def test_the_job_graph_is_unchanged_apart_from_the_new_step() -> None:
+def test_the_job_graph_keeps_pypi_off_the_publish_path() -> None:
+    """#990: a refused PyPI upload must not skip the image or the GitHub release."""
+
     blocks = job_blocks(read(".github/workflows/release.yml"))
 
     assert "needs: gate" in blocks["release"]
     assert "needs: release" in blocks["sign"]
     assert "needs: sign" in blocks["publish-pypi"]
-    assert "needs: publish-pypi" in blocks["publish-image"]
+    # Both publish halves depend on the signed build, not on `publish-pypi`.
+    assert "needs: sign" in blocks["publish-image"]
+    assert "needs: publish-pypi" not in blocks["publish-image"]
     assert "needs: publish-image" in blocks["publish-github"]
+    assert "needs: publish-pypi" not in blocks["publish-github"]
+
+
+def test_the_pypi_outcome_is_reported_on_failure_and_skipped() -> None:
+    """#990 AC: report-pypi runs even when publish-pypi failed or was skipped."""
+
+    blocks = job_blocks(read(".github/workflows/release.yml"))
+    report = blocks["report-pypi"]
+
+    assert "needs: publish-pypi" in report
+    assert "if: always()" in report
+    assert "startsWith(github.ref, 'refs/tags/v')" in report
+    # The row names the result of the PyPI job: success, failure or skipped.
+    assert "${{ needs.publish-pypi.result }}" in report
+    assert "| publish-pypi | ${PYPI_RESULT} |" in report
+    assert '"$GITHUB_STEP_SUMMARY"' in report
+    # Reporting writes nothing: read-only and no publish action.
+    assert "contents: read" in report
+    assert "gh-action-pypi-publish" not in report
+    assert "action-gh-release" not in report
 
 
 def test_the_gate_asks_only_for_contents_and_checks_read() -> None:
