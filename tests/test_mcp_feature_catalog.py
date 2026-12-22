@@ -2,8 +2,9 @@
 
 The catalog read surface was CLI-only; this pins the MCP half: one
 ``janus_feature_catalog`` tool with a required timezone-aware ``as_of`` and one
-``janus://features`` resource returning the same bytes as
-``janus features catalog --as-of <T> --json``.
+``janus://features`` resource returning the same domain payload as
+``janus features catalog --as-of <T> --json`` (plus the MCP ``provenance``
+marker).
 """
 
 from __future__ import annotations
@@ -108,8 +109,10 @@ def test_the_tool_returns_the_cli_payload_bytes(tmp_path: Path) -> None:
 
     assert [entry["name"] for entry in payload["entries"]] == ["momentum"]
     assert payload["hidden"] == 1
-    assert set(payload) == {"as_of", "entries", "hidden", "catalog_hash"}
-    assert json.dumps(payload, indent=2, sort_keys=True) == cli_text
+    assert set(payload) == {"as_of", "entries", "hidden", "catalog_hash", "provenance"}
+    assert payload["provenance"] == "stored"
+    without_marker = {k: v for k, v in payload.items() if k != "provenance"}
+    assert json.dumps(without_marker, indent=2, sort_keys=True) == cli_text
 
 
 def test_the_tool_denies_a_caller_without_read_scope() -> None:
@@ -183,10 +186,11 @@ SOURCE = {"source": "tiingo:prices", "as_of": "2026-02-20T00:00:00+00:00"}
 ENTRY_FIELDS = {
     "name", "version", "description", "owner", "lineage", "freshness_slo_seconds",
     "deprecated_at", "recorded_at", "last_computed_at", "age_seconds", "stale",
+    "provenance",
 }
 HISTORY_FIELDS = {
     "entity_id", "requested_as_of", "name", "version", "rows", "limit", "offset",
-    "returned", "has_more",
+    "returned", "has_more", "provenance",
 }
 runner = CliRunner()
 
@@ -242,7 +246,9 @@ def test_entry_payload_matches_cli_and_as_of_visibility(tmp_path: Path) -> None:
     assert listed.exit_code == 0, listed.output
     payload = _call(_server(store), "janus_feature_entry", name="momentum", as_of=T_ISO)
     assert set(payload) == ENTRY_FIELDS and payload["stale"] is False
-    assert json.dumps(payload, indent=2, sort_keys=True) == listed.stdout.rstrip("\n")
+    assert payload["provenance"] == "stored"
+    without_marker = {k: v for k, v in payload.items() if k != "provenance"}
+    assert json.dumps(without_marker, indent=2, sort_keys=True) == listed.stdout.rstrip("\n")
 
     server = _server(_entry_store())
     assert _call(server, "janus_feature_entry", name="late_feature", as_of=T_ISO)["error"]["code"] == "feature_unknown"
@@ -287,9 +293,11 @@ def test_values_cli_bytes_cut_names_and_isolation(tmp_path: Path) -> None:
     listed = runner.invoke(app, ["features", "show", "--entity-id", "ACME", "--as-of", T_ISO, "--version", "v1", "--db", str(db), "--json"])
     assert listed.exit_code == 0, listed.output
     payload = _call(_server(store), "janus_feature_values", entity_id="ACME", as_of=T_ISO)
-    assert set(payload) == {"as_of", "version", "features", "features_hash", "source_hash"}
+    assert set(payload) == {"as_of", "version", "features", "features_hash", "source_hash", "provenance"}
+    assert payload["provenance"] == "stored"
     assert payload["as_of"] == ROWS[-1].isoformat() and payload["features"]["momentum"] == 5.0 and payload["features"]["value"] == 50.0
-    assert json.dumps(payload, indent=2, sort_keys=True) == listed.stdout.rstrip("\n")
+    without_marker = {k: v for k, v in payload.items() if k != "provenance"}
+    assert json.dumps(without_marker, indent=2, sort_keys=True) == listed.stdout.rstrip("\n")
 
     server = _server(_history_store())
     between = _call(server, "janus_feature_values", entity_id="ACME", as_of=(ROWS[1] + timedelta(hours=12)).isoformat())

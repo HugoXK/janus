@@ -608,7 +608,7 @@ def build_server(
     @server.tool()
     @_guarded
     def janus_feature_values(entity_id: str, as_of: str, version: str = "v1", names: Optional[list[str]] = None) -> dict[str, Any]:
-        """One materialized vector at ``as_of``; same payload as ``janus features show``."""
+        """One materialized vector at ``as_of``; CLI payload shaped through the served-text boundary."""
         return service.feature_values(entity_id, as_of, version=version, names=names)
 
     @server.tool()
