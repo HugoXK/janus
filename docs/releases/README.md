@@ -35,3 +35,16 @@ stale lock after a version bump. Any bullets accumulated under `[Unreleased]` in
 `CHANGELOG.md` move verbatim into the new `## [X]` section (keeping subsections
 such as `### Added`), leaving `[Unreleased]` empty; the tag gate requires that
 section and the GitHub release body appends it after the artifact digest table.
+
+At the start of a release or review pass, check that no scheduled workflow has
+been left disabled in the Actions UI:
+
+```sh
+gh api repos/HugoXK/janus/actions/workflows | python3 scripts/check_workflow_health.py
+```
+
+The script is offline: it reads the API JSON from stdin (or a file path
+argument) and exits `0` when no scheduled workflow is disabled, `1` when at
+least one scheduled workflow is `disabled_manually` (naming each `name` and
+`path`), and `2` on unreadable or invalid JSON or a payload without a
+`workflows` list.
