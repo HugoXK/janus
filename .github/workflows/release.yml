@@ -252,21 +252,7 @@ jobs:
       - name: record the artifact digests in the release notes
         run: |
           set -euo pipefail
-          {
-            echo "## Janus ${GITHUB_REF_NAME}"
-            echo
-            echo "Image: \`${IMAGE}:${GITHUB_REF_NAME}\` (\`linux/amd64\`, \`linux/arm64\`)."
-            echo
-            echo "| artifact | sha256 |"
-            echo "| --- | --- |"
-            for artifact in dist/* dist/python/*; do
-              [ -f "$artifact" ] || continue
-              printf '| %s | %s |\n' "$(basename "$artifact")" \
-                "$(sha256sum "$artifact" | cut -d' ' -f1)"
-            done
-            echo
-            python3 scripts/release.py --root . --changelog-section "${GITHUB_REF_NAME#v}"
-          } > release-notes.md
+          python3 scripts/release_notes.py --dist dist --tag "${GITHUB_REF_NAME}" --changelog CHANGELOG.md --out release-notes.md
           cat release-notes.md
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5  # v3
         with:

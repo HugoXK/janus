@@ -111,10 +111,15 @@ def test_both_packages_install_in_clean_containers() -> None:
 
 def test_the_release_notes_record_the_wheel_digest() -> None:
     github = job("publish-github")
+    script = (ROOT / "scripts" / "release_notes.py").read_text(encoding="utf-8")
 
-    assert "sha256sum" in github
+    assert "scripts/release_notes.py" in github
+    assert "--dist dist" in github
     assert "release-notes.md" in github
     assert "body_path: release-notes.md" in github
+    # The digest table is rendered by the script over dist/ and dist/python/.
+    assert "hashlib.sha256" in script
+    assert 'dist / "python"' in script
     # The wheel and sdist live under dist/python/ once PyPI has its own
     # directory, so the notes and the release assets must name them explicitly
     # instead of relying on one flat `dist/*` glob.
@@ -127,6 +132,7 @@ def test_the_release_notes_record_the_wheel_digest() -> None:
 def test_the_release_notes_carry_the_changelog_section() -> None:
     gate = job("gate")
     github = job("publish-github")
+    script = (ROOT / "scripts" / "release_notes.py").read_text(encoding="utf-8")
 
     # The tag gate refuses a tag whose CHANGELOG has no section for that
     # version, before anything is built or published.
@@ -134,8 +140,10 @@ def test_the_release_notes_carry_the_changelog_section() -> None:
     # The release page appends the folded [X] section after the artifact table.
     assert "actions/checkout@" in github
     assert "persist-credentials: false" in github
-    assert "--changelog-section" in github
-    assert github.index("--changelog-section") < github.index("action-gh-release")
+    assert "scripts/release_notes.py" in github
+    assert "--changelog CHANGELOG.md" in github
+    assert "changelog_section_from_path" in script
+    assert github.index("scripts/release_notes.py") < github.index("action-gh-release")
 
 
 def test_pypi_receives_a_distributions_only_directory() -> None:
