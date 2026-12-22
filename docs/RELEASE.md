@@ -283,9 +283,10 @@ repository-level secret any workflow can read.
    `publish-image`, `publish-github`. A red `publish-pypi` means nothing was
    published anywhere; a red `sign` means nothing was signed, so nothing
    publishes.
-5. Check the release page: the notes table lists the wheel digest, and
-   `docker run --rm ghcr.io/hugoxk/janus:<tag> demo` prints `Janus demo` for the
-   amd64 and arm64 manifests.
+5. Check the release page: the notes — rendered by `scripts/release_notes.py`
+   from `dist/` and `CHANGELOG.md` — list each artifact's digest and the folded
+   `## [<version>]` section, and `docker run --rm ghcr.io/hugoxk/janus:<tag> demo`
+   prints `Janus demo` for the amd64 and arm64 manifests.
 6. In a clean shell, `pip install janus==<version>` and `janus --version` prints
    the tag's version; install the attached plugin tarball with
    `npm install /path/to/hugoxk-janus-dsh-<version>.tgz`.
@@ -303,6 +304,7 @@ repository-level secret any workflow can read.
 | both platforms under the GHCR tag | `publish-image` job | one platform missing from the registry manifest |
 | the image runs the demo | `publish-image` job | non-zero exit or a changed golden header |
 | wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
+| release notes rendered deterministically | `publish-github` job (`scripts/release_notes.py`) | `dist/` or the changelog section is missing, or two runs differ |
 
 ### Check a published release's assets
 
@@ -322,6 +324,34 @@ when the release is published and its asset name set matches exactly, `1` when
 it is a draft or unpublished or any asset is missing or unexpected, and `2`
 when the payload is unreadable, invalid JSON, has no `assets` list, or the tag
 is invalid.
+
+### Regenerate the release notes
+
+`publish-github` renders `release-notes.md` with the stdlib-only, offline script
+`scripts/release_notes.py`:
+
+```sh
+python3 scripts/release_notes.py --dist dist --tag v<version> \
+  --changelog CHANGELOG.md --out release-notes.md
+```
+
+The script emits the `## Janus <tag>` header, the image line naming
+`linux/amd64` and `linux/arm64`, a `| artifact | sha256 |` table for every
+regular non-dotfile directly under `dist/` and `dist/python/` sorted by
+basename, and the tag version's `## [<version>]` section parsed by the same
+code as `scripts/release.py --changelog-section`. It writes to stdout when
+`--out` is omitted, is byte-identical for the same inputs, and exits `2` with a
+clear message (writing no output file) when `dist/`, the changelog, or the
+version section is missing or unreadable.
+
+To rebuild the notes for an already-published tag (for example after a skipped
+or failed `publish-github` job left GitHub's auto-generated "What's Changed"
+body), check out the tag, place its artifacts under `dist/`, run the script,
+and replace the release body with the result:
+
+```sh
+gh release edit <tag> --notes-file release-notes.md
+```
 
 ## When a publish job fails
 
@@ -363,7 +393,10 @@ gh run rerun <run-id> --failed
 ```
 
 Never move, delete or re-tag `v0.3.0` to retry a publish: the tag and its commit
-are release evidence. After the re-run, verify the release, the image and the
+are release evidence. If `publish-github` was skipped or failed and the release
+body carries neither the digest table nor the changelog section, rebuild the
+notes with `scripts/release_notes.py` (see "Regenerate the release notes") and
+apply them with `gh release edit <tag> --notes-file <file>`. After the re-run, verify the release, the image and the
 PyPI version:
 
 ```sh

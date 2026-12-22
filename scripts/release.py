@@ -194,10 +194,9 @@ def _find_heading(lines: list[str], heading: str) -> int | None:
     return None
 
 
-def changelog_section(root: Path, version: str) -> str:
-    """Return the `## [version]` section of CHANGELOG.md, without trailing blanks."""
+def changelog_section_from_path(path: Path, version: str) -> str:
+    """Return the `## [version]` section of an explicit changelog file."""
 
-    path = root / "CHANGELOG.md"
     heading = f"## [{version}]"
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -213,6 +212,12 @@ def changelog_section(root: Path, version: str) -> str:
     while end > start + 1 and not lines[end - 1].strip():
         end -= 1
     return "\n".join(lines[start:end])
+
+
+def changelog_section(root: Path, version: str) -> str:
+    """Return the `## [version]` section of CHANGELOG.md, without trailing blanks."""
+
+    return changelog_section_from_path(root / "CHANGELOG.md", version)
 
 
 def _update_changelog(path: Path, version: str, message: str) -> None:
