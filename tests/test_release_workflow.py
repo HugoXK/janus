@@ -310,3 +310,187 @@ def test_the_existing_tests_ok_helper_keeps_its_boolean_contract(monkeypatch) ->
         lambda path: _runs({"status": "completed", "conclusion": "failure"}),
     )
     assert merge_gate._tests_ok(HEAD) is False
+
+
+# --- #996: post-upload asset bytes against the signed manifest -----------------
+
+
+def _sha256(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _release_upload_dirs(tmp_path: Path):
+    """A signed ``dist/`` and the flat ``release-assets/`` downloaded from it."""
+
+    version = "0.3.0"
+    dist = tmp_path / "dist"
+    (dist / "python").mkdir(parents=True)
+    wheel = dist / "python" / f"janus_market-{version}-py3-none-any.whl"
+    sdist = dist / "python" / f"janus_market-{version}.tar.gz"
+    tarball = dist / f"hugoxk-janus-dsh-{version}.tgz"
+    wheel.write_bytes(b"wheel-bytes")
+    sdist.write_bytes(b"sdist-bytes")
+    tarball.write_bytes(b"tarball-bytes")
+    sbom = dist / "SBOM.json"
+    sbom.write_bytes(b'{"bomFormat": "CycloneDX"}\n')
+    manifest = {
+        "manifest_version": 1,
+        "sbom": {"path": "SBOM.json", "sha256": _sha256(sbom.read_bytes())},
+        "artifacts": [
+            {
+                "path": path.relative_to(dist).as_posix(),
+                "sha256": _sha256(path.read_bytes()),
+                "bytes": path.stat().st_size,
+            }
+            for path in (wheel, sdist, tarball, sbom)
+        ],
+    }
+    import json
+
+    (dist / "MANIFEST.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    (dist / "MANIFEST.sig").write_bytes(b'{"alg": "hmac-sha256"}\n')
+    assets = tmp_path / "release-assets"
+    assets.mkdir()
+    for path in (wheel, sdist, tarball, sbom, dist / "MANIFEST.json", dist / "MANIFEST.sig"):
+        (assets / path.name).write_bytes(path.read_bytes())
+    return dist, assets
+
+
+def test_publish_github_re_downloads_and_verifies_the_uploaded_assets() -> None:
+    from scripts.verify_release_upload import verify_upload  # noqa: F401
+
+    publish = job_blocks(read(".github/workflows/release.yml"))["publish-github"]
+    upload = publish.index("softprops/action-gh-release")
+    reread = publish.index("gh release view")
+    step_start = publish.index("- name: the uploaded release assets match MANIFEST.json")
+    step = publish[step_start:]
+
+    # After the upload and after #989's post-upload re-read, in the same job.
+    assert upload < reread < step_start
+    assert 'gh release download "${GITHUB_REF_NAME}"' in step
+    assert "GH_TOKEN: ${{ github.token }}" in step
+    assert "python3 scripts/verify_release_upload.py" in step
+    assert "--dist dist" in step
+    assert "--assets release-assets" in step
+    # The verifier is the stdlib-only script that reads the manifest bytes.
+    script = read("scripts/verify_release_upload.py")
+    assert "MANIFEST.json" in script
+    assert "json.loads" in script
+
+
+def test_upload_verification_accepts_assets_that_match_the_manifest(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    check = verify_upload(assets, dist)
+
+    assert check.ok is True
+    assert check.exit_code == 0
+    assert check.errors == ()
+    assert "janus_market-0.3.0-py3-none-any.whl" in check.checked
+    assert "MANIFEST.sig" in check.checked
+
+
+def test_upload_verification_reports_a_sha256_mismatch(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    name = "janus_market-0.3.0-py3-none-any.whl"
+    data = bytearray((assets / name).read_bytes())
+    data[0] ^= 0x01  # same byte count, different digest
+    (assets / name).write_bytes(bytes(data))
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 1
+    assert any("sha256 mismatch" in error and name in error for error in check.errors), check.errors
+    assert not any("bytes mismatch" in error for error in check.errors), check.errors
+
+
+def test_upload_verification_reports_a_byte_count_mismatch(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    name = "janus_market-0.3.0.tar.gz"
+    (assets / name).write_bytes((assets / name).read_bytes() + b"extra")
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 1
+    assert any("bytes mismatch" in error and name in error for error in check.errors), check.errors
+
+
+def test_upload_verification_reports_a_missing_asset(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    name = "hugoxk-janus-dsh-0.3.0.tgz"
+    (assets / name).unlink()
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 1
+    assert any("missing asset" in error and name in error for error in check.errors), check.errors
+
+
+def test_upload_verification_reports_an_unexpected_extra_asset(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    (assets / "notes-extra.txt").write_bytes(b"not part of the release")
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 1
+    assert any("unexpected asset" in error and "notes-extra.txt" in error for error in check.errors), check.errors
+
+
+def test_upload_verification_checks_manifest_and_signature_bytes(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    (assets / "MANIFEST.sig").write_bytes(b'{"alg": "tampered"}\n')
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 1
+    assert any("MANIFEST.sig" in error for error in check.errors), check.errors
+
+
+def test_upload_verification_exits_2_when_the_manifest_is_missing(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    (dist / "MANIFEST.json").unlink()
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 2
+    assert any("MANIFEST.json" in error for error in check.errors), check.errors
+
+
+def test_upload_verification_cli_exit_codes(tmp_path: Path) -> None:
+    import subprocess
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    script = ROOT / "scripts" / "verify_release_upload.py"
+    args = [sys.executable, str(script), "--dist", str(dist), "--assets", str(assets)]
+
+    good = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert good.returncode == 0, good.stderr
+    assert "6 release assets match" in good.stdout
+
+    (assets / "janus_market-0.3.0-py3-none-any.whl").write_bytes(b"tampered-bytes")
+    bad = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert bad.returncode == 1
+    assert "janus_market-0.3.0-py3-none-any.whl" in bad.stderr

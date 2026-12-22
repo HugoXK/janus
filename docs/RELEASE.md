@@ -319,6 +319,7 @@ repository-level secret any workflow can read.
 | wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
 | release notes rendered deterministically | `publish-github` job (`scripts/release_notes.py`) | `dist/` or the changelog section is missing, or two runs differ |
 | release assets and notes re-read after upload | `publish-github` job | fails when draft, asset set is incomplete or has unexpected names, or the digest table / `## [X]` heading is missing |
+| uploaded release assets match `MANIFEST.json` sha256 and byte counts | `publish-github` job (`scripts/verify_release_upload.py`) | a manifest entry is missing, a sha256 or byte count differs, or the release carries an unexpected extra asset |
 
 ### Check a published release's assets
 

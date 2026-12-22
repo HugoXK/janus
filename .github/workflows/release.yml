@@ -335,6 +335,18 @@ jobs:
               raise SystemExit(1)
           print(f"release {tag}: not draft, six expected assets, digest table and changelog heading present")
           PY
+      # Re-download what the release page actually serves and compare the bytes
+      # with the signed manifest: a truncated or swapped upload must fail this
+      # run, not be noticed by a human later (#996). The helper is stdlib-only
+      # and also fails on a missing manifest entry or an unexpected extra asset.
+      - name: the uploaded release assets match MANIFEST.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf release-assets
+          gh release download "${GITHUB_REF_NAME}" --dir release-assets
+          python3 scripts/verify_release_upload.py --dist dist --assets release-assets
 
   # PyPI is a report, not a gate (#990). This job runs even when publish-pypi
   # failed or was skipped, so a refused upload stays visible in the run summary
