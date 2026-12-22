@@ -166,7 +166,8 @@ jobs:
           path: dist
           if-no-files-found: error
 
-  # PyPI first: a failed upload must not leave a GHCR tag claiming the version.
+  # PyPI is a report, not a gate: the planner reads GitHub Releases (#990). The
+  # image and the GitHub release depend on the signed build, not on this upload.
   publish-pypi:
     name: publish to PyPI
     # The artifact this job uploads is the *signed* one, so it depends on the
@@ -192,7 +193,9 @@ jobs:
 
   publish-image:
     name: publish the container image
-    needs: publish-pypi
+    # The image depends on the signed build, not on the PyPI upload: a refused
+    # trusted-publisher upload must not leave a tag with no image (#990).
+    needs: sign
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -264,3 +267,33 @@ jobs:
             dist/MANIFEST.json
             dist/MANIFEST.sig
           body_path: release-notes.md
+
+  # PyPI is a report, not a gate (#990). This job runs even when publish-pypi
+  # failed or was skipped, so a refused upload stays visible in the run summary
+  # instead of silently skipping the image and the GitHub Release. It needs the
+  # PyPI job only to read its result: nothing publishes from here.
+  report-pypi:
+    name: report the PyPI outcome
+    needs: publish-pypi
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: write the PyPI outcome to the run summary
+        env:
+          PYPI_RESULT: ${{ needs.publish-pypi.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## PyPI publish outcome"
+            echo
+            echo "| job | outcome |"
+            echo "| --- | --- |"
+            echo "| publish-pypi | ${PYPI_RESULT} |"
+            if [ "${PYPI_RESULT}" != "success" ]; then
+              echo
+              echo "PyPI is a report, not a gate: the container image and the GitHub Release still publish when this row is not \`success\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

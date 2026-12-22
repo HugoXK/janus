@@ -170,7 +170,7 @@ check. Every other file under `dist/` is an artifact.
 
 ## Distribution: GHCR, PyPI and the npm tarball
 
-A tag release runs `.github/workflows/release.yml` in six ordered jobs, and the
+A tag release runs `.github/workflows/release.yml` in seven jobs, and the
 order is the failure containment:
 
 1. **`gate`** — `scripts/release.py --expect-tag "${GITHUB_REF_NAME#v}"` must
@@ -229,15 +229,22 @@ order is the failure containment:
    manifest as release assets and writes the release notes, which record the
    sha256 of every artifact including the wheel and then append the tag's
    `## [X]` CHANGELOG section. Its checkout sets `persist-credentials: false`.
+7. **`report-pypi`** — needs `publish-pypi` with `if: always()` (and the tag
+   guard), so it runs whether the PyPI upload succeeded, failed or was skipped.
+   It writes a `publish-pypi` outcome row (`success`, `failure`, `skipped`) to
+   the run summary. It publishes nothing and holds `contents: read`.
 
 Permissions are scoped per job, not inherited: the workflow declares
 `contents: read`, `publish-github` is the only job that raises it to
 `contents: write`, and no other job asks for write access to anything.
 
-PyPI runs before GHCR on purpose: a failed PyPI upload stops the run before an
-image tag can claim the version. The npm tarball is **not** published
-automatically (non-goal of JAN-093); it is built, verified, and attached to the
-GitHub release, and `npm publish dsh-plugin/…tgz` stays a manual step.
+PyPI is a report, not a gate (#990): `publish-image` and `publish-github`
+depend on the signed build (`sign` / `publish-image`), not on `publish-pypi`, so
+a refused PyPI upload no longer skips the image or the GitHub Release and
+`report-pypi` keeps the failure visible in the run summary. The PyPI job itself
+is unchanged. The npm tarball is **not** published automatically (non-goal of
+JAN-093); it is built, verified, and attached to the GitHub release, and
+`npm publish dsh-plugin/…tgz` stays a manual step.
 
 ### Human prerequisites (once per repository)
 
@@ -279,10 +286,10 @@ repository-level secret any workflow can read.
    `2` without it, before anything is uploaded).
 3. Push the annotated tag `v<version>` (or dispatch the workflow with
    `--ref v<version>`); the weekly-release job does the dispatch.
-4. Watch the six jobs: `gate`, `release`, `sign`, `publish-pypi`,
-   `publish-image`, `publish-github`. A red `publish-pypi` means nothing was
-   published anywhere; a red `sign` means nothing was signed, so nothing
-   publishes.
+4. Watch the seven jobs: `gate`, `release`, `sign`, `publish-pypi`,
+   `publish-image`, `publish-github`, `report-pypi`. A red `publish-pypi` is
+   reported in the run summary and no longer blocks the image or the GitHub
+   Release; a red `sign` means nothing was signed, so nothing publishes.
 5. Check the release page: the notes — rendered by `scripts/release_notes.py`
    from `dist/` and `CHANGELOG.md` — list each artifact's digest and the folded
    `## [<version>]` section, and `docker run --rm ghcr.io/hugoxk/janus:<tag> demo`
@@ -355,9 +362,11 @@ gh release edit <tag> --notes-file release-notes.md
 
 ## When a publish job fails
 
-`publish-pypi` needs `sign`, `publish-image` needs `publish-pypi`, and
-`publish-github` needs `publish-image`. A red `publish-pypi` therefore skips both
-the image and the GitHub Release even when `gate`, `release` and `sign` are green.
+`publish-pypi` needs `sign`, `publish-image` needs `sign`, and `publish-github`
+needs `publish-image`. A red `publish-pypi` therefore does not skip the image or
+the GitHub Release; `report-pypi` (`needs: publish-pypi`, `if: always()`) writes
+the failed `publish-pypi` outcome to the run summary. A red `gate`, `release` or
+`sign` still stops everything that follows.
 
 The PyPI upload uses OIDC trusted publishing. The publisher entry on PyPI is
 configured from the stable fields owner `HugoXK`, repository `janus`, workflow
