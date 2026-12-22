@@ -138,6 +138,37 @@ def test_the_pypi_outcome_is_reported_on_failure_and_skipped() -> None:
     assert "action-gh-release" not in report
 
 
+def test_publish_github_re_reads_the_release_after_upload() -> None:
+    from scripts.check_release_assets import expected_assets
+
+    publish = job_blocks(read(".github/workflows/release.yml"))["publish-github"]
+    upload = publish.index("softprops/action-gh-release")
+    assert publish.index("gh release view") > upload
+    step = publish[
+        publish.index("- name: the published release has the expected assets and notes") :
+    ]
+
+    assert 'gh release view "${GITHUB_REF_NAME}" --json isDraft,assets,body' in step
+    assert 'view.get("isDraft") is not False' in step
+    # The six expected names are the merged offline checker's `expected_assets`
+    # (derived from the tag, i.e. `${GITHUB_REF_NAME#v}`), not a second list.
+    assert "from check_release_assets import expected_assets" in step
+    assert "expected_assets(tag)" in step
+    assert set(expected_assets("v0.3.0")) == {
+        "janus_market-0.3.0-py3-none-any.whl",
+        "janus_market-0.3.0.tar.gz",
+        "hugoxk-janus-dsh-0.3.0.tgz",
+        "MANIFEST.json",
+        "MANIFEST.sig",
+        "SBOM.json",
+    }
+    assert "actual != expected" in step
+    assert "| artifact | sha256 |" in step
+    assert "f\"## [{version}]\" not in body" in step
+    assert "raise SystemExit(1)" in step
+    assert "GH_TOKEN: ${{ github.token }}" in step
+
+
 def test_the_gate_asks_only_for_contents_and_checks_read() -> None:
     gate = job_blocks(read(".github/workflows/release.yml"))["gate"]
 
