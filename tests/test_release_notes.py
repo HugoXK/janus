@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from scripts import release_notes
 from scripts.release import changelog_section_from_path
@@ -241,6 +245,204 @@ def test_dist_that_is_a_file_exits_2(tmp_path: Path) -> None:
     assert not out.exists()
 
 
+def _temp_files(directory: Path) -> list[Path]:
+    return [path for path in directory.iterdir() if path.name.startswith(".") and path.name.endswith(".tmp")]
+
+
+def test_symlinks_to_files_and_directories_are_excluded(tmp_path: Path) -> None:
+    dist, changelog, _ = _tree(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_file = outside / "outside-secret.txt"
+    outside_file.write_bytes(b"bytes outside dist/")
+    (dist / "link-to-file.txt").symlink_to(outside_file)
+    (dist / "link-to-dir").symlink_to(outside)
+    (dist / "python" / "link-to-file.txt").symlink_to(outside_file)
+    (dist / "python" / "link-to-dir").symlink_to(outside)
+
+    paths = release_notes.artifact_paths(dist)
+    text = release_notes.render_release_notes(dist, TAG, changelog)
+
+    assert [path.name for path in paths] == sorted(Path(relative).name for relative in ARTIFACTS)
+    for excluded in ("link-to-file.txt", "link-to-dir"):
+        assert excluded not in text
+    assert _sha256(outside_file.read_bytes()) not in text
+
+
+def test_a_symlinked_python_subdirectory_is_not_traversed(tmp_path: Path) -> None:
+    dist, changelog, _ = _tree(tmp_path)
+    shutil.rmtree(dist / "python")
+    outside = tmp_path / "outside-python"
+    outside.mkdir()
+    (outside / "janus_market-9.9.9-py3-none-any.whl").write_bytes(b"outside wheel")
+    (dist / "python").symlink_to(outside, target_is_directory=True)
+
+    text = release_notes.render_release_notes(dist, TAG, changelog)
+
+    assert "janus_market-9.9.9-py3-none-any.whl" not in text
+    assert _sha256(b"outside wheel") not in text
+
+
+def test_invalid_tag_preserves_a_pre_existing_output_file(tmp_path: Path) -> None:
+    dist, changelog, out = _tree(tmp_path)
+    out.write_bytes(b"pre-existing notes\n")
+
+    result = _run("--dist", str(dist), "--tag", "not-a-tag", "--changelog", str(changelog),
+                  "--out", str(out))
+
+    assert result.returncode == 2
+    assert out.read_bytes() == b"pre-existing notes\n"
+    assert _temp_files(tmp_path) == []
+
+
+def test_valid_out_write_leaves_no_temp_file(tmp_path: Path) -> None:
+    dist, changelog, out = _tree(tmp_path)
+
+    result = _run(*_cli_args(dist, changelog, out))
+
+    assert result.returncode == 0
+    assert out.read_text(encoding="utf-8") == release_notes.render_release_notes(
+        dist, TAG, changelog
+    )
+    assert _temp_files(tmp_path) == []
+
+
+def test_out_path_that_is_a_directory_exits_2(tmp_path: Path) -> None:
+    dist, changelog, _ = _tree(tmp_path)
+    out_dir = tmp_path / "out-dir"
+    out_dir.mkdir()
+
+    result = _run(*_cli_args(dist, changelog, out_dir))
+
+    assert result.returncode == 2
+    assert "release notes failed" in result.stderr
+    assert "not a regular file" in result.stderr
+    assert out_dir.is_dir()
+
+
+def test_write_error_preserves_existing_output_and_cleans_up_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist, changelog, out = _tree(tmp_path)
+    out.write_bytes(b"pre-existing notes\n")
+
+    def fail_write(*args: object, **kwargs: object) -> None:
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(release_notes.Path, "write_text", fail_write)
+    rc = release_notes.main(list(_cli_args(dist, changelog, out)))
+
+    assert rc == 2
+    assert out.read_bytes() == b"pre-existing notes\n"
+    assert _temp_files(tmp_path) == []
+    assert "simulated write failure" in capsys.readouterr().err
+
+
+def test_replace_error_preserves_existing_output_and_cleans_up_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist, changelog, out = _tree(tmp_path)
+    out.write_bytes(b"pre-existing notes\n")
+
+    def fail_replace(src: object, dst: object) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(release_notes.os, "replace", fail_replace)
+    rc = release_notes.main(list(_cli_args(dist, changelog, out)))
+
+    assert rc == 2
+    assert out.read_bytes() == b"pre-existing notes\n"
+    assert _temp_files(tmp_path) == []
+    assert "simulated replace failure" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 is only unreadable for a non-root POSIX user",
+)
+def test_unreadable_changelog_exits_2_with_a_clear_error(tmp_path: Path) -> None:
+    dist, changelog, out = _tree(tmp_path)
+    changelog.chmod(0o000)
+    try:
+        result = _run(*_cli_args(dist, changelog, out))
+    finally:
+        changelog.chmod(0o644)
+
+    assert result.returncode == 2
+    assert "release notes failed" in result.stderr
+    assert "could not read" in result.stderr
+    assert str(changelog) in result.stderr
+    assert "Permission denied" in result.stderr or "PermissionError" in result.stderr
+    assert not out.exists()
+
+
+def test_the_image_name_matches_the_release_workflow_env() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    env_block = workflow.split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+    images = [
+        line.split(":", 1)[1].strip()
+        for line in env_block.splitlines()
+        if line.strip().startswith("IMAGE:")
+    ]
+
+    assert images == [release_notes.IMAGE]
+
+
+OLD_INLINE_BASH = r"""set -euo pipefail
+{
+  echo "## Janus ${GITHUB_REF_NAME}"
+  echo
+  echo "Image: \`${IMAGE}:${GITHUB_REF_NAME}\` (\`linux/amd64\`, \`linux/arm64\`)."
+  echo
+  echo "| artifact | sha256 |"
+  echo "| --- | --- |"
+  for artifact in dist/* dist/python/*; do
+    [ -f "$artifact" ] || continue
+    printf '| %s | %s |\n' "$(basename "$artifact")" \
+      "$(sha256sum "$artifact" | cut -d' ' -f1)"
+  done
+  echo
+  python3 scripts/release.py --root . --changelog-section "${GITHUB_REF_NAME#v}"
+} > release-notes.md
+"""
+
+
+@pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("sha256sum") is None,
+    reason="needs bash and coreutils sha256sum",
+)
+def test_old_inline_bash_and_the_script_are_byte_identical(tmp_path: Path) -> None:
+    dist, changelog, out = _tree(tmp_path)
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    shutil.copytree(dist, legacy / "dist")
+    shutil.copy2(changelog, legacy / "CHANGELOG.md")
+    (legacy / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "release.py", legacy / "scripts" / "release.py")
+    legacy_script = legacy / "old-notes.sh"
+    legacy_script.write_text(OLD_INLINE_BASH, encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "GITHUB_REF_NAME": TAG,
+        "IMAGE": release_notes.IMAGE,
+        "LC_ALL": "C",
+    }
+    legacy_run = subprocess.run(
+        ["bash", str(legacy_script)],
+        cwd=legacy,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    script_run = _run(*_cli_args(dist, changelog, out))
+
+    assert legacy_run.returncode == 0, legacy_run.stderr
+    assert script_run.returncode == 0, script_run.stderr
+    assert out.read_bytes() == (legacy / "release-notes.md").read_bytes()
+
+
 def test_release_notes_imports_the_release_changelog_parser() -> None:
     assert release_notes.changelog_section_from_path is changelog_section_from_path
 
@@ -253,7 +455,18 @@ def test_the_script_is_stdlib_only_and_offline() -> None:
             imported.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module.split(".")[0])
-    assert imported <= {"__future__", "argparse", "hashlib", "re", "scripts", "release", "pathlib", "sys"}
+    assert imported <= {
+        "__future__",
+        "argparse",
+        "hashlib",
+        "os",
+        "pathlib",
+        "re",
+        "release",
+        "scripts",
+        "sys",
+        "tempfile",
+    }
     assert "urllib" not in imported and "http" not in imported and "socket" not in imported
 
 
