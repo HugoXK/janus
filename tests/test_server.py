@@ -182,6 +182,29 @@ def test_as_of_query(base_url) -> None:
     assert [row["id"] for row in rows] == ["news-1"]
 
 
+def test_as_of_newest_first_before_limit() -> None:
+    store = JanusStore(":memory:")
+    for day in (1, 2, 3):
+        store.insert_observation(Observation(
+            id=f"price-{day}", entity_id="ACME", kind=ObservationKind.price,
+            published_at=datetime(2026, 1, day, tzinfo=timezone.utc),
+            value={"close": day}, source="test", raw_hash=f"hash-{day}",
+        ))
+    server = make_server(store, port=0, allow_unauthenticated=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/api/as_of"
+        url += "?entity_id=ACME&as_of=2026-01-02T00:00:00Z&kind=price&limit=1"
+        assert _get(url)[0]["id"] == "price-1"
+        assert _get(url + "&newest_first=true")[0]["id"] == "price-2"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        store.close()
+
+
 def test_brief(base_url) -> None:
     payload = _get(f"{base_url}/api/brief?entity_id=ACME")
     assert payload["entity_id"] == "ACME"

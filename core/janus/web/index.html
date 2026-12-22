@@ -13,31 +13,26 @@
 <body>
 <a class="skip" href="#main" data-en="Skip to content" data-zh="跳到主要内容">Skip to content</a>
 
-<header class="masthead">
-  <div class="brand">
+<div class="topline">
+  <div class="brand" aria-label="JANUS">
     <span class="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 44 24" focusable="false">
-        <path d="M3 3v18M41 3v18M9 6h7v12H9zM28 6h7v12h-7z" fill="none" stroke="currentColor" stroke-width="1.2"/>
-        <circle cx="22" cy="12" r="2.2" fill="currentColor"/>
-      </svg>
+      <img src="/assets/favicon.svg" width="34" height="34" alt="">
     </span>
     <span class="wordmark">JANUS</span>
-    <span class="brand-rule" aria-hidden="true"></span>
-    <span class="tagline" data-en="The record looks both ways." data-zh="记录回望，校准向前。">The record looks both ways.</span>
   </div>
-  <div class="masthead-tools">
+<nav class="tabs" aria-label="Sections" data-en-aria="Sections" data-zh-aria="栏目">
+  <button type="button" id="tab-overview" data-view="overview" aria-current="page"><span data-en="Workspace" data-zh="研究终端">The desk</span></button>
+  <button type="button" id="tab-entities" data-view="entities"><span data-en="Entities" data-zh="研究标的">Entities</span></button>
+  <button type="button" id="tab-ledger" data-view="ledger"><span data-en="Ledger" data-zh="研究账本">Ledger</span></button>
+  <button type="button" id="tab-panels" data-view="panels"><span data-en="Panels" data-zh="市场面板">Panels</span></button>
+  <button type="button" id="tab-calibration" data-view="calibration"><span data-en="Calibration" data-zh="预测校准">Calibration</span></button>
+</nav>
+
     <button type="button" class="search-open" id="search-open" aria-haspopup="dialog" aria-controls="palette">
-      <span class="search-glyph" aria-hidden="true">⌕</span>
-      <span data-en="Search" data-zh="搜索">Search</span>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg>
+      <span data-en="Search the ledger" data-zh="搜索标的、判断或面板">Search</span>
       <kbd>⌘K</kbd>
     </button>
-    <div class="asof">
-      <label for="asof" data-en="as of" data-zh="时点">as of</label>
-      <button type="button" class="asof-step" id="asof-prev" aria-label="One day earlier" data-en-aria="One day earlier" data-zh-aria="前一天">‹</button>
-      <input id="asof" name="asof" type="datetime-local" step="1">
-      <button type="button" class="asof-step" id="asof-next" aria-label="One day later" data-en-aria="One day later" data-zh-aria="后一天">›</button>
-      <button type="button" class="quiet" id="asof-now" data-en="Now" data-zh="现在">Now</button>
-    </div>
     <div class="prefs">
       <div class="lang-switch" role="group" aria-label="Language" data-en-aria="Language" data-zh-aria="语言">
         <button type="button" data-locale-btn="en" aria-pressed="true">EN</button>
@@ -48,42 +43,50 @@
         <span data-theme-label data-en="Dark" data-zh="暗色">Dark</span>
       </button>
     </div>
+  <span class="tabs-note" id="tabs-note">Read-only · local-first</span>
+</div>
+<header class="masthead">
+
+  <div class="masthead-tools">
+    <div id="desk-tools"></div>
+    <div class="asof">
+      <label for="asof" data-en="Replay" data-zh="回放时点">as of</label>
+      <button type="button" class="asof-step" id="asof-prev" aria-label="One day earlier" data-en-aria="One day earlier" data-zh-aria="前一天">‹</button>
+      <input id="asof" name="asof" type="datetime-local" step="1">
+      <button type="button" class="asof-step" id="asof-next" aria-label="One day later" data-en-aria="One day later" data-zh-aria="后一天">›</button>
+      <button type="button" class="quiet" id="asof-now" data-en="Now" data-zh="现在">Now</button>
+    </div>
+    <button type="button" class="quiet" id="watch-toggle" aria-controls="watch" aria-expanded="false" data-en="Watchlist" data-zh="自选">Watchlist</button>
     <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access" data-en="Local access" data-zh="本地访问">Local access</button>
   </div>
 </header>
-
-<nav class="tabs" aria-label="Sections" data-en-aria="Sections" data-zh-aria="栏目">
-  <button type="button" id="tab-overview" data-view="overview" aria-current="page" data-en="The desk" data-zh="研究台">The desk</button>
-  <button type="button" id="tab-entities" data-view="entities" data-en="Entities" data-zh="实体">Entities</button>
-  <button type="button" id="tab-ledger" data-view="ledger" data-en="Ledger" data-zh="账本">Ledger</button>
-  <button type="button" id="tab-panels" data-view="panels" data-en="Panels" data-zh="面板">Panels</button>
-  <button type="button" id="tab-calibration" data-view="calibration" data-en="Calibration" data-zh="校准">Calibration</button>
-  <span class="tabs-note" id="tabs-note">Read-only · local-first</span>
-</nav>
-
-<section class="access" id="access" hidden aria-labelledby="access-title">
-  <h2 id="access-title" data-en="Connect to the local ledger" data-zh="连接本地账本">Connect to the local ledger</h2>
-  <p data-en="The API is protected by a bearer token. Same-origin deployments inject it at the proxy; local use needs one paste. It is kept in this tab, never in the URL or the page." data-zh="API 由持有者令牌保护。同源部署会在代理层注入；本地使用时粘贴一次即可。令牌只保存在当前标签页，不写入 URL 或页面。">The API is protected by a bearer token. Same-origin deployments inject it at the proxy; local use needs one paste. It is kept in this tab, never in the URL or the page.</p>
-  <form id="token-form">
-    <label for="token" data-en="Bearer token" data-zh="持有者令牌">Bearer token</label>
-    <div class="token-row">
-      <input id="token" name="token" type="password" autocomplete="off" spellcheck="false">
-      <button type="submit" data-en="Use token" data-zh="使用令牌">Use token</button>
-      <button type="button" class="quiet" id="token-clear" data-en="Clear" data-zh="清除">Clear</button>
-    </div>
-    <label class="check"><input type="checkbox" id="token-remember"> <span data-en="Remember on this device" data-zh="在此设备上记住">Remember on this device</span></label>
-  </form>
-</section>
-
-<nav class="watch" aria-label="Watchlist" data-en-aria="Watchlist" data-zh-aria="关注列表">
+<nav class="watch" hidden id="watch" aria-label="Watchlist" data-en-aria="Watchlist" data-zh-aria="关注列表">
+  <strong class="watch-label" data-en="Watchlist" data-zh="自选">Watchlist</strong>
   <ol class="chips" id="chips"></ol>
   <form class="add" id="add-form">
     <label class="sr-only" for="entity-input" data-en="Add an entity" data-zh="添加实体">Add an entity</label>
-    <input id="entity-input" name="entity" placeholder="entity id" data-en-placeholder="entity id" data-zh-placeholder="实体代码" autocomplete="off" spellcheck="false" maxlength="32">
+    <input id="entity-input" name="entity" placeholder="entity id" data-en-placeholder="entity id" data-zh-placeholder="标的代码" autocomplete="off" spellcheck="false" maxlength="32">
     <button type="submit" aria-label="Add entity to watchlist" data-en-aria="Add entity to watchlist" data-zh-aria="添加实体到关注列表">+</button>
   </form>
   <p class="watch-note" data-en="Watchlist stays in this browser." data-zh="关注列表仅保存在本浏览器。">Watchlist stays in this browser.</p>
 </nav>
+
+<section class="access" id="access" hidden aria-labelledby="access-title">
+  <div class="access-inner">
+  <h2 id="access-title" data-en="Connect your research workspace" data-zh="连接研究终端">Connect to the local ledger</h2>
+  <p data-en="Paste the token printed by janus serve or use your configured API token. It stays in this tab unless you choose to remember it." data-zh="粘贴 janus serve 启动时输出的令牌，或使用已配置的 API 令牌。默认仅在当前标签页保存。">Paste the token printed by janus serve or use your configured API token. It stays in this tab unless you choose to remember it.</p>
+  <form id="token-form">
+    <label for="token" data-en="Local API token" data-zh="本地 API 令牌">Bearer token</label>
+    <div class="token-row">
+      <input id="token" name="token" type="password" autocomplete="off" spellcheck="false">
+      <button type="submit" data-en="Use token" data-zh="连接账本">Use token</button>
+      <button type="button" class="quiet" id="token-clear" data-en="Clear" data-zh="清除">Clear</button>
+    </div>
+    <p id="token-error" role="alert" hidden data-en="Token rejected. Check the token and try again." data-zh="令牌未通过验证，请核对后重试。">Token rejected. Check the token and try again.</p>
+    <label class="check"><input type="checkbox" id="token-remember"> <span data-en="Remember on this device" data-zh="在此设备上记住">Remember on this device</span></label>
+  </form>
+  </div>
+</section>
 
 <p class="status" id="status" role="status" aria-live="polite"></p>
 
@@ -117,7 +120,7 @@
         <input id="ledger-search" type="search" placeholder="statement, assumption, id" data-en-placeholder="statement, assumption, id" data-zh-placeholder="陈述、前提、编号" autocomplete="off" spellcheck="false">
       </label>
       <label class="filter">
-        <span data-en="Entity" data-zh="实体">Entity</span>
+        <span data-en="Entity" data-zh="研究标的">Entity</span>
         <select id="ledger-entity">
           <option value="all" data-en="all" data-zh="全部">all</option>
         </select>
@@ -170,7 +173,7 @@
 <dialog class="palette" id="palette" aria-labelledby="palette-title">
   <h2 class="sr-only" id="palette-title" data-en="Search Janus" data-zh="搜索 Janus">Search Janus</h2>
   <form class="palette-search" id="palette-form" method="dialog">
-    <span class="search-glyph" aria-hidden="true">⌕</span>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg>
     <input id="palette-input" type="search" placeholder="Entity, belief, or section" data-en-placeholder="Entity, belief, or section" data-zh-placeholder="实体、信念或栏目" aria-label="Search entity, belief, or section" data-en-aria="Search entity, belief, or section" data-zh-aria="搜索实体、信念或栏目" autocomplete="off" spellcheck="false">
     <button type="button" class="palette-close" id="palette-close" aria-label="Close search" data-en-aria="Close search" data-zh-aria="关闭搜索">Esc</button>
   </form>

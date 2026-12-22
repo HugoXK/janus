@@ -26,7 +26,9 @@ function el(tag, attrs = {}, ...children) {
     if (value === null || value === undefined || value === false) continue;
     if (key === "class") node.className = value;
     else if (key === "text") node.textContent = value;
-    else if (key === "dataset") Object.assign(node.dataset, value);
+    else if (key === "href" && value.startsWith("#/") && !value.includes("?") && state.asOf) {
+      node.setAttribute("href", value + "?as_of=" + encodeURIComponent(state.asOf));
+    } else if (key === "dataset") Object.assign(node.dataset, value);
     else if (key.startsWith("on") && typeof value === "function") {
       node.addEventListener(key.slice(2), value);
     } else if (key === "value") node.value = value;
@@ -430,6 +432,7 @@ $("#token-form").addEventListener("submit", (event) => {
   if (!token) return;
   putToken(token, $("#token-remember").checked);
   $("#token").value = "";
+  document.body.classList.remove("locked");
   setAccessOpen(false);
   setStatus(() => t("Token stored for this tab.", "令牌已保存在当前标签页。"));
   if (state.view === "overview") loadOverview({ force: true });
@@ -449,6 +452,12 @@ $("#token-clear").addEventListener("click", () => {
 /* ------------------------------------------------------------------ watchlist */
 
 const chips = $("#chips");
+$("#watch-toggle").addEventListener("click", (event) => {
+  const watch = $("#watch");
+  watch.hidden = !watch.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!watch.hidden));
+  if (!watch.hidden) $("#entity-input").focus();
+});
 
 function saveWatchlist() {
   writeJSON(STORE.watchlist, state.watchlist);
@@ -585,6 +594,7 @@ function readURL() {
   state.view = route.view;
   state.entity = route.view === "entity" ? route.entity : null;
   state.thesisId = route.view === "thesis" ? route.thesisId : null;
+  if (route.panelId && route.panelId !== state.panelId) state.panelFixture = false;
   state.panelId = route.panelId || state.panelId;
   state.asOf = route.asOf || null;
   state.overviewSample = false;
@@ -601,8 +611,10 @@ function setTabsNote(text = null) {
 
 window.addEventListener("hashchange", () => {
   if (syncing) return;
+  const previous = state.asOf;
   readURL();
   resetEntityWindow();
+  if (previous !== state.asOf) clearCuts();
   renderWatchlist();
   showView(state.view, { fromHash: true });
 });
@@ -2022,7 +2034,7 @@ async function loadPanels({ force = false } = {}) {
   try {
     state.panels = await api("/api/panels");
     renderPanelIndex();
-    if (state.panelId) openPanel(state.panelId);
+    if (state.panelId) openPanel(state.panelId, { cache: true });
     else if (state.panels[0]?.id) openPanel(state.panels[0].id);
     setStatus(() => t(`${state.panels.length} panels`, `${state.panels.length} 个面板`));
   } catch (error) {
@@ -2278,7 +2290,7 @@ function renderPanel(id, payload, asOf) {
   }
 
   const actions = el("div", { class: "panel-actions" });
-  if (payload.status === "not_materialized") {
+  if (payload.status === "not_materialized" || state.panelFixture) {
     actions.append(
       el("button", {
         type: "button",
@@ -2313,7 +2325,7 @@ function renderPanel(id, payload, asOf) {
     );
   }
   if (state.panelFixture && payload.status !== "not_materialized") {
-    sheet.append(el("p", { class: "page-note", text: t("Sample contract payload. It is not stored data and is never presented as such.", "示例契约载荷。它不是已存储数据，也绝不会被当作存储数据展示。") }));
+    sheet.prepend(el("p", { class: "sample-banner", text: t("Sample panel · illustrative data", "示例面板 · 以下为演示数据") }));
   }
   sheet.append(actions);
   body.append(sheet);
@@ -2481,6 +2493,7 @@ async function loadOverview({ force = false } = {}) {
   const asOf = selectedAsOf();
 
   const body = clear($("#overview-body"));
+  clear($("#desk-tools"));
   body.append(
     el("p", { class: "chart-loading", text: t(`Reading the desk at ${displayStamp(asOf)}…`, `正在读取研究台 · 时点 ${displayStamp(asOf)}…`) }),
   );
@@ -2491,12 +2504,39 @@ async function loadOverview({ force = false } = {}) {
       readPanelAt("market", asOf, controller.signal, { sample: state.overviewSample }),
       readPanelAt("sector", asOf, controller.signal, { sample: state.overviewSample }),
       api(`/api/calibrate?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
-      api(`/api/theses?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
-      api(`/api/forecasts?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => []),
+      api(`/api/theses?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
+      api(`/api/forecasts?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
       api(`/api/entities?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
       api(`/api/diagnosis?${asOfParam(asOf)}`, { signal: controller.signal }).catch(() => null),
     ]);
 
+    if (controller.signal.aborted) return;
+    if (market.error?.status === 401 && sector.error?.status === 401) {
+      $("#token-error").hidden = !getToken();
+      document.body.classList.add("locked");
+      clear(body);
+      setStatus(() => t("Connect to read the research desk.", "连接账本后即可查看市场研究台。"), { error: true });
+      return;
+    }
+
+    document.body.classList.remove("locked");
+    const symbols = [...new Set([
+      selectedSymbol, ...state.watchlist,
+      ...(Array.isArray(theses) ? [...theses].sort((a,b) => Date.parse(b.created_at)-Date.parse(a.created_at)).map(x => x.entity_id) : []),
+      ...(entities?.entities || []).filter(x => x.last_kind === "price").map(x => x.entity_id),
+    ].filter(Boolean))].slice(0, OVERVIEW_WATCH_LIMIT);
+    const prices = Promise.all(symbols.map(async entity => {
+      const params = new URLSearchParams({entity_id:entity, as_of:asOf, kind:"price", limit:250, newest_first:true});
+      try {
+        const payload = await api("/api/as_of?" + params, {signal:controller.signal});
+        const rows = payload.map(row => ({time:Date.parse(row.published_at),close:row.value?.close}))
+          .filter(row => Number.isFinite(row.close) && row.time <= Date.parse(asOf))
+          .sort((a,b) => a.time - b.time);
+        return {entity,rows};
+      } catch (error) {
+        return {entity,rows:[],error};
+      }
+    }));
     const briefs = await Promise.all(
       state.watchlist.slice(0, OVERVIEW_WATCH_LIMIT).map((entity) =>
         api(
@@ -2508,8 +2548,12 @@ async function loadOverview({ force = false } = {}) {
       ),
     );
 
+    const securities = await prices;
+    if (controller.signal.aborted) return;
     state.overview = {
+      securities,
       asOf,
+      incomplete: !Array.isArray(theses) || !Array.isArray(forecasts),
       market: market.payload,
       marketSample: market.sample,
       sector: sector.payload,
@@ -2664,8 +2708,8 @@ function overviewHealth(data) {
   line.append(el("span", { class: "kicker", text: t("Data health", "数据状态") }));
   if (observations === 0) {
     line.append(
-      el("span", { text: t("empty store at this cut", "此时点库为空") }),
-      el("code", { text: "janus quickstart --real" }),
+      el("span", { text: t("empty store at this cut", "当前时点暂无记录") }),
+      el("code", { text: "janus quickstart" }),
     );
   } else {
     line.append(
@@ -2714,8 +2758,8 @@ function overviewHealth(data) {
       el("span", {
         class: "health-sample",
         text: t(
-          "sample preview above — not stored data",
-          "上方为示例预览，不是已存储数据",
+          "Sample panels are marked below",
+          "下方含示例面板",
         ),
       }),
     );
@@ -2847,6 +2891,373 @@ function visibleEntitySuggestions(rows, limit = 3) {
     .map((row) => row.entity_id);
 }
 
+function regimeName(key) {
+  if (key === "risk-on") return t("Risk-on", "风险偏好较高");
+  if (key === "risk-off") return t("Risk-off", "风险偏好较低");
+  if (key === "neutral") return t("Neutral", "中性");
+  return key || "—";
+}
+
+// Only stored closes are plotted. Horizontal distance is elapsed time.
+function svgElement(tag, attrs, label) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  if (label !== undefined) node.textContent = label;
+  return node;
+}
+
+function priceScale(rows, width, height) {
+  const values = rows.map(row => row.close);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const pad = (max - min) * .1 || Math.abs(max) * .01 || 1;
+  const low = min - pad;
+  const high = max + pad;
+  const x = time => width * (time - rows[0].time) / (rows.at(-1).time - rows[0].time || 1);
+  const y = price => height * (high - price) / (high - low);
+  const points = rows.map(row => [x(row.time), y(row.close)].join(",")).join(" ");
+  return { low, high, x, y, points };
+}
+
+function moveText(rows) {
+  const base = rows[0]?.close;
+  if (!base || rows.length < 2) return "—";
+  const change = (rows.at(-1).close - base) / Math.abs(base) * 100;
+  return (change >= 0 ? "+" : "") + change.toFixed(2) + "%";
+}
+
+const priceText = value => value.toLocaleString("en-US", {
+  minimumFractionDigits: 2, maximumFractionDigits: Math.abs(value) < 1 ? 6 : 2,
+});
+
+// Calendar months, clamping March 31 to the last day of February.
+function monthStart(time, months) {
+  const cut = new Date(time);
+  const day = cut.getDate();
+  cut.setDate(1);
+  cut.setMonth(cut.getMonth() - months);
+  const end = new Date(cut.getFullYear(), cut.getMonth() + 1, 0);
+  cut.setDate(Math.min(day, end.getDate()));
+  return cut.getTime();
+}
+
+function priceView(symbol, rows, thesis) {
+  const card = el("section", { class: "quote" });
+  const controls = el("div", { class: "range" });
+  const box = el("div", { class: "plot" });
+  const value = el("strong");
+  const delta = el("b");
+  const stamp = el("span");
+  const replay = el("button", { type: "button", class: "replay-point", text: t("Replay at cursor", "回放至选中时点") });
+  card.append(el("header", {}, el("a", {href: "#/entity/" + encodeURIComponent(symbol), text: symbol + " ↗"}),
+    el("span", {text: t("Closing price", "收盘价")}), controls),
+    el("div", { class: "quote-line" }, value, delta, stamp), box);
+  if (rows.length < 2) {
+    value.textContent = rows.length ? priceText(rows[0].close) : "—";
+    stamp.textContent = rows.length ? displayStamp(rows[0].time) : "";
+    box.append(el("p", {class:"empty", text:t("Two stored closes are needed to draw the price history.", "当前时点不足两条收盘记录，暂无价格走势。")}));
+    return card;
+  }
+  const note = el("span");
+  card.append(el("footer", {}, note, replay));
+  let activeSeries;
+  let compact = window.innerWidth < 600;
+  function draw(series, selected = series.length - 1) {
+    activeSeries = series;
+    const w = compact ? 348 : 760, h = compact ? 205 : 240;
+    const {low, high, x, y, points} = priceScale(series, w, h);
+    const svg = svgElement("svg", {viewBox:`-6 -14 ${w + 98} ${h + 50}`, role:"img", "aria-label":symbol + " " + moveText(series)});
+    const gradient = svgElement("linearGradient", {id:"quote-area", x1:0, y1:0, x2:0, y2:1});
+    for (const [offset, opacity] of [[0,.36],[1,.01]]) gradient.append(svgElement("stop", {offset, "stop-color":"currentColor", "stop-opacity":opacity}));
+    svg.append(gradient);
+    for (let i = 0; i <= 4; i++) {
+      const py = h * i / 4;
+      svg.append(svgElement("line", {x1:0,x2:w,y1:py,y2:py,class:"guide"}),
+        svgElement("text",{x:w+12,y:py+4},priceText(high-(high-low)*i/4)));
+      if (compact && i % 2) continue;
+      const date = new Date(series[0].time + (series.at(-1).time-series[0].time)*i/4);
+      svg.append(svgElement("text",{x:w*i/4,y:h+25,"text-anchor":i===0?"start":i===4?"end":"middle"},
+        date.toLocaleDateString(locale==="zh"?"zh-CN":"en-US",{month:"short",day:"numeric"})));
+    }
+    svg.append(svgElement("polygon",{points:`0,${h} ${points} ${w},${h}`,fill:"url(#quote-area)"}),
+      svgElement("polyline",{points,fill:"none",stroke:"currentColor","stroke-width":2.4,"stroke-linejoin":"round"}));
+    const event = Date.parse(thesis?.created_at);
+    if (event >= series[0].time && event <= series.at(-1).time) {
+      const px = x(event);
+      svg.append(svgElement("line",{x1:px,x2:px,y1:0,y2:h,class:"event"}),
+        svgElement("text",{x:px+(px>w-100?-7:7),y:16,class:"event-label","text-anchor":px>w-100?"end":"start"},t("Thesis","提出判断")));
+    }
+    const cursor = svgElement("line",{y1:0,y2:h,class:"cursor"});
+    const cross = svgElement("line",{x1:0,x2:w,class:"cursor"});
+    const dot = svgElement("circle",{r:5.5,class:"last"});
+    svg.append(cursor,cross,dot);
+    const slider = el("input",{type:"range",min:"0",max:String(series.length-1),value:String(series.length-1),
+      "aria-label":t("Select a close for replay","选择要回放的收盘记录")});
+    function select(i) {
+      const row = series[i];
+      const px = x(row.time);
+      cursor.setAttribute("x1",px);
+      cursor.setAttribute("x2",px);
+      dot.setAttribute("cx",px);
+      dot.setAttribute("cy",y(row.close));
+      cross.setAttribute("y1",y(row.close));
+      cross.setAttribute("y2",y(row.close));
+      slider.value = i;
+      value.textContent = priceText(row.close);
+      delta.textContent = moveText(series.slice(0,i+1));
+      delta.dataset.down = String(row.close < series[0].close);
+      stamp.textContent = displayStamp(row.time);
+      slider.setAttribute("aria-valuetext", stamp.textContent+" "+value.textContent);
+      replay.onclick = () => {
+        $("#asof").value = toInputValue(new Date(Math.ceil(row.time/1000)*1000));
+        applyAsOf();
+      };
+    }
+    function locate(e) {
+      const m = svg.getScreenCTM();
+      if (!m) return;
+      const px = (e.clientX - m.e) / m.a;
+      select(series.reduce((best,row,i) => Math.abs(x(row.time)-px)<Math.abs(x(series[best].time)-px)?i:best,0));
+    }
+    let pinned = selected !== series.length - 1;
+    svg.addEventListener("pointermove", e => { if (!pinned && e.pointerType === "mouse") locate(e); });
+    svg.addEventListener("pointerleave", () => { if (!pinned) select(series.length-1); });
+    svg.addEventListener("click", e => {
+      const previous = slider.value;
+      locate(e);
+      pinned = !pinned || slider.value !== previous;
+      note.textContent = pinned ? t("Pinned · Click again to release", "已锁定 · 再次点击解除") : t("Click to pin a close", "点击锁定收盘记录");
+    });
+    slider.oninput = () => {
+      pinned = true;
+      note.textContent = t("Selected with slider", "已选择回放时点");
+      select(Number(slider.value));
+    };
+    select(selected);
+    note.textContent = t("Base close · ", "区间首价 · ") + displayDate(series[0].time) + "   " + priceText(series[0].close);
+    box.replaceChildren(svg,slider);
+  }
+  const ranges = [];
+  for (const months of [1,3,6]) {
+    const cut = monthStart(rows.at(-1).time, months);
+    const series = rows.filter(row => row.time >= cut);
+    if (series.length > 1 && rows[0].time <= cut + 4*86400000) {
+      ranges.push([t(`${months}M`, `近${months}月`),series]);
+    }
+  }
+  if (!ranges.length || ranges.at(-1)[1].length < rows.length) {
+    ranges.push([t("Window", "全区间"), rows]);
+  }
+  const initial = ranges.length - 1;
+  const event = Date.parse(thesis?.created_at);
+  const first = rows.findLastIndex(row => row.time <= event);
+  if (first >= 0 && first < rows.length-1) {
+    ranges.push([t("Since thesis","判断以来"),rows.slice(first)]);
+  }
+  for (const [label,series] of ranges) {
+    const button = el("button",{type:"button", text:label,
+      onclick:()=>{
+        for (const child of controls.children) child.setAttribute("aria-pressed",String(child===button));
+        draw(series);
+      }});
+    controls.append(button);
+  }
+  controls.children[initial].click();
+  const sizing = new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (!width || compact === (width < 520)) return;
+    compact = width < 520;
+    draw(activeSeries, Number(box.querySelector("input").value));
+  });
+  sizing.observe(box);
+  return card;
+}
+
+let selectedSymbol = null;
+function securityWorkspace(data) {
+  if (!data.securities.length) return null;
+  const desk = el("div",{class:"securities"});
+  const board = el("section",{class:"board"},
+    el("header",{},el("h2",{text:t("Coverage","标的跟踪")}),
+      el("a",{href:"#/entities",text:t("All symbols →","全部标的 →")})),
+    el("div",{class:"board-row labels"}, ...[t("Symbol","代码"),t("1M trend","月走势"),t("Close","收盘"),t("1M¹","月涨跌¹")].map(text=>el("span",{text}))));
+  const focus = el("div",{class:"focus"});
+  const research = el("div",{class:"linked"});
+  const picker = el("select", {class:"symbol-picker","aria-label":t("Select symbol","切换标的")});
+  desk.append(picker,focus,board,research);
+  for (const {entity,rows,error} of data.securities) {
+    picker.append(el("option", {value:entity,text:entity}));
+    const start = rows.length ? monthStart(rows.at(-1).time,1) : 0;
+    const tail = rows.filter(row => row.time >= start);
+    const spark = svgElement("svg",{viewBox:"-2 -3 94 34","aria-hidden":"true"});
+    if (tail.length>1) spark.append(svgElement("polyline",{points:priceScale(tail,90,28).points,fill:"none",stroke:"currentColor","stroke-width":2}));
+    const button = el("button",{class:"board-row",type:"button",dataset:{down:String(tail.at(-1)?.close < tail[0]?.close),symbol:entity},
+      onclick:()=>{
+        selectedSymbol = entity;
+        picker.value = entity;
+        for (const b of board.querySelectorAll("button")) b.setAttribute("aria-pressed",String(b===button));
+        const theses = data.theses.filter(item=>item.entity_id===entity).sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
+        const redraw = thesis => focus.replaceChildren(priceView(entity,rows,thesis));
+        if (!theses.length) redraw(null);
+        research.replaceChildren(theses.length ? researchReader({...data,theses,rows},redraw) :
+          el("a",{href:"#/entity/"+encodeURIComponent(entity),text:entity+t(" · No thesis yet. Open observations →"," · 暂无研究判断，查看观察记录 →")}));
+        if (error) focus.querySelector(".empty").textContent = error.message;
+      }},
+      el("strong",{text:entity}),spark,el("span",{text:tail.length?priceText(tail.at(-1).close):"—"}),el("b",{text:moveText(tail)}));
+    board.append(button);
+  }
+  board.append(el("p",{text:t("¹ Available closes over the month ending at each last close.","¹ 各标的最近收盘日向前一个月内的首尾涨跌幅。")}));
+  const buttons = [...board.querySelectorAll("button")];
+  picker.addEventListener("change", () => buttons[picker.selectedIndex].click());
+  (buttons.find(b=>b.dataset.symbol===selectedSymbol) || buttons[0]).click();
+  return desk;
+}
+
+function researchReader(data, redraw) {
+  const theses = [...data.theses].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  const reader = el("section", { class: "reader" });
+  const copy = el("div", { class: "reading", "aria-live": "polite" });
+  const info = el("section", { class: "evidence" });
+  const selector = el("div", { class: "issue-list" });
+  reader.append(copy);
+  let request;
+  function read(thesis) {
+    redraw(thesis);
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
+    clear(copy);
+    clear(info);
+    for (const option of selector.children) option.setAttribute("aria-pressed", String(option.dataset.id === thesis.id));
+    const forecasts = data.forecasts.filter(f => f.thesis_id === thesis.id)
+      .sort((a, b) => String(b.as_of).localeCompare(String(a.as_of)));
+    const current = forecasts.find(f => !f.settled_at) || forecasts[0];
+    copy.append(
+      el("div", { class: "byline" }, el("b", { text: thesis.entity_id }), displayDate(thesis.created_at) + "  ·  " + statusLabel(thesis.status)),
+      el("h1", { text: thesis.statement }),
+    );
+    if (current) {
+      copy.append(el("div", { class: "estimate" },
+        el("strong", { text: Number.isFinite(current.probability) ? pct(current.probability) : "—" }),
+        el("div", {}, el("small", { text: [current.settled_at ? t("Settled", "已结算") : t("Open forecast", "待验证预测"), current.horizon, displayDate(current.as_of)].join("  ·  ") }),
+          el("div", { text: current.target }))));
+    }
+    copy.append(el("a", { class: "read-more", href: "#/thesis/" + encodeURIComponent(thesis.id), text: t("Full research note →", "阅读完整判断 →") }));
+    const timeline = el("div", { class: "updates", "aria-live": "polite" });
+    const tabs = el("div", { class: "reading-tabs" });
+    const tests = el("div", { class: "tests" }, el("h3", { text: t("What would change this view?", "什么会推翻这个判断？") }));
+    if (thesis.falsifiers?.length) {
+      for (const fact of thesis.falsifiers) tests.append(el("p", { text: fact }));
+    } else tests.append(el("p", { text: t("No falsifier recorded.", "这条判断还没有记录反证条件。") }));
+    tests.append(el("a", { href: "#/entity/" + encodeURIComponent(thesis.entity_id), text: t("Open entity timeline →", "查看标的时间线 →") }));
+    info.append(el("div", {}, tabs, timeline), tests);
+    const at = parseDate(thesis.created_at);
+    const show = (rows, later, limit = 4) => {
+      clear(timeline);
+      for (const button of tabs.children) button.setAttribute("aria-pressed", String(button.dataset.later === String(later)));
+      if (!rows.length) timeline.append(el("p", { text: later ? t("No later observations in this snapshot.", "截至所选时点，快照中没有后续观察。") : t("No observations in the original snapshot.", "当时的快照里没有观察记录。") }));
+      for (const row of rows.slice(0, limit)) {
+        const summary = observationSummary(row);
+        const title = observationTitle(row, thesis.entity_id);
+        timeline.append(el("details", {},
+          el("summary", {}, el("time", { text: displayDate(row.published_at) }), el("span", { text: title })),
+          el("p", { text: [summary, row.source, displayStamp(row.published_at)].filter(Boolean).join(" · ") })));
+      }
+      if (rows.length > limit) timeline.append(el("button", {
+        type: "button", class: "text-link", text: t("More observations ↓", "查看更多观察 ↓"),
+        onclick: () => {
+          const expanded = [...timeline.querySelectorAll("details")].map(row => row.open);
+          show(rows, later, limit + 10);
+          const items = timeline.querySelectorAll("details");
+          expanded.forEach((open, i) => { items[i].open = open; });
+          items[limit].querySelector("summary").focus({preventScroll: true});
+        },
+      }));
+    };
+    timeline.textContent = t("Reading both snapshots…", "正在读取两个时点的记录…");
+    const fetchAt = async cut => {
+      const params = new URLSearchParams({entity_id: thesis.entity_id, as_of: cut, limit:250});
+      params.set("newest_first", "true");
+      return api("/api/as_of?" + params, {signal});
+    };
+    if (!at) {
+      timeline.textContent = t("Missing research date.", "缺少判断日期。");
+      return;
+    }
+    Promise.allSettled([fetchAt(at.toISOString()), fetchAt(data.asOf)]).then(results => {
+      if (signal.aborted || !reader.isConnected) return;
+      // Use the same series and timestamp as the price chart. This is price
+      // performance over the displayed history, not a forecast outcome.
+      const baseline = data.rows.findLast(row => row.time <= at.getTime());
+      const latest = data.rows.at(-1);
+      if (baseline?.close && latest && latest.time > at.getTime()) {
+        const diff = moveText([baseline,latest]);
+        const change = el("div", {class:"since", title:displayStamp(baseline.time) + " → " + displayStamp(latest.time)},
+          t("Since thesis", "判断以来"),
+          el("span", {text:priceText(baseline.close) + " → " + priceText(latest.close)}),
+          el("b", {text:diff, dataset:{down:String(latest.close < baseline.close)}}));
+        copy.insertBefore(change, copy.lastChild);
+      }
+      results.forEach((result, index) => {
+        const later = index === 1;
+        const rows = result.value?.filter(row => (Date.parse(row.published_at) > at.getTime()) === later);
+        const label = later ? t("Published since", "后续发布") : t("Known then", "当时可见");
+        tabs.append(el("button", { type: "button", dataset: {later: String(later)},
+          text: label + "  " + (rows?.length ?? "—") + (rows?.length === 250 ? "+" : ""),
+          onclick: () => {
+            show(rows || [], later);
+            if (!rows) timeline.textContent = t("Snapshot unavailable.", "此时点的快照读取失败。");
+          },
+        }));
+      });
+      tabs.firstChild.click();
+    });
+  }
+  if (theses.length) {
+    for (const item of theses.slice(0, 8)) {
+      selector.append(el("button", { type: "button", dataset: { id: item.id }, onclick: () => read(item) },
+        el("b", { text: item.entity_id }), el("span", { text: item.statement })));
+    }
+    if (theses.length > 1) reader.append(selector);
+    reader.append(info);
+    read(theses[0]);
+  }
+  return reader;
+}
+
+function sectorExplorer(view, canvas) {
+  const chart = el("div", { class: "sector-explorer" }, canvas);
+  const ranking = el("div", { class: "ranking" },
+    el("strong", { text: t("63-day relative return", "63 日相对收益") }),
+  );
+  const dots = canvas.querySelectorAll(".rot-point");
+  const entries = view.rows.map((row, i) => ({ row, dot: dots[i] }));
+  entries.sort((a, b) => b.row.relative - a.row.relative);
+  const detail = el("p", { class: "sector-detail", "aria-live": "polite" });
+  for (const { row, dot } of entries) {
+    const button = el("button", { type: "button", dataset: { quad: row.quadrant } },
+      el("span", { text: row.sector }),
+      el("b", { text: (row.relative >= 0 ? "+" : "") + (row.relative * 100).toFixed(1) + "%" }),
+    );
+    const select = () => {
+      for (const item of ranking.querySelectorAll("button")) item.setAttribute("aria-pressed", String(item === button));
+      for (const point of dots) point.classList.toggle("selected", point === dot);
+      detail.textContent = [
+        row.sector, quadrantLabel(row.quadrant),
+        t("RS ratio ", "强弱比 ") + row.ratio.toFixed(1),
+        t("Momentum ", "动量 ") + row.momentum.toFixed(1),
+        t("Breadth ", "广度 ") + pct(row.breadth),
+      ].join("   ·   ");
+    };
+    button.addEventListener("click", select);
+    dot.addEventListener("click", select);
+    ranking.append(button);
+  }
+  ranking.querySelector("button").click();
+  chart.append(ranking, detail);
+  return chart;
+}
+
 function renderOverview() {
   const data = state.overview;
   if (!data) return;
@@ -2867,43 +3278,25 @@ function renderOverview() {
   const settledForecasts = data.forecasts.filter((forecast) => forecast.settled_at).length;
   const openForecasts = Math.max(0, data.forecasts.length - settledForecasts);
 
-  /* The two faces of the instrument: what the record believed at the cut, and
-   * what is still waiting for an outcome. The cut sits between them because it
-   * is the same instant for both. */
-  const horizon = el("div", { class: "desk-horizon" },
-    el("div", { class: "horizon-side", dataset: { look: "back" } },
-      el("span", { class: "kicker", text: t("Looking back", "回望") }),
-      el("strong", { text: String(data.theses.length) }),
-      el("span", { text: t("beliefs visible", "条可见信念") }),
-    ),
-    el("div", { class: "horizon-cut" },
-      el("span", { class: "kicker", text: t("as of · local", "时点 · 本地") }),
-      el("b", { text: displayStamp(data.asOf) }),
-      el("small", { text: t(`read ${displayStamp(data.readAt)}`, `读取 ${displayStamp(data.readAt)}`) }),
-    ),
-    el("div", { class: "horizon-side", dataset: { look: "forward" } },
-      el("span", { class: "kicker", text: t("Looking forward", "向前") }),
-      el("strong", { text: String(openForecasts) }),
-      el("span", { text: t(`${settledForecasts} settled`, `${settledForecasts} 条已结算`) }),
-    ),
-  );
+  const rewind = el("div", { class: "rewind" });
+  for (const days of [1, 7, 30]) {
+    rewind.append(el("button", {
+      type: "button", text: t(`−${days}D`, `−${days} 天`),
+      onclick: () => shiftAsOf(-days),
+    }));
+  }
 
-  const head = el("header", { class: "desk-head" });
-  head.append(
-    el("div", { class: "desk-head-copy" },
-      el("p", { class: "kicker", text: t("Point-in-time read", "时点读数") }),
-      el("h1", { text: t("The desk", "研究台") }),
-      el("p", {
-        class: "desk-sub",
-        text: t("Market state, sector rotation, the ledger visible at this instant, and the record of how earlier probabilities scored. Every card shares the masthead as-of.", "此刻的市场状态、行业轮动、可见账本，以及早先概率的计分记录。每张卡片都共享页首时点。"),
-      }),
+  const head = el("header", { class: "desk-head" },
+    el("div", { class: "records" },
+      el("button", { class: "record-link", type: "button", onclick: () => showView("ledger"),
+        text: [data.theses.length + (data.theses.length === 1 ? t(" thesis", " 条研究判断") : t(" theses", " 条研究判断")), openForecasts + (openForecasts === 1 ? t(" open forecast", " 条待验证预测") : t(" open forecasts", " 条待验证预测"))].join("  ·  ") }),
+      el("button", { class: "record-link", type: "button", onclick: () => showView("calibration"),
+        text: settledForecasts + t(" settled →", " 条已结算 →") }),
     ),
-    horizon,
+    rewind,
   );
-  body.append(head);
+  $("#desk-tools").replaceChildren(head);
   const health = overviewHealth(data);
-  if (health) body.append(health);
-
   if (sample) {
     const parts = [];
     const commands = [];
@@ -2915,7 +3308,7 @@ function renderOverview() {
       parts.push(t("sector map", "行业地图"));
       commands.push("panel:sector");
     }
-    const joined = parts.length === 2 ? parts.join(t(" and ", "与")) : parts[0] || t("panel", "面板");
+    const joined = parts.length === 2 ? t("Market & sectors", "大盘与行业") : parts[0] || t("panel", "面板");
     const banner = el("p", { class: "sample-banner", role: "note" });
     banner.append(
       el("strong", { text: t("Sample market data.", "示例市场数据。") }),
@@ -2959,6 +3352,7 @@ function renderOverview() {
       }),
     );
   }
+  if (health) body.append(health);
 
   const calibration = data.calibration;
   const volatilityPercentile = market.volatility?.percentile;
@@ -2985,13 +3379,14 @@ function renderOverview() {
       : "amber";
   const kpis = el("div", { class: "desk-kpis" });
   const openMarket = () => {
+    state.panelFixture = data.marketSample;
     state.panelId = "market";
     showView("panels");
   };
   kpis.append(
     deskKpi(
       t("regime", "状态"),
-      String(market.regime || "—"),
+      regimeName(market.regime),
       marketError
         ? t(`read failed: ${market.message}`, `读取失败：${market.message}`)
         : marketMissing
@@ -3035,7 +3430,7 @@ function renderOverview() {
       // The number leads, like the other four KPIs: the 25px value column is
       // only wide enough for "126", and the unit is what overflowed.
       entityCount === null ? "—" : String(entityCount),
-      entityCount === null
+      data.incomplete ? t("Incomplete ledger", "账本数据不完整") : entityCount === null
         ? t("coverage index unavailable", "覆盖索引不可用")
         : t(
           `${entityCount === 1 ? "entity" : "entities"} · ${data.theses.length} theses · ${data.forecasts.length} probabilities`,
@@ -3045,12 +3440,25 @@ function renderOverview() {
       () => showView("entities"),
     ),
   );
+  const records = head.querySelector(".records");
+  const workspace = securityWorkspace(data);
+  const marketSection = el("section", {class:"market-section"});
   body.append(kpis);
+  if (workspace) body.append(workspace);
+  if (data.incomplete) {
+    records.replaceChildren(el("button", {
+      class: "record-link", type: "button",
+      text: t("Some ledger data could not be read. Retry →", "部分账本记录读取失败，重新加载 →"),
+      onclick: () => loadOverview({force: true}),
+    }));
+  }
+  body.append(records);
+  body.append(marketSection);
 
   const grid = el("div", { class: "desk-grid" });
 
   const situation = deskCard({
-    kicker: t("Market state", "市场状态"),
+    kicker: t("Regime model", "市场模型"),
     title: t("Situation", "态势"),
     className: "span-2",
     sample: data.marketSample,
@@ -3076,7 +3484,7 @@ function renderOverview() {
       ),
     );
   }
-  situation.append(indexRow);
+  situation.classList.replace("span-2", "situation");
 
   const probabilities = market.regime_probabilities || {};
   const regimeOrder = ["risk-on", "neutral", "risk-off"];
@@ -3097,7 +3505,7 @@ function renderOverview() {
       const value = Math.max(0, probabilities[name] || 0);
       const row = el("div", { class: "regime-row", dataset: { regime: name } });
       row.append(
-        el("span", { class: "regime-name", text: name }),
+        el("span", { class: "regime-name", text: regimeName(name) }),
         el("progress", {
           max: "100",
           value: (value * 100).toFixed(1),
@@ -3114,6 +3522,7 @@ function renderOverview() {
     situation.append(block);
   }
 
+  situation.append(indexRow);
   const meters = el("div", { class: "meter-row" });
   if (market.breadth?.percent_above_ma !== undefined) {
     meters.append(
@@ -3135,7 +3544,7 @@ function renderOverview() {
     );
   }
   if (meters.childElementCount > 0) situation.append(meters);
-  grid.append(situation);
+
 
   const calibrationCard = deskCard({
     kicker: t("Track record", "历史计分"),
@@ -3167,7 +3576,11 @@ function renderOverview() {
     );
   } else {
     calibrationCard.append(
-      el("p", { class: "page-note", text: t("No settled forecasts at this cut. The curve stays empty until an outcome is recorded; a drawing without outcomes would be decoration.", "此时点没有已结算预测。在记录结果之前曲线保持为空；没有结果的图形只是装饰。") }),
+      el("p", { class: "page-note", text: t("Record an outcome to see how your forecasts compare with observed frequencies.", "尚无已结算预测。记录结果后，即可对比预测概率与实际发生频率。") }),
+      el("aside", { class: "score-guide" },
+        el("b", { text: t("What does 70% mean?", "70% 的判断，准吗？") }),
+        el("p", { text: t("Across many forecasts assigned 70%, the event should happen about 7 times in 10. The closer the observed rate is to 70%, the better calibrated that group is.", "把所有给出 70% 概率的预测放在一起。样本足够多时，实际发生的比例越接近七成，这组预测的校准就越好。") }),
+      ),
       el("button", {
         type: "button",
         class: "text-link",
@@ -3176,7 +3589,7 @@ function renderOverview() {
       }),
     );
   }
-  grid.append(calibrationCard);
+
 
   const rotation = deskCard({
     kicker: t("Relative rotation", "相对轮动"),
@@ -3189,40 +3602,32 @@ function renderOverview() {
   if (rotationView.state === "ok") {
     const canvas = el("div", { class: "chart-canvas" });
     canvas.innerHTML = rotationView.svg;
-    rotation.append(canvas);
-    const legend = el("div", { class: "quad-legend" });
-    for (const [name, count] of Object.entries(rotationView.quadrants)) {
-      legend.append(
-        el("span", { class: "quad-chip", dataset: { quad: name } },
-          el("b", { text: String(count) }),
-          document.createTextNode(` ${quadrantLabel(name)}`),
-        ),
-      );
+    const map = sectorExplorer(rotationView, canvas);
+    const table = rotationLegend(rotationView);
+    const toggle = el("div", { class: "switch-view" });
+    for (const [label, target] of [[t("Map", "图表"), map], [t("Table", "明细"), table]]) {
+      const button = el("button", { type: "button", text: label });
+      button.addEventListener("click", () => {
+        map.hidden = target !== map;
+        table.hidden = target !== table;
+        for (const option of toggle.children) option.setAttribute("aria-pressed", String(option === button));
+      });
+      toggle.append(button);
     }
-    const byRelative = [...rotationView.rows].sort((a, b) => b.relative - a.relative);
-    const leader = byRelative[0] || null;
-    const laggard = byRelative[byRelative.length - 1] || null;
-    const call = el("p", { class: "rotation-call" });
-    if (leader) {
-      call.append(el("span", {}, el("span", { class: "kicker", text: t("leads ", "领先 ") }), `${leader.sector} ${leader.relative >= 0 ? "+" : ""}${(leader.relative * 100).toFixed(1)}%`));
-    }
-    if (laggard) {
-      call.append(el("span", {}, el("span", { class: "kicker", text: t("lags ", "落后 ") }), `${laggard.sector} ${laggard.relative >= 0 ? "+" : ""}${(laggard.relative * 100).toFixed(1)}%`));
-    }
-    rotation.append(
-      legend,
-      call,
-      el("p", { class: "chart-caption" },
-        el("span", { text: t(`as of ${displayStamp(sector.as_of || data.asOf)}`, `时点 ${displayStamp(sector.as_of || data.asOf)}`) }),
+    toggle.firstChild.click();
+    rotation.querySelector("header").append(toggle);
+    rotation.append(map, table,
+      el("details", { class: "source-detail" },
+        el("summary", { text: t("Benchmark · ", "基准 · ") + (sector.benchmark || "—") + "   /   " + displayStamp(sector.as_of || data.asOf) }),
         el("span", { class: "digest", text: t(`features ${String(sector.features_hash || "—")}`, `特征 ${String(sector.features_hash || "—")}`) }),
-        el("span", { text: t(`benchmark ${String(sector.benchmark || "—")}`, `基准 ${String(sector.benchmark || "—")}`) }),
+        rotation.querySelector(".desk-note"),
       ),
-      rotationLegend(rotationView),
     );
   } else {
     rotation.append(el("p", { class: "empty", text: rotationView.message }));
   }
-  grid.append(rotation);
+  grid.append(rotation, situation);
+  grid.append(calibrationCard);
 
   const watch = deskCard({
     kicker: t("Watchlist", "关注列表"),
@@ -3244,7 +3649,7 @@ function renderOverview() {
       el("a", { class: "text-link", href: "#/entities", text: t("Browse entities →", "浏览实体 →") }),
     );
     watch.append(
-      el("p", { class: "page-note", text: t("No entity is pinned. Add a ticker above to keep its record on the desk; the full coverage list lives under Entities.", "没有关注任何实体。在上方加入代码即可把其记录留在研究台；完整覆盖列表在实体页。") }),
+      el("p", { class: "page-note", text: t("No entity is pinned. Use Watchlist to add a ticker to keep its record on the desk; the full coverage list lives under Entities.", "没有关注任何实体。点击「自选」添加标的，或在「研究标的」浏览所有记录。") }),
       examples,
     );
     if (suggestions.length === 0) {
@@ -3340,9 +3745,7 @@ function renderOverview() {
     el("a", { class: "text-link", href: "#/entities", text: t("Browse coverage →", "浏览覆盖 →") }),
   );
 
-  // The watchlist and the coverage snapshot share the third column, so the
-  // rotation card keeps its two-column map and the column does not leave a
-  // half-screen hole under the watch rows.
+
   const deskRail = el("div", { class: "desk-rail" });
   deskRail.append(watch, coverage);
   grid.append(deskRail);
@@ -3434,7 +3837,7 @@ function beliefRow(thesis, forecasts, withFalsifier = false) {
 
   const recent = deskCard({
     kicker: t("The ledger", "账本"),
-    title: t("Latest beliefs", "最新信念"),
+    title: t("Latest beliefs", "最近的研究判断"),
     className: "full",
   });
   const sorted = [...data.theses]
@@ -3442,7 +3845,7 @@ function beliefRow(thesis, forecasts, withFalsifier = false) {
     .slice(0, 5);
   if (sorted.length === 0) {
     recent.append(
-      el("p", { class: "page-note", text: t("No thesis is visible at this cut. The ledger records beliefs; it does not invent one to fill the page.", "此时点没有可见信念。账本只记录信念，不会为了填满页面而虚构一条。") }),
+      el("p", { class: "page-note", text: t("No thesis is visible at this cut. The ledger records beliefs; it does not invent one to fill the page.", "当前时点还没有研究判断。选择其他日期，或打开账本查看记录。") }),
     );
   } else {
     const list = el("ol", { class: "belief-list" });
@@ -3459,9 +3862,11 @@ function beliefRow(thesis, forecasts, withFalsifier = false) {
       onclick: () => showView("ledger"),
     }),
   );
-  grid.append(recent);
+  recent.classList.replace("full", "span-2");
+  grid.insertBefore(recent, calibrationCard);
+  deskRail.classList.add("full");
 
-  body.append(grid);
+  marketSection.append(grid);
 }
 
 /* ------------------------------------------------------------------ calibration */
@@ -3666,7 +4071,7 @@ function paletteItems(index, query) {
   const rows = [];
   const match = (text) => !q || String(text || "").toLowerCase().includes(q);
   for (const [view, label, hint] of [
-    ["overview", t("The desk", "研究台"), t("market state, rotation, latest beliefs", "市场状态、轮动、最新信念")],
+    ["overview", t("The desk", "研究台"), t("market state, rotation, latest beliefs", "市场状态、轮动、最近的研究判断")],
     ["entities", t("Entities", "实体"), t("coverage at this cut", "此刻覆盖")],
     ["ledger", t("Ledger", "账本"), t("every belief, one page", "每条信念，同一页")],
     ["calibration", t("Calibration", "校准"), t("how earlier probabilities scored", "早先概率的计分")],

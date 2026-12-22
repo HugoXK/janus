@@ -630,6 +630,7 @@ class JanusHandler(BaseHTTPRequestHandler):
                     kind=params.get("kind"),
                     limit=limit,
                     offset=offset,
+                    newest_first=params.get("newest_first") == "true",
                 )
                 self._json(200, rows)
                 return
