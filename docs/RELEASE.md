@@ -304,6 +304,25 @@ repository-level secret any workflow can read.
 | the image runs the demo | `publish-image` job | non-zero exit or a changed golden header |
 | wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
 
+### Check a published release's assets
+
+A published release should carry the six assets listed above for its tag. Read
+the release JSON from the API and pipe it to the offline checker:
+
+```sh
+gh api repos/HugoXK/janus/releases/tags/<tag> | python3 scripts/check_release_assets.py
+```
+
+The script reads the payload from stdin (or `--file PATH`) and takes the tag
+from the payload's `tag_name` (or `--tag vX.Y.Z`); it never calls the network.
+It prints `missing: <name>` and `unexpected: <name>` for every mismatch and
+`error: <reason>` for a draft or unpublished release. `--json` prints the same
+verdict as `{"ok", "tag", "missing", "unexpected", "errors"}`. Exit codes: `0`
+when the release is published and its asset name set matches exactly, `1` when
+it is a draft or unpublished or any asset is missing or unexpected, and `2`
+when the payload is unreadable, invalid JSON, has no `assets` list, or the tag
+is invalid.
+
 ## When a publish job fails
 
 `publish-pypi` needs `sign`, `publish-image` needs `publish-pypi`, and
