@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Verify uploaded GitHub Release assets against the signed MANIFEST.json (#996).
+
+``publish-github`` re-downloads the assets it just uploaded and hands the flat
+download directory plus the job's ``signed-dist`` directory to this script. It
+is standard-library only and never calls the network: the caller downloads the
+release, the script checks the bytes.
+
+Every manifest artifact is matched by basename to one downloaded asset and its
+sha256 and byte count must agree with the manifest. ``MANIFEST.json`` and
+``MANIFEST.sig`` are not listed in their own manifest, so they are matched by
+bytes against the same files in ``--dist``. A manifest entry missing from the
+release, a mismatch, or any unexpected extra asset is reported with the asset
+name; exit code 1 means the upload disagrees with the manifest and exit code 2
+means the inputs (directory, manifest, malformed entry) are unreadable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+MANIFEST_NAME = "MANIFEST.json"
+SIGNATURE_NAME = "MANIFEST.sig"
+SELF_VERIFIED = (MANIFEST_NAME, SIGNATURE_NAME)
+
+
+def _file_digest(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+@dataclass(frozen=True)
+class UploadCheck:
+    ok: bool
+    errors: tuple[str, ...]
+    checked: tuple[str, ...]
+    exit_code: int
+
+
+def _input_error(message: str) -> UploadCheck:
+    return UploadCheck(ok=False, errors=(message,), checked=(), exit_code=2)
+
+
+def _manifest_entries(payload: Any) -> tuple[dict[str, tuple[str, int]], str | None]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
+        return {}, f"invalid manifest: {MANIFEST_NAME} has no artifacts list"
+    expected: dict[str, tuple[str, int]] = {}
+    for index, entry in enumerate(payload["artifacts"]):
+        if not isinstance(entry, dict):
+            return {}, f"invalid manifest: artifact {index} is not an object"
+        relative = entry.get("path")
+        sha256 = entry.get("sha256")
+        size = entry.get("bytes")
+        if not isinstance(relative, str) or not relative:
+            return {}, f"invalid manifest: artifact {index} has no path"
+        if not isinstance(sha256, str) or len(sha256) != 64:
+            return {}, f"invalid manifest: {relative} has no sha256 digest"
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            return {}, f"invalid manifest: {relative} has no byte count"
+        name = PurePosixPath(relative).name
+        if not name:
+            return {}, f"invalid manifest: {relative} has no basename"
+        if name in expected:
+            return {}, f"invalid manifest: duplicate artifact basename {name!r}"
+        expected[name] = (sha256, size)
+    return expected, None
+
+
+def verify_upload(assets: Path, dist: Path) -> UploadCheck:
+    """Check the flat downloaded ``assets`` directory against ``dist``."""
+
+    assets = Path(assets)
+    dist = Path(dist)
+    if not assets.is_dir():
+        return _input_error(f"--assets is not a directory: {assets}")
+    if not dist.is_dir():
+        return _input_error(f"--dist is not a directory: {dist}")
+
+    manifest_path = dist / MANIFEST_NAME
+    try:
+        raw = manifest_path.read_bytes()
+    except FileNotFoundError:
+        return _input_error(f"missing manifest: {manifest_path}")
+    except OSError as exc:
+        return _input_error(f"could not read {manifest_path}: {exc}")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        return _input_error(f"invalid manifest at {manifest_path}: not UTF-8 ({exc})")
+    except json.JSONDecodeError as exc:
+        return _input_error(f"invalid manifest JSON at {manifest_path}: {exc}")
+
+    expected, problem = _manifest_entries(payload)
+    if problem is not None:
+        return _input_error(problem)
+
+    # MANIFEST.json and MANIFEST.sig cannot contain their own digest in the
+    # manifest; their uploaded bytes must equal the signed-dist copies instead.
+    for name in SELF_VERIFIED:
+        local = dist / name
+        if name in expected:
+            return _input_error(f"invalid manifest: artifact {name!r} is also a self-verified file")
+        if not local.is_file():
+            return _input_error(f"missing local asset: {local}")
+        try:
+            digest, size = _file_digest(local)
+        except OSError as exc:
+            return _input_error(f"could not read {local}: {exc}")
+        expected[name] = (digest, size)
+
+    downloaded: dict[str, Path] = {}
+    errors: list[str] = []
+    for path in sorted(assets.iterdir(), key=lambda entry: entry.name):
+        name = path.name
+        if path.is_symlink() or not path.is_file():
+            errors.append(f"unexpected asset: {name} (not a regular file)")
+            continue
+        downloaded[name] = path
+        if name not in expected:
+            errors.append(f"unexpected asset: {name}")
+
+    for name in sorted(expected):
+        expected_sha, expected_size = expected[name]
+        path = downloaded.get(name)
+        if path is None:
+            errors.append(f"missing asset: {name}")
+            continue
+        try:
+            actual_sha, actual_size = _file_digest(path)
+        except OSError as exc:
+            return _input_error(f"could not read downloaded asset {name}: {exc}")
+        if actual_size != expected_size:
+            errors.append(
+                f"asset {name} bytes mismatch: expected {expected_size}, got {actual_size}"
+            )
+        if actual_sha != expected_sha:
+            errors.append(
+                f"asset {name} sha256 mismatch: expected {expected_sha}, got {actual_sha}"
+            )
+
+    ok = not errors
+    checked = tuple(sorted(expected)) if ok else tuple(sorted(set(downloaded) & set(expected)))
+    return UploadCheck(ok=ok, errors=tuple(errors), checked=checked, exit_code=0 if ok else 1)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist", type=Path, required=True, help="signed-dist directory with MANIFEST.json")
+    parser.add_argument("--assets", type=Path, required=True, help="directory of downloaded release assets")
+    args = parser.parse_args(argv)
+
+    check = verify_upload(args.assets, args.dist)
+    if check.ok:
+        print(f"ok: {len(check.checked)} release assets match MANIFEST.json")
+        return 0
+    if check.exit_code == 2:
+        for error in check.errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 2
+    for error in check.errors:
+        print(f"error: {error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
