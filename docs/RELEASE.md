@@ -228,7 +228,11 @@ order is the failure containment:
 6. **`publish-github`** — uploads the wheel, sdist, npm tarball, SBOM and signed
    manifest as release assets and writes the release notes, which record the
    sha256 of every artifact including the wheel and then append the tag's
-   `## [X]` CHANGELOG section. Its checkout sets `persist-credentials: false`.
+   `## [X]` CHANGELOG section. After the upload it re-reads the release with
+   `gh release view` and fails the job unless the release is not a draft, its
+   asset names are exactly the six expected (from `scripts/check_release_assets.py`),
+   and its body carries the digest table and the tag's `## [X]` heading. Its
+   checkout sets `persist-credentials: false`.
 7. **`report-pypi`** — needs `publish-pypi` with `if: always()` (and the tag
    guard), so it runs whether the PyPI upload succeeded, failed or was skipped.
    It writes a `publish-pypi` outcome row (`success`, `failure`, `skipped`) to
@@ -312,6 +316,7 @@ repository-level secret any workflow can read.
 | the image runs the demo | `publish-image` job | non-zero exit or a changed golden header |
 | wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
 | release notes rendered deterministically | `publish-github` job (`scripts/release_notes.py`) | `dist/` or the changelog section is missing, or two runs differ |
+| release assets and notes re-read after upload | `publish-github` job | fails when draft, asset set is incomplete or has unexpected names, or the digest table / `## [X]` heading is missing |
 
 ### Check a published release's assets
 
