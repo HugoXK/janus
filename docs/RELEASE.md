@@ -253,7 +253,10 @@ release:
    claimed for this repository) is configured with a *pending publisher* for
    GitHub Actions: owner `HugoXK`, repository `janus`, workflow
    `release.yml`, environment `pypi`. After the first successful publish the
-   publisher becomes active. No password is added to secrets.
+   publisher becomes active. No password is added to secrets. The claims the
+   workflow presents can be printed without calling GitHub or PyPI:
+   `python3 scripts/release.py --pypi-claims v<version>`; the `gate` job prints
+   them for every tag run.
 
 The same human needs to create a `pypi` environment and a `release` environment
 in the repository settings. Both names are declared by the workflow. A missing
@@ -318,6 +321,10 @@ configured from the stable fields owner `HugoXK`, repository `janus`, workflow
 The derived `sub` claim also includes the numeric owner and repository IDs; for
 the v0.3.0 run it was
 `repo:HugoXK@87640074/janus@1469610901:environment:pypi`.
+
+The `gate` job prints these claims for every tag run with
+`python3 scripts/release.py --pypi-claims --tag "${GITHUB_REF_NAME}"`; locally,
+`python3 scripts/release.py --pypi-claims v<version>` prints the same values.
 
 `invalid-publisher` means the publisher entry on PyPI does not match those
 claims. That is a PyPI-side project setting only the Owner can change; no

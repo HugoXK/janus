@@ -86,6 +86,16 @@ def test_gate_reads_tests_ok_before_the_release_job_starts() -> None:
     assert workflow.index("--tests-ok") < workflow.index("\n  release:\n")
 
 
+def test_gate_prints_the_pypi_trusted_publisher_claims() -> None:
+    workflow = read(".github/workflows/release.yml")
+    gate = job_blocks(workflow)["gate"]
+
+    assert "--pypi-claims" in gate
+    assert '--tag "${GITHUB_REF_NAME}"' in gate
+    # The claims print before the job that publishes anything, inside `gate`.
+    assert workflow.index("--pypi-claims") < workflow.index("\n  release:\n")
+
+
 def test_gate_does_not_run_the_suite_a_second_time() -> None:
     workflow = read(".github/workflows/release.yml")
 
