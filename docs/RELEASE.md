@@ -307,12 +307,17 @@ repository-level secret any workflow can read.
 `publish-github` needs `publish-image`. A red `publish-pypi` therefore skips both
 the image and the GitHub Release even when `gate`, `release` and `sign` are green.
 
-The PyPI upload uses OIDC trusted publishing. The workflow presents these claims:
+The PyPI upload uses OIDC trusted publishing. The publisher entry on PyPI is
+configured from the stable fields owner `HugoXK`, repository `janus`, workflow
+`release.yml` and environment `pypi`; GitHub derives these claims:
 
 - `repository`: `HugoXK/janus`
-- `workflow_ref`: `.github/workflows/release.yml@refs/tags/<tag>`
+- `workflow_ref`: `HugoXK/janus/.github/workflows/release.yml@refs/tags/<tag>`
 - `environment`: `pypi`
-- `sub`: `repo:HugoXK/janus:environment:pypi`
+
+The derived `sub` claim also includes the numeric owner and repository IDs; for
+the v0.3.0 run it was
+`repo:HugoXK@87640074/janus@1469610901:environment:pypi`.
 
 `invalid-publisher` means the publisher entry on PyPI does not match those
 claims. That is a PyPI-side project setting only the Owner can change; no
