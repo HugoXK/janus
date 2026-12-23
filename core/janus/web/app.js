@@ -2758,8 +2758,8 @@ function overviewHealth(data) {
       el("span", {
         class: "health-sample",
         text: t(
-          "Sample panels are marked below",
-          "下方含示例面板",
+          "sample preview above — not stored data",
+          "上方为示例预览，不是已存储数据",
         ),
       }),
     );
