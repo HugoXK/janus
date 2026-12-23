@@ -89,6 +89,7 @@ def openapi_document() -> dict[str, Any]:
                     {"name": "mode", "in": "query", "schema": {"enum": ["published", "observed"]}},
                     {"name": "kind", "in": "query", "schema": {"type": "string"}},
                     {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+                    {"name": "newest_first", "in": "query", "schema": {"type": "boolean", "default": False}},
                     {"name": "offset", "in": "query", "schema": {"type": "integer"}},
                 ],
                 "responses": json_response,
