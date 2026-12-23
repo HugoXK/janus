@@ -479,3 +479,105 @@ def test_publish_github_calls_the_notes_script() -> None:
     ) in github
     assert "sha256sum" not in github
     assert "body_path: release-notes.md" in github
+
+
+def _flat_assets(tmp_path: Path) -> Path:
+    assets = tmp_path / "downloaded-assets"
+    assets.mkdir()
+    for relative, data in ARTIFACTS.items():
+        (assets / Path(relative).name).write_bytes(data)
+    return assets
+
+
+def _asset_run(
+    assets: Path, changelog: Path, out: Path, *, tag: str = TAG
+) -> subprocess.CompletedProcess[str]:
+    return _run(
+        "--assets-dir", str(assets), "--tag", tag, "--changelog", str(changelog), "--out", str(out)
+    )
+
+
+def test_assets_dir_matches_dist_and_is_deterministic(tmp_path: Path) -> None:
+    dist, changelog, dist_out = _tree(tmp_path)
+    assets = _flat_assets(tmp_path)
+    first, second = tmp_path / "notes-1.md", tmp_path / "notes-2.md"
+    assert _run(*_cli_args(dist, changelog, dist_out)).returncode == 0
+    for out in (first, second):
+        result = _asset_run(assets, changelog, out)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == result.stderr == ""
+    assert dist_out.read_bytes() == first.read_bytes() == second.read_bytes()
+
+
+def test_assets_dir_rejects_missing_extra_and_wrong_version(tmp_path: Path) -> None:
+    _, changelog, out = _tree(tmp_path)
+    source = _flat_assets(tmp_path)
+    old, new = "janus_market-0.3.0-py3-none-any.whl", "janus_market-0.2.0-py3-none-any.whl"
+    cases = [
+        ("missing", lambda a: (a / "MANIFEST.sig").unlink(), ["missing assets: MANIFEST.sig"]),
+        ("extra", lambda a: (a / "unexpected.txt").write_bytes(b"x"), ["unexpected assets: unexpected.txt"]),
+        ("wrong-version", lambda a: (a / old).rename(a / new), [f"unexpected assets: {new}", f"missing assets: {old}"]),
+    ]
+    for name, mutate, expected in cases:
+        case = tmp_path / name
+        case.mkdir()
+        assets = case / "assets"
+        shutil.copytree(source, assets)
+        mutate(assets)
+        result = _asset_run(assets, changelog, out)
+        assert result.returncode == 2, name
+        assert "release notes failed" in result.stderr
+        for text in expected:
+            assert text in result.stderr
+        assert not out.exists()
+
+
+def test_assets_dir_rejects_a_symlink_asset(tmp_path: Path) -> None:
+    assets = _flat_assets(tmp_path)
+    _, changelog, out = _tree(tmp_path)
+    outside = tmp_path / "outside-sbom.json"
+    outside.write_bytes(b"outside bytes")
+    (assets / "SBOM.json").unlink()
+    (assets / "SBOM.json").symlink_to(outside)
+    result = _asset_run(assets, changelog, out)
+    assert result.returncode == 2
+    assert "symlink" in result.stderr and "SBOM.json" in result.stderr
+    assert not out.exists()
+
+
+def test_missing_assets_dir_exits_2(tmp_path: Path) -> None:
+    _, changelog, out = _tree(tmp_path)
+    missing = tmp_path / "no-such-assets"
+    result = _asset_run(missing, changelog, out)
+    assert result.returncode == 2
+    assert "does not exist" in result.stderr and str(missing) in result.stderr
+    assert not out.exists()
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 is only unreadable for a non-root POSIX user",
+)
+def test_unreadable_assets_dir_exits_2(tmp_path: Path) -> None:
+    assets = _flat_assets(tmp_path)
+    _, changelog, out = _tree(tmp_path)
+    assets.chmod(0o000)
+    try:
+        result = _asset_run(assets, changelog, out)
+    finally:
+        assets.chmod(0o755)
+    assert result.returncode == 2
+    assert "could not read assets directory" in result.stderr
+    assert not out.exists()
+
+
+def test_assets_dir_rejects_invalid_tag_and_dist_together(tmp_path: Path) -> None:
+    dist, changelog, out = _tree(tmp_path)
+    assets = _flat_assets(tmp_path)
+    invalid = _asset_run(assets, changelog, out, tag="not-a-tag")
+    together = _run("--dist", str(dist), "--assets-dir", str(assets), "--tag", TAG,
+                    "--changelog", str(changelog), "--out", str(out))
+    assert invalid.returncode == together.returncode == 2
+    assert "release notes failed" in invalid.stderr
+    assert "not allowed with argument" in together.stderr
+    assert not out.exists()
