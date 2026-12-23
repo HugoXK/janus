@@ -16,7 +16,10 @@ function; no network and no GitHub API.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -494,3 +497,196 @@ def test_upload_verification_cli_exit_codes(tmp_path: Path) -> None:
     bad = subprocess.run(args, capture_output=True, text=True, check=False)
     assert bad.returncode == 1
     assert "janus_market-0.3.0-py3-none-any.whl" in bad.stderr
+
+
+# --- #1006: execute the gate compare and publish-github download steps -------
+
+BASH = shutil.which("bash")
+REQUIRES_BASH = pytest.mark.skipif(
+    BASH is None, reason="bash is unavailable; workflow shell steps cannot be executed"
+)
+
+GATE_GH = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+if [ "${FAKE_GH_EXIT:-0}" != "0" ]; then
+  exit "$FAKE_GH_EXIT"
+fi
+if [ "${FAKE_GH_STATUS+set}" = "set" ]; then
+  printf '%s\\n' "$FAKE_GH_STATUS"
+fi
+"""
+
+DOWNLOAD_GH = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+if [ "$1" != "release" ] || [ "$2" != "download" ]; then
+  echo "unexpected gh call: $*" >&2
+  exit 1
+fi
+shift 2
+dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--dir" ]; then dir="$2"; shift 2; else shift; fi
+done
+mkdir -p "$dir"
+cp "$FAKE_DOWNLOAD_FROM"/* "$dir"/
+"""
+
+PYTHON_SHIM = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_PY_LOG"
+exec "$REAL_PYTHON" "$@"
+"""
+
+
+def _step_run_script(workflow: str, step_name: str) -> str:
+    """Return the dedented ``run:`` block of ``step_name`` by indentation scan."""
+
+    lines = workflow.splitlines()
+    step = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step_name}")
+    step_indent = len(lines[step]) - len(lines[step].lstrip())
+    end = next(
+        i
+        for i in range(step + 1, len(lines))
+        if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= step_indent
+    )
+    run = next(i for i in range(step + 1, end) if lines[i].strip() == "run: |")
+    run_indent = len(lines[run]) - len(lines[run].lstrip())
+    body = []
+    for line in lines[run + 1 : end]:
+        if line.strip() and len(line) - len(line.lstrip()) <= run_indent:
+            break
+        body.append(line)
+    while body and not body[-1].strip():
+        body.pop()
+    indent = min(len(line) - len(line.lstrip()) for line in body if line.strip())
+    return "\n".join(line[indent:] if line.strip() else "" for line in body) + "\n"
+
+
+def _shim(directory: Path, name: str, text: str) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _base_env(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
+    return {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "HOME": str(tmp_path),
+        "GH_TOKEN": "test-token",
+    }
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("status", "gh_exit", "accepted"),
+    [
+        ("ahead", 0, True),
+        ("identical", 0, True),
+        ("behind", 0, False),
+        ("diverged", 0, False),
+        ("", 0, False),
+        ("null", 0, False),
+        (None, 1, False),
+    ],
+)
+def test_the_tag_reachability_step_executes_each_compare_outcome(
+    tmp_path: Path, status: str | None, gh_exit: int, accepted: bool
+) -> None:
+    script = _step_run_script(
+        read(".github/workflows/release.yml"), "the tag commit must be reachable from main"
+    )
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "gh", GATE_GH)
+    log = tmp_path / "gh.log"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "GITHUB_REPOSITORY": "HugoXK/janus",
+        "GITHUB_SHA": HEAD,
+        "FAKE_GH_LOG": str(log),
+        "FAKE_GH_EXIT": str(gh_exit),
+    }
+    if status is not None:
+        env["FAKE_GH_STATUS"] = status
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=False
+    )
+    output = completed.stdout + completed.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        f"api repos/HugoXK/janus/compare/{HEAD}...main --jq .status"
+    ]
+    if accepted:
+        assert completed.returncode == 0, output
+        assert "reachable from main" in output
+    else:
+        assert completed.returncode != 0, output
+        assert ("could not compare" if gh_exit else "is not reachable from main") in output
+
+
+def _run_manifest_step(tmp_path: Path, mutate=None):
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    dist, assets = _release_upload_dirs(fixture)
+    if mutate is not None:
+        mutate(assets)
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    shutil.copytree(dist, cwd / "dist")
+    (cwd / "scripts").mkdir()
+    shutil.copy2(
+        ROOT / "scripts" / "verify_release_upload.py",
+        cwd / "scripts" / "verify_release_upload.py",
+    )
+    script = _step_run_script(
+        read(".github/workflows/release.yml"), "the uploaded release assets match MANIFEST.json"
+    )
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "gh", DOWNLOAD_GH)
+    _shim(bin_dir, "python3", PYTHON_SHIM)
+    gh_log, py_log = tmp_path / "gh.log", tmp_path / "py.log"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "GITHUB_REF_NAME": "v0.3.0",
+        "FAKE_GH_LOG": str(gh_log),
+        "FAKE_PY_LOG": str(py_log),
+        "FAKE_DOWNLOAD_FROM": str(assets),
+        "REAL_PYTHON": sys.executable,
+    }
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+    return completed, gh_log, py_log
+
+
+@REQUIRES_BASH
+def test_the_manifest_download_step_verifies_a_good_download(tmp_path: Path) -> None:
+    completed, gh_log, py_log = _run_manifest_step(tmp_path)
+
+    assert completed.returncode == 0, completed.stderr
+    gh_args = gh_log.read_text(encoding="utf-8").splitlines()
+    assert len(gh_args) == 1 and gh_args[0].startswith("release download v0.3.0 ")
+    py_args = py_log.read_text(encoding="utf-8").splitlines()
+    assert len(py_args) == 1 and "verify_release_upload.py" in py_args[0]
+    gh_tokens, py_tokens = gh_args[0].split(), py_args[0].split()
+    download_dir = gh_tokens[gh_tokens.index("--dir") + 1]
+    assets_dir = py_tokens[py_tokens.index("--assets") + 1]
+    assert download_dir == assets_dir
+    assert "6 release assets match" in completed.stdout
+
+
+@REQUIRES_BASH
+def test_the_manifest_download_step_fails_a_mismatched_asset(tmp_path: Path) -> None:
+    name = "janus_market-0.3.0-py3-none-any.whl"
+
+    def tamper(assets: Path) -> None:
+        data = bytearray((assets / name).read_bytes())
+        data[0] ^= 0x01
+        (assets / name).write_bytes(bytes(data))
+
+    completed, _, _ = _run_manifest_step(tmp_path, tamper)
+
+    assert completed.returncode != 0
+    assert name in completed.stdout + completed.stderr
