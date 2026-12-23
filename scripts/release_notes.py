@@ -17,8 +17,11 @@ from pathlib import Path
 
 try:  # imported as `scripts.release_notes` (tests, repo root on sys.path)
     from scripts.release import SEMVER, changelog_section_from_path
+    from scripts.check_release_assets import expected_assets
 except ImportError:  # executed as `python3 scripts/release_notes.py`
     from release import SEMVER, changelog_section_from_path
+
+    expected_assets = __import__("check_release_assets").expected_assets
 
 IMAGE = "ghcr.io/hugoxk/janus"
 CHUNK = 1024 * 1024
@@ -75,6 +78,54 @@ def artifact_paths(dist: Path) -> list[Path]:
     return found
 
 
+def assets_dir_entries(assets_dir: Path, tag: str) -> dict[str, Path]:
+    """Validate a flat release-download directory and return its asset paths."""
+
+    expected = expected_assets(tag)
+    if not assets_dir.exists():
+        raise ReleaseNotesError(f"assets directory does not exist: {assets_dir}")
+    if assets_dir.is_symlink() or not assets_dir.is_dir():
+        raise ReleaseNotesError(f"assets path is not a plain directory: {assets_dir}")
+    try:
+        entries = list(assets_dir.iterdir())
+    except OSError as exc:
+        raise ReleaseNotesError(f"could not read assets directory {assets_dir}: {exc}") from exc
+    names = [entry.name for entry in entries]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ReleaseNotesError(f"duplicate assets: {', '.join(duplicates)}")
+    for entry in entries:
+        if entry.is_symlink():
+            raise ReleaseNotesError(f"assets directory contains a symlink: {entry}")
+        if not entry.is_file():
+            raise ReleaseNotesError(f"asset entry is not a regular file: {entry}")
+    missing = sorted(set(expected) - set(names))
+    unexpected = sorted(set(names) - set(expected))
+    if missing or unexpected:
+        problems = [f"missing assets: {', '.join(missing)}"] if missing else []
+        if unexpected:
+            problems.append(f"unexpected assets: {', '.join(unexpected)}")
+        raise ReleaseNotesError(f"bad assets for {tag}: " + "; ".join(problems))
+    return {entry.name: entry for entry in entries}
+
+
+def render_release_notes_from_assets(assets_dir: Path, tag: str, changelog: Path) -> str:
+    """Render notes from the flat assets of `gh release download <tag>`."""
+
+    entries = assets_dir_entries(assets_dir, tag)
+    expected = expected_assets(tag)
+    with tempfile.TemporaryDirectory(prefix="janus-release-notes-") as tmp:
+        dist = Path(tmp)
+        (dist / "python").mkdir()
+        for name, path in entries.items():
+            target = dist / ("python" if name in expected[:2] else "") / name
+            try:
+                target.write_bytes(path.read_bytes())
+            except OSError as exc:
+                raise ReleaseNotesError(f"could not stage asset {path}: {exc}") from exc
+        return render_release_notes(dist, tag, changelog)
+
+
 def render_release_notes(dist: Path, tag: str, changelog: Path) -> str:
     """Render the complete release notes body for TAG."""
 
@@ -126,13 +177,22 @@ def write_atomic(path: Path, text: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dist", type=Path, required=True, help="Directory of release artifacts")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dist", type=Path, help="Directory of release artifacts")
+    source.add_argument(
+        "--assets-dir",
+        type=Path,
+        help="Flat directory of assets downloaded for the tag (mutually exclusive with --dist)",
+    )
     parser.add_argument("--tag", required=True, help="Release tag, e.g. v0.3.0")
     parser.add_argument("--changelog", type=Path, required=True, help="Path to CHANGELOG.md")
     parser.add_argument("--out", type=Path, help="Write the notes here (default: stdout)")
     args = parser.parse_args(argv)
     try:
-        text = render_release_notes(args.dist, args.tag, args.changelog)
+        if args.assets_dir is not None:
+            text = render_release_notes_from_assets(args.assets_dir, args.tag, args.changelog)
+        else:
+            text = render_release_notes(args.dist, args.tag, args.changelog)
         if args.out is None:
             sys.stdout.write(text)
         else:

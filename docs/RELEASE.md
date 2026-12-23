@@ -359,12 +359,27 @@ code as `scripts/release.py --changelog-section`. It writes to stdout when
 clear message (writing no output file) when `dist/`, the changelog, or the
 version section is missing or unreadable.
 
+`--assets-dir DIR` is the alternative to `--dist` for an already-published tag:
+it reads a flat directory as produced by `gh release download <tag>`, validates
+the file set against `expected_assets(tag)` from
+`scripts/check_release_assets.py` (missing, unexpected, duplicate, symlink or
+non-regular entries exit `2` naming the problem), stages the wheel and sdist
+under `dist/python/` and the other four at the root of a temporary tree, and
+renders through the same renderer. The two inputs are mutually exclusive and
+produce byte-identical output for the same bytes. The script is stdlib-only and
+never calls the network; both inputs keep the atomic `--out` write and write no
+output on error.
+
 To rebuild the notes for an already-published tag (for example after a skipped
 or failed `publish-github` job left GitHub's auto-generated "What's Changed"
-body), check out the tag, place its artifacts under `dist/`, run the script,
-and replace the release body with the result:
+body), check out the tag for `CHANGELOG.md`, download its six assets, and render
+in one command with no manual `dist/` staging (`gh release download` only
+fetches; the script itself never calls the network):
 
 ```sh
+gh release download <tag> --dir downloaded-assets
+python3 scripts/release_notes.py --assets-dir downloaded-assets --tag <tag> \
+  --changelog CHANGELOG.md --out release-notes.md
 gh release edit <tag> --notes-file release-notes.md
 ```
 
@@ -412,9 +427,13 @@ gh run rerun <run-id> --failed
 Never move, delete or re-tag `v0.3.0` to retry a publish: the tag and its commit
 are release evidence. If `publish-github` was skipped or failed and the release
 body carries neither the digest table nor the changelog section, rebuild the
-notes with `scripts/release_notes.py` (see "Regenerate the release notes") and
-apply them with `gh release edit <tag> --notes-file <file>`. After the re-run, verify the release, the image and the
-PyPI version:
+notes offline from the tag's downloaded assets with the one-command
+`scripts/release_notes.py --assets-dir` flow: `gh release download <tag> --dir
+downloaded-assets`, then `python3 scripts/release_notes.py --assets-dir
+downloaded-assets --tag <tag> --changelog CHANGELOG.md --out release-notes.md`
+(the script never calls the network), and apply them with
+`gh release edit <tag> --notes-file <file>` (see "Regenerate the release
+notes"). After the re-run, verify the release, the image and the PyPI version:
 
 ```sh
 gh api repos/HugoXK/janus/releases/tags/<tag>
