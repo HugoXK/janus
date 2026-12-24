@@ -10,6 +10,7 @@ the caller fetches the release, the script checks it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -70,13 +71,44 @@ def _input_error(tag: str | None, message: str) -> ReleaseCheck:
     )
 
 
-def check_release(payload: Any, tag: str | None = None) -> ReleaseCheck:
+def _body_problems(body: str, tag: str, expected: tuple[str, ...], digests: dict[str, str]) -> list[str]:
+    lines, problems = body.splitlines(), []
+    version = tag.removeprefix("v")
+    if not any(line.startswith(f"## [{version}]") for line in lines):
+        problems.append(f"release notes lack a ## [{version}] heading at line start")
+    header = next((i for i, line in enumerate(lines) if line.strip() == "| artifact | sha256 |"), None)
+    if header is None:
+        return problems + ["release notes lack the | artifact | sha256 | header line"]
+    rows: list[tuple[str, str]] = []
+    for line in lines[header + 1 :]:
+        stripped = line.strip()
+        if not stripped:
+            break
+        if stripped.startswith("|") and stripped != "| --- | --- |":
+            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+            if len(cells) != 2:
+                problems.append(f"malformed digest row: {stripped}")
+            else:
+                rows.append((cells[0], cells[1]))
+    if not rows:
+        problems.append("release notes have no digest rows")
+    names = [name for name, _ in rows]
+    for name, digest in rows:
+        if name not in expected:
+            problems.append(f"digest row names an unexpected artifact: {name}")
+        elif digest != digests[name]:
+            problems.append(f"digest mismatch for {name}: body has {digest}, dist has {digests[name]}")
+    for name in expected:
+        if names.count(name) != 1:
+            problems.append(f"expected exactly one digest row for {name}, found {names.count(name)}")
+    return problems
+
+
+def check_release(payload: Any, tag: str | None = None, dist: Path | None = None) -> ReleaseCheck:
     """Check one release JSON payload; return the verdict and exit code.
 
-    ``tag`` overrides the payload's ``tag_name``. Exit code 2 marks an invalid
-    payload (not an object, no ``assets`` list, malformed asset entries) or an
-    invalid tag; exit code 1 marks a draft/unpublished release, a missing asset
-    or an unexpected asset; exit code 0 means published with the exact set.
+    ``tag`` overrides the payload's ``tag_name``. With ``dist``, exit 1 also
+    covers body/digest-row problems; exit 2 marks invalid payload/tag/dist.
     """
 
     raw_tag = tag if tag is not None else (
@@ -112,6 +144,23 @@ def check_release(payload: Any, tag: str | None = None) -> ReleaseCheck:
     published_at = payload.get("published_at")
     if not isinstance(published_at, str) or not published_at.strip():
         errors.append("release is not published (published_at is missing or empty)")
+
+    if dist is not None:
+        if dist.is_symlink() or not dist.is_dir():
+            return _input_error(tag_value, f"--dist is not a plain directory: {dist}")
+        digests: dict[str, str] = {}
+        for name in expected:
+            path = dist / ("python" if name in expected[:2] else "") / name
+            if path.is_symlink() or not path.is_file():
+                return _input_error(tag_value, f"--dist asset is not a regular file: {path}")
+            try:
+                digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError as exc:
+                return _input_error(tag_value, f"cannot read {path}: {exc}")
+        body = payload.get("body")
+        errors.extend(
+            _body_problems(body if isinstance(body, str) else "", tag_value or "", expected, digests)
+        )
 
     ok = not (missing or unexpected or errors)
     return ReleaseCheck(
@@ -153,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="vX.Y.Z",
         help="the release tag; default: the payload's tag_name",
     )
+    parser.add_argument("--dist", type=Path, default=None, help="dist directory for body and digest checks")
     parser.add_argument(
         "--json", action="store_true", help="print the verdict as JSON"
     )
@@ -175,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         _print(result, as_json=args.json)
         return result.exit_code
 
-    result = check_release(payload, args.tag)
+    result = check_release(payload, args.tag, args.dist)
     _print(result, as_json=args.json)
     return result.exit_code
 

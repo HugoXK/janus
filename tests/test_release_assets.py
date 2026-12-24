@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import subprocess
 import sys
@@ -244,9 +245,79 @@ def test_script_is_stdlib_only_and_makes_no_network_calls() -> None:
         "__future__",
         "argparse",
         "dataclasses",
+        "hashlib",
         "json",
         "re",
         "sys",
         "pathlib",
         "typing",
     }
+
+
+
+
+
+def _dist_with_digests(tmp_path: Path):
+    dist = tmp_path / "dist"
+    (dist / "python").mkdir(parents=True)
+    digests = {}
+    for name in ASSETS:
+        target = dist / ("python" if name in ASSETS[:2] else "") / name
+        target.write_bytes(f"bytes of {name}".encode())
+        digests[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    return dist, digests
+
+
+def _full_payload(digests, **overrides):
+    rows = "\n".join(f"| {name} | {digests[name]} |" for name in ASSETS)
+    payload = {
+        "tag_name": TAG,
+        "draft": False,
+        "published_at": "2026-12-21T16:06:51Z",
+        "assets": [{"name": name} for name in ASSETS],
+        "body": f"## Janus {TAG}\n\n| artifact | sha256 |\n| --- | --- |\n{rows}\n\n## [{VERSION}] - 2026-12-21\n",
+    }
+    return {**payload, **overrides}
+
+
+def test_full_release_view_passes_and_cli_codes(tmp_path: Path) -> None:
+    dist, digests = _dist_with_digests(tmp_path)
+    payload = _full_payload(digests)
+    assert check_release(payload, TAG, dist).exit_code == 0
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps(payload))
+    assert _run(["--file", str(path), "--tag", TAG, "--dist", str(dist)]).returncode == 0
+    path.write_text(json.dumps(_full_payload(digests, draft=True)))
+    assert _run(["--file", str(path), "--tag", TAG, "--dist", str(dist)]).returncode == 1
+
+
+def test_full_release_view_reports_each_failure(tmp_path: Path) -> None:
+    dist, digests = _dist_with_digests(tmp_path)
+    good = _full_payload(digests)
+    cases = [
+        ({**good, "draft": True}, "draft"),
+        ({**good, "published_at": ""}, "published_at"),
+        ({**good, "assets": good["assets"][:-1]}, "SBOM.json"),
+        ({**good, "assets": good["assets"] + [{"name": "extra.txt"}]}, "extra.txt"),
+        ({**good, "body": good["body"].replace(f"| SBOM.json | {digests['SBOM.json']} |\n", "")}, "SBOM.json"),
+        ({**good, "body": good["body"].replace(digests["SBOM.json"], "0" * 64)}, "SBOM.json"),
+        ({**good, "body": good["body"].replace("\n\n## [", f"\n| stale.txt | {'a' * 64} |\n\n## [")}, "stale.txt"),
+        ({**good, "body": good["body"].replace("## [0.3.0]", "see ## [0.3.0]")}, "0.3.0"),
+    ]
+    for payload, expected in cases:
+        result = check_release(payload, TAG, dist)
+        assert result.exit_code == 1, (expected, result)
+        assert any(expected in error for error in result.errors + result.missing + result.unexpected), (expected, result)
+    header_only = {**good, "body": f"## Janus {TAG}\n\n| artifact | sha256 |\n| --- | --- |\n\n## [{VERSION}]\n"}
+    result = check_release(header_only, TAG, dist)
+    assert result.exit_code == 1 and any("no digest rows" in e for e in result.errors)
+
+
+def test_full_release_view_bad_inputs_are_exit_2(tmp_path: Path) -> None:
+    dist, digests = _dist_with_digests(tmp_path)
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert _run(["--file", str(bad), "--tag", TAG, "--dist", str(dist)]).returncode == 2
+    assert check_release(_full_payload(digests), TAG, tmp_path / "nope").exit_code == 2
+    (dist / "SBOM.json").unlink()
+    assert check_release(_full_payload(digests), TAG, dist).exit_code == 2

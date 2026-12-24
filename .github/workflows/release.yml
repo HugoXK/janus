@@ -301,40 +301,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release view "${GITHUB_REF_NAME}" --json isDraft,assets,body > release-view.json
-          python3 - "${GITHUB_REF_NAME}" release-view.json <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          sys.path.insert(0, "scripts")
-          from check_release_assets import expected_assets
-
-          tag, view_path = sys.argv[1], Path(sys.argv[2])
-          view = json.loads(view_path.read_text(encoding="utf-8"))
-          problems: list[str] = []
-          if view.get("isDraft") is not False:
-              problems.append(f"release is draft: isDraft={view.get('isDraft')!r}")
-          expected = set(expected_assets(tag))
-          actual = {str(asset.get("name")) for asset in view.get("assets", [])}
-          if actual != expected:
-              problems.append(
-                  "asset names differ: "
-                  f"missing={sorted(expected - actual)} "
-                  f"unexpected={sorted(actual - expected)}"
-              )
-          body = view.get("body") or ""
-          if "| artifact | sha256 |" not in body:
-              problems.append("release notes lack the | artifact | sha256 | table header")
-          version = tag.removeprefix("v")
-          if f"## [{version}]" not in body:
-              problems.append(f"release notes lack the ## [{version}] heading")
-          if problems:
-              for problem in problems:
-                  print(f"::error::{problem}", file=sys.stderr)
-              raise SystemExit(1)
-          print(f"release {tag}: not draft, six expected assets, digest table and changelog heading present")
-          PY
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" > release-view.json
+          python3 scripts/check_release_assets.py --file release-view.json --tag "${GITHUB_REF_NAME}" --dist dist
       # Re-download what the release page actually serves and compare the bytes
       # with the signed manifest: a truncated or swapped upload must fail this
       # run, not be noticed by a human later (#996). The helper is stdlib-only

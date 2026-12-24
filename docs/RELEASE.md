@@ -321,7 +321,7 @@ repository-level secret any workflow can read.
 | the image runs the demo | `publish-image` job | non-zero exit or a changed golden header |
 | wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
 | release notes rendered deterministically | `publish-github` job (`scripts/release_notes.py`) | `dist/` or the changelog section is missing, or two runs differ |
-| release assets and notes re-read after upload | `publish-github` job | fails when draft, asset set is incomplete or has unexpected names, or the digest table / `## [X]` heading is missing |
+| release assets and notes re-read after upload | `publish-github` job (`scripts/check_release_assets.py`) | fails when draft or `published_at` is missing/empty, the asset set differs, the digest table header/rows are missing, a row is unexpected/wrong/duplicated, or the `## [X]` heading is not at line start |
 | uploaded release assets match `MANIFEST.json` sha256 and byte counts | `publish-github` job (`scripts/verify_release_upload.py`) | a manifest entry is malformed (digest not 64 lowercase hex, or path not a root-level name / `python/<wheel\|sdist>`; exit `2`), the manifest top level is malformed (`manifest_version` not `1`, bad `sbom.path`/64-hex `sbom.sha256`, or `versions.tag` not a `vX.Y.Z` tag; exit `2` naming the field), an entry or `SBOM.json` digest does not match the manifest (`sbom mismatch: SBOM.json`), a manifest entry is missing, a sha256 or byte count differs, or the release carries an unexpected extra asset |
 
 ### Check a published release's assets

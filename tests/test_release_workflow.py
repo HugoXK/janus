@@ -169,18 +169,16 @@ def test_publish_github_re_reads_the_release_after_upload() -> None:
     from scripts.check_release_assets import expected_assets
 
     publish = job_blocks(read(".github/workflows/release.yml"))["publish-github"]
-    upload = publish.index("softprops/action-gh-release")
-    assert publish.index("gh release view") > upload
-    step = publish[
-        publish.index("- name: the published release has the expected assets and notes") :
-    ]
+    reread = publish.index("- name: the published release has the expected assets and notes")
+    download = publish.index("- name: the uploaded release assets match MANIFEST.json")
+    assert publish.index("softprops/action-gh-release") < reread < download
+    step = publish[reread:download]
 
-    assert 'gh release view "${GITHUB_REF_NAME}" --json isDraft,assets,body' in step
-    assert 'view.get("isDraft") is not False' in step
-    # The six expected names are the merged offline checker's `expected_assets`
-    # (derived from the tag, i.e. `${GITHUB_REF_NAME#v}`), not a second list.
-    assert "from check_release_assets import expected_assets" in step
-    assert "expected_assets(tag)" in step
+    assert 'gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}"' in step
+    assert "python3 scripts/check_release_assets.py" in step
+    assert '--tag "${GITHUB_REF_NAME}"' in step
+    assert "--dist dist" in step
+    assert "GH_TOKEN: ${{ github.token }}" in step
     assert set(expected_assets("v0.3.0")) == {
         "janus_market-0.3.0-py3-none-any.whl",
         "janus_market-0.3.0.tar.gz",
@@ -189,11 +187,6 @@ def test_publish_github_re_reads_the_release_after_upload() -> None:
         "MANIFEST.sig",
         "SBOM.json",
     }
-    assert "actual != expected" in step
-    assert "| artifact | sha256 |" in step
-    assert "f\"## [{version}]\" not in body" in step
-    assert "raise SystemExit(1)" in step
-    assert "GH_TOKEN: ${{ github.token }}" in step
 
 
 def test_the_gate_asks_only_for_contents_and_checks_read() -> None:
@@ -369,7 +362,7 @@ def test_publish_github_re_downloads_and_verifies_the_uploaded_assets() -> None:
 
     publish = job_blocks(read(".github/workflows/release.yml"))["publish-github"]
     upload = publish.index("softprops/action-gh-release")
-    reread = publish.index("gh release view")
+    reread = publish.index("- name: the published release has the expected assets and notes")
     step_start = publish.index("- name: the uploaded release assets match MANIFEST.json")
     step = publish[step_start:]
 
