@@ -1904,3 +1904,177 @@ def test_the_publish_github_readback_step_stops_when_gh_api_fails(tmp_path: Path
     assert _lines(gh_log) == ["api repos/HugoXK/janus/releases/tags/v0.3.0"]
     assert not py_log.exists(), "checker must not run when gh api failed"
     assert "ok: release" not in output
+
+
+# --- #1025: execute weekly-release.yml plan/open shell steps ---------------
+
+WEEKLY_PLAN_GH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+case "$*" in *"/tags?per_page=100"*) cat "$FAKE_TAGS";; *"/releases?per_page=100"*) cat "$FAKE_RELEASES";; *"/git/ref/tags/"*) printf '{}\\n';; *"/git/tags/"*|*"/commits/"*) printf '%s\\n' "$FAKE_TAG_DATE";; *) echo "unexpected gh call: $*" >&2; exit 1;; esac
+"""
+WEEKLY_JQ = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_JQ_LOG"
+case "$2" in .object.type) printf '%s\\n' "${FAKE_TAG_TYPE:-commit}";; .object.sha) printf '%s\\n' "${FAKE_TAG_SHA:-tag-sha}";; '.abandoned[]?.tag') "$REAL_PYTHON" -c 'import json,sys; rows=[x.get("tag","") for x in json.load(open(sys.argv[1])).get("abandoned",[])]; print("\\n".join(r for r in rows if r))' "$3";; *) echo "unexpected jq call: $*" >&2; exit 1;; esac
+"""
+WEEKLY_PY = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_PY_LOG"
+if [ "$1" = "scripts/weekly_release.py" ]; then exec "$REAL_PYTHON" "$@" --now "$FAKE_NOW"; fi; exec "$REAL_PYTHON" "$@"
+"""
+WEEKLY_OPEN_GH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+case "$*" in "api repos/HugoXK/janus/branches/release/v0.3.0") exit "${FAKE_BRANCH_EXIT:-1}";; "pr create"*) if [ -n "${FAKE_PR_URL:-}" ]; then printf '%s\\n' "$FAKE_PR_URL"; fi; exit 0;; "pr list"*) printf '%s\\n' "${FAKE_PR_NUMBER:-456}"; exit 0;; *"/issues/"*"/labels --input -") cat > "$FAKE_LABEL_BODY"; exit 0;; *) echo "unexpected gh call: $*" >&2; exit 1;; esac
+"""
+WEEKLY_STEP_GIT = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GIT_LOG"
+case "$1" in config|switch|add|commit|push) exit 0;; diff) exit "${FAKE_GIT_DIFF_EXIT:-1}";; *) echo "unexpected git call: $*" >&2; exit 1;; esac
+"""
+
+
+def _weekly_step_script(job: str, step: str) -> str:
+    return _step_run_script(job_blocks(read(".github/workflows/weekly-release.yml"))[job], step)
+
+
+def _run_step(script: str, cwd: Path, env: dict[str, str]):
+    return subprocess.run([BASH, "-c", script], cwd=cwd, env=env, capture_output=True, text=True, check=False)
+
+
+def _write_weekly_tree(cwd: Path, version: str) -> None:
+    scripts = cwd / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in ("weekly_release.py", "release.py"):
+        shutil.copy2(ROOT / "scripts" / name, scripts / name)
+    (cwd / "core" / "janus").mkdir(parents=True, exist_ok=True)
+    (cwd / "core" / "janus" / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+    (cwd / "pyproject.toml").write_text(f'[project]\nname = "janus-market"\nversion = "{version}"\n', encoding="utf-8")
+    (cwd / "dsh-plugin").mkdir(exist_ok=True)
+    payload = {"name": "janus-plugin", "version": version}
+    (cwd / "dsh-plugin" / "package.json").write_text(json.dumps(payload), encoding="utf-8")
+    (cwd / "dsh-plugin" / "package-lock.json").write_text(json.dumps({**payload, "packages": {"": {"version": version}}}), encoding="utf-8")
+    (cwd / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n- note\n", encoding="utf-8")
+
+
+def _run_weekly_plan(tmp_path: Path, *, current: str = "0.2.0", tags: tuple[str, ...] = ("v0.2.0",), tag_date: str = "2026-11-27T12:00:00Z", tag_type: str = "commit", releases: tuple[str, ...] = ("v0.2.0\tfalse\t2026-11-27T12:00:00Z",), abandoned: tuple[str, ...] = (), now: str = "2026-12-04T12:05:00Z"):
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    _write_weekly_tree(cwd, current)
+    (cwd / "docs" / "releases").mkdir(parents=True)
+    (cwd / "docs" / "releases" / "abandoned.json").write_text(json.dumps({"abandoned": [{"tag": t} for t in abandoned]}), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    for name, text in (("gh", WEEKLY_PLAN_GH), ("jq", WEEKLY_JQ), ("python3", WEEKLY_PY), ("git", WEEKLY_STEP_GIT)):
+        _shim(bin_dir, name, text)
+    (tmp_path / "tags.txt").write_text("\n".join(tags) + "\n", encoding="utf-8")
+    (tmp_path / "releases.tsv").write_text("\n".join(releases) + "\n", encoding="utf-8")
+    logs = {name: tmp_path / f"{name}.log" for name in ("gh", "jq", "py")}
+    output, summary = tmp_path / "output.txt", tmp_path / "summary.md"
+    env = {**_base_env(tmp_path, bin_dir), "REPO": "HugoXK/janus", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+           "FAKE_TAGS": str(tmp_path / "tags.txt"), "FAKE_RELEASES": str(tmp_path / "releases.tsv"), "FAKE_TAG_DATE": tag_date,
+           "FAKE_TAG_TYPE": tag_type, "FAKE_TAG_SHA": "tag-sha", "FAKE_NOW": now, "FAKE_GH_LOG": str(logs["gh"]),
+           "FAKE_JQ_LOG": str(logs["jq"]), "FAKE_PY_LOG": str(logs["py"]), "REAL_PYTHON": sys.executable}
+    completed = _run_step(_weekly_step_script("plan", "Plan"), cwd, env)
+    return completed, output, summary, logs["gh"], logs["jq"], cwd
+
+
+def _run_weekly_open(tmp_path: Path, *, token: str = "open-secret", target: str = "0.3.0", current: str = "0.2.0", branch_exists: bool = False, pr_url: str = "https://github.com/HugoXK/janus/pull/456", no_changes: bool = False):
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    _write_weekly_tree(cwd, current)
+    bin_dir = tmp_path / "bin"
+    for name, text in (("gh", WEEKLY_OPEN_GH), ("git", WEEKLY_STEP_GIT)):
+        _shim(bin_dir, name, text)
+    gh_log, git_log, label_body, output = (tmp_path / n for n in ("gh.log", "git.log", "label.json", "output.txt"))
+    base = {**_base_env(tmp_path, bin_dir), "TOKEN": token, "GH_TOKEN": token, "REPO": "HugoXK/janus", "GITHUB_OUTPUT": str(output),
+            "FAKE_GH_LOG": str(gh_log), "FAKE_GIT_LOG": str(git_log), "FAKE_LABEL_BODY": str(label_body)}
+    credential = _run_step(_weekly_step_script("open", "Credential"), cwd, base)
+    open_run = None
+    if credential.returncode == 0 and output.exists() and "ready=true" in _lines(output):
+        env = {**base, "VERSION": target, "REASON": "v0.2.0 shipped in an earlier UTC week, so 0.3.0 is the minor",
+               "FAKE_BRANCH_EXIT": "0" if branch_exists else "1", "FAKE_PR_URL": pr_url, "FAKE_GIT_DIFF_EXIT": "0" if no_changes else "1"}
+        open_run = _run_step(_weekly_step_script("open", "Open"), cwd, env)
+    return credential, open_run, output, gh_log, git_log, label_body, cwd
+
+
+def test_the_weekly_plan_and_open_scripts_start_with_shell_strictness() -> None:
+    for job, step in (("plan", "Plan"), ("open", "Credential"), ("open", "Open")):
+        assert _shell_strictness_problems(_weekly_step_script(job, step)) == [], (job, step)
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("case", "rc", "expected"),
+    [
+        pytest.param({"tag_type": "tag"}, 0, ["should=true", "bump=minor", "version=0.3.0", "reason=v0.2.0 shipped in an earlier UTC week, so 0.3.0 is the minor", "## Weekly release plan", "next version: `0.3.0`", "api repos/HugoXK/janus/git/ref/tags/v0.2.0", "api repos/HugoXK/janus/git/tags/tag-sha --jq .tagger.date"], id="due"),
+        pytest.param({"tag_date": "2026-12-04T12:05:00Z", "now": "2026-12-04T13:00:00Z", "releases": ("v0.2.0\tfalse\t2026-12-04T12:05:00Z",)}, 0, ["should=false", "reason=slot-shipped"], id="slot-shipped"),
+        pytest.param({"releases": ("v0.2.0\ttrue\t2026-11-27T12:00:00Z",)}, 1, ["::error::unreleased-tag", "should=false"], id="unreleased-tag"),
+        pytest.param({"current": "0.3.0"}, 1, ["::error::version-files-mismatch"], id="version-files-mismatch"),
+        pytest.param({"tags": ("v01.2.3",), "current": "1.2.3", "releases": ("v01.2.3\tfalse\t2026-11-27T12:00:00Z",)}, 1, ["::error::invalid-tag"], id="invalid-tag"),
+        pytest.param({"tag_date": ""}, 1, ["::error::unknown-tag-date"], id="unknown-tag-date"),
+        pytest.param({"current": "next"}, 1, ["::error::invalid-current"], id="invalid-current"),
+        pytest.param({"current": "0.10.0", "tags": ("v0.9.0", "v0.10.0", "v0.10.0-alpha.1", "v0.2.0"), "releases": ("v0.9.0\tfalse\t2026-11-20T12:00:00Z", "v0.10.0\tfalse\t2026-11-27T12:00:00Z", "v0.10.0-alpha.1\tfalse\t2026-11-27T12:00:00Z", "v0.2.0\tfalse\t2026-11-13T12:00:00Z")}, 0, ["version=0.11.0", "bump=minor", "reason=v0.10.0 shipped in an earlier UTC week, so 0.11.0 is the minor", "api repos/HugoXK/janus/git/ref/tags/v0.10.0"], id="highest-numeric"),
+        pytest.param({"current": "0.10.0-alpha.1", "tags": ("v0.10.0-alpha.1", "v0.9.0"), "releases": ("v0.10.0-alpha.1\tfalse\t2026-11-27T12:00:00Z", "v0.9.0\tfalse\t2026-11-20T12:00:00Z")}, 0, ["version=0.10.0", "bump=release", "reason=release v0.10.0-alpha.1 as 0.10.0"], id="pre-release-below-release"),
+        pytest.param({"current": "0.3.0", "tags": ("v0.3.0", "v0.2.0"), "releases": ("v0.3.0\ttrue\t2026-11-27T12:00:00Z", "v0.2.0\tfalse\t2026-11-20T12:00:00Z"), "abandoned": ("v0.3.0",)}, 0, ["should=true", "version=0.4.0", "carries past v0.3.0", "docs/releases/abandoned.json"], id="release-feed-and-abandoned-ledger"),
+    ],
+)
+def test_the_weekly_plan_step_executes_its_outcomes(tmp_path: Path, case: dict, rc: int, expected: list[str]) -> None:
+    completed, output, summary, gh_log, jq_log, _cwd = _run_weekly_plan(tmp_path, **case)
+    text = completed.stdout + completed.stderr
+    assert completed.returncode == rc, text
+    summary_text = summary.read_text(encoding="utf-8") if summary.exists() else ""
+    haystack = text + output.read_text(encoding="utf-8") + summary_text + "\n".join(_lines(gh_log) + _lines(jq_log))
+    for needle in expected:
+        assert needle in haystack, (needle, text)
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("case", "open_rc", "needles"),
+    [
+        pytest.param({"token": ""}, None, [], id="missing-token-skip"),
+        pytest.param({"branch_exists": True}, 0, ["already exists; the release pull request is already open or awaiting merge"], id="existing-branch-noop"),
+        pytest.param({"no_changes": True}, 1, ["the plan said v0.3.0 but the write changed nothing"], id="bump-changed-nothing"),
+    ],
+)
+def test_the_weekly_open_job_skips_or_refuses(tmp_path: Path, case: dict, open_rc, needles: list[str]) -> None:
+    credential, open_run, output, gh_log, git_log, _label, cwd = _run_weekly_open(tmp_path, **case)
+    credential_text = credential.stdout + credential.stderr
+    output_text = output.read_text(encoding="utf-8")
+    assert credential.returncode == 0, credential_text
+    if open_rc is None:
+        assert "ready=false" in output_text and "::notice::RELEASE_OPEN_TOKEN is not configured" in credential_text
+        assert open_run is None and not gh_log.exists() and not git_log.exists()
+        assert 'version = "0.2.0"' in (cwd / "pyproject.toml").read_text(encoding="utf-8")
+        return
+    assert open_run is not None
+    text = open_run.stdout + open_run.stderr
+    assert "ready=true" in output_text and open_run.returncode == open_rc, text
+    for needle in needles:
+        assert needle in text, (needle, text)
+    if open_rc == 0:
+        assert _lines(gh_log) == ["api repos/HugoXK/janus/branches/release/v0.3.0"] and _lines(git_log) == []
+    else:
+        assert not any(call.startswith(("commit ", "push ")) for call in _lines(git_log))
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("pr_url", ["https://github.com/HugoXK/janus/pull/456", ""], ids=["pr-url", "fallback-pr-list"])
+def test_the_weekly_open_step_bumps_commits_pushes_opens_and_labels(tmp_path: Path, pr_url: str) -> None:
+    credential, completed, output, gh_log, git_log, label_body, cwd = _run_weekly_open(tmp_path, pr_url=pr_url)
+    text = completed.stdout + completed.stderr
+    assert credential.returncode == 0 and "ready=true" in _lines(output), text
+    assert completed.returncode == 0 and "opened #456" in completed.stdout, text
+    for name, needle in (("pyproject.toml", 'version = "0.3.0"'), ("core/janus/__init__.py", '__version__ = "0.3.0"'), ("CHANGELOG.md", "## [0.3.0]"), ("CHANGELOG.md", "Release v0.3.0")):
+        assert needle in (cwd / name).read_text(encoding="utf-8"), name
+    package = json.loads((cwd / "dsh-plugin/package.json").read_text(encoding="utf-8"))
+    lock = json.loads((cwd / "dsh-plugin/package-lock.json").read_text(encoding="utf-8"))
+    assert package["version"] == lock["version"] == lock["packages"][""]["version"] == "0.3.0"
+    git_calls = _lines(git_log)
+    assert "switch -c release/v0.3.0" in git_calls and "push origin release/v0.3.0" in git_calls
+    assert any(call.startswith("commit -m release: v0.3.0 -m ") for call in git_calls)
+    gh_calls = _lines(gh_log)
+    assert gh_calls[0] == "api repos/HugoXK/janus/branches/release/v0.3.0"
+    assert any(call.startswith("pr create ") for call in gh_calls)
+    if pr_url:
+        assert not any(call.startswith("pr list") for call in gh_calls)
+    else:
+        assert any(call.startswith("pr list --repo HugoXK/janus --head release/v0.3.0") for call in gh_calls)
+    assert "api -X POST repos/HugoXK/janus/issues/456/labels --input -" in gh_calls
+    assert json.loads(label_body.read_text(encoding="utf-8")) == {"labels": ["area:ci", "needs-review"]}
