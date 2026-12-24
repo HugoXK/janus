@@ -120,9 +120,12 @@ jobs:
       # The wheel and the npm tarball must install from the same bytes that are
       # about to be published, in containers that share nothing with the runner.
       - name: install the wheel in a clean container
-        run: docker run --rm -v "$PWD/dist:/dist:ro" python:3.12-slim sh -c 'pip install --no-cache-dir /dist/*.whl && janus --version'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/dist:/dist:ro" python:3.12-slim sh -c 'pip install --no-cache-dir /dist/*.whl && janus --version'
       - name: install the DSH plugin tarball in a clean container
         run: |
+          set -euo pipefail
           docker run --rm -v "$PWD/dist:/dist:ro" node:22-slim sh -c '
             mkdir -p /app && cd /app && npm init -y > /dev/null 2>&1
             npm install --no-save --legacy-peer-deps /dist/*.tgz > /dev/null 2>&1
