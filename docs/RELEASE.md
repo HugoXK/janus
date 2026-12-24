@@ -362,10 +362,16 @@ version section is missing or unreadable.
 `--assets-dir DIR` is the alternative to `--dist` for an already-published tag:
 it reads a flat directory as produced by `gh release download <tag>`, validates
 the file set against `expected_assets(tag)` from
-`scripts/check_release_assets.py` (missing, unexpected, duplicate, symlink or
-non-regular entries exit `2` naming the problem), stages the wheel and sdist
-under `dist/python/` and the other four at the root of a temporary tree, and
-renders through the same renderer. The two inputs are mutually exclusive and
+`scripts/check_release_assets.py` (missing, unexpected, symlink or non-regular
+entries exit `2` naming the asset), and verifies every manifest-listed asset's
+sha256 and byte count against the downloaded `MANIFEST.json` before rendering.
+`MANIFEST.json`/`MANIFEST.sig` follow the self-verified rules of
+`scripts/verify_release_upload.py` (not listed in their own manifest; naming
+either is malformed; both stay required expected assets). A malformed manifest
+or a truncated, swapped, missing or extra asset exits `2` naming the asset,
+then the wheel and sdist are staged by suffix under `dist/python/` and the
+other four at the root of a temporary tree, and rendered through the same
+renderer. The two inputs are mutually exclusive and
 produce byte-identical output for the same bytes. The script is stdlib-only and
 never calls the network; both inputs keep the atomic `--out` write and write no
 output on error.
