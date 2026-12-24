@@ -72,6 +72,60 @@ def test_invalid_version_is_rejected(tmp_path) -> None:
         bump_version(_root(tmp_path), "v2", write=True)
 
 
+@pytest.mark.parametrize("target", ["0.1.0", "0.0.9", "0.1.0+build.5", "0.1.0-alpha.1"])
+@pytest.mark.parametrize("write", [False, True])
+def test_bump_refuses_non_increasing_target(tmp_path, target, write) -> None:
+    root = _root(tmp_path)
+    before = _snapshot(root)
+    with pytest.raises(ValueError, match="not greater than current version"):
+        bump_version(root, target, write=write)
+    assert _snapshot(root) == before
+
+
+def test_bump_allows_pre_release_to_its_core_version(tmp_path) -> None:
+    root = _root(tmp_path)
+    bump_version(root, "0.2.0-alpha.1", write=True)
+    with pytest.raises(ValueError, match="not greater than current version 0.2.0-alpha.1"):
+        bump_version(root, "0.2.0-alpha.1", write=True)
+    bump_version(root, "0.2.0-alpha.2", write=True)
+    bump_version(root, "0.2.0-beta.1", write=True)
+    bump_version(root, "0.2.0", write=True)
+    assert check_versions(root) == []
+    assert {hit.value for hit in read_versions(root)} == {"0.2.0"}
+
+
+def test_bump_refuses_mismatched_current_tree(tmp_path) -> None:
+    root = _root(tmp_path)
+    package = root / "dsh-plugin/package.json"
+    package.write_text(
+        json.dumps({"name": "@hugoxk/janus-dsh", "version": "0.2.0"}, indent=2) + "\n"
+    )
+    before = _snapshot(root)
+    with pytest.raises(ValueError, match="version mismatch: .*package.json=0.2.0"):
+        bump_version(root, "0.3.0", write=True)
+    assert _snapshot(root) == before
+
+
+def test_bump_refuses_uv_lock_without_root_version(tmp_path) -> None:
+    root = _root(tmp_path)
+    (root / "uv.lock").write_text(
+        '[[package]]\nname = "janus-market"\nsource = { editable = "." }\n'
+    )
+    (root / "CHANGELOG.md").write_text(_changelog_with_unreleased(), encoding="utf-8")
+    before = _snapshot(root)
+    with pytest.raises(ValueError, match="could not find root package version"):
+        bump_version(root, "1.2.3", write=True)
+    assert _snapshot(root) == before
+
+
+def test_bump_cli_refuses_non_increasing_target(tmp_path, capsys) -> None:
+    root = _root(tmp_path)
+    before = _snapshot(root)
+    assert main(["--root", str(root), "--bump", "0.1.0", "--write"]) == 1
+    assert "not greater than current version 0.1.0" in capsys.readouterr().err
+    assert _snapshot(root) == before
+
+
 def test_expect_tag_match_and_mismatch(tmp_path, capsys):
     root = _root(tmp_path)
     assert main(["--root", str(root), "--expect-tag", "v0.1.0"]) == 0

@@ -36,6 +36,13 @@ stale lock after a version bump. Any bullets accumulated under `[Unreleased]` in
 such as `### Added`), leaving `[Unreleased]` empty; the tag gate requires that
 section and the GitHub release body appends it after the artifact digest table.
 
+`scripts/release.py --bump` only moves forward: it refuses a target that is equal
+to or lower than the current version (SemVer precedence, build metadata ignored)
+and refuses a tree whose four version files disagree. Its preflight validates
+the current files, the target and the editable-root `uv.lock` entry before
+writing anything, so a mismatched tree or a malformed lock leaves every file
+byte-identical.
+
 At the start of a release or review pass, check that no scheduled workflow has
 been left disabled in the Actions UI:
 

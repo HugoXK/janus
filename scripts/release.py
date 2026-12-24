@@ -127,6 +127,35 @@ def _replace_once(path: Path, pattern: re.Pattern[str], version: str) -> None:
     path.write_text(replaced, encoding="utf-8")
 
 
+def _precedence(version: str) -> tuple[int, int, int, tuple]:
+    """Return a SemVer precedence key: build metadata is ignored, and a
+    pre-release sorts below its release."""
+    core = version.split("+", 1)[0]
+    base, _, pre = core.partition("-")
+    major, minor, patch = (int(part) for part in base.split("."))
+    if not pre:
+        return (major, minor, patch, (1,))
+    identifiers = tuple(
+        (0, int(part)) if part.isdigit() else (1, part) for part in pre.split(".")
+    )
+    return (major, minor, patch, (0, identifiers))
+
+
+def _uv_lock_root_version_index(lines: list[str]) -> int | None:
+    starts = [index for index, line in enumerate(lines) if line.strip() == "[[package]]"]
+    ends = starts[1:] + [len(lines)] if starts else []
+    for start, end in zip(starts, ends):
+        if not any(
+            line.strip() == 'source = { editable = "." }' for line in lines[start:end]
+        ):
+            continue
+        for index in range(start, end):
+            if UV_LOCK_VERSION.match(lines[index]):
+                return index
+        break
+    return None
+
+
 def bump_version(
     root: Path,
     version: str,
@@ -136,6 +165,19 @@ def bump_version(
 ) -> dict[str, str]:
     if not SEMVER.match(version):
         raise ValueError(f"invalid semantic version: {version}")
+    errors = check_versions(root)
+    if errors:
+        raise ValueError(errors[0])
+    current = read_versions(root)[0].value
+    if _precedence(version) <= _precedence(current):
+        raise ValueError(
+            f"target version {version} is not greater than current version {current}"
+        )
+    lock_path = root / "uv.lock"
+    if lock_path.exists():
+        lock_lines = lock_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        if _uv_lock_root_version_index(lock_lines) is None:
+            raise ValueError(f"could not find root package version in {lock_path}")
     changes = {hit.label: f"{hit.value} -> {version}" for hit in read_versions(root)}
     if write:
         _replace_once(root / "pyproject.toml", PYPROJECT_VERSION, version)
@@ -151,6 +193,13 @@ def bump_version(
             path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         _update_uv_lock(root, version)
         _update_changelog(root / "CHANGELOG.md", version, changelog_message)
+        errors = check_versions(root)
+        values = {hit.value for hit in read_versions(root)}
+        if errors or values != {version}:
+            raise ValueError(
+                f"version files do not agree on {version} after write: "
+                f"{errors or sorted(values)}"
+            )
     return changes
 
 
@@ -166,25 +215,15 @@ def _update_uv_lock(root: Path, version: str) -> None:
     if not path.exists():
         return
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    starts = [index for index, line in enumerate(lines) if line.strip() == "[[package]]"]
-    ends = starts[1:] + [len(lines)] if starts else []
-    for start, end in zip(starts, ends):
-        if not any(
-            line.strip() == 'source = { editable = "." }' for line in lines[start:end]
-        ):
-            continue
-        for index in range(start, end):
-            replaced, count = UV_LOCK_VERSION.subn(
-                lambda match: f'{match.group(1)}{version}{match.group(2)}',
-                lines[index],
-                count=1,
-            )
-            if count:
-                lines[index] = replaced
-                path.write_text("".join(lines), encoding="utf-8")
-                return
-        break
-    raise ValueError(f"could not find root package version in {path}")
+    index = _uv_lock_root_version_index(lines)
+    if index is None:
+        raise ValueError(f"could not find root package version in {path}")
+    lines[index] = UV_LOCK_VERSION.sub(
+        lambda match: f'{match.group(1)}{version}{match.group(2)}',
+        lines[index],
+        count=1,
+    )
+    path.write_text("".join(lines), encoding="utf-8")
 
 
 def _find_heading(lines: list[str], heading: str) -> int | None:
