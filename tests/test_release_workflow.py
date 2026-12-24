@@ -1554,3 +1554,77 @@ def test_the_publish_image_demo_step_refuses_a_bad_run(
     assert _lines(log) == [f"run --rm {PUBLISH_IMAGE} demo"]
     if case.get("run_exit"):
         assert "demo failed" in output
+
+
+# --- #1029: execute report-pypi run-summary step ----------------------------
+
+REPORT_PYPI_STEP = "write the PyPI outcome to the run summary"
+PYPI_WARNING = (
+    "PyPI is a report, not a gate: the container image and the GitHub Release "
+    "still publish when this row is not `success`."
+)
+
+
+def _report_pypi_script() -> str:
+    return _step_run_script(read(".github/workflows/release.yml"), REPORT_PYPI_STEP)
+
+
+def _run_report_pypi_step(
+    tmp_path: Path,
+    result: str = "success",
+    *,
+    summary: Path | None = None,
+):
+    env = {
+        **_base_env(tmp_path, tmp_path / "bin"),
+        "PYPI_RESULT": result,
+    }
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    if summary is not None:
+        env["GITHUB_STEP_SUMMARY"] = str(summary)
+    completed = subprocess.run(
+        [BASH, "-c", _report_pypi_script()],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("result", ["success", "failure", "skipped"])
+def test_the_report_pypi_step_writes_the_row_and_conditional_warning(
+    tmp_path: Path, result: str
+) -> None:
+    summary = tmp_path / "summary.md"
+    completed = _run_report_pypi_step(tmp_path, result, summary=summary)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    text = summary.read_text(encoding="utf-8")
+    assert "## PyPI publish outcome" in text
+    assert "| job | outcome |" in text
+    assert f"| publish-pypi | {result} |" in text
+    if result == "success":
+        assert "PyPI is a report, not a gate" not in text
+    else:
+        assert PYPI_WARNING in text
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("fault", ["unset", "unwritable"])
+def test_the_report_pypi_step_refuses_missing_or_unwritable_summary(
+    tmp_path: Path, fault: str
+) -> None:
+    summary = None if fault == "unset" else tmp_path / "missing-dir" / "summary.md"
+    completed = _run_report_pypi_step(tmp_path, "success", summary=summary)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    if fault == "unset":
+        assert "GITHUB_STEP_SUMMARY" in output
+        assert "unbound variable" in output
+    else:
+        assert not summary.exists()
