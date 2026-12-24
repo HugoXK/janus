@@ -118,6 +118,89 @@ def test_bump_refuses_uv_lock_without_root_version(tmp_path) -> None:
     assert _snapshot(root) == before
 
 
+MALFORMED_LOCKFILES = [
+    ("top-level-version-only", {"name": "@hugoxk/janus-dsh", "version": "0.1.0"}, "packages must be an object"),
+    ("packages-not-object", {"name": "@hugoxk/janus-dsh", "version": "0.1.0", "packages": []}, "packages must be an object"),
+    ("missing-root-package", {"name": "@hugoxk/janus-dsh", "version": "0.1.0", "packages": {}}, 'packages[""] must be an object'),
+    ("root-package-not-object", {"name": "@hugoxk/janus-dsh", "version": "0.1.0", "packages": {"": []}}, 'packages[""] must be an object'),
+    ("missing-root-version", {"name": "@hugoxk/janus-dsh", "version": "0.1.0", "packages": {"": {}}}, 'packages[""].version must be a string'),
+    ("root-version-not-string", {"name": "@hugoxk/janus-dsh", "version": "0.1.0", "packages": {"": {"version": 1}}}, 'packages[""].version must be a string'),
+]
+
+
+def _write_lockfile(root, lock) -> None:
+    (root / "dsh-plugin/package-lock.json").write_text(
+        json.dumps(lock, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("lock", "message"),
+    [(lock, message) for _, lock, message in MALFORMED_LOCKFILES],
+    ids=[name for name, _, _ in MALFORMED_LOCKFILES],
+)
+def test_malformed_lockfile_fails_version_preflight(tmp_path, lock, message) -> None:
+    root = _root(tmp_path)
+    _write_lockfile(root, lock)
+
+    for read in (read_versions, check_versions):
+        with pytest.raises(ValueError) as exc_info:
+            read(root)
+        assert message in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("lock", "message"),
+    [(lock, message) for _, lock, message in MALFORMED_LOCKFILES],
+    ids=[name for name, _, _ in MALFORMED_LOCKFILES],
+)
+def test_bump_refuses_malformed_lockfile_before_any_write(
+    tmp_path, lock, message
+) -> None:
+    root = _root(tmp_path)
+    (root / "uv.lock").write_text(_uv_lock(), encoding="utf-8")
+    (root / "CHANGELOG.md").write_text(_changelog_with_unreleased(), encoding="utf-8")
+    _write_lockfile(root, lock)
+    before = _snapshot(root)
+    assert {
+        "CHANGELOG.md",
+        "core/janus/__init__.py",
+        "dsh-plugin/package-lock.json",
+        "dsh-plugin/package.json",
+        "pyproject.toml",
+        "uv.lock",
+    } <= set(before)
+
+    with pytest.raises(ValueError) as exc_info:
+        bump_version(root, "0.2.0", write=True, changelog_message="Release v0.2.0")
+
+    assert message in str(exc_info.value)
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize(
+    ("lock", "message"),
+    [(lock, message) for _, lock, message in MALFORMED_LOCKFILES],
+    ids=[name for name, _, _ in MALFORMED_LOCKFILES],
+)
+def test_cli_refuses_malformed_lockfile_for_expect_tag_and_write(
+    tmp_path, capsys, lock, message
+) -> None:
+    root = _root(tmp_path)
+    _write_lockfile(root, lock)
+    before = _snapshot(root)
+
+    for argv in (
+        ["--root", str(root), "--expect-tag", "v0.1.0"],
+        ["--root", str(root), "--bump", "0.2.0", "--write"],
+    ):
+        assert main(argv) == 1
+        err = capsys.readouterr().err
+        assert "release check failed" in err
+        assert message in err
+        assert _snapshot(root) == before
+
+
 def test_bump_cli_refuses_non_increasing_target(tmp_path, capsys) -> None:
     root = _root(tmp_path)
     before = _snapshot(root)
