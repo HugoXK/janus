@@ -2438,3 +2438,242 @@ def test_the_github_release_upload_globs_cover_the_expected_assets_exactly() -> 
         assert matched, f"upload entry {entry!r} matches no expected artifact"
         uploaded.extend(Path(path).name for path in matched)
     assert sorted(uploaded) == sorted(expected_assets("v0.3.0"))
+
+
+# --- #1045: execute the release.yml gate-job steps ---------------------------
+# The `gate` job's five steps are the last stop before any build or publish.
+# Execute each extracted step under bash in a temp root with fake `python3` and
+# `gh` shims so a dropped flag, a leaked changelog stdout, an inverted refusal
+# or a swallowed exit code fails here, and pin their `set -euo pipefail` lines.
+
+GATE_TAG_STEP = "the tag must match the version files"
+GATE_CHANGELOG_STEP = "the changelog must name this tag's version"
+GATE_PYPI_CLAIMS_STEP = "print the PyPI trusted-publisher claims"
+GATE_MISMATCH_STEP = "a mismatched tag is refused (dry run)"
+GATE_TESTS_OK_STEP = "tests-ok must already be green on this commit"
+GATE_STRICTNESS_STEPS = (
+    GATE_TAG_STEP,
+    GATE_CHANGELOG_STEP,
+    GATE_PYPI_CLAIMS_STEP,
+    GATE_MISMATCH_STEP,
+    GATE_TESTS_OK_STEP,
+)
+
+GATE_PYTHON_SHIM = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_PY_LOG"
+printf 'GH_REPO=%s\\n' "${GH_REPO-}" >> "$FAKE_PY_ENV_LOG"
+printf 'GH_TOKEN=%s\\n' "${GH_TOKEN:+set}" >> "$FAKE_PY_ENV_LOG"
+echo "fake-python: $*"
+exit "${FAKE_PY_EXIT:-0}"
+"""
+
+_GITHUB_CONTEXT = {
+    "github.repository": "HugoXK/janus",
+    "github.token": "step-token",
+}
+
+
+def _step_env(workflow: str, step_name: str) -> dict[str, str]:
+    """Return the ``env:`` mapping declared on ``step_name``."""
+
+    lines = workflow.splitlines()
+    step = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step_name}")
+    step_indent = len(lines[step]) - len(lines[step].lstrip())
+    end = next(
+        (
+            i
+            for i in range(step + 1, len(lines))
+            if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= step_indent
+        ),
+        len(lines),
+    )
+    env_line = next((i for i in range(step + 1, end) if lines[i].strip() == "env:"), None)
+    env: dict[str, str] = {}
+    if env_line is None:
+        return env
+    env_indent = len(lines[env_line]) - len(lines[env_line].lstrip())
+    for line in lines[env_line + 1 : end]:
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip()) <= env_indent:
+            break
+        key, _, value = line.strip().partition(":")
+        env[key] = value.strip()
+    return env
+
+
+def _expand_step_env(env: dict[str, str]) -> dict[str, str]:
+    """Substitute the small subset of ``${{ github.* }}`` the gate step uses."""
+
+    expanded: dict[str, str] = {}
+    for key, value in env.items():
+        for expression, replacement in _GITHUB_CONTEXT.items():
+            value = value.replace("${{ " + expression + " }}", replacement)
+        expanded[key] = value
+    return expanded
+
+
+def _run_gate_step(
+    tmp_path: Path,
+    step_name: str,
+    *,
+    github_ref_name: str | None = "v0.3.0",
+    fake_exit: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    workflow = read(".github/workflows/release.yml")
+    script = _step_run_script(workflow, step_name)
+    root = tmp_path / "root"
+    root.mkdir()
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "python3", GATE_PYTHON_SHIM)
+    _shim(bin_dir, "gh", GATE_GH)
+    py_log = tmp_path / "py.log"
+    py_env_log = tmp_path / "py-env.log"
+    gh_log = tmp_path / "gh.log"
+    env = _base_env(tmp_path, bin_dir)
+    env.pop("GH_REPO", None)
+    env.pop("GH_TOKEN", None)
+    env.update(_expand_step_env(_step_env(workflow, step_name)))
+    env.update(
+        {
+            "GITHUB_SHA": HEAD,
+            "FAKE_PY_LOG": str(py_log),
+            "FAKE_PY_ENV_LOG": str(py_env_log),
+            "FAKE_GH_LOG": str(gh_log),
+            "FAKE_PY_EXIT": str(fake_exit),
+        }
+    )
+    if github_ref_name is None:
+        env.pop("GITHUB_REF_NAME", None)
+    else:
+        env["GITHUB_REF_NAME"] = github_ref_name
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    return completed, py_log, py_env_log
+
+
+def test_the_gate_step_scripts_start_with_shell_strictness() -> None:
+    workflow = read(".github/workflows/release.yml")
+    for step in GATE_STRICTNESS_STEPS:
+        script = _step_run_script(workflow, step)
+        assert _shell_strictness_problems(script) == [], step
+
+
+def test_each_gate_shell_strictness_mutation_is_caught() -> None:
+    replacements = {
+        "line-removed": None,
+        "-e-removed": "set -uo pipefail",
+        "-u-removed": "set -eo pipefail",
+        "-o-pipefail-removed": "set -eu",
+    }
+    workflow = read(".github/workflows/release.yml")
+    for step in GATE_STRICTNESS_STEPS:
+        script = _step_run_script(workflow, step)
+        assert script.startswith(SHELL_STRICTNESS + "\n"), step
+        rest = script[len(SHELL_STRICTNESS) + 1 :]
+        for label, replacement in replacements.items():
+            mutated = rest if replacement is None else replacement + "\n" + rest
+            assert _shell_strictness_problems(mutated) != [], (step, label)
+
+
+@REQUIRES_BASH
+def test_the_tag_gate_step_passes_the_stripped_expect_tag(tmp_path: Path) -> None:
+    completed, py_log, _ = _run_gate_step(tmp_path, GATE_TAG_STEP)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(py_log) == ["scripts/release.py --root . --expect-tag 0.3.0"]
+    assert completed.stdout == "fake-python: scripts/release.py --root . --expect-tag 0.3.0\n"
+
+
+@REQUIRES_BASH
+def test_the_changelog_gate_step_suppresses_changelog_stdout(tmp_path: Path) -> None:
+    completed, py_log, _ = _run_gate_step(tmp_path, GATE_CHANGELOG_STEP)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(py_log) == ["scripts/release.py --root . --changelog-section 0.3.0"]
+    assert completed.stdout == "", "the changelog section must not reach the log"
+
+
+@REQUIRES_BASH
+def test_the_pypi_claims_gate_step_keeps_the_v_prefixed_tag(tmp_path: Path) -> None:
+    completed, py_log, _ = _run_gate_step(tmp_path, GATE_PYPI_CLAIMS_STEP)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(py_log) == ["scripts/release.py --root . --pypi-claims --tag v0.3.0"]
+    assert (
+        completed.stdout
+        == "fake-python: scripts/release.py --root . --pypi-claims --tag v0.3.0\n"
+    )
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("fake_exit", "fake_accepts"),
+    [(2, False), (0, True)],
+    ids=["refused-passes", "accepted-fails"],
+)
+def test_the_mismatch_gate_step_passes_only_when_python_refuses(
+    tmp_path: Path, fake_exit: int, fake_accepts: bool
+) -> None:
+    completed, py_log, _ = _run_gate_step(tmp_path, GATE_MISMATCH_STEP, fake_exit=fake_exit)
+    output = completed.stdout + completed.stderr
+
+    assert _lines(py_log) == ["scripts/release.py --root . --expect-tag 0.0.0-not-a-release"]
+    if fake_accepts:
+        assert completed.returncode != 0, output
+        assert "::error::release.py accepted a mismatched tag" in output
+    else:
+        assert completed.returncode == 0, output
+        assert "mismatched tag refused as expected" in output
+        assert "::error::" not in output
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("step", "expected_argv"),
+    [
+        (GATE_TAG_STEP, "scripts/release.py --root . --expect-tag 0.3.0"),
+        (GATE_CHANGELOG_STEP, "scripts/release.py --root . --changelog-section 0.3.0"),
+        (GATE_PYPI_CLAIMS_STEP, "scripts/release.py --root . --pypi-claims --tag v0.3.0"),
+        (GATE_TESTS_OK_STEP, f".github/scripts/merge_gate.py --tests-ok {HEAD}"),
+    ],
+)
+def test_each_gate_step_fails_when_its_command_exits_non_zero(
+    tmp_path: Path, step: str, expected_argv: str
+) -> None:
+    completed, py_log, _ = _run_gate_step(tmp_path, step, fake_exit=7)
+    output = completed.stdout + completed.stderr
+
+    assert _lines(py_log) == [expected_argv]
+    assert completed.returncode != 0, output
+
+
+@REQUIRES_BASH
+def test_the_tests_ok_gate_step_gets_the_repo_and_token_env(tmp_path: Path) -> None:
+    workflow = read(".github/workflows/release.yml")
+    step_env = _step_env(workflow, GATE_TESTS_OK_STEP)
+    assert step_env.get("GH_REPO") == "${{ github.repository }}"
+    assert step_env.get("GH_TOKEN") == "${{ github.token }}"
+
+    completed, py_log, py_env_log = _run_gate_step(tmp_path, GATE_TESTS_OK_STEP)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(py_log) == [f".github/scripts/merge_gate.py --tests-ok {HEAD}"]
+    assert _lines(py_env_log) == ["GH_REPO=HugoXK/janus", "GH_TOKEN=set"]
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("step", [GATE_TAG_STEP, GATE_CHANGELOG_STEP, GATE_PYPI_CLAIMS_STEP])
+def test_a_gate_tag_step_fails_without_github_ref_name(tmp_path: Path, step: str) -> None:
+    completed, py_log, _ = _run_gate_step(tmp_path, step, github_ref_name=None)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "GITHUB_REF_NAME: unbound variable" in output
+    assert not py_log.exists(), "python3 must not run without GITHUB_REF_NAME"
