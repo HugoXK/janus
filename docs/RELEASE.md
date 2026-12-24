@@ -341,8 +341,9 @@ gh api repos/HugoXK/janus/releases/tags/<tag> | python3 scripts/check_release_as
 The script reads the payload from stdin (or `--file PATH`) and takes the tag
 from the payload's `tag_name` (or `--tag vX.Y.Z`); it never calls the network.
 It prints `::error::missing: <name>` and `::error::unexpected: <name>` for every
-mismatch and `::error::<reason>` for a draft or unpublished release, so GitHub
-Actions shows each problem as an error annotation. `--json` prints the same
+mismatch and `::error::<reason>` for a draft or unpublished release and for
+body/digest problems, so GitHub Actions shows each problem as an error
+annotation. `--json` prints the same
 verdict as `{"ok", "tag", "missing", "unexpected", "errors"}`. Exit codes: `0`
 when the release is published and its asset name set matches exactly, `1` when
 it is a draft or unpublished or any asset is missing or unexpected, and `2`
