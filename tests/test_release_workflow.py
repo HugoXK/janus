@@ -1224,20 +1224,51 @@ def _run_weekly_job(
     ci_state: str = "completed success",
     ci_exit: int = 0,
     dispatch_exit: int = 0,
+    init_version: str = WEEKLY_VERSION,
+    package_version: str = WEEKLY_VERSION,
+    lock_version: str = WEEKLY_VERSION,
+    changelog_text: str | None = None,
 ):
     cwd = tmp_path / "work"
     cwd.mkdir()
+    (cwd / "core" / "janus").mkdir(parents=True)
+    (cwd / "dsh-plugin").mkdir()
+    (cwd / "scripts").mkdir()
     (cwd / "pyproject.toml").write_text(
         f'[project]\nname = "janus-market"\nversion = "{WEEKLY_VERSION}"\n',
         encoding="utf-8",
     )
+    (cwd / "core" / "janus" / "__init__.py").write_text(
+        f'__version__ = "{init_version}"\n', encoding="utf-8"
+    )
+    (cwd / "dsh-plugin" / "package.json").write_text(
+        f'{{"name": "@hugoxk/janus-dsh", "version": "{package_version}"}}\n',
+        encoding="utf-8",
+    )
+    (cwd / "dsh-plugin" / "package-lock.json").write_text(
+        f'{{"version": "{lock_version}", '
+        f'"packages": {{"": {{"version": "{lock_version}"}}}}}}\n',
+        encoding="utf-8",
+    )
+    (cwd / "CHANGELOG.md").write_text(
+        changelog_text
+        if changelog_text is not None
+        else (
+            "# Changelog\n\n## [Unreleased]\n\n"
+            f"## [{WEEKLY_VERSION}]\n\n- Release v{WEEKLY_VERSION}.\n"
+        ),
+        encoding="utf-8",
+    )
+    shutil.copy(ROOT / "scripts" / "release.py", cwd / "scripts" / "release.py")
     bin_dir = tmp_path / "bin"
     _shim(bin_dir, "gh", WEEKLY_GH)
     _shim(bin_dir, "git", WEEKLY_GIT)
     _shim(bin_dir, "sleep", SLEEP_SHIM)
+    _shim(bin_dir, "python3", PYTHON_SHIM)
     gh_log = tmp_path / "gh.log"
     git_log = tmp_path / "git.log"
     sleep_log = tmp_path / "sleep.log"
+    py_log = tmp_path / "py.log"
     env = {
         **_base_env(tmp_path, bin_dir),
         "GITHUB_SHA": HEAD,
@@ -1245,6 +1276,8 @@ def _run_weekly_job(
         "FAKE_GH_LOG": str(gh_log),
         "FAKE_GIT_LOG": str(git_log),
         "FAKE_SLEEP_LOG": str(sleep_log),
+        "FAKE_PY_LOG": str(py_log),
+        "REAL_PYTHON": sys.executable,
         "FAKE_TAG_EXISTS": "1" if tag_exists else "0",
         "FAKE_CI_STATE": ci_state,
         "FAKE_CI_EXIT": str(ci_exit),
@@ -1259,7 +1292,7 @@ def _run_weekly_job(
         text=True,
         check=False,
     )
-    return completed, gh_log, git_log, sleep_log
+    return completed, gh_log, git_log, sleep_log, py_log
 
 
 def _lines(path: Path) -> list[str]:
@@ -1273,7 +1306,7 @@ def test_the_weekly_release_executed_tag_scripts_start_with_shell_strictness() -
 
 @REQUIRES_BASH
 def test_weekly_release_tag_skips_a_push_that_changed_no_version_file(tmp_path: Path) -> None:
-    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(
         tmp_path, "tag", changed_version=False
     )
     output = completed.stdout + completed.stderr
@@ -1286,6 +1319,7 @@ def test_weekly_release_tag_skips_a_push_that_changed_no_version_file(tmp_path: 
         "core/janus/__init__.py dsh-plugin/package.json dsh-plugin/package-lock.json"
     ]
     assert _lines(sleep_log) == []
+    assert _lines(py_log) == []
 
 
 @REQUIRES_BASH
@@ -1293,7 +1327,7 @@ def test_weekly_release_tag_skips_a_push_that_changed_no_version_file(tmp_path: 
 def test_weekly_release_tags_pushes_and_dispatches_on_green_ci(
     tmp_path: Path, job: str
 ) -> None:
-    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(
         tmp_path, job, changed_version=True, ci_state="completed success"
     )
     output = completed.stdout + completed.stderr
@@ -1308,12 +1342,16 @@ def test_weekly_release_tags_pushes_and_dispatches_on_green_ci(
     assert git_calls.count("tag -a v0.3.0 -m release v0.3.0") == 1, git_calls
     assert git_calls.count("push origin refs/tags/v0.3.0") == 1, git_calls
     assert _lines(sleep_log) == []
+    assert _lines(py_log) == [
+        "scripts/release.py --root . --expect-tag v0.3.0",
+        "scripts/release.py --root . --changelog-section 0.3.0",
+    ]
 
 
 @REQUIRES_BASH
 @pytest.mark.parametrize("job", WEEKLY_JOBS)
 def test_weekly_release_skips_an_existing_tag(tmp_path: Path, job: str) -> None:
-    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(
         tmp_path, job, tag_exists=True
     )
     output = completed.stdout + completed.stderr
@@ -1324,6 +1362,7 @@ def test_weekly_release_skips_an_existing_tag(tmp_path: Path, job: str) -> None:
     git_calls = _lines(git_log)
     assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)
     assert _lines(sleep_log) == []
+    assert _lines(py_log) == []
 
 
 @REQUIRES_BASH
@@ -1335,7 +1374,7 @@ def test_weekly_release_skips_an_existing_tag(tmp_path: Path, job: str) -> None:
 def test_weekly_release_refuses_red_ci_without_tagging(
     tmp_path: Path, job: str, conclusion: str
 ) -> None:
-    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(
         tmp_path, job, ci_state=conclusion
     )
     output = completed.stdout + completed.stderr
@@ -1357,7 +1396,7 @@ def test_weekly_release_refuses_red_ci_without_tagging(
 def test_weekly_release_waits_out_pending_ci_then_refuses(
     tmp_path: Path, job: str, state: str
 ) -> None:
-    completed, gh_log, git_log, sleep_log = _run_weekly_job(tmp_path, job, ci_state=state)
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(tmp_path, job, ci_state=state)
     output = completed.stdout + completed.stderr
 
     assert completed.returncode != 0, output
@@ -1372,7 +1411,7 @@ def test_weekly_release_waits_out_pending_ci_then_refuses(
 @REQUIRES_BASH
 @pytest.mark.parametrize("job", WEEKLY_JOBS)
 def test_weekly_release_refuses_a_missing_ci_run(tmp_path: Path, job: str) -> None:
-    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(
         tmp_path, job, ci_exit=1, ci_state=""
     )
     output = completed.stdout + completed.stderr
@@ -1383,6 +1422,90 @@ def test_weekly_release_refuses_a_missing_ci_run(tmp_path: Path, job: str) -> No
     assert not any(call.startswith("workflow run ") for call in _lines(gh_log))
     git_calls = _lines(git_log)
     assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)
+
+
+# --- #1023: validate versions and changelog before weekly-release tags -------
+
+
+def _error_annotations(output: str) -> list[str]:
+    return [line for line in output.splitlines() if line.startswith("::error::")]
+
+
+def _assert_refused_before_ci(
+    completed,
+    output: str,
+    gh_log: Path,
+    git_log: Path,
+    sleep_log: Path,
+) -> None:
+    assert completed.returncode != 0, output
+    assert _error_annotations(output), output
+    # The only gh call is the existing-tag probe: no CI poll and no dispatch.
+    assert _lines(gh_log) == ["api repos/HugoXK/janus/git/ref/tags/v0.3.0"]
+    assert not any(call.startswith("workflow run ") for call in _lines(gh_log))
+    git_calls = _lines(git_log)
+    assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)
+    assert _lines(sleep_log) == []
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("job", WEEKLY_JOBS)
+@pytest.mark.parametrize(
+    ("version_field", "bad_version"),
+    [
+        ("init_version", "0.2.9"),
+        ("package_version", "0.2.9"),
+        ("lock_version", "0.2.9"),
+    ],
+    ids=["core-init", "package-json", "package-lock"],
+)
+def test_weekly_release_refuses_mismatched_version_files_before_tagging(
+    tmp_path: Path, job: str, version_field: str, bad_version: str
+) -> None:
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(
+        tmp_path, job, **{version_field: bad_version}
+    )
+    output = completed.stdout + completed.stderr
+
+    _assert_refused_before_ci(completed, output, gh_log, git_log, sleep_log)
+    annotations = _error_annotations(output)
+    assert any(
+        "version mismatch" in line and bad_version in line for line in annotations
+    ), output
+    assert _lines(py_log) == ["scripts/release.py --root . --expect-tag v0.3.0"]
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("job", WEEKLY_JOBS)
+@pytest.mark.parametrize(
+    ("changelog_text", "defect"),
+    [
+        (
+            "# Changelog\n\n## [Unreleased]\n\n- Unreleased.\n",
+            "has no ## [0.3.0] section",
+        ),
+        (
+            "# Changelog\n\n## [0.3.0]\n\n## [0.2.0]\n\n- Older.\n",
+            "has an empty ## [0.3.0] section",
+        ),
+    ],
+    ids=["missing-section", "heading-only-empty"],
+)
+def test_weekly_release_refuses_a_missing_or_empty_changelog_section_before_tagging(
+    tmp_path: Path, job: str, changelog_text: str, defect: str
+) -> None:
+    completed, gh_log, git_log, sleep_log, py_log = _run_weekly_job(
+        tmp_path, job, changelog_text=changelog_text
+    )
+    output = completed.stdout + completed.stderr
+
+    _assert_refused_before_ci(completed, output, gh_log, git_log, sleep_log)
+    annotations = _error_annotations(output)
+    assert any(defect in line for line in annotations), output
+    assert _lines(py_log) == [
+        "scripts/release.py --root . --expect-tag v0.3.0",
+        "scripts/release.py --root . --changelog-section 0.3.0",
+    ]
 
 
 # --- #1026: execute publish-image platform and demo shell steps -------------

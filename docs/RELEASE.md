@@ -289,7 +289,11 @@ repository-level secret any workflow can read.
    commit is green: the gate reads the check run left by that commit's `main`
    CI and refuses a missing, unfinished or red run, so tag a commit whose `main`
    CI has finished green. The gate also compares the tag commit with `main` and
-   refuses `diverged`/`behind`, so a tag on unmerged code cannot release.
+   refuses `diverged`/`behind`, so a tag on unmerged code cannot release. The
+   weekly-release `first` and `tag` jobs run the same checks
+   (`release.py --expect-tag v<version>` and `--changelog-section <version>`)
+   before tagging, so a release PR with disagreeing version files or a
+   missing/empty `## [X]` section fails in seconds and pushes no tag.
 2. `JANUS_RELEASE_KEY` exists in the `release` environment (the `sign` job exits
    `2` without it, before anything is uploaded).
 3. Push the annotated tag `v<version>` (or dispatch the workflow with
@@ -311,6 +315,7 @@ repository-level secret any workflow can read.
 | Check | Where | Fails when |
 | --- | --- | --- |
 | tag matches every version file | `gate` job | any of the four files disagrees |
+| weekly release validates version files and changelog before tagging | weekly-release `first`/`tag` jobs | any of the four version files disagrees, or the `## [X]` section is missing/empty |
 | the wrong tag is refused | `gate` job (dry run) | `release.py` accepts `0.0.0-not-a-release` |
 | `tests-ok` is green on the tag commit | `gate` job | the run is missing, not completed, or its conclusion is not `success` |
 | the tag commit is reachable from `main` | `gate` job | `compare` with `main` reports `diverged`/`behind`, or the API call fails |
