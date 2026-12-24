@@ -237,6 +237,28 @@ def test_absent_version_section_exits_2_and_writes_no_output(tmp_path: Path) -> 
     assert not out.exists()
 
 
+@pytest.mark.parametrize(
+    "changelog_text",
+    [
+        "# Changelog\n\n## [0.3.0]\n",
+        "# Changelog\n\n## [0.3.0]\n\n  \n",
+        "# Changelog\n\n## [0.3.0]\n\n## [0.2.0]\n\n- old.\n",
+    ],
+    ids=["heading-only", "whitespace-only", "next-heading"],
+)
+def test_empty_version_section_exits_2_and_writes_no_output(
+    tmp_path: Path, changelog_text: str
+) -> None:
+    dist, changelog, out = _tree(tmp_path)
+    changelog.write_text(changelog_text, encoding="utf-8")
+
+    result = _run(*_cli_args(dist, changelog, out))
+
+    assert result.returncode == 2
+    assert "empty ## [0.3.0] section" in result.stderr
+    assert not out.exists()
+
+
 def test_invalid_tag_exits_2_and_writes_no_output(tmp_path: Path) -> None:
     dist, changelog, out = _tree(tmp_path)
 
@@ -661,6 +683,83 @@ def test_assets_dir_rejects_a_malformed_manifest(tmp_path: Path, kind: str, expe
     assert result.returncode == 2
     assert "release notes failed" in result.stderr
     assert expected in result.stderr and named in result.stderr and not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("missing-version", "manifest_version"),
+        ("unsupported-version", "manifest_version"),
+        ("missing-sbom", "sbom"),
+        ("bad-sbom-path", "sbom.path"),
+        ("bad-sbom-digest", "sbom.sha256"),
+        ("missing-versions", "versions"),
+        ("bad-tag", "versions.tag"),
+    ],
+)
+def test_assets_dir_rejects_malformed_manifest_top_level(
+    tmp_path: Path, kind: str, expected: str
+) -> None:
+    _, changelog, out = _tree(tmp_path)
+    assets = _flat_assets(tmp_path)
+    manifest = assets / "MANIFEST.json"
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    if kind == "missing-version":
+        payload.pop("manifest_version")
+    elif kind == "unsupported-version":
+        payload["manifest_version"] = 2
+    elif kind == "missing-sbom":
+        payload.pop("sbom")
+    elif kind == "bad-sbom-path":
+        payload["sbom"]["path"] = "OTHER.json"
+    elif kind == "bad-sbom-digest":
+        payload["sbom"]["sha256"] = "z" * 64
+    elif kind == "missing-versions":
+        payload.pop("versions")
+    elif kind == "bad-tag":
+        payload["versions"]["tag"] = "0.3.0"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = _asset_run(assets, changelog, out)
+
+    assert result.returncode == 2
+    assert "release notes failed" in result.stderr
+    assert expected in result.stderr and "MANIFEST.json" in result.stderr
+    assert not out.exists()
+
+
+def test_assets_dir_refuses_a_manifest_tag_that_disagrees_with_the_cli_tag(
+    tmp_path: Path,
+) -> None:
+    _, changelog, out = _tree(tmp_path)
+    assets = _flat_assets(tmp_path)
+    manifest = assets / "MANIFEST.json"
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["versions"]["tag"] = "v0.2.0"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = _asset_run(assets, changelog, out)
+
+    assert result.returncode == 2
+    assert "versions.tag" in result.stderr
+    assert "does not match --tag" in result.stderr
+    assert "v0.2.0" in result.stderr and TAG in result.stderr
+    assert not out.exists()
+
+
+def test_assets_dir_refuses_an_sbom_top_level_digest_mismatch(tmp_path: Path) -> None:
+    _, changelog, out = _tree(tmp_path)
+    assets = _flat_assets(tmp_path)
+    manifest = assets / "MANIFEST.json"
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["sbom"]["sha256"] = _sha256(b"different sbom bytes")
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = _asset_run(assets, changelog, out)
+
+    assert result.returncode == 2
+    assert "sbom mismatch" in result.stderr and "SBOM.json" in result.stderr
+    assert not out.exists()
 
 
 def test_assets_dir_wraps_invalid_tag_in_release_notes_error(tmp_path: Path) -> None:

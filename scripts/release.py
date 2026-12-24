@@ -211,6 +211,8 @@ def changelog_section_from_path(path: Path, version: str) -> str:
     )
     while end > start + 1 and not lines[end - 1].strip():
         end -= 1
+    if not any(line.strip() for line in lines[start + 1 : end]):
+        raise ValueError(f"{path} has an empty {heading} section")
     return "\n".join(lines[start:end])
 
 
@@ -351,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
             print(changelog_section(root, args.changelog_section))
         except ValueError as exc:
             print(f"changelog section failed: {exc}", file=sys.stderr)
-            return 1
+            return 2
         return 0
     # Staging only moves files, so it runs before the version check rather than
     # depending on the version files being present.

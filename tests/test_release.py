@@ -193,14 +193,14 @@ def test_changelog_section_selects_the_release_section(tmp_path, capsys) -> None
     assert "Release v0.1.0" in out
     assert "## [Unreleased]" not in out
 
-    assert main(["--root", str(root), "--changelog-section", "9.9.9"]) == 1
+    assert main(["--root", str(root), "--changelog-section", "9.9.9"]) == 2
     assert "has no ## [9.9.9] section" in capsys.readouterr().err
 
 
 def test_changelog_section_without_a_changelog_file_fails(tmp_path, capsys) -> None:
     root = _root(tmp_path)
 
-    assert main(["--root", str(root), "--changelog-section", "0.1.0"]) == 1
+    assert main(["--root", str(root), "--changelog-section", "0.1.0"]) == 2
     assert "CHANGELOG.md" in capsys.readouterr().err
 
 
@@ -299,3 +299,27 @@ def test_pypi_claims_refuses_write_and_bump_without_touching_files(
 
     assert "cannot be combined" in capsys.readouterr().err
     assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize(
+    ("changelog", "expected"),
+    [
+        ("# Changelog\n\n## [0.3.0]\n", "empty ## [0.3.0] section"),
+        ("# Changelog\n\n## [0.3.0]\n\n   \n\t\n", "empty ## [0.3.0] section"),
+        (
+            "# Changelog\n\n## [0.3.0]\n\n## [0.2.0]\n\n- old.\n",
+            "empty ## [0.3.0] section",
+        ),
+    ],
+    ids=["heading-only", "whitespace-only", "next-heading"],
+)
+def test_changelog_section_refuses_an_empty_release_section(
+    tmp_path, capsys, changelog: str, expected: str
+) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+
+    assert main(["--root", str(root), "--changelog-section", "0.3.0"]) == 2
+    err = capsys.readouterr().err
+    assert "changelog section failed" in err
+    assert expected in err

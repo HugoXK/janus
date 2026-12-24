@@ -31,8 +31,13 @@ from typing import Any
 
 MANIFEST_NAME = "MANIFEST.json"
 SIGNATURE_NAME = "MANIFEST.sig"
+SBOM_NAME = "SBOM.json"
+MANIFEST_VERSION = 1
 SELF_VERIFIED = (MANIFEST_NAME, SIGNATURE_NAME)
 _SHA256_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_TAG_PATTERN = re.compile(
+    r"^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$"
+)
 _PYTHON_ARTIFACT_SUFFIXES = (".whl", ".tar.gz")
 
 
@@ -74,9 +79,54 @@ def _valid_artifact_path(relative: str) -> bool:
     return False
 
 
-def _manifest_entries(payload: Any) -> tuple[dict[str, tuple[str, int]], str | None]:
+def _manifest_top_level_problem(payload: Any) -> str | None:
     if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
-        return {}, f"invalid manifest: {MANIFEST_NAME} has no artifacts list"
+        return f"invalid manifest: {MANIFEST_NAME} has no artifacts list"
+    version = payload.get("manifest_version")
+    if isinstance(version, bool) or version != MANIFEST_VERSION:
+        return (
+            f"invalid manifest: {MANIFEST_NAME} manifest_version must be "
+            f"{MANIFEST_VERSION}, got {version!r}"
+        )
+    sbom = payload.get("sbom")
+    if not isinstance(sbom, dict):
+        return f"invalid manifest: {MANIFEST_NAME} has no sbom object"
+    if sbom.get("path") != SBOM_NAME:
+        return (
+            f"invalid manifest: {MANIFEST_NAME} sbom.path must be "
+            f"{SBOM_NAME!r}, got {sbom.get('path')!r}"
+        )
+    sbom_sha = sbom.get("sha256")
+    if not isinstance(sbom_sha, str) or _SHA256_DIGEST.fullmatch(sbom_sha) is None:
+        return (
+            f"invalid manifest: {MANIFEST_NAME} sbom.sha256 must be a "
+            "lowercase 64-hex digest"
+        )
+    versions = payload.get("versions")
+    if not isinstance(versions, dict):
+        return f"invalid manifest: {MANIFEST_NAME} has no versions object"
+    tag = versions.get("tag")
+    if not isinstance(tag, str) or _TAG_PATTERN.fullmatch(tag) is None:
+        return (
+            f"invalid manifest: {MANIFEST_NAME} versions.tag must look like "
+            f"vX.Y.Z, got {tag!r}"
+        )
+    return None
+
+
+def _manifest_entries(
+    payload: Any, *, expected_tag: str | None = None
+) -> tuple[dict[str, tuple[str, int]], str | None]:
+    problem = _manifest_top_level_problem(payload)
+    if problem is not None:
+        return {}, problem
+    if expected_tag is not None:
+        tag = payload["versions"]["tag"]
+        if tag != expected_tag:
+            return {}, (
+                f"invalid manifest: {MANIFEST_NAME} versions.tag {tag!r} "
+                f"does not match --tag {expected_tag!r}"
+            )
     expected: dict[str, tuple[str, int]] = {}
     for index, entry in enumerate(payload["artifacts"]):
         if not isinstance(entry, dict):
@@ -173,6 +223,19 @@ def verify_upload(assets: Path, dist: Path) -> UploadCheck:
         if actual_sha != expected_sha:
             errors.append(
                 f"asset {name} sha256 mismatch: expected {expected_sha}, got {actual_sha}"
+            )
+
+    sbom_path = downloaded.get(SBOM_NAME)
+    if sbom_path is not None:
+        try:
+            actual_sbom, _ = _file_digest(sbom_path)
+        except OSError as exc:
+            return _input_error(f"could not read downloaded asset {SBOM_NAME}: {exc}")
+        declared_sbom = payload["sbom"]["sha256"]
+        if actual_sbom != declared_sbom:
+            errors.append(
+                f"sbom mismatch: {SBOM_NAME} (manifest sbom.sha256 "
+                f"{declared_sbom}, got {actual_sbom})"
             )
 
     ok = not errors
