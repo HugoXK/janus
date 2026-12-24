@@ -176,9 +176,9 @@ def check_release(payload: Any, tag: str | None = None, dist: Path | None = None
 def format_text(result: ReleaseCheck) -> str:
     if result.ok:
         return f"ok: release {result.tag} matches the expected asset set"
-    lines = [f"error: {message}" for message in result.errors]
-    lines.extend(f"missing: {name}" for name in result.missing)
-    lines.extend(f"unexpected: {name}" for name in result.unexpected)
+    lines = [f"::error::{message}" for message in result.errors]
+    lines.extend(f"::error::missing: {name}" for name in result.missing)
+    lines.extend(f"::error::unexpected: {name}" for name in result.unexpected)
     return "\n".join(lines)
 
 
