@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -18,17 +19,27 @@ from pathlib import Path
 try:  # imported as `scripts.release_notes` (tests, repo root on sys.path)
     from scripts.release import SEMVER, changelog_section_from_path
     from scripts.check_release_assets import expected_assets
+    from scripts.verify_release_upload import MANIFEST_NAME, SELF_VERIFIED, _manifest_entries
 except ImportError:  # executed as `python3 scripts/release_notes.py`
     from release import SEMVER, changelog_section_from_path
 
     expected_assets = __import__("check_release_assets").expected_assets
+    from verify_release_upload import MANIFEST_NAME, SELF_VERIFIED, _manifest_entries
 
 IMAGE = "ghcr.io/hugoxk/janus"
 CHUNK = 1024 * 1024
+_PYTHON_ARTIFACT_SUFFIXES = (".whl", ".tar.gz")
 
 
 class ReleaseNotesError(ValueError):
     """A missing or invalid release-notes input."""
+
+
+def _expected_assets(tag: str) -> tuple[str, ...]:
+    try:
+        return expected_assets(tag)
+    except ValueError as exc:
+        raise ReleaseNotesError(str(exc)) from exc
 
 
 def _tag_version(tag: str) -> str:
@@ -37,14 +48,20 @@ def _tag_version(tag: str) -> str:
     return tag[1:]
 
 
-def sha256_file(path: Path) -> str:
-    """Return the lowercase sha256 hex digest of a file."""
-
+def _file_digest(path: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
+    size = 0
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(CHUNK), b""):
             digest.update(block)
-    return digest.hexdigest()
+            size += len(block)
+    return digest.hexdigest(), size
+
+
+def sha256_file(path: Path) -> str:
+    """Return the lowercase sha256 hex digest of a file."""
+
+    return _file_digest(path)[0]
 
 
 def artifact_paths(dist: Path) -> list[Path]:
@@ -81,7 +98,7 @@ def artifact_paths(dist: Path) -> list[Path]:
 def assets_dir_entries(assets_dir: Path, tag: str) -> dict[str, Path]:
     """Validate a flat release-download directory and return its asset paths."""
 
-    expected = expected_assets(tag)
+    expected = _expected_assets(tag)
     if not assets_dir.exists():
         raise ReleaseNotesError(f"assets directory does not exist: {assets_dir}")
     if assets_dir.is_symlink() or not assets_dir.is_dir():
@@ -91,9 +108,6 @@ def assets_dir_entries(assets_dir: Path, tag: str) -> dict[str, Path]:
     except OSError as exc:
         raise ReleaseNotesError(f"could not read assets directory {assets_dir}: {exc}") from exc
     names = [entry.name for entry in entries]
-    duplicates = sorted({name for name in names if names.count(name) > 1})
-    if duplicates:
-        raise ReleaseNotesError(f"duplicate assets: {', '.join(duplicates)}")
     for entry in entries:
         if entry.is_symlink():
             raise ReleaseNotesError(f"assets directory contains a symlink: {entry}")
@@ -109,16 +123,59 @@ def assets_dir_entries(assets_dir: Path, tag: str) -> dict[str, Path]:
     return {entry.name: entry for entry in entries}
 
 
+def _verify_manifest_assets(entries: dict[str, Path], expected: tuple[str, ...]) -> None:
+    """Verify manifest-listed downloaded assets against the downloaded MANIFEST.json."""
+
+    manifest_path = entries[MANIFEST_NAME]
+    try:
+        raw = manifest_path.read_bytes()
+    except OSError as exc:
+        raise ReleaseNotesError(f"could not read downloaded asset {MANIFEST_NAME}: {exc}") from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise ReleaseNotesError(f"invalid manifest at {manifest_path}: not UTF-8 ({exc})") from exc
+    except json.JSONDecodeError as exc:
+        raise ReleaseNotesError(f"invalid manifest JSON at {manifest_path}: {exc}") from exc
+    manifest, problem = _manifest_entries(payload)
+    if problem is not None:
+        raise ReleaseNotesError(problem)
+    for name in SELF_VERIFIED:
+        if name in manifest:
+            raise ReleaseNotesError(f"invalid manifest: artifact {name!r} is also a self-verified file")
+    listed = set(expected) - set(SELF_VERIFIED)
+    unexpected = sorted(set(manifest) - listed)
+    if unexpected:
+        raise ReleaseNotesError(f"invalid manifest: unexpected artifact {', '.join(unexpected)}")
+    missing = sorted(listed - set(manifest))
+    if missing:
+        raise ReleaseNotesError(f"invalid manifest: missing artifact {', '.join(missing)}")
+    errors: list[str] = []
+    for name in sorted(listed):
+        expected_sha, expected_size = manifest[name]
+        try:
+            actual_sha, actual_size = _file_digest(entries[name])
+        except OSError as exc:
+            raise ReleaseNotesError(f"could not read downloaded asset {name}: {exc}") from exc
+        if actual_size != expected_size:
+            errors.append(f"asset {name} bytes mismatch: expected {expected_size}, got {actual_size}")
+        if actual_sha != expected_sha:
+            errors.append(f"asset {name} sha256 mismatch: expected {expected_sha}, got {actual_sha}")
+    if errors:
+        raise ReleaseNotesError("; ".join(errors))
+
+
 def render_release_notes_from_assets(assets_dir: Path, tag: str, changelog: Path) -> str:
     """Render notes from the flat assets of `gh release download <tag>`."""
 
     entries = assets_dir_entries(assets_dir, tag)
-    expected = expected_assets(tag)
+    expected = _expected_assets(tag)
+    _verify_manifest_assets(entries, expected)
     with tempfile.TemporaryDirectory(prefix="janus-release-notes-") as tmp:
         dist = Path(tmp)
         (dist / "python").mkdir()
         for name, path in entries.items():
-            target = dist / ("python" if name in expected[:2] else "") / name
+            target = dist / ("python" if name.endswith(_PYTHON_ARTIFACT_SUFFIXES) else "") / name
             try:
                 target.write_bytes(path.read_bytes())
             except OSError as exc:

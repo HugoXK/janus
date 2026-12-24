@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -50,18 +51,32 @@ SECTION_030 = "\n".join(
     ]
 )
 
-ARTIFACTS = {
-    "dist/MANIFEST.json": b'{"version": "0.3.0"}\n',
-    "dist/MANIFEST.sig": b'{"digest": "deadbeef"}\n',
-    "dist/SBOM.json": b'{"spdxVersion": "SPDX-2.3"}\n',
-    "dist/hugoxk-janus-dsh-0.3.0.tgz": b"plugin tarball bytes",
-    "dist/python/janus_market-0.3.0-py3-none-any.whl": b"wheel bytes",
-    "dist/python/janus_market-0.3.0.tar.gz": b"sdist bytes",
-}
-
-
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+# The real v0.3.0 manifest lists these four artifacts (wheel and sdist under
+# python/, SBOM and tgz at the root) and neither MANIFEST.json nor MANIFEST.sig.
+_MANIFEST_ARTIFACTS = {
+    "SBOM.json": b'{"spdxVersion": "SPDX-2.3"}\n',
+    "hugoxk-janus-dsh-0.3.0.tgz": b"plugin tarball bytes",
+    "python/janus_market-0.3.0-py3-none-any.whl": b"wheel bytes",
+    "python/janus_market-0.3.0.tar.gz": b"sdist bytes",
+}
+_MANIFEST_PAYLOAD = {
+    "manifest_version": 1,
+    "sbom": {"path": "SBOM.json", "sha256": _sha256(_MANIFEST_ARTIFACTS["SBOM.json"])},
+    "versions": {"npm": "0.3.0", "python": "0.3.0", "schema": "6", "tag": "v0.3.0"},
+    "artifacts": [
+        {"bytes": len(data), "path": path, "sha256": _sha256(data)}
+        for path, data in sorted(_MANIFEST_ARTIFACTS.items())
+    ],
+}
+ARTIFACTS = {
+    "dist/MANIFEST.json": (json.dumps(_MANIFEST_PAYLOAD, indent=2, sort_keys=True) + "\n").encode(),
+    "dist/MANIFEST.sig": b'{"algorithm": "hmac-sha256", "key_id": "default"}\n',
+    **{f"dist/{path}": data for path, data in _MANIFEST_ARTIFACTS.items()},
+}
 
 
 def _tree(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -459,6 +474,7 @@ def test_the_script_is_stdlib_only_and_offline() -> None:
         "__future__",
         "argparse",
         "hashlib",
+        "json",
         "os",
         "pathlib",
         "re",
@@ -466,6 +482,7 @@ def test_the_script_is_stdlib_only_and_offline() -> None:
         "scripts",
         "sys",
         "tempfile",
+        "verify_release_upload",
     }
     assert "urllib" not in imported and "http" not in imported and "socket" not in imported
 
@@ -497,9 +514,11 @@ def _asset_run(
     )
 
 
-def test_assets_dir_matches_dist_and_is_deterministic(tmp_path: Path) -> None:
+def test_valid_assets_dir_is_byte_identical_to_dist_on_v0_3_0_assets(tmp_path: Path) -> None:
     dist, changelog, dist_out = _tree(tmp_path)
     assets = _flat_assets(tmp_path)
+    payload = json.loads((assets / "MANIFEST.json").read_text(encoding="utf-8"))
+    assert {entry["path"] for entry in payload["artifacts"]} == set(_MANIFEST_ARTIFACTS)
     first, second = tmp_path / "notes-1.md", tmp_path / "notes-2.md"
     assert _run(*_cli_args(dist, changelog, dist_out)).returncode == 0
     for out in (first, second):
@@ -581,3 +600,70 @@ def test_assets_dir_rejects_invalid_tag_and_dist_together(tmp_path: Path) -> Non
     assert "release notes failed" in invalid.stderr
     assert "not allowed with argument" in together.stderr
     assert not out.exists()
+
+@pytest.mark.parametrize(
+    ("asset", "mutation", "error"),
+    [
+        ("janus_market-0.3.0-py3-none-any.whl", "truncate", "bytes mismatch"),
+        ("janus_market-0.3.0-py3-none-any.whl", "swap", "sha256 mismatch"),
+        ("janus_market-0.3.0.tar.gz", "append", "bytes mismatch"),
+    ],
+)
+def test_assets_dir_verifies_downloaded_bytes(tmp_path: Path, asset: str, mutation: str, error: str) -> None:
+    _, changelog, out = _tree(tmp_path)
+    assets = _flat_assets(tmp_path)
+    path, data = assets / asset, (assets / asset).read_bytes()
+    path.write_bytes(
+        data[: len(data) // 2] if mutation == "truncate"
+        else bytes([data[0] ^ 1]) + data[1:] if mutation == "swap"
+        else data + b"extra"
+    )
+    result = _asset_run(assets, changelog, out)
+    assert result.returncode == 2
+    assert "release notes failed" in result.stderr and error in result.stderr
+    assert asset in result.stderr and not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected", "named"),
+    [
+        ("bad-json", "invalid manifest", "MANIFEST.json"),
+        ("bad-digest", "invalid sha256 digest", "SBOM.json"),
+        ("uppercase-digest", "invalid sha256 digest", "SBOM.json"),
+        ("unsafe-path", "invalid artifact path", "../../etc/passwd"),
+        ("names-manifest", "self-verified", "MANIFEST.json"),
+        ("names-signature", "self-verified", "MANIFEST.sig"),
+        ("omits-asset", "missing artifact", "SBOM.json"),
+    ],
+)
+def test_assets_dir_rejects_a_malformed_manifest(tmp_path: Path, kind: str, expected: str, named: str) -> None:
+    _, changelog, out = _tree(tmp_path)
+    assets = _flat_assets(tmp_path)
+    manifest = assets / "MANIFEST.json"
+    if kind == "bad-json":
+        manifest.write_bytes(b"{not json")
+    else:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        entry = payload["artifacts"][0]
+        if kind == "bad-digest":
+            entry["sha256"] = "z" * 64
+        elif kind == "uppercase-digest":
+            entry["sha256"] = entry["sha256"].upper()
+        elif kind == "unsafe-path":
+            entry["path"] = "../../etc/passwd"
+        elif kind.startswith("names-"):
+            name = "MANIFEST.sig" if kind == "names-signature" else "MANIFEST.json"
+            payload["artifacts"].append({"path": name, "sha256": _sha256(b"x"), "bytes": 1})
+        elif kind == "omits-asset":
+            payload["artifacts"].remove(entry)
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+    result = _asset_run(assets, changelog, out)
+    assert result.returncode == 2
+    assert "release notes failed" in result.stderr
+    assert expected in result.stderr and named in result.stderr and not out.exists()
+
+
+def test_assets_dir_wraps_invalid_tag_in_release_notes_error(tmp_path: Path) -> None:
+    assets = _flat_assets(tmp_path)
+    with pytest.raises(release_notes.ReleaseNotesError):
+        release_notes.assets_dir_entries(assets, "not-a-tag")
