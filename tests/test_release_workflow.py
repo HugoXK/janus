@@ -670,7 +670,15 @@ def _base_env(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
 
 REACHABILITY_STEP = "the tag commit must be reachable from main"
 MANIFEST_DOWNLOAD_STEP = "the uploaded release assets match MANIFEST.json"
+PUBLISH_IMAGE_PLATFORM_STEP = "both platforms are under the tag"
+PUBLISH_IMAGE_DEMO_STEP = "the published image runs the demo"
 SHELL_STRICTNESS = "set -euo pipefail"
+EXECUTED_STRICTNESS_STEPS = (
+    REACHABILITY_STEP,
+    MANIFEST_DOWNLOAD_STEP,
+    PUBLISH_IMAGE_PLATFORM_STEP,
+    PUBLISH_IMAGE_DEMO_STEP,
+)
 
 
 def _shell_strictness_problems(script: str) -> list[str]:
@@ -684,7 +692,7 @@ def _shell_strictness_problems(script: str) -> list[str]:
 
 def test_the_executed_step_scripts_start_with_shell_strictness() -> None:
     workflow = read(".github/workflows/release.yml")
-    for step in (REACHABILITY_STEP, MANIFEST_DOWNLOAD_STEP):
+    for step in EXECUTED_STRICTNESS_STEPS:
         script = _step_run_script(workflow, step)
         assert _shell_strictness_problems(script) == [], step
 
@@ -699,7 +707,7 @@ def test_each_shell_strictness_mutation_is_caught() -> None:
         "-o-pipefail-removed": "set -eu",
     }
     workflow = read(".github/workflows/release.yml")
-    for step in (REACHABILITY_STEP, MANIFEST_DOWNLOAD_STEP):
+    for step in EXECUTED_STRICTNESS_STEPS:
         script = _step_run_script(workflow, step)
         assert script.startswith(SHELL_STRICTNESS + "\n"), step
         rest = script[len(SHELL_STRICTNESS) + 1 :]
@@ -1381,3 +1389,175 @@ def test_weekly_release_refuses_a_missing_ci_run(tmp_path: Path, job: str) -> No
     assert not any(call.startswith("workflow run ") for call in _lines(gh_log))
     git_calls = _lines(git_log)
     assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)
+
+
+# --- #1026: execute publish-image platform and demo shell steps -------------
+
+FAKE_DOCKER = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  buildx)
+    if [ "$2" = "imagetools" ] && [ "$3" = "inspect" ] && [ $# -eq 4 ]; then
+      if [ "${FAKE_INSPECT_EXIT:-0}" != "0" ]; then
+        echo "inspect failed" >&2
+        exit "$FAKE_INSPECT_EXIT"
+      fi
+      printf '%s' "${FAKE_MANIFEST:-}"
+      exit 0
+    fi
+    ;;
+  run)
+    if [ "$2" = "--rm" ] && [ "$4" = "demo" ] && [ $# -eq 4 ]; then
+      if [ "${FAKE_RUN_EXIT:-0}" != "0" ]; then
+        echo "demo failed" >&2
+        exit "$FAKE_RUN_EXIT"
+      fi
+      printf '%s' "${FAKE_DEMO_OUTPUT:-}"
+      exit 0
+    fi
+    ;;
+esac
+echo "unexpected docker call: $*" >&2
+exit 1
+"""
+
+PUBLISH_IMAGE = "ghcr.io/hugoxk/janus:v0.3.0"
+GOOD_IMAGE_MANIFEST = """\
+Name: ghcr.io/hugoxk/janus:v0.3.0
+Manifests:
+  Platform: linux/amd64
+  Platform: linux/arm64
+"""
+
+
+def _publish_step_script(step: str, tmp_path: Path) -> tuple[str, Path]:
+    """Extract a publish-image step, redirecting its hardcoded /tmp outputs."""
+
+    scratch = tmp_path / "tmp"
+    scratch.mkdir(exist_ok=True)
+    script = _step_run_script(read(".github/workflows/release.yml"), step)
+    script = script.replace("/tmp/image-manifest.txt", str(scratch / "image-manifest.txt"))
+    return script.replace("/tmp/demo.txt", str(scratch / "demo.txt")), scratch
+
+
+def _run_publish_step(
+    tmp_path: Path,
+    step: str,
+    *,
+    manifest: str = "",
+    inspect_exit: int = 0,
+    demo_output: str = "",
+    run_exit: int = 0,
+):
+    script, scratch = _publish_step_script(step, tmp_path)
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "docker", FAKE_DOCKER)
+    log = tmp_path / "docker.log"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "IMAGE": "ghcr.io/hugoxk/janus",
+        "GITHUB_REF_NAME": "v0.3.0",
+        "FAKE_DOCKER_LOG": str(log),
+        "FAKE_MANIFEST": manifest,
+        "FAKE_INSPECT_EXIT": str(inspect_exit),
+        "FAKE_DEMO_OUTPUT": demo_output,
+        "FAKE_RUN_EXIT": str(run_exit),
+    }
+    completed = subprocess.run(
+        [BASH, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed, log, scratch
+
+
+@REQUIRES_BASH
+def test_the_publish_image_platform_step_accepts_both_platforms(tmp_path: Path) -> None:
+    completed, log, scratch = _run_publish_step(
+        tmp_path, PUBLISH_IMAGE_PLATFORM_STEP, manifest=GOOD_IMAGE_MANIFEST
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(log) == [f"buildx imagetools inspect {PUBLISH_IMAGE}"]
+    assert (scratch / "image-manifest.txt").read_text(encoding="utf-8") == GOOD_IMAGE_MANIFEST
+    assert "Platform: linux/amd64" in completed.stdout
+    assert "Platform: linux/arm64" in completed.stdout
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            {"manifest": GOOD_IMAGE_MANIFEST.replace("linux/amd64", "linux/386")},
+            id="missing-amd64",
+        ),
+        pytest.param(
+            {"manifest": GOOD_IMAGE_MANIFEST.replace("linux/arm64", "linux/386")},
+            id="missing-arm64",
+        ),
+        pytest.param(
+            {"manifest": GOOD_IMAGE_MANIFEST, "inspect_exit": 1},
+            id="inspect-failed",
+        ),
+    ],
+)
+def test_the_publish_image_platform_step_refuses_a_bad_image(
+    tmp_path: Path, case: dict[str, object]
+) -> None:
+    completed, log, _scratch = _run_publish_step(
+        tmp_path, PUBLISH_IMAGE_PLATFORM_STEP, **case
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert _lines(log) == [f"buildx imagetools inspect {PUBLISH_IMAGE}"]
+    if case.get("inspect_exit"):
+        assert "inspect failed" in output
+
+
+@REQUIRES_BASH
+def test_the_publish_image_demo_step_accepts_the_golden_header(tmp_path: Path) -> None:
+    completed, log, scratch = _run_publish_step(
+        tmp_path,
+        PUBLISH_IMAGE_DEMO_STEP,
+        demo_output="Janus demo\nsecond line\n",
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(log) == [f"run --rm {PUBLISH_IMAGE} demo"]
+    assert (scratch / "demo.txt").read_text(encoding="utf-8") == "Janus demo\nsecond line\n"
+    assert completed.stdout.startswith("Janus demo\n")
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            {"demo_output": "banner\nJanus demo\n"},
+            id="header-not-first-line",
+        ),
+        pytest.param({"demo_output": ""}, id="empty-output"),
+        pytest.param(
+            {"demo_output": "Janus demo\n", "run_exit": 1},
+            id="docker-run-failed",
+        ),
+    ],
+)
+def test_the_publish_image_demo_step_refuses_a_bad_run(
+    tmp_path: Path, case: dict[str, object]
+) -> None:
+    completed, log, _scratch = _run_publish_step(tmp_path, PUBLISH_IMAGE_DEMO_STEP, **case)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert _lines(log) == [f"run --rm {PUBLISH_IMAGE} demo"]
+    if case.get("run_exit"):
+        assert "demo failed" in output
