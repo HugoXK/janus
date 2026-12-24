@@ -341,6 +341,7 @@ def _release_upload_dirs(tmp_path: Path):
     manifest = {
         "manifest_version": 1,
         "sbom": {"path": "SBOM.json", "sha256": _sha256(sbom.read_bytes())},
+        "versions": {"tag": f"v{version}"},
         "artifacts": [
             {
                 "path": path.relative_to(dist).as_posix(),
@@ -469,6 +470,87 @@ def test_upload_verification_checks_manifest_and_signature_bytes(tmp_path: Path)
     assert any("MANIFEST.sig" in error for error in check.errors), check.errors
 
 
+def _rewrite_manifest_top_level(dist: Path, mutate) -> None:
+    import json
+
+    manifest_path = dist / "MANIFEST.json"
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    mutate(payload)
+    manifest_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def test_verify_upload_manifest_version_matches_release_sign() -> None:
+    """#1016: the stdlib-only copy must match janus.release_sign.MANIFEST_VERSION."""
+
+    from scripts import verify_release_upload
+    from janus.release_sign import MANIFEST_VERSION
+
+    assert verify_release_upload.MANIFEST_VERSION == MANIFEST_VERSION
+
+
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [
+        ("missing-version", "manifest_version"),
+        ("unsupported-version", "manifest_version"),
+        ("missing-sbom", "sbom"),
+        ("bad-sbom-path", "sbom.path"),
+        ("bad-sbom-digest", "sbom.sha256"),
+        ("missing-versions", "versions"),
+        ("bad-tag", "versions.tag"),
+    ],
+)
+def test_upload_verification_rejects_malformed_manifest_top_level(
+    tmp_path: Path, kind: str, field: str
+) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+
+    def mutate(payload: dict) -> None:
+        if kind == "missing-version":
+            payload.pop("manifest_version")
+        elif kind == "unsupported-version":
+            payload["manifest_version"] = 2
+        elif kind == "missing-sbom":
+            payload.pop("sbom")
+        elif kind == "bad-sbom-path":
+            payload["sbom"]["path"] = "OTHER.json"
+        elif kind == "bad-sbom-digest":
+            payload["sbom"]["sha256"] = "z" * 64
+        elif kind == "missing-versions":
+            payload.pop("versions")
+        elif kind == "bad-tag":
+            payload["versions"]["tag"] = "0.3.0"
+
+    _rewrite_manifest_top_level(dist, mutate)
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 2
+    assert any("invalid manifest" in error and field in error for error in check.errors), check.errors
+
+
+def test_upload_verification_reports_a_top_level_sbom_mismatch(tmp_path: Path) -> None:
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+
+    def mutate(payload: dict) -> None:
+        payload["sbom"]["sha256"] = _sha256(b"different sbom bytes")
+
+    _rewrite_manifest_top_level(dist, mutate)
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 1
+    assert any("sbom mismatch" in error and "SBOM.json" in error for error in check.errors), check.errors
+
+
 def test_upload_verification_exits_2_when_the_manifest_is_missing(tmp_path: Path) -> None:
     from scripts.verify_release_upload import verify_upload
 
@@ -550,9 +632,12 @@ def _step_run_script(workflow: str, step_name: str) -> str:
     step = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step_name}")
     step_indent = len(lines[step]) - len(lines[step].lstrip())
     end = next(
-        i
-        for i in range(step + 1, len(lines))
-        if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= step_indent
+        (
+            i
+            for i in range(step + 1, len(lines))
+            if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= step_indent
+        ),
+        len(lines),
     )
     run = next(i for i in range(step + 1, end) if lines[i].strip() == "run: |")
     run_indent = len(lines[run]) - len(lines[run].lstrip())
@@ -832,9 +917,13 @@ def test_upload_verification_rejects_malformed_manifest_digests(
         "a/../b",
         "python/../x",
         "python\\evil.whl",
+        "python\\evil.tgz",
         "nested/extra.tgz",
+        "nested/x.whl",
         "janus_market-0.3.0-py3-none-any.whl",
         "python/SBOM.json",
+        ".",
+        "..",
     ],
     ids=[
         "parent-traversal",
@@ -842,9 +931,13 @@ def test_upload_verification_rejects_malformed_manifest_digests(
         "dot-dot",
         "python-dot-dot",
         "backslash",
+        "backslash-tgz",
         "unexpected-nested",
+        "nested-wheel",
         "wheel-at-root",
         "other-artifact-under-python",
+        "bare-dot",
+        "bare-dot-dot",
     ],
 )
 def test_upload_verification_rejects_unsafe_or_unexpected_manifest_paths(
@@ -867,23 +960,45 @@ def test_upload_verification_rejects_unsafe_or_unexpected_manifest_paths(
     assert not any("missing asset" in error for error in check.errors), check.errors
 
 
-def test_upload_verification_cli_exits_2_for_a_malformed_manifest(tmp_path: Path) -> None:
-    """#1007: the CLI maps a malformed digest/path to exit 2 and names the path."""
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        (
+            {"path": "../../etc/passwd"},
+            "error: invalid manifest: ../../etc/passwd has an invalid artifact path",
+        ),
+        (
+            {"sha256": "z" * 64},
+            "error: invalid manifest: python/janus_market-0.3.0-py3-none-any.whl has an invalid sha256 digest",
+        ),
+    ],
+    ids=["malformed-path", "malformed-digest"],
+)
+def test_upload_verification_cli_exits_2_for_a_malformed_manifest(
+    tmp_path: Path, changes: dict, expected: str
+) -> None:
+    """#1007/#1019: the CLI maps malformed manifest input to exit 2 on stderr."""
 
     import subprocess
 
     dist, assets = _release_upload_dirs(tmp_path)
-    artifact = "janus_market-0.3.0-py3-none-any.whl"
-    _rewrite_manifest_artifact(dist, path="../../etc/passwd")
+    _rewrite_manifest_artifact(dist, **changes)
     script = ROOT / "scripts" / "verify_release_upload.py"
     args = [sys.executable, str(script), "--dist", str(dist), "--assets", str(assets)]
 
     completed = subprocess.run(args, capture_output=True, text=True, check=False)
 
     assert completed.returncode == 2, completed.stderr
-    assert "invalid manifest" in completed.stderr
-    assert "../../etc/passwd" in completed.stderr
-    assert artifact not in completed.stdout
+    assert completed.stderr.strip() == expected
+    assert completed.stdout == ""
+
+
+def test_verify_release_upload_script_is_executable() -> None:
+    """#1019: mode 100755 is restored so ./scripts/verify_release_upload.py runs."""
+
+    script = ROOT / "scripts" / "verify_release_upload.py"
+    assert os.access(script, os.X_OK)
+    assert script.stat().st_mode & 0o111
 
 
 # --- #1013: execute the documented offline release-notes recovery chain ------
@@ -1032,3 +1147,237 @@ def test_a_tampered_downloaded_asset_is_refused_before_gh_release_edit(
     assert not edited.exists()
     assert not (cwd / "release-notes.md").exists()
     assert len(py_log.read_text().splitlines()) == 1
+
+
+# --- #1018: execute weekly-release.yml tag/first shell steps ----------------
+
+WEEKLY_BEFORE = "1111111111111111111111111111111111111111"
+WEEKLY_VERSION = "0.3.0"
+WEEKLY_JOBS = ("tag", "first")
+WEEKLY_GH = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+if [ "$1" = "api" ]; then
+  case "$2" in
+    */git/ref/tags/*)
+      if [ "${FAKE_TAG_EXISTS:-0}" = "1" ]; then exit 0; fi
+      exit 1
+      ;;
+    */actions/workflows/ci.yml/runs*)
+      if [ "${FAKE_CI_EXIT:-0}" != "0" ]; then exit "$FAKE_CI_EXIT"; fi
+      printf '%s\\n' "${FAKE_CI_STATE:-}"
+      exit 0
+      ;;
+  esac
+fi
+if [ "$1" = "workflow" ] && [ "$2" = "run" ] && [ "$3" = "release.yml" ]; then
+  exit "${FAKE_DISPATCH_EXIT:-0}"
+fi
+echo "unexpected gh call: $*" >&2
+exit 1
+"""
+
+WEEKLY_GIT = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GIT_LOG"
+case "$1" in
+  diff)
+    if [ "${FAKE_GIT_CHANGED_FILES:-0}" = "1" ]; then
+      printf '%s\\n' "pyproject.toml"
+    fi
+    exit 0
+    ;;
+  config) exit 0 ;;
+  tag|push) exit 0 ;;
+  *)
+    echo "unexpected git call: $*" >&2
+    exit 1
+    ;;
+esac
+"""
+
+SLEEP_SHIM = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_SLEEP_LOG"
+exit 0
+"""
+
+
+def _weekly_script(job: str) -> str:
+    block = job_blocks(read(".github/workflows/weekly-release.yml"))[job]
+    script = _step_run_script(block, "Tag")
+    return (
+        script.replace("${{ github.event.before }}", WEEKLY_BEFORE)
+        .replace("${{ github.sha }}", HEAD)
+        .replace("${{ needs.plan.outputs.version }}", WEEKLY_VERSION)
+    )
+
+
+def _run_weekly_job(
+    tmp_path: Path,
+    job: str = "tag",
+    *,
+    changed_version: bool = True,
+    tag_exists: bool = False,
+    ci_state: str = "completed success",
+    ci_exit: int = 0,
+    dispatch_exit: int = 0,
+):
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    (cwd / "pyproject.toml").write_text(
+        f'[project]\nname = "janus-market"\nversion = "{WEEKLY_VERSION}"\n',
+        encoding="utf-8",
+    )
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "gh", WEEKLY_GH)
+    _shim(bin_dir, "git", WEEKLY_GIT)
+    _shim(bin_dir, "sleep", SLEEP_SHIM)
+    gh_log = tmp_path / "gh.log"
+    git_log = tmp_path / "git.log"
+    sleep_log = tmp_path / "sleep.log"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "GITHUB_SHA": HEAD,
+        "REPO": "HugoXK/janus",
+        "FAKE_GH_LOG": str(gh_log),
+        "FAKE_GIT_LOG": str(git_log),
+        "FAKE_SLEEP_LOG": str(sleep_log),
+        "FAKE_TAG_EXISTS": "1" if tag_exists else "0",
+        "FAKE_CI_STATE": ci_state,
+        "FAKE_CI_EXIT": str(ci_exit),
+        "FAKE_DISPATCH_EXIT": str(dispatch_exit),
+        "FAKE_GIT_CHANGED_FILES": "1" if changed_version else "0",
+    }
+    completed = subprocess.run(
+        [BASH, "-c", _weekly_script(job)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed, gh_log, git_log, sleep_log
+
+
+def _lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def test_the_weekly_release_executed_tag_scripts_start_with_shell_strictness() -> None:
+    for job in WEEKLY_JOBS:
+        assert _shell_strictness_problems(_weekly_script(job)) == [], job
+
+
+@REQUIRES_BASH
+def test_weekly_release_tag_skips_a_push_that_changed_no_version_file(tmp_path: Path) -> None:
+    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+        tmp_path, "tag", changed_version=False
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert "did not change a version file" in output
+    assert _lines(gh_log) == []
+    assert _lines(git_log) == [
+        f"diff --name-only {WEEKLY_BEFORE} {HEAD} -- pyproject.toml "
+        "core/janus/__init__.py dsh-plugin/package.json dsh-plugin/package-lock.json"
+    ]
+    assert _lines(sleep_log) == []
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("job", WEEKLY_JOBS)
+def test_weekly_release_tags_pushes_and_dispatches_on_green_ci(
+    tmp_path: Path, job: str
+) -> None:
+    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+        tmp_path, job, changed_version=True, ci_state="completed success"
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    gh_calls = _lines(gh_log)
+    assert gh_calls[0] == "api repos/HugoXK/janus/git/ref/tags/v0.3.0"
+    assert len(gh_calls) == 3, gh_calls
+    assert "api repos/HugoXK/janus/actions/workflows/ci.yml/runs?head_sha=" in gh_calls[1]
+    assert gh_calls[2] == "workflow run release.yml --repo HugoXK/janus --ref v0.3.0"
+    git_calls = _lines(git_log)
+    assert git_calls.count("tag -a v0.3.0 -m release v0.3.0") == 1, git_calls
+    assert git_calls.count("push origin refs/tags/v0.3.0") == 1, git_calls
+    assert _lines(sleep_log) == []
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("job", WEEKLY_JOBS)
+def test_weekly_release_skips_an_existing_tag(tmp_path: Path, job: str) -> None:
+    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+        tmp_path, job, tag_exists=True
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert "already tagged; nothing to publish" in output
+    assert _lines(gh_log) == ["api repos/HugoXK/janus/git/ref/tags/v0.3.0"]
+    git_calls = _lines(git_log)
+    assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)
+    assert _lines(sleep_log) == []
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("job", WEEKLY_JOBS)
+@pytest.mark.parametrize(
+    "conclusion",
+    ["completed failure", "completed cancelled", "completed timed_out", "completed action_required"],
+)
+def test_weekly_release_refuses_red_ci_without_tagging(
+    tmp_path: Path, job: str, conclusion: str
+) -> None:
+    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+        tmp_path, job, ci_state=conclusion
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert f"CI on {HEAD} is {conclusion}" in output
+    assert "refusing to tag a red commit" in output
+    assert not any(call.startswith("workflow run ") for call in _lines(gh_log))
+    git_calls = _lines(git_log)
+    assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)
+    assert _lines(sleep_log) == []
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("job", WEEKLY_JOBS)
+@pytest.mark.parametrize(
+    "state", ["in_progress ", "completed pending"], ids=["unfinished", "completed-pending"]
+)
+def test_weekly_release_waits_out_pending_ci_then_refuses(
+    tmp_path: Path, job: str, state: str
+) -> None:
+    completed, gh_log, git_log, sleep_log = _run_weekly_job(tmp_path, job, ci_state=state)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "did not finish green within 15 minutes" in output
+    assert len(_lines(sleep_log)) == 60
+    assert set(_lines(sleep_log)) == {"15"}
+    assert not any(call.startswith("workflow run ") for call in _lines(gh_log))
+    git_calls = _lines(git_log)
+    assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("job", WEEKLY_JOBS)
+def test_weekly_release_refuses_a_missing_ci_run(tmp_path: Path, job: str) -> None:
+    completed, gh_log, git_log, sleep_log = _run_weekly_job(
+        tmp_path, job, ci_exit=1, ci_state=""
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "did not finish green within 15 minutes (last: none)" in output
+    assert len(_lines(sleep_log)) == 60
+    assert not any(call.startswith("workflow run ") for call in _lines(gh_log))
+    git_calls = _lines(git_log)
+    assert not any(call.startswith("tag ") or call.startswith("push ") for call in git_calls)

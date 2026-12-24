@@ -19,12 +19,22 @@ from pathlib import Path
 try:  # imported as `scripts.release_notes` (tests, repo root on sys.path)
     from scripts.release import SEMVER, changelog_section_from_path
     from scripts.check_release_assets import expected_assets
-    from scripts.verify_release_upload import MANIFEST_NAME, SELF_VERIFIED, _manifest_entries
+    from scripts.verify_release_upload import (
+        MANIFEST_NAME,
+        SBOM_NAME,
+        SELF_VERIFIED,
+        _manifest_entries,
+    )
 except ImportError:  # executed as `python3 scripts/release_notes.py`
     from release import SEMVER, changelog_section_from_path
 
     expected_assets = __import__("check_release_assets").expected_assets
-    from verify_release_upload import MANIFEST_NAME, SELF_VERIFIED, _manifest_entries
+    from verify_release_upload import (
+        MANIFEST_NAME,
+        SBOM_NAME,
+        SELF_VERIFIED,
+        _manifest_entries,
+    )
 
 IMAGE = "ghcr.io/hugoxk/janus"
 CHUNK = 1024 * 1024
@@ -123,7 +133,9 @@ def assets_dir_entries(assets_dir: Path, tag: str) -> dict[str, Path]:
     return {entry.name: entry for entry in entries}
 
 
-def _verify_manifest_assets(entries: dict[str, Path], expected: tuple[str, ...]) -> None:
+def _verify_manifest_assets(
+    entries: dict[str, Path], expected: tuple[str, ...], tag: str
+) -> None:
     """Verify manifest-listed downloaded assets against the downloaded MANIFEST.json."""
 
     manifest_path = entries[MANIFEST_NAME]
@@ -137,7 +149,7 @@ def _verify_manifest_assets(entries: dict[str, Path], expected: tuple[str, ...])
         raise ReleaseNotesError(f"invalid manifest at {manifest_path}: not UTF-8 ({exc})") from exc
     except json.JSONDecodeError as exc:
         raise ReleaseNotesError(f"invalid manifest JSON at {manifest_path}: {exc}") from exc
-    manifest, problem = _manifest_entries(payload)
+    manifest, problem = _manifest_entries(payload, expected_tag=tag)
     if problem is not None:
         raise ReleaseNotesError(problem)
     for name in SELF_VERIFIED:
@@ -161,6 +173,16 @@ def _verify_manifest_assets(entries: dict[str, Path], expected: tuple[str, ...])
             errors.append(f"asset {name} bytes mismatch: expected {expected_size}, got {actual_size}")
         if actual_sha != expected_sha:
             errors.append(f"asset {name} sha256 mismatch: expected {expected_sha}, got {actual_sha}")
+    try:
+        actual_sbom, _ = _file_digest(entries[SBOM_NAME])
+    except OSError as exc:
+        raise ReleaseNotesError(f"could not read downloaded asset {SBOM_NAME}: {exc}") from exc
+    declared_sbom = payload["sbom"]["sha256"]
+    if actual_sbom != declared_sbom:
+        errors.append(
+            f"sbom mismatch: {SBOM_NAME} (manifest sbom.sha256 "
+            f"{declared_sbom}, got {actual_sbom})"
+        )
     if errors:
         raise ReleaseNotesError("; ".join(errors))
 
@@ -170,7 +192,7 @@ def render_release_notes_from_assets(assets_dir: Path, tag: str, changelog: Path
 
     entries = assets_dir_entries(assets_dir, tag)
     expected = _expected_assets(tag)
-    _verify_manifest_assets(entries, expected)
+    _verify_manifest_assets(entries, expected, tag)
     with tempfile.TemporaryDirectory(prefix="janus-release-notes-") as tmp:
         dist = Path(tmp)
         (dist / "python").mkdir()

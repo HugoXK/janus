@@ -177,7 +177,10 @@ order is the failure containment:
    pass, and the same command with the deliberately wrong tag
    `0.0.0-not-a-release` must fail. The tag's `CHANGELOG.md` must also carry a
    `## [X]` section for the version (`--changelog-section`), so a release page
-   cannot publish without its change list. Nothing is pushed before this job is green,
+   cannot publish without its change list. The section must also be non-empty:
+   a heading followed only by blank lines is rejected (`--changelog-section`
+   exits `2`), and `scripts/release_notes.py` writes no output for it. Nothing
+   is pushed before this job is green,
    so a mismatched tag cannot produce a partial release. The refusing run is a
    dry-run proof kept in the workflow log, not a second release path. The job
    also reads the tag commit's `tests-ok` check run once
@@ -319,7 +322,7 @@ repository-level secret any workflow can read.
 | wheel sha256 in the notes | `publish-github` job | the digest table cannot be generated |
 | release notes rendered deterministically | `publish-github` job (`scripts/release_notes.py`) | `dist/` or the changelog section is missing, or two runs differ |
 | release assets and notes re-read after upload | `publish-github` job | fails when draft, asset set is incomplete or has unexpected names, or the digest table / `## [X]` heading is missing |
-| uploaded release assets match `MANIFEST.json` sha256 and byte counts | `publish-github` job (`scripts/verify_release_upload.py`) | a manifest entry is malformed (digest not 64 lowercase hex, or path not a root-level name / `python/<wheel\|sdist>`; exit `2`), a manifest entry is missing, a sha256 or byte count differs, or the release carries an unexpected extra asset |
+| uploaded release assets match `MANIFEST.json` sha256 and byte counts | `publish-github` job (`scripts/verify_release_upload.py`) | a manifest entry is malformed (digest not 64 lowercase hex, or path not a root-level name / `python/<wheel\|sdist>`; exit `2`), the manifest top level is malformed (`manifest_version` not `1`, bad `sbom.path`/64-hex `sbom.sha256`, or `versions.tag` not a `vX.Y.Z` tag; exit `2` naming the field), an entry or `SBOM.json` digest does not match the manifest (`sbom mismatch: SBOM.json`), a manifest entry is missing, a sha256 or byte count differs, or the release carries an unexpected extra asset |
 
 ### Check a published release's assets
 
@@ -357,7 +360,7 @@ basename, and the tag version's `## [<version>]` section parsed by the same
 code as `scripts/release.py --changelog-section`. It writes to stdout when
 `--out` is omitted, is byte-identical for the same inputs, and exits `2` with a
 clear message (writing no output file) when `dist/`, the changelog, or the
-version section is missing or unreadable.
+version section is missing or unreadable, or when that section is empty.
 
 `--assets-dir DIR` is the alternative to `--dist` for an already-published tag:
 it reads a flat directory as produced by `gh release download <tag>`, validates
@@ -367,7 +370,14 @@ entries exit `2` naming the asset), and verifies every manifest-listed asset's
 sha256 and byte count against the downloaded `MANIFEST.json` before rendering.
 `MANIFEST.json`/`MANIFEST.sig` follow the self-verified rules of
 `scripts/verify_release_upload.py` (not listed in their own manifest; naming
-either is malformed; both stay required expected assets). A malformed manifest
+either is malformed; both stay required expected assets). Both readers check
+the manifest's top level before comparing assets: `manifest_version` must be
+`1`, `sbom.path` must be `SBOM.json` with a 64-character lowercase hex
+`sbom.sha256`, and `versions.tag` must be a `vX.Y.Z` tag; a missing or
+malformed field exits `2` naming the field. `--assets-dir` also refuses a
+manifest whose `versions.tag` disagrees with `--tag`, and verifies the
+recorded `sbom.sha256` against the downloaded `SBOM.json` bytes (`sbom
+mismatch: SBOM.json`). A malformed manifest
 or a truncated, swapped, missing or extra asset exits `2` naming the asset,
 then the wheel and sdist are staged by suffix under `dist/python/` and the
 other four at the root of a temporary tree, and rendered through the same
