@@ -378,16 +378,26 @@ output on error.
 
 To rebuild the notes for an already-published tag (for example after a skipped
 or failed `publish-github` job left GitHub's auto-generated "What's Changed"
-body), check out the tag for `CHANGELOG.md`, download its six assets, and render
-in one command with no manual `dist/` staging (`gh release download` only
-fetches; the script itself never calls the network):
+body), check out the tag for `CHANGELOG.md`, download its six assets, verify the
+downloaded bytes before rendering, and render with no manual `dist/` staging
+(`gh release download` and `gh release edit` are the only network calls; the
+scripts themselves never call the network):
 
 ```sh
 gh release download <tag> --dir downloaded-assets
+python3 scripts/verify_release_upload.py --dist downloaded-assets --assets downloaded-assets
 python3 scripts/release_notes.py --assets-dir downloaded-assets --tag <tag> \
   --changelog CHANGELOG.md --out release-notes.md
 gh release edit <tag> --notes-file release-notes.md
 ```
+
+The `verify_release_upload.py` step uses the downloaded `MANIFEST.json` as the
+offline reference and checks each manifest-listed asset's sha256 and byte count
+and the six-asset set (passing the downloaded directory as both `--dist` and
+`--assets`; its signature is not re-checked here). A truncated, swapped,
+missing or extra asset exits non-zero naming the asset, and `--assets-dir`
+repeats the same byte verification before writing the notes, so
+`gh release edit` never runs with a wrong digest table.
 
 ## When a publish job fails
 
@@ -433,11 +443,12 @@ gh run rerun <run-id> --failed
 Never move, delete or re-tag `v0.3.0` to retry a publish: the tag and its commit
 are release evidence. If `publish-github` was skipped or failed and the release
 body carries neither the digest table nor the changelog section, rebuild the
-notes offline from the tag's downloaded assets with the one-command
-`scripts/release_notes.py --assets-dir` flow: `gh release download <tag> --dir
+notes offline from the tag's downloaded assets: `gh release download <tag> --dir
+downloaded-assets`, verify the downloaded bytes with `python3
+scripts/verify_release_upload.py --dist downloaded-assets --assets
 downloaded-assets`, then `python3 scripts/release_notes.py --assets-dir
 downloaded-assets --tag <tag> --changelog CHANGELOG.md --out release-notes.md`
-(the script never calls the network), and apply them with
+(the scripts never call the network), and apply them with
 `gh release edit <tag> --notes-file <file>` (see "Regenerate the release
 notes"). After the re-run, verify the release, the image and the PyPI version:
 
