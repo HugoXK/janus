@@ -666,12 +666,16 @@ REACHABILITY_STEP = "the tag commit must be reachable from main"
 MANIFEST_DOWNLOAD_STEP = "the uploaded release assets match MANIFEST.json"
 PUBLISH_IMAGE_PLATFORM_STEP = "both platforms are under the tag"
 PUBLISH_IMAGE_DEMO_STEP = "the published image runs the demo"
+WHEEL_INSTALL_STEP = "install the wheel in a clean container"
+DSH_INSTALL_STEP = "install the DSH plugin tarball in a clean container"
 SHELL_STRICTNESS = "set -euo pipefail"
 EXECUTED_STRICTNESS_STEPS = (
     REACHABILITY_STEP,
     MANIFEST_DOWNLOAD_STEP,
     PUBLISH_IMAGE_PLATFORM_STEP,
     PUBLISH_IMAGE_DEMO_STEP,
+    WHEEL_INSTALL_STEP,
+    DSH_INSTALL_STEP,
 )
 
 
@@ -1735,6 +1739,105 @@ def test_the_publish_image_helper_refuses_an_unredirected_tmp_path(
     monkeypatch.setattr(sys.modules[__name__], "read", leaky_read)
     with pytest.raises(AssertionError, match="/tmp/"):
         _publish_step_script(PUBLISH_IMAGE_DEMO_STEP, tmp_path)
+
+
+# --- #1040: execute the clean-container install shell steps -----------------
+
+FAKE_INSTALL_DOCKER = """\
+#!/usr/bin/env bash
+printf '%s\\0' "$@" > "$FAKE_DOCKER_ARGS"
+if [ "${FAKE_DOCKER_EXIT:-0}" != "0" ]; then
+  echo "docker failed" >&2
+  exit "$FAKE_DOCKER_EXIT"
+fi
+"""
+
+WHEEL_INSTALL_COMMAND = "pip install --no-cache-dir /dist/*.whl && janus --version"
+DSH_INSTALL_COMMANDS = [
+    "mkdir -p /app && cd /app && npm init -y > /dev/null 2>&1",
+    "npm install --no-save --legacy-peer-deps /dist/*.tgz > /dev/null 2>&1",
+    "test -f /app/node_modules/@hugoxk/janus-dsh/index.js",
+]
+
+
+def _run_clean_container_step(
+    tmp_path: Path, step: str, *, docker_exit: int = 0
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    script = _step_run_script(read(".github/workflows/release.yml"), step)
+    dist = tmp_path / "dist"
+    dist.mkdir(exist_ok=True)
+    (dist / "janus_market-0.3.0-py3-none-any.whl").write_bytes(b"wheel")
+    (dist / "hugoxk-janus-dsh-0.3.0.tgz").write_bytes(b"tarball")
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "docker", FAKE_INSTALL_DOCKER)
+    args_log = tmp_path / "docker-args.bin"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "FAKE_DOCKER_ARGS": str(args_log),
+        "FAKE_DOCKER_EXIT": str(docker_exit),
+    }
+    completed = subprocess.run(
+        [BASH, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    args = (
+        [part.decode("utf-8") for part in args_log.read_bytes().split(b"\0")[:-1]]
+        if args_log.exists()
+        else []
+    )
+    return completed, args
+
+
+@REQUIRES_BASH
+def test_the_wheel_clean_container_install_step_runs_the_pinned_image(tmp_path: Path) -> None:
+    completed, args = _run_clean_container_step(tmp_path, WHEEL_INSTALL_STEP)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert args == [
+        "run",
+        "--rm",
+        "-v",
+        f"{tmp_path}/dist:/dist:ro",
+        "python:3.12-slim",
+        "sh",
+        "-c",
+        WHEEL_INSTALL_COMMAND,
+    ]
+
+
+@REQUIRES_BASH
+def test_the_dsh_clean_container_install_step_runs_the_pinned_image(tmp_path: Path) -> None:
+    completed, args = _run_clean_container_step(tmp_path, DSH_INSTALL_STEP)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert args[:7] == [
+        "run",
+        "--rm",
+        "-v",
+        f"{tmp_path}/dist:/dist:ro",
+        "node:22-slim",
+        "sh",
+        "-c",
+    ], args
+    assert len(args) == 8, args
+    assert [line.strip() for line in args[7].strip().splitlines()] == DSH_INSTALL_COMMANDS
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("step", [WHEEL_INSTALL_STEP, DSH_INSTALL_STEP])
+def test_a_failed_clean_container_install_fails_the_step(tmp_path: Path, step: str) -> None:
+    completed, args = _run_clean_container_step(tmp_path, step, docker_exit=1)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert len(args) == 8, args
+    assert "docker failed" in output
 
 
 # --- #1029: execute report-pypi run-summary step ----------------------------
