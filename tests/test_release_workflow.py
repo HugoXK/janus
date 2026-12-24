@@ -671,6 +671,7 @@ DSH_INSTALL_STEP = "install the DSH plugin tarball in a clean container"
 PUBLISH_GITHUB_RELEASE_STEP = "record the artifact digests in the release notes"
 PUBLISH_GITHUB_READBACK_STEP = "the published release has the expected assets and notes"
 REPORT_PYPI_STEP = "write the PyPI outcome to the run summary"
+SIGN_VERIFY_STEP = "sign and verify before publishing"
 SHELL_STRICTNESS = "set -euo pipefail"
 EXECUTED_STRICTNESS_STEPS = (
     REACHABILITY_STEP,
@@ -682,6 +683,7 @@ EXECUTED_STRICTNESS_STEPS = (
     PUBLISH_GITHUB_RELEASE_STEP,
     PUBLISH_GITHUB_READBACK_STEP,
     REPORT_PYPI_STEP,
+    SIGN_VERIFY_STEP,
 )
 
 
@@ -2652,6 +2654,64 @@ def test_the_mismatch_gate_step_passes_only_when_python_refuses(
         assert completed.returncode == 0, output
         assert "mismatched tag refused as expected" in output
         assert "::error::" not in output
+# --- #1042: execute release.yml sign step with a fake python3 shim ---------
+
+SIGN_KEY = "unit-test-signing-key-5c1e9a7d3b6f2e8041c8a9d7e2f0b6a4"
+SIGN_ARGV = (
+    "-I scripts/sign-manifest.py --dist dist --manifest dist/MANIFEST.json "
+    "--sig dist/MANIFEST.sig --expect-tag 0.3.0 --sign"
+)
+
+
+def _sign_tree(cwd: Path) -> None:
+    for relative in ("scripts/sign-manifest.py", "core/janus/__init__.py", "core/janus/release_sign.py"):
+        target = cwd / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, target)
+
+
+def _run_sign_step(tmp_path: Path, *, key: str | None = SIGN_KEY, mutate=None):
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    _sign_tree(cwd)
+    _release_upload_dirs(cwd)
+    (cwd / "dist" / "MANIFEST.sig").unlink()
+    if mutate is not None:
+        mutate(cwd)
+    bin_dir = tmp_path / "bin"
+    log = tmp_path / "py.log"
+    _shim(bin_dir, "python3", PYTHON_SHIM)
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "GITHUB_REF_NAME": "v0.3.0",
+        "REAL_PYTHON": sys.executable,
+        "FAKE_PY_LOG": str(log),
+    }
+    env.pop("JANUS_RELEASE_KEY", None)
+    if key is not None:
+        env["JANUS_RELEASE_KEY"] = key
+    script = _step_run_script(read(".github/workflows/release.yml"), SIGN_VERIFY_STEP)
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+    return completed, cwd, log
+
+
+@REQUIRES_BASH
+def test_the_sign_step_runs_the_isolated_interpreter_and_never_logs_the_key(
+    tmp_path: Path,
+) -> None:
+    completed, cwd, log = _run_sign_step(tmp_path)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(log) == [SIGN_ARGV]
+    signature = cwd / "dist" / "MANIFEST.sig"
+    assert signature.is_file()
+    envelope = json.loads(signature.read_text(encoding="utf-8"))
+    assert envelope["algorithm"] == "hmac-sha256" and len(envelope["digest"]) == 64
+    assert SIGN_KEY not in output and SIGN_KEY not in signature.read_text(encoding="utf-8")
+    assert "ok: MANIFEST.sig signs MANIFEST.json" in completed.stdout
 
 
 @REQUIRES_BASH
@@ -2698,3 +2758,46 @@ def test_a_gate_tag_step_fails_without_github_ref_name(tmp_path: Path, step: str
     assert completed.returncode != 0, output
     assert "GITHUB_REF_NAME: unbound variable" in output
     assert not py_log.exists(), "python3 must not run without GITHUB_REF_NAME"
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("fault", "needle"),
+    [
+        pytest.param("unset", "JANUS_RELEASE_KEY is not set", id="missing-key"),
+        pytest.param(
+            "tampered",
+            "mismatch: python/janus_market-0.3.0-py3-none-any.whl",
+            id="tampered-wheel",
+        ),
+    ],
+)
+def test_the_sign_step_fails_closed_on_a_missing_key_or_a_tampered_wheel(
+    tmp_path: Path, fault: str, needle: str
+) -> None:
+    def tamper(cwd: Path) -> None:
+        wheel = cwd / "dist" / "python" / "janus_market-0.3.0-py3-none-any.whl"
+        wheel.write_bytes(wheel.read_bytes() + b"tampered")
+
+    if fault == "unset":
+        completed, cwd, _log = _run_sign_step(tmp_path, key=None)
+    else:
+        completed, cwd, _log = _run_sign_step(tmp_path, mutate=tamper)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert needle in output
+    assert SIGN_KEY not in output
+    if fault == "unset":
+        assert not (cwd / "dist" / "MANIFEST.sig").exists()
+
+
+def test_the_sign_step_binds_the_key_secret_and_no_other_sign_step_does() -> None:
+    workflow = read(".github/workflows/release.yml")
+    job = job_blocks(workflow)["sign"]
+    steps = re.split(r"(?m)^      - ", job)[1:]
+    sign = [step for step in steps if step.startswith(f"name: {SIGN_VERIFY_STEP}\n")]
+    assert len(sign) == 1, [step.splitlines()[0] for step in steps]
+    assert "env:\n          JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}" in sign[0]
+    assert all("JANUS_RELEASE_KEY" not in step for step in steps if step is not sign[0])
+    assert job.count("secrets.JANUS_RELEASE_KEY") == 1

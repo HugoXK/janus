@@ -193,7 +193,9 @@ jobs:
       # the install-side check: a changed artifact, an undeclared file or a wrong
       # tag stops the release before anything publishes. A missing key exits 2.
       - name: sign and verify before publishing
-        run: python3 -I scripts/sign-manifest.py --dist dist --manifest dist/MANIFEST.json --sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}" --sign
+        run: |
+          set -euo pipefail
+          python3 -I scripts/sign-manifest.py --dist dist --manifest dist/MANIFEST.json --sig dist/MANIFEST.sig --expect-tag "${GITHUB_REF_NAME#v}" --sign
         env:
           JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
