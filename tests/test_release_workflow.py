@@ -520,6 +520,9 @@ fi
 DOWNLOAD_GH = """\
 #!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+if [ "${FAKE_GH_EXIT:-0}" != "0" ]; then
+  exit "$FAKE_GH_EXIT"
+fi
 if [ "$1" != "release" ] || [ "$2" != "download" ]; then
   echo "unexpected gh call: $*" >&2
   exit 1
@@ -580,6 +583,46 @@ def _base_env(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
     }
 
 
+REACHABILITY_STEP = "the tag commit must be reachable from main"
+MANIFEST_DOWNLOAD_STEP = "the uploaded release assets match MANIFEST.json"
+SHELL_STRICTNESS = "set -euo pipefail"
+
+
+def _shell_strictness_problems(script: str) -> list[str]:
+    """A step script that does not open with ``set -euo pipefail`` is refused."""
+
+    first = script.splitlines()[0] if script.splitlines() else ""
+    if first == SHELL_STRICTNESS:
+        return []
+    return [f"first line must be {SHELL_STRICTNESS!r}, got {first!r}"]
+
+
+def test_the_executed_step_scripts_start_with_shell_strictness() -> None:
+    workflow = read(".github/workflows/release.yml")
+    for step in (REACHABILITY_STEP, MANIFEST_DOWNLOAD_STEP):
+        script = _step_run_script(workflow, step)
+        assert _shell_strictness_problems(script) == [], step
+
+
+def test_each_shell_strictness_mutation_is_caught() -> None:
+    """Removing the line or any of ``-e``/``-u``/``-o pipefail`` fails the check above."""
+
+    replacements = {
+        "line-removed": None,
+        "-e-removed": "set -uo pipefail",
+        "-u-removed": "set -eo pipefail",
+        "-o-pipefail-removed": "set -eu",
+    }
+    workflow = read(".github/workflows/release.yml")
+    for step in (REACHABILITY_STEP, MANIFEST_DOWNLOAD_STEP):
+        script = _step_run_script(workflow, step)
+        assert script.startswith(SHELL_STRICTNESS + "\n"), step
+        rest = script[len(SHELL_STRICTNESS) + 1 :]
+        for label, replacement in replacements.items():
+            mutated = rest if replacement is None else replacement + "\n" + rest
+            assert _shell_strictness_problems(mutated) != [], (step, label)
+
+
 @REQUIRES_BASH
 @pytest.mark.parametrize(
     ("status", "gh_exit", "accepted"),
@@ -626,7 +669,43 @@ def test_the_tag_reachability_step_executes_each_compare_outcome(
         assert ("could not compare" if gh_exit else "is not reachable from main") in output
 
 
-def _run_manifest_step(tmp_path: Path, mutate=None):
+def _run_reachability_script(
+    tmp_path: Path, script: str, *, unset: tuple[str, ...] = ()
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "gh", GATE_GH)
+    log = tmp_path / "gh.log"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "GITHUB_REPOSITORY": "HugoXK/janus",
+        "GITHUB_SHA": HEAD,
+        "FAKE_GH_LOG": str(log),
+    }
+    for name in unset:
+        env.pop(name, None)
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=False
+    )
+    return completed, log
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("missing", ["GITHUB_SHA", "GITHUB_REPOSITORY"])
+def test_the_reachability_step_refuses_an_unset_required_variable(
+    tmp_path: Path, missing: str
+) -> None:
+    script = _step_run_script(read(".github/workflows/release.yml"), REACHABILITY_STEP)
+    completed, log = _run_reachability_script(tmp_path, script, unset=(missing,))
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert f"{missing}: unbound variable" in output
+    assert not log.exists(), "gh compare must not run with an unset required variable"
+
+
+def _run_manifest_step(
+    tmp_path: Path, mutate=None, *, script: str | None = None, **env_overrides: str
+):
     fixture = tmp_path / "fixture"
     fixture.mkdir()
     dist, assets = _release_upload_dirs(fixture)
@@ -640,9 +719,8 @@ def _run_manifest_step(tmp_path: Path, mutate=None):
         ROOT / "scripts" / "verify_release_upload.py",
         cwd / "scripts" / "verify_release_upload.py",
     )
-    script = _step_run_script(
-        read(".github/workflows/release.yml"), "the uploaded release assets match MANIFEST.json"
-    )
+    if script is None:
+        script = _step_run_script(read(".github/workflows/release.yml"), MANIFEST_DOWNLOAD_STEP)
     bin_dir = tmp_path / "bin"
     _shim(bin_dir, "gh", DOWNLOAD_GH)
     _shim(bin_dir, "python3", PYTHON_SHIM)
@@ -654,6 +732,7 @@ def _run_manifest_step(tmp_path: Path, mutate=None):
         "FAKE_PY_LOG": str(py_log),
         "FAKE_DOWNLOAD_FROM": str(assets),
         "REAL_PYTHON": sys.executable,
+        **env_overrides,
     }
     completed = subprocess.run(
         [BASH, "-c", script], cwd=cwd, env=env, capture_output=True, text=True, check=False
@@ -690,6 +769,18 @@ def test_the_manifest_download_step_fails_a_mismatched_asset(tmp_path: Path) -> 
 
     assert completed.returncode != 0
     assert name in completed.stdout + completed.stderr
+
+
+@REQUIRES_BASH
+def test_a_failed_download_stops_before_the_upload_verifier(tmp_path: Path) -> None:
+    completed, gh_log, py_log = _run_manifest_step(tmp_path, FAKE_GH_EXIT="1")
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert gh_log.read_text(encoding="utf-8").splitlines() == [
+        "release download v0.3.0 --dir release-assets"
+    ]
+    assert not py_log.exists(), "verify_release_upload.py must not run after a failed download"
 
 
 def _rewrite_manifest_artifact(dist: Path, **changes: object) -> None:
