@@ -40,16 +40,23 @@ jobs:
       # version in pyproject.toml, core/janus/__init__.py and dsh-plugin/package.json
       # stops here, so no registry and no release ever see a partial publish.
       - name: the tag must match the version files
-        run: python3 scripts/release.py --root . --expect-tag "${GITHUB_REF_NAME#v}"
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py --root . --expect-tag "${GITHUB_REF_NAME#v}"
       - name: the changelog must name this tag's version
-        run: python3 scripts/release.py --root . --changelog-section "${GITHUB_REF_NAME#v}" > /dev/null
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py --root . --changelog-section "${GITHUB_REF_NAME#v}" > /dev/null
       # Print the OIDC claims `publish-pypi` will present, before anything is
       # built or published, so a PyPI trusted-publisher mismatch is visible in
       # the run log (#978). Reads the repository files only: no API calls.
       - name: print the PyPI trusted-publisher claims
-        run: python3 scripts/release.py --root . --pypi-claims --tag "${GITHUB_REF_NAME}"
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py --root . --pypi-claims --tag "${GITHUB_REF_NAME}"
       - name: a mismatched tag is refused (dry run)
         run: |
+          set -euo pipefail
           if python3 scripts/release.py --root . --expect-tag "0.0.0-not-a-release"; then
             echo "::error::release.py accepted a mismatched tag"
             exit 1
@@ -66,7 +73,9 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/merge_gate.py --tests-ok "$GITHUB_SHA"
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/merge_gate.py --tests-ok "$GITHUB_SHA"
       # A tag can point at any commit with a green CI run (e.g. dispatched on a
       # branch), so the gate also proves main contains the tag commit (#997).
       # `compare/<tag commit>...main` is `ahead`/`identical` when main contains
