@@ -668,6 +668,7 @@ PUBLISH_IMAGE_PLATFORM_STEP = "both platforms are under the tag"
 PUBLISH_IMAGE_DEMO_STEP = "the published image runs the demo"
 WHEEL_INSTALL_STEP = "install the wheel in a clean container"
 DSH_INSTALL_STEP = "install the DSH plugin tarball in a clean container"
+PUBLISH_GITHUB_RELEASE_STEP = "record the artifact digests in the release notes"
 SHELL_STRICTNESS = "set -euo pipefail"
 EXECUTED_STRICTNESS_STEPS = (
     REACHABILITY_STEP,
@@ -676,6 +677,7 @@ EXECUTED_STRICTNESS_STEPS = (
     PUBLISH_IMAGE_DEMO_STEP,
     WHEEL_INSTALL_STEP,
     DSH_INSTALL_STEP,
+    PUBLISH_GITHUB_RELEASE_STEP,
 )
 
 
@@ -2238,3 +2240,201 @@ def test_the_weekly_open_step_bumps_commits_pushes_opens_and_labels(tmp_path: Pa
         assert any(call.startswith("pr list --repo HugoXK/janus --head release/v0.3.0") for call in gh_calls)
     assert "api -X POST repos/HugoXK/janus/issues/456/labels --input -" in gh_calls
     assert json.loads(label_body.read_text(encoding="utf-8")) == {"labels": ["area:ci", "needs-review"]}
+
+
+# --- #1041: execute publish-release-notes step and pin upload globs ---------
+# The publish-github job renders the notes with scripts/release_notes.py and
+# hands softprops/action-gh-release a glob list. Execute the real step against
+# a real fixture dist/ so argv or environment drift fails here, and expand the
+# upload globs against the same expected asset set the offline checker uses, so
+# the upload list cannot silently drift from expected_assets().
+
+RELEASE_NOTES_TEXT = """# Changelog
+
+## [Unreleased]
+
+## [0.3.0] - 2026-12-21
+
+### Fixed
+
+- release: the notes step renders this section after the digest table.
+
+## [0.2.0] - 2026-11-30
+
+- old release notes.
+"""
+
+_RELEASE_NOTES_FILES = {
+    "dist/SBOM.json": b'{"spdxVersion": "SPDX-2.3"}\n',
+    "dist/hugoxk-janus-dsh-0.3.0.tgz": b"plugin tarball bytes",
+    "dist/python/janus_market-0.3.0-py3-none-any.whl": b"wheel bytes",
+    "dist/python/janus_market-0.3.0.tar.gz": b"sdist bytes",
+}
+_RELEASE_NOTES_SCRIPTS = (
+    "release_notes.py",
+    "release.py",
+    "check_release_assets.py",
+    "verify_release_upload.py",
+)
+
+
+def _release_notes_manifest() -> bytes:
+    import hashlib
+
+    artifacts = [
+        {
+            "bytes": len(data),
+            "path": path.removeprefix("dist/"),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+        for path, data in sorted(_RELEASE_NOTES_FILES.items())
+    ]
+    payload = {
+        "manifest_version": 1,
+        "sbom": {
+            "path": "SBOM.json",
+            "sha256": hashlib.sha256(_RELEASE_NOTES_FILES["dist/SBOM.json"]).hexdigest(),
+        },
+        "versions": {"npm": "0.3.0", "python": "0.3.0", "schema": "6", "tag": "v0.3.0"},
+        "artifacts": artifacts,
+    }
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode()
+
+
+def _write_release_notes_tree(
+    root: Path, *, changelog: str = RELEASE_NOTES_TEXT, include_dist: bool = True
+) -> None:
+    if include_dist:
+        for relative, data in _RELEASE_NOTES_FILES.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        (root / "dist" / "MANIFEST.json").write_bytes(_release_notes_manifest())
+        (root / "dist" / "MANIFEST.sig").write_bytes(
+            b'{"algorithm": "hmac-sha256", "key_id": "default"}\n'
+        )
+    (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in _RELEASE_NOTES_SCRIPTS:
+        shutil.copy2(ROOT / "scripts" / name, scripts / name)
+
+
+def _run_release_notes_step(root: Path) -> subprocess.CompletedProcess[str]:
+    script = _step_run_script(read(".github/workflows/release.yml"), PUBLISH_GITHUB_RELEASE_STEP)
+    env = {**_base_env(root, root / "bin"), "GITHUB_REF_NAME": "v0.3.0"}
+    return subprocess.run(
+        [BASH, "-c", script], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+
+
+def _github_release_with(workflow: str) -> dict[str, object]:
+    """Parse the ``with:`` inputs of the softprops/action-gh-release step."""
+
+    lines = workflow.splitlines()
+    step = next(
+        i for i, line in enumerate(lines) if line.strip().startswith("- uses: softprops/action-gh-release@")
+    )
+    step_indent = len(lines[step]) - len(lines[step].lstrip())
+    end = next(
+        (
+            i
+            for i in range(step + 1, len(lines))
+            if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= step_indent
+        ),
+        len(lines),
+    )
+    with_line = next(i for i in range(step + 1, end) if lines[i].strip() == "with:")
+    with_indent = len(lines[with_line]) - len(lines[with_line].lstrip())
+    inputs: dict[str, object] = {}
+    i = with_line + 1
+    while i < end:
+        line = lines[i]
+        if not line.strip():
+            i += 1
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent <= with_indent:
+            break
+        if line.strip() == "files: |":
+            files: list[str] = []
+            j = i + 1
+            while j < end and (
+                not lines[j].strip() or len(lines[j]) - len(lines[j].lstrip()) > indent
+            ):
+                if lines[j].strip():
+                    files.append(lines[j].strip())
+                j += 1
+            inputs["files"] = files
+            i = j
+            continue
+        key, _, value = line.strip().partition(":")
+        inputs[key] = value.strip()
+        i += 1
+    return inputs
+
+
+@REQUIRES_BASH
+def test_the_publish_release_notes_step_writes_and_prints_the_notes(tmp_path: Path) -> None:
+    import hashlib
+
+    root = tmp_path / "root"
+    root.mkdir()
+    _write_release_notes_tree(root)
+    completed = _run_release_notes_step(root)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    notes_path = root / "release-notes.md"
+    assert notes_path.is_file(), output
+    notes = notes_path.read_text(encoding="utf-8")
+    assert completed.stdout == notes
+    assert notes.startswith("## Janus v0.3.0\n")
+    assert notes.count("| artifact | sha256 |") == 1
+    for relative, data in sorted(_RELEASE_NOTES_FILES.items()):
+        digest = hashlib.sha256(data).hexdigest()
+        assert f"| {Path(relative).name} | {digest} |" in notes, relative
+    for name in ("MANIFEST.json", "MANIFEST.sig"):
+        digest = hashlib.sha256((root / "dist" / name).read_bytes()).hexdigest()
+        assert f"| {name} | {digest} |" in notes, name
+    assert "## [0.3.0] - 2026-12-21" in notes
+    assert "- release: the notes step renders this section after the digest table." in notes
+    assert "## [0.2.0]" not in notes
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize("case", ["missing-changelog-section", "missing-dist"])
+def test_a_bad_publish_release_notes_input_fails_the_step(tmp_path: Path, case: str) -> None:
+    root = tmp_path / case
+    root.mkdir()
+    if case == "missing-changelog-section":
+        _write_release_notes_tree(
+            root, changelog="# Changelog\n\n## [Unreleased]\n\n- not released yet\n"
+        )
+    else:
+        _write_release_notes_tree(root, include_dist=False)
+    completed = _run_release_notes_step(root)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "release notes failed" in completed.stderr
+    assert not (root / "release-notes.md").exists()
+
+
+def test_the_github_release_upload_globs_cover_the_expected_assets_exactly() -> None:
+    from fnmatch import fnmatchcase
+
+    from scripts.check_release_assets import expected_assets
+
+    inputs = _github_release_with(read(".github/workflows/release.yml"))
+    assert inputs.get("body_path") == "release-notes.md"
+    files = inputs.get("files")
+    assert isinstance(files, list) and files
+    dist_paths = sorted([*_RELEASE_NOTES_FILES, "dist/MANIFEST.json", "dist/MANIFEST.sig"])
+    uploaded: list[str] = []
+    for entry in files:
+        assert entry.startswith("dist/"), entry
+        matched = [path for path in dist_paths if fnmatchcase(path, entry)]
+        assert matched, f"upload entry {entry!r} matches no expected artifact"
+        uploaded.extend(Path(path).name for path in matched)
+    assert sorted(uploaded) == sorted(expected_assets("v0.3.0"))
