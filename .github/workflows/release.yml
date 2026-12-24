@@ -121,11 +121,23 @@ jobs:
         with:
           node-version: 22
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: python3 scripts/release.py --root . --expect-tag "${GITHUB_REF_NAME#v}"
-      - run: uv build
-      - run: npm ci && npm pack --pack-destination ../dist
+      - name: the release tag must match the version files
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py --root . --expect-tag "${GITHUB_REF_NAME#v}"
+      - name: build the distribution with uv
+        run: |
+          set -euo pipefail
+          uv build
+      - name: build and pack the DSH plugin
         working-directory: dsh-plugin
-      - run: uv run python scripts/generate_sbom.py --python-lock uv.lock --output dist/SBOM.json
+        run: |
+          set -euo pipefail
+          npm ci && npm pack --pack-destination ../dist
+      - name: generate the SBOM for the built artifacts
+        run: |
+          set -euo pipefail
+          uv run python scripts/generate_sbom.py --python-lock uv.lock --output dist/SBOM.json
       # The wheel and the npm tarball must install from the same bytes that are
       # about to be published, in containers that share nothing with the runner.
       - name: install the wheel in a clean container

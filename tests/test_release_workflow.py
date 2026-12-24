@@ -672,6 +672,10 @@ PUBLISH_GITHUB_RELEASE_STEP = "record the artifact digests in the release notes"
 PUBLISH_GITHUB_READBACK_STEP = "the published release has the expected assets and notes"
 REPORT_PYPI_STEP = "write the PyPI outcome to the run summary"
 SIGN_VERIFY_STEP = "sign and verify before publishing"
+RELEASE_EXPECT_TAG_STEP = "the release tag must match the version files"
+RELEASE_UV_BUILD_STEP = "build the distribution with uv"
+RELEASE_NPM_PACK_STEP = "build and pack the DSH plugin"
+RELEASE_SBOM_STEP = "generate the SBOM for the built artifacts"
 SHELL_STRICTNESS = "set -euo pipefail"
 EXECUTED_STRICTNESS_STEPS = (
     REACHABILITY_STEP,
@@ -684,6 +688,10 @@ EXECUTED_STRICTNESS_STEPS = (
     PUBLISH_GITHUB_READBACK_STEP,
     REPORT_PYPI_STEP,
     SIGN_VERIFY_STEP,
+    RELEASE_EXPECT_TAG_STEP,
+    RELEASE_UV_BUILD_STEP,
+    RELEASE_NPM_PACK_STEP,
+    RELEASE_SBOM_STEP,
 )
 
 
@@ -2801,3 +2809,170 @@ def test_the_sign_step_binds_the_key_secret_and_no_other_sign_step_does() -> Non
     assert "env:\n          JANUS_RELEASE_KEY: ${{ secrets.JANUS_RELEASE_KEY }}" in sign[0]
     assert all("JANUS_RELEASE_KEY" not in step for step in steps if step is not sign[0])
     assert job.count("secrets.JANUS_RELEASE_KEY") == 1
+
+# --- #1046: execute release.yml release-job build steps ----------------------
+# The four build steps are executed as written under bash in a temp root with
+# fake `uv`, `npm` and `python3` shims. A dropped flag, a changed working
+# directory, an unguarded `npm ci` failure or a swallowed exit code fails here,
+# and all four carry a pinned `set -euo pipefail` line.
+
+RELEASE_BUILD_STEPS = (
+    RELEASE_EXPECT_TAG_STEP,
+    RELEASE_UV_BUILD_STEP,
+    RELEASE_NPM_PACK_STEP,
+    RELEASE_SBOM_STEP,
+)
+
+RELEASE_BUILD_SHIM = """\
+#!/usr/bin/env bash
+printf '%s\\t%s\\t%s\\n' "$(basename "$0")" "$PWD" "$*" >> "$FAKE_BUILD_LOG"
+if [ "$(basename "$0")" = "npm" ] && [ "${1-}" = "ci" ] && [ "${FAKE_NPM_CI_EXIT:-0}" != "0" ]; then
+  exit "$FAKE_NPM_CI_EXIT"
+fi
+if [ "$(basename "$0")" = "npm" ] && [ "${1-}" = "pack" ]; then
+  exit "${FAKE_NPM_PACK_EXIT:-0}"
+fi
+exit "${FAKE_BUILD_EXIT:-0}"
+"""
+
+
+def _step_working_directory(workflow: str, step_name: str) -> str | None:
+    """Return the ``working-directory:`` declared on ``step_name``, if any."""
+
+    lines = workflow.splitlines()
+    step = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step_name}")
+    step_indent = len(lines[step]) - len(lines[step].lstrip())
+    end = next(
+        (
+            i
+            for i in range(step + 1, len(lines))
+            if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= step_indent
+        ),
+        len(lines),
+    )
+    for line in lines[step + 1 : end]:
+        if line.strip().startswith("working-directory:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def _run_release_build_step(
+    tmp_path: Path,
+    step_name: str,
+    *,
+    github_ref_name: str | None = "v0.3.0",
+    extra_env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    workflow = read(".github/workflows/release.yml")
+    script = _step_run_script(workflow, step_name)
+    root = tmp_path / "root"
+    (root / "dsh-plugin").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    (root / "dist").mkdir()
+    bin_dir = tmp_path / "bin"
+    log = tmp_path / "build.log"
+    for tool in ("python3", "uv", "npm"):
+        _shim(bin_dir, tool, RELEASE_BUILD_SHIM)
+    env = _base_env(tmp_path, bin_dir)
+    env.pop("GITHUB_REF_NAME", None)
+    if github_ref_name is not None:
+        env["GITHUB_REF_NAME"] = github_ref_name
+    env.update(_expand_step_env(_step_env(workflow, step_name)))
+    env["FAKE_BUILD_LOG"] = str(log)
+    if extra_env:
+        env.update(extra_env)
+    working_directory = _step_working_directory(workflow, step_name)
+    cwd = root / working_directory if working_directory else root
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+    return completed, root, log
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        (
+            RELEASE_EXPECT_TAG_STEP,
+            ["python3\t{root}\tscripts/release.py --root . --expect-tag 0.3.0"],
+        ),
+        (RELEASE_UV_BUILD_STEP, ["uv\t{root}\tbuild"]),
+        (
+            RELEASE_NPM_PACK_STEP,
+            [
+                "npm\t{plugin}\tci",
+                "npm\t{plugin}\tpack --pack-destination ../dist",
+            ],
+        ),
+        (
+            RELEASE_SBOM_STEP,
+            [
+                "uv\t{root}\trun python scripts/generate_sbom.py "
+                "--python-lock uv.lock --output dist/SBOM.json"
+            ],
+        ),
+    ],
+    ids=[
+        "expect-tag",
+        "uv-build",
+        "npm-ci-and-pack",
+        "generate-sbom",
+    ],
+)
+def test_the_release_build_steps_run_exact_argv_in_exact_cwd(
+    tmp_path: Path, step: str, expected: list[str]
+) -> None:
+    completed, root, log = _run_release_build_step(tmp_path, step)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(log) == [
+        line.format(root=root, plugin=root / "dsh-plugin") for line in expected
+    ]
+
+
+@REQUIRES_BASH
+def test_a_failed_npm_ci_stops_before_npm_pack(tmp_path: Path) -> None:
+    completed, root, log = _run_release_build_step(
+        tmp_path, RELEASE_NPM_PACK_STEP, extra_env={"FAKE_NPM_CI_EXIT": "7"}
+    )
+
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert _lines(log) == [f"npm\t{root / 'dsh-plugin'}\tci"]
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("step", "extra_env"),
+    [
+        (RELEASE_EXPECT_TAG_STEP, {"FAKE_BUILD_EXIT": "7"}),
+        (RELEASE_UV_BUILD_STEP, {"FAKE_BUILD_EXIT": "7"}),
+        (RELEASE_NPM_PACK_STEP, {"FAKE_NPM_PACK_EXIT": "7"}),
+        (RELEASE_SBOM_STEP, {"FAKE_BUILD_EXIT": "7"}),
+    ],
+    ids=["expect-tag", "uv-build", "npm-pack", "generate-sbom"],
+)
+def test_a_failed_release_build_step_propagates_non_zero(
+    tmp_path: Path, step: str, extra_env: dict[str, str]
+) -> None:
+    completed, _root, _log = _run_release_build_step(tmp_path, step, extra_env=extra_env)
+
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+
+
+@REQUIRES_BASH
+def test_the_release_expect_tag_step_fails_without_github_ref_name(tmp_path: Path) -> None:
+    completed, _root, log = _run_release_build_step(
+        tmp_path, RELEASE_EXPECT_TAG_STEP, github_ref_name=None
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "GITHUB_REF_NAME: unbound variable" in output
+    assert _lines(log) == [], "python3 must not run without GITHUB_REF_NAME"
+
+
+def test_the_release_build_steps_are_registered_for_shell_strictness() -> None:
+    for step in RELEASE_BUILD_STEPS:
+        assert step in EXECUTED_STRICTNESS_STEPS, step
