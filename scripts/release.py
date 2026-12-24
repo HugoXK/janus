@@ -84,15 +84,39 @@ def read_versions(root: Path) -> list[VersionHit]:
     ]
     package = json.loads((root / "dsh-plugin/package.json").read_text(encoding="utf-8"))
     hits.append(VersionHit(root / "dsh-plugin/package.json", "package.json", package["version"]))
-    lock = json.loads((root / "dsh-plugin/package-lock.json").read_text(encoding="utf-8"))
+    lock_path = root / "dsh-plugin/package-lock.json"
     hits.append(
         VersionHit(
-            root / "dsh-plugin/package-lock.json",
+            lock_path,
             "package-lock.json",
-            lock.get("version") or lock["packages"][""]["version"],
+            _package_lock_version(lock_path),
         )
     )
     return hits
+
+
+def _package_lock_version(path: Path) -> str:
+    """Return the root package version from an npm v3 package-lock.
+
+    `bump_version(write=True)` rewrites `packages[""]["version"]`, so a
+    lockfile that lacks that object must be refused during preflight before
+    any sibling version file has been written. A top-level `version` alone is
+    not enough to prove the tree is writable.
+    """
+
+    lock = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(lock, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    packages = lock.get("packages")
+    if not isinstance(packages, dict):
+        raise ValueError(f"{path}: packages must be an object")
+    root_package = packages.get("")
+    if not isinstance(root_package, dict):
+        raise ValueError(f'{path}: packages[""] must be an object')
+    version = root_package.get("version")
+    if not isinstance(version, str):
+        raise ValueError(f'{path}: packages[""].version must be a string')
+    return version
 
 
 def _regex_version(path: Path, pattern: re.Pattern[str]) -> str:
