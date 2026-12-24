@@ -1526,11 +1526,11 @@ case "$1" in
     ;;
   run)
     if [ "$2" = "--rm" ] && [ "$4" = "demo" ] && [ $# -eq 4 ]; then
+      printf '%s' "${FAKE_DEMO_OUTPUT:-}"
       if [ "${FAKE_RUN_EXIT:-0}" != "0" ]; then
         echo "demo failed" >&2
         exit "$FAKE_RUN_EXIT"
       fi
-      printf '%s' "${FAKE_DEMO_OUTPUT:-}"
       exit 0
     fi
     ;;
@@ -1553,9 +1553,17 @@ def _publish_step_script(step: str, tmp_path: Path) -> tuple[str, Path]:
 
     scratch = tmp_path / "tmp"
     scratch.mkdir(exist_ok=True)
+    assert scratch.is_relative_to(tmp_path)
     script = _step_run_script(read(".github/workflows/release.yml"), step)
     script = script.replace("/tmp/image-manifest.txt", str(scratch / "image-manifest.txt"))
-    return script.replace("/tmp/demo.txt", str(scratch / "demo.txt")), scratch
+    script = script.replace("/tmp/demo.txt", str(scratch / "demo.txt"))
+    # tmp_path itself may live under /tmp, so only the redirected scratch prefix is
+    # legitimate; any other /tmp/ path would write outside the test's tmp_path.
+    outside_scratch = script.replace(str(scratch), "<scratch>")
+    assert "/tmp/" not in outside_scratch, (
+        f"{step} still writes to a hardcoded /tmp path:\n{script}"
+    )
+    return script, scratch
 
 
 def _run_publish_step(
@@ -1661,6 +1669,10 @@ def test_the_publish_image_demo_step_accepts_the_golden_header(tmp_path: Path) -
             {"demo_output": "banner\nJanus demo\n"},
             id="header-not-first-line",
         ),
+        pytest.param(
+            {"demo_output": "Janus demo (beta)\n"},
+            id="header-prefix-only",
+        ),
         pytest.param({"demo_output": ""}, id="empty-output"),
         pytest.param(
             {"demo_output": "Janus demo\n", "run_exit": 1},
@@ -1678,6 +1690,51 @@ def test_the_publish_image_demo_step_refuses_a_bad_run(
     assert _lines(log) == [f"run --rm {PUBLISH_IMAGE} demo"]
     if case.get("run_exit"):
         assert "demo failed" in output
+
+
+@REQUIRES_BASH
+def test_the_publish_image_demo_step_refuses_a_failed_run_that_printed_a_valid_header(
+    tmp_path: Path,
+) -> None:
+    completed, log, scratch = _run_publish_step(
+        tmp_path,
+        PUBLISH_IMAGE_DEMO_STEP,
+        demo_output="Janus demo\npartial output\n",
+        run_exit=1,
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "Janus demo" in completed.stdout, output
+    assert "demo failed" in output
+    assert _lines(log) == [f"run --rm {PUBLISH_IMAGE} demo"]
+    assert (scratch / "demo.txt").read_text(encoding="utf-8") == "Janus demo\npartial output\n"
+
+
+def test_the_publish_image_helper_redirects_every_tmp_path_under_tmp_path(
+    tmp_path: Path,
+) -> None:
+    for step in (PUBLISH_IMAGE_PLATFORM_STEP, PUBLISH_IMAGE_DEMO_STEP):
+        script, scratch = _publish_step_script(step, tmp_path)
+        assert scratch == tmp_path / "tmp", step
+        assert scratch.is_relative_to(tmp_path), step
+        assert "/tmp/" not in script.replace(str(scratch), "<scratch>"), step
+
+
+def test_the_publish_image_helper_refuses_an_unredirected_tmp_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_read = read
+
+    def leaky_read(relative: str) -> str:
+        text = real_read(relative)
+        if relative.endswith("release.yml"):
+            text = text.replace("tee /tmp/demo.txt", "tee /tmp/demo.txt /tmp/demo-copy.txt")
+        return text
+
+    monkeypatch.setattr(sys.modules[__name__], "read", leaky_read)
+    with pytest.raises(AssertionError, match="/tmp/"):
+        _publish_step_script(PUBLISH_IMAGE_DEMO_STEP, tmp_path)
 
 
 # --- #1029: execute report-pypi run-summary step ----------------------------
