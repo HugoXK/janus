@@ -12,7 +12,10 @@ sha256 and byte count must agree with the manifest. ``MANIFEST.json`` and
 bytes against the same files in ``--dist``. A manifest entry missing from the
 release, a mismatch, or any unexpected extra asset is reported with the asset
 name; exit code 1 means the upload disagrees with the manifest and exit code 2
-means the inputs (directory, manifest, malformed entry) are unreadable.
+means the inputs (directory, manifest, malformed entry) are unreadable. A
+malformed manifest entry includes a digest that is not 64 lowercase hex digits
+and a path outside the manifest's two shapes (a root-level name, or a
+``python/<wheel|sdist>`` entry).
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -28,6 +32,8 @@ from typing import Any
 MANIFEST_NAME = "MANIFEST.json"
 SIGNATURE_NAME = "MANIFEST.sig"
 SELF_VERIFIED = (MANIFEST_NAME, SIGNATURE_NAME)
+_SHA256_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_PYTHON_ARTIFACT_SUFFIXES = (".whl", ".tar.gz")
 
 
 def _file_digest(path: Path) -> tuple[str, int]:
@@ -52,6 +58,22 @@ def _input_error(message: str) -> UploadCheck:
     return UploadCheck(ok=False, errors=(message,), checked=(), exit_code=2)
 
 
+def _valid_artifact_path(relative: str) -> bool:
+    """Only root-level names and ``python/<wheel|sdist>`` are valid shapes."""
+
+    if "\\" in relative or "\x00" in relative or relative.startswith("/"):
+        return False
+    parts = relative.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    name = parts[-1]
+    if len(parts) == 1:
+        return not name.endswith(_PYTHON_ARTIFACT_SUFFIXES)
+    if len(parts) == 2 and parts[0] == "python":
+        return name.endswith(_PYTHON_ARTIFACT_SUFFIXES)
+    return False
+
+
 def _manifest_entries(payload: Any) -> tuple[dict[str, tuple[str, int]], str | None]:
     if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
         return {}, f"invalid manifest: {MANIFEST_NAME} has no artifacts list"
@@ -64,10 +86,14 @@ def _manifest_entries(payload: Any) -> tuple[dict[str, tuple[str, int]], str | N
         size = entry.get("bytes")
         if not isinstance(relative, str) or not relative:
             return {}, f"invalid manifest: artifact {index} has no path"
-        if not isinstance(sha256, str) or len(sha256) != 64:
+        if not isinstance(sha256, str) or not sha256:
             return {}, f"invalid manifest: {relative} has no sha256 digest"
+        if _SHA256_DIGEST.fullmatch(sha256) is None:
+            return {}, f"invalid manifest: {relative} has an invalid sha256 digest"
         if isinstance(size, bool) or not isinstance(size, int) or size < 0:
             return {}, f"invalid manifest: {relative} has no byte count"
+        if not _valid_artifact_path(relative):
+            return {}, f"invalid manifest: {relative} has an invalid artifact path"
         name = PurePosixPath(relative).name
         if not name:
             return {}, f"invalid manifest: {relative} has no basename"

@@ -690,3 +690,106 @@ def test_the_manifest_download_step_fails_a_mismatched_asset(tmp_path: Path) -> 
 
     assert completed.returncode != 0
     assert name in completed.stdout + completed.stderr
+
+
+def _rewrite_manifest_artifact(dist: Path, **changes: object) -> None:
+    import json
+
+    manifest_path = dist / "MANIFEST.json"
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["artifacts"][0].update(changes)
+    manifest_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "z" * 64,
+        _sha256(b"wheel-bytes").upper(),
+        "a" * 63,
+        "a" * 65,
+    ],
+    ids=["non-hex", "uppercase-hex", "too-short", "too-long"],
+)
+def test_upload_verification_rejects_malformed_manifest_digests(
+    tmp_path: Path, digest: str
+) -> None:
+    """#1007: a digest that is not lowercase 64-hex is invalid input (exit 2)."""
+
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    artifact = "janus_market-0.3.0-py3-none-any.whl"
+    _rewrite_manifest_artifact(dist, sha256=digest)
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 2
+    assert any(
+        "invalid manifest" in error and artifact in error for error in check.errors
+    ), check.errors
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../../etc/passwd",
+        "/etc/passwd",
+        "a/../b",
+        "python/../x",
+        "python\\evil.whl",
+        "nested/extra.tgz",
+        "janus_market-0.3.0-py3-none-any.whl",
+        "python/SBOM.json",
+    ],
+    ids=[
+        "parent-traversal",
+        "absolute",
+        "dot-dot",
+        "python-dot-dot",
+        "backslash",
+        "unexpected-nested",
+        "wheel-at-root",
+        "other-artifact-under-python",
+    ],
+)
+def test_upload_verification_rejects_unsafe_or_unexpected_manifest_paths(
+    tmp_path: Path, path: str
+) -> None:
+    """#1007: malformed paths are invalid input (exit 2), never collapsed."""
+
+    from scripts.verify_release_upload import verify_upload
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    _rewrite_manifest_artifact(dist, path=path)
+
+    check = verify_upload(assets, dist)
+
+    assert check.ok is False
+    assert check.exit_code == 2
+    assert any(
+        "invalid manifest" in error and path in error for error in check.errors
+    ), check.errors
+    assert not any("missing asset" in error for error in check.errors), check.errors
+
+
+def test_upload_verification_cli_exits_2_for_a_malformed_manifest(tmp_path: Path) -> None:
+    """#1007: the CLI maps a malformed digest/path to exit 2 and names the path."""
+
+    import subprocess
+
+    dist, assets = _release_upload_dirs(tmp_path)
+    artifact = "janus_market-0.3.0-py3-none-any.whl"
+    _rewrite_manifest_artifact(dist, path="../../etc/passwd")
+    script = ROOT / "scripts" / "verify_release_upload.py"
+    args = [sys.executable, str(script), "--dist", str(dist), "--assets", str(assets)]
+
+    completed = subprocess.run(args, capture_output=True, text=True, check=False)
+
+    assert completed.returncode == 2, completed.stderr
+    assert "invalid manifest" in completed.stderr
+    assert "../../etc/passwd" in completed.stderr
+    assert artifact not in completed.stdout
