@@ -16,6 +16,7 @@ function; no network and no GitHub API.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -1628,3 +1629,155 @@ def test_the_report_pypi_step_refuses_missing_or_unwritable_summary(
         assert "unbound variable" in output
     else:
         assert not summary.exists()
+
+
+# --- #1030: execute publish-github release read-back step with fake gh ------
+
+PUBLISH_GITHUB_READBACK_STEP = "the published release has the expected assets and notes"
+READBACK_GH = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+if [ "$1" != "api" ] || [ "$2" != "repos/HugoXK/janus/releases/tags/v0.3.0" ]; then
+  echo "unexpected gh call: $*" >&2
+  exit 1
+fi
+if [ "${FAKE_GH_EXIT:-0}" != "0" ]; then
+  echo "gh api failed" >&2
+  exit "${FAKE_GH_EXIT}"
+fi
+cat "$FAKE_RELEASE_VIEW"
+"""
+
+
+def _release_view_payload(dist: Path) -> dict:
+    from scripts.check_release_assets import expected_assets
+
+    names = expected_assets("v0.3.0")
+    digests = {
+        name: _sha256((dist / ("python" if name in names[:2] else "") / name).read_bytes())
+        for name in names
+    }
+    rows = "\n".join(f"| {name} | {digests[name]} |" for name in names)
+    return {
+        "tag_name": "v0.3.0",
+        "draft": False,
+        "published_at": "2026-12-21T16:06:51Z",
+        "assets": [{"name": name} for name in names],
+        "body": f"## [0.3.0]\n\n| artifact | sha256 |\n| --- | --- |\n{rows}\n\nnotes\n",
+    }
+
+
+def _run_publish_github_readback(tmp_path: Path, mutate=None, *, gh_exit: int = 0):
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    dist, _assets = _release_upload_dirs(cwd)
+    payload = _release_view_payload(dist)
+    if mutate is not None:
+        mutate(payload)
+    view = tmp_path / "api-release.json"
+    view.write_text(json.dumps(payload), encoding="utf-8")
+    (cwd / "scripts").mkdir()
+    shutil.copy2(
+        ROOT / "scripts" / "check_release_assets.py",
+        cwd / "scripts" / "check_release_assets.py",
+    )
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "gh", READBACK_GH)
+    _shim(bin_dir, "python3", PYTHON_SHIM)
+    gh_log, py_log = tmp_path / "gh.log", tmp_path / "py.log"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "GITHUB_REPOSITORY": "HugoXK/janus",
+        "GITHUB_REF_NAME": "v0.3.0",
+        "FAKE_GH_LOG": str(gh_log),
+        "FAKE_RELEASE_VIEW": str(view),
+        "FAKE_GH_EXIT": str(gh_exit),
+        "FAKE_PY_LOG": str(py_log),
+        "REAL_PYTHON": sys.executable,
+    }
+    script = _step_run_script(
+        read(".github/workflows/release.yml"), PUBLISH_GITHUB_READBACK_STEP
+    )
+    completed = subprocess.run(
+        [BASH, "-c", script],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed, gh_log, py_log
+
+
+@REQUIRES_BASH
+def test_the_publish_github_readback_step_accepts_a_good_release(tmp_path: Path) -> None:
+    completed, gh_log, py_log = _run_publish_github_readback(tmp_path)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(gh_log) == ["api repos/HugoXK/janus/releases/tags/v0.3.0"]
+    py_args = _lines(py_log)
+    assert len(py_args) == 1 and "check_release_assets.py" in py_args[0]
+    assert "--file release-view.json --tag v0.3.0 --dist dist" in py_args[0]
+    assert "ok: release v0.3.0 matches the expected asset set" in completed.stdout
+
+
+def _make_draft(payload: dict) -> None:
+    payload["draft"] = True
+
+
+def _drop_digest_header(payload: dict) -> None:
+    payload["body"] = payload["body"].replace("| artifact | sha256 |\n", "")
+
+
+def _drop_changelog_heading(payload: dict) -> None:
+    payload["body"] = payload["body"].replace("## [0.3.0]", "Release notes")
+
+
+def _drop_asset(name: str):
+    def mutate(payload: dict) -> None:
+        payload["assets"] = [a for a in payload["assets"] if a["name"] != name]
+
+    return mutate
+
+
+def _add_asset(name: str):
+    def mutate(payload: dict) -> None:
+        payload["assets"] = [*payload["assets"], {"name": name}]
+
+    return mutate
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("mutate", "defect"),
+    [
+        pytest.param(_make_draft, "release is a draft", id="draft"),
+        pytest.param(_drop_asset("SBOM.json"), "missing: SBOM.json", id="missing-asset"),
+        pytest.param(_add_asset("extra.txt"), "unexpected: extra.txt", id="unexpected-asset"),
+        pytest.param(_drop_digest_header, "| artifact | sha256 |", id="missing-digest-header"),
+        pytest.param(_drop_changelog_heading, "## [0.3.0]", id="missing-changelog-heading"),
+    ],
+)
+def test_the_publish_github_readback_step_refuses_a_bad_release(
+    tmp_path: Path, mutate, defect: str
+) -> None:
+    completed, gh_log, py_log = _run_publish_github_readback(tmp_path, mutate)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert _lines(gh_log) == ["api repos/HugoXK/janus/releases/tags/v0.3.0"]
+    assert len(_lines(py_log)) == 1, "checker must run to diagnose the release"
+    annotations = [line for line in output.splitlines() if line.startswith("::error::")]
+    assert any(defect in line for line in annotations), output
+
+
+@REQUIRES_BASH
+def test_the_publish_github_readback_step_stops_when_gh_api_fails(tmp_path: Path) -> None:
+    completed, gh_log, py_log = _run_publish_github_readback(tmp_path, gh_exit=1)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert _lines(gh_log) == ["api repos/HugoXK/janus/releases/tags/v0.3.0"]
+    assert not py_log.exists(), "checker must not run when gh api failed"
+    assert "ok: release" not in output
