@@ -884,3 +884,151 @@ def test_upload_verification_cli_exits_2_for_a_malformed_manifest(tmp_path: Path
     assert "invalid manifest" in completed.stderr
     assert "../../etc/passwd" in completed.stderr
     assert artifact not in completed.stdout
+
+
+# --- #1013: execute the documented offline release-notes recovery chain ------
+
+RECOVERY_ANCHOR = "To rebuild the notes for an already-published tag"
+RECOVERY_GH = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+if [ "$1" = "release" ] && [ "$2" = "download" ]; then
+  shift 2
+  dir=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "--dir" ]; then dir="$2"; shift 2; else shift; fi
+  done
+  mkdir -p "$dir"
+  cp "$FAKE_DOWNLOAD_FROM"/* "$dir"/
+elif [ "$1" = "release" ] && [ "$2" = "edit" ]; then
+  shift 2
+  notes=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "--notes-file" ]; then notes="$2"; shift 2; else shift; fi
+  done
+  cp "$notes" "$FAKE_EDIT_CAPTURE"
+else
+  echo "unexpected gh call: $*" >&2
+  exit 1
+fi
+"""
+
+
+def _recovery_snippet() -> str:
+    docs = read("docs/RELEASE.md")
+    start = docs.index(RECOVERY_ANCHOR)
+    fence = docs.index("```sh\n", start) + len("```sh\n")
+    return docs[fence : docs.index("\n```", fence)]
+
+
+def _run_recovery_chain(tmp_path: Path, mutate=None):
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    dist, assets = _release_upload_dirs(fixture)
+    if mutate is not None:
+        mutate(assets)
+    cwd = tmp_path / "work"
+    (cwd / "scripts").mkdir(parents=True)
+    for name in (
+        "release_notes.py",
+        "release.py",
+        "check_release_assets.py",
+        "verify_release_upload.py",
+    ):
+        shutil.copy2(ROOT / "scripts" / name, cwd / "scripts" / name)
+    shutil.copy2(ROOT / "CHANGELOG.md", cwd / "CHANGELOG.md")
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "gh", RECOVERY_GH)
+    _shim(bin_dir, "python3", PYTHON_SHIM)
+    gh_log, py_log = tmp_path / "gh.log", tmp_path / "py.log"
+    edited = tmp_path / "edited-notes.md"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "FAKE_GH_LOG": str(gh_log),
+        "FAKE_PY_LOG": str(py_log),
+        "FAKE_DOWNLOAD_FROM": str(assets),
+        "FAKE_EDIT_CAPTURE": str(edited),
+        "REAL_PYTHON": sys.executable,
+    }
+    script = "set -euo pipefail\n" + _recovery_snippet().replace("<tag>", "v0.3.0") + "\n"
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+    return completed, gh_log, py_log, edited, dist, cwd
+
+
+@REQUIRES_BASH
+def test_the_documented_recovery_chain_verifies_renders_and_edits(tmp_path: Path) -> None:
+    completed, gh_log, py_log, edited, dist, cwd = _run_recovery_chain(tmp_path)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert gh_log.read_text().splitlines() == [
+        "release download v0.3.0 --dir downloaded-assets",
+        "release edit v0.3.0 --notes-file release-notes.md",
+    ]
+    py_calls = py_log.read_text().splitlines()
+    assert len(py_calls) == 2, py_calls
+    assert "scripts/verify_release_upload.py" in py_calls[0]
+    assert "--dist downloaded-assets --assets downloaded-assets" in py_calls[0]
+    assert "scripts/release_notes.py" in py_calls[1]
+    assert "--assets-dir downloaded-assets --tag v0.3.0" in py_calls[1]
+    assert "ok: 6 release assets match MANIFEST.json" in completed.stdout
+    rendered = (cwd / "release-notes.md").read_bytes()
+    assert edited.read_bytes() == rendered
+    dist_notes = cwd / "dist-notes.md"
+    parity = subprocess.run(
+        [
+            sys.executable,
+            "scripts/release_notes.py",
+            "--dist",
+            str(dist),
+            "--tag",
+            "v0.3.0",
+            "--changelog",
+            "CHANGELOG.md",
+            "--out",
+            str(dist_notes),
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert parity.returncode == 0, parity.stderr
+    assert rendered == dist_notes.read_bytes()
+
+
+def _truncate_wheel(assets: Path) -> None:
+    wheel = assets / "janus_market-0.3.0-py3-none-any.whl"
+    data = wheel.read_bytes()
+    wheel.write_bytes(data[: len(data) // 2])
+
+
+def _swap_wheel_byte(assets: Path) -> None:
+    wheel = assets / "janus_market-0.3.0-py3-none-any.whl"
+    data = wheel.read_bytes()
+    wheel.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    [(_truncate_wheel, "bytes mismatch"), (_swap_wheel_byte, "sha256 mismatch")],
+    ids=["truncated-wheel", "swapped-wheel-byte"],
+)
+def test_a_tampered_downloaded_asset_is_refused_before_gh_release_edit(
+    tmp_path: Path, mutate, reason: str
+) -> None:
+    completed, gh_log, py_log, edited, _dist, cwd = _run_recovery_chain(tmp_path, mutate)
+    output = completed.stdout + completed.stderr
+    asset = "janus_market-0.3.0-py3-none-any.whl"
+
+    assert completed.returncode != 0, output
+    assert asset in output and reason in output, output
+    assert gh_log.read_text().splitlines() == [
+        "release download v0.3.0 --dir downloaded-assets"
+    ]
+    assert not edited.exists()
+    assert not (cwd / "release-notes.md").exists()
+    assert len(py_log.read_text().splitlines()) == 1
