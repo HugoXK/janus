@@ -239,6 +239,20 @@ jobs:
             echo "v$VERSION is already tagged; nothing to publish"
             exit 0
           fi
+          # release.yml refuses a tag whose four version files disagree or whose
+          # CHANGELOG.md has no non-empty ## [X] section. Check both here, before
+          # the 15-minute CI wait, so a bad release PR fails in seconds without
+          # ever creating or pushing a tag.
+          if ! version_error="$(python3 scripts/release.py --root . --expect-tag "v$VERSION" 2>&1)"; then
+            printf '%s\n' "$version_error" >&2
+            echo "::error::release.py --expect-tag v$VERSION failed; refusing to tag: $version_error"
+            exit 1
+          fi
+          if ! changelog_error="$(python3 scripts/release.py --root . --changelog-section "$VERSION" 2>&1 >/dev/null)"; then
+            printf '%s\n' "$changelog_error" >&2
+            echo "::error::release.py --changelog-section $VERSION failed; refusing to tag: $changelog_error"
+            exit 1
+          fi
           git config user.name 'HugoXK'
           git config user.email 'ke.xu@zju.edu.cn'
           # release.yml refuses to publish until CI on this commit is green, and
@@ -293,6 +307,20 @@ jobs:
           if gh api "repos/$REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
             echo "v$VERSION is already tagged; nothing to publish"
             exit 0
+          fi
+          # release.yml refuses a tag whose four version files disagree or whose
+          # CHANGELOG.md has no non-empty ## [X] section. Check both here, before
+          # the 15-minute CI wait, so a bad release PR fails in seconds without
+          # ever creating or pushing a tag.
+          if ! version_error="$(python3 scripts/release.py --root . --expect-tag "v$VERSION" 2>&1)"; then
+            printf '%s\n' "$version_error" >&2
+            echo "::error::release.py --expect-tag v$VERSION failed; refusing to tag: $version_error"
+            exit 1
+          fi
+          if ! changelog_error="$(python3 scripts/release.py --root . --changelog-section "$VERSION" 2>&1 >/dev/null)"; then
+            printf '%s\n' "$changelog_error" >&2
+            echo "::error::release.py --changelog-section $VERSION failed; refusing to tag: $changelog_error"
+            exit 1
           fi
           git config user.name 'HugoXK'
           git config user.email 'ke.xu@zju.edu.cn'
