@@ -669,6 +669,8 @@ PUBLISH_IMAGE_DEMO_STEP = "the published image runs the demo"
 WHEEL_INSTALL_STEP = "install the wheel in a clean container"
 DSH_INSTALL_STEP = "install the DSH plugin tarball in a clean container"
 PUBLISH_GITHUB_RELEASE_STEP = "record the artifact digests in the release notes"
+PUBLISH_GITHUB_READBACK_STEP = "the published release has the expected assets and notes"
+REPORT_PYPI_STEP = "write the PyPI outcome to the run summary"
 SHELL_STRICTNESS = "set -euo pipefail"
 EXECUTED_STRICTNESS_STEPS = (
     REACHABILITY_STEP,
@@ -678,6 +680,8 @@ EXECUTED_STRICTNESS_STEPS = (
     WHEEL_INSTALL_STEP,
     DSH_INSTALL_STEP,
     PUBLISH_GITHUB_RELEASE_STEP,
+    PUBLISH_GITHUB_READBACK_STEP,
+    REPORT_PYPI_STEP,
 )
 
 
@@ -1844,7 +1848,6 @@ def test_a_failed_clean_container_install_fails_the_step(tmp_path: Path, step: s
 
 # --- #1029: execute report-pypi run-summary step ----------------------------
 
-REPORT_PYPI_STEP = "write the PyPI outcome to the run summary"
 PYPI_WARNING = (
     "PyPI is a report, not a gate: the container image and the GitHub Release "
     "still publish when this row is not `success`."
@@ -1864,6 +1867,8 @@ def _run_report_pypi_step(
     env = {
         **_base_env(tmp_path, tmp_path / "bin"),
         "PYPI_RESULT": result,
+        "LC_ALL": "C",
+        "LANG": "C",
     }
     env.pop("GITHUB_STEP_SUMMARY", None)
     if summary is not None:
@@ -1892,7 +1897,9 @@ def test_the_report_pypi_step_writes_the_row_and_conditional_warning(
     text = summary.read_text(encoding="utf-8")
     assert "## PyPI publish outcome" in text
     assert "| job | outcome |" in text
-    assert f"| publish-pypi | {result} |" in text
+    assert "| --- | --- |" in text
+    rows = [line for line in text.splitlines() if line.startswith("| publish-pypi |")]
+    assert rows == [f"| publish-pypi | {result} |"]
     if result == "success":
         assert "PyPI is a report, not a gate" not in text
     else:
@@ -1900,25 +1907,32 @@ def test_the_report_pypi_step_writes_the_row_and_conditional_warning(
 
 
 @REQUIRES_BASH
-@pytest.mark.parametrize("fault", ["unset", "unwritable"])
+@pytest.mark.parametrize("fault", ["unset", "unwritable", "readonly"])
 def test_the_report_pypi_step_refuses_missing_or_unwritable_summary(
     tmp_path: Path, fault: str
 ) -> None:
-    summary = None if fault == "unset" else tmp_path / "missing-dir" / "summary.md"
+    if fault == "unset":
+        summary = None
+    elif fault == "readonly":
+        summary = tmp_path / "summary.md"
+        summary.write_text("existing\n", encoding="utf-8")
+        summary.chmod(0o444)
+    else:
+        summary = tmp_path / "missing-dir" / "summary.md"
     completed = _run_report_pypi_step(tmp_path, "success", summary=summary)
     output = completed.stdout + completed.stderr
 
     assert completed.returncode != 0, output
     if fault == "unset":
-        assert "GITHUB_STEP_SUMMARY" in output
-        assert "unbound variable" in output
+        assert "GITHUB_STEP_SUMMARY: unbound variable" in output
+    elif fault == "readonly":
+        assert summary.read_text(encoding="utf-8") == "existing\n"
     else:
         assert not summary.exists()
 
 
 # --- #1030: execute publish-github release read-back step with fake gh ------
 
-PUBLISH_GITHUB_READBACK_STEP = "the published release has the expected assets and notes"
 READBACK_GH = """\
 #!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
@@ -1937,11 +1951,18 @@ cat "$FAKE_RELEASE_VIEW"
 def _release_view_payload(dist: Path) -> dict:
     from scripts.check_release_assets import expected_assets
 
-    names = expected_assets("v0.3.0")
-    digests = {
-        name: _sha256((dist / ("python" if name in names[:2] else "") / name).read_bytes())
-        for name in names
+    python = dist / "python"
+    asset_paths = {
+        "janus_market-0.3.0-py3-none-any.whl": python / "janus_market-0.3.0-py3-none-any.whl",
+        "janus_market-0.3.0.tar.gz": python / "janus_market-0.3.0.tar.gz",
+        "hugoxk-janus-dsh-0.3.0.tgz": dist / "hugoxk-janus-dsh-0.3.0.tgz",
+        "MANIFEST.json": dist / "MANIFEST.json",
+        "MANIFEST.sig": dist / "MANIFEST.sig",
+        "SBOM.json": dist / "SBOM.json",
     }
+    names = expected_assets("v0.3.0")
+    assert set(names) == set(asset_paths), "fixture must cover expected_assets() exactly"
+    digests = {name: _sha256(asset_paths[name].read_bytes()) for name in names}
     rows = "\n".join(f"| {name} | {digests[name]} |" for name in names)
     return {
         "tag_name": "v0.3.0",
