@@ -3882,3 +3882,401 @@ def test_each_release_contract_mutation_is_caught(mutate, expected) -> None:
     assert mutated != workflow
     problems = set(_release_contract_problems(mutated))
     assert expected <= problems, sorted(problems)
+
+
+# --- #1058: pin weekly-release.yml's top-level contract ----------------------
+
+WEEKLY_RELEASE_WORKFLOW = ".github/workflows/weekly-release.yml"
+WEEKLY_RELEASE_CRONS = ("0 12 * * 5", "0 13 * * 5")
+WEEKLY_RELEASE_PATHS = (
+    "pyproject.toml",
+    "core/janus/__init__.py",
+    "dsh-plugin/package.json",
+    "dsh-plugin/package-lock.json",
+    "CHANGELOG.md",
+    "scripts/release.py",
+    "scripts/weekly_release.py",
+    "tests/test_weekly_release.py",
+    "docs/releases/abandoned.json",
+)
+WEEKLY_RELEASE_JOBS = ("plan", "open", "first", "tag")
+WEEKLY_RELEASE_NEEDS = {
+    "plan": None,
+    "open": "plan",
+    "first": "plan",
+    "tag": None,
+}
+WEEKLY_RELEASE_GUARDS = {
+    "plan": "github.event_name != 'push'",
+    "open": "needs.plan.outputs.should == 'true' && needs.plan.outputs.bump != 'none'",
+    "first": "needs.plan.outputs.should == 'true' && needs.plan.outputs.bump == 'none'",
+    "tag": "github.event_name == 'push'",
+}
+
+
+def _release_list(value: str, subbody: str) -> list[str] | None:
+    """A flow list ([a, b]) or block list (- a) as plain strings."""
+
+    if value:
+        value = value.strip()
+        if not (value.startswith("[") and value.endswith("]")):
+            return None
+        inner = value[1:-1].strip()
+        if not inner:
+            return []
+        return [item.strip().strip("'\"") for item in inner.split(",")]
+    items: list[str] = []
+    for line in subbody.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not stripped.startswith("- "):
+            return None
+        items.append(stripped[2:].strip().strip("'\""))
+    return items
+
+
+def _weekly_schedule_crons(subbody: str) -> list[str] | None:
+    crons: list[str] = []
+    for line in subbody.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = re.fullmatch(r"-\s+cron:\s*(.+)", stripped)
+        if match is None:
+            return None
+        raw = match.group(1).split(" #", 1)[0].strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+            raw = raw[1:-1]
+        crons.append(raw)
+    return crons
+
+
+def _weekly_release_contract_problems(workflow: str) -> list[str]:
+    """Every way the workflow could break the pinned weekly-release contract."""
+
+    problems: list[str] = []
+    inline, bodies = _release_sections(workflow)
+
+    if inline.get("on", ""):
+        problems.append("on-inline")
+    triggers = _release_mapping(bodies.get("on", ""), 2)
+    trigger_keys = [key for key, _, _ in triggers]
+    if len(trigger_keys) != len(set(trigger_keys)):
+        problems.append("on-duplicate-trigger")
+    for required in ("schedule", "workflow_dispatch", "push"):
+        if required not in trigger_keys:
+            problems.append("on-missing-trigger")
+    if set(trigger_keys) - {"schedule", "workflow_dispatch", "push"}:
+        problems.append("on-extra-trigger")
+    for key, value, subbody in triggers:
+        if key == "schedule":
+            crons = _weekly_schedule_crons(subbody)
+            if value or crons is None or sorted(crons) != sorted(WEEKLY_RELEASE_CRONS):
+                problems.append("schedule-cron")
+        elif key == "workflow_dispatch":
+            filtered = any(
+                line.strip() and not line.lstrip().startswith("#")
+                for line in subbody.splitlines()
+            )
+            if value or filtered:
+                problems.append("on-workflow-dispatch")
+        elif key == "push":
+            if value:
+                problems.append("on-push-inline")
+                continue
+            push_entries = _release_mapping(subbody, 4)
+            push_names = [name for name, _, _ in push_entries]
+            if len(push_names) != len(set(push_names)):
+                problems.append("on-push-duplicate-key")
+            if set(push_names) - {"branches", "paths", "tags"}:
+                problems.append("on-push-extra-key")
+            if "branches" not in push_names:
+                problems.append("push-branches")
+            if "paths" not in push_names:
+                problems.append("push-paths")
+            for name, val, psub in push_entries:
+                if name == "tags":
+                    problems.append("push-tags")
+                elif name == "branches":
+                    if _release_list(val, psub) != ["main"]:
+                        problems.append("push-branches")
+                elif name == "paths":
+                    paths = _release_list(val, psub)
+                    if (
+                        paths is None
+                        or len(paths) != len(set(paths))
+                        or sorted(paths) != sorted(WEEKLY_RELEASE_PATHS)
+                    ):
+                        problems.append("push-paths")
+
+    permission_entries = _release_mapping(bodies.get("permissions", ""), 2)
+    permissions = [(name, val) for name, val, _ in permission_entries]
+    if inline.get("permissions", "") or permissions != [("contents", "read")]:
+        problems.append("top-permissions")
+    if any(subbody for _, _, subbody in permission_entries):
+        problems.append("top-permissions")
+
+    if "concurrency" not in bodies and "concurrency" not in inline:
+        problems.append("concurrency-missing")
+    elif inline.get("concurrency", ""):
+        problems.append("concurrency-inline")
+    else:
+        concurrency = _release_mapping(bodies["concurrency"], 2)
+        names = [name for name, _, _ in concurrency]
+        values = {name: val for name, val, _ in concurrency}
+        if set(names) - {"group", "cancel-in-progress"}:
+            problems.append("concurrency-extra-key")
+        if len(names) != len(set(names)):
+            problems.append("concurrency-duplicate-key")
+        if values.get("group") != "weekly-release":
+            problems.append("concurrency-group")
+        if values.get("cancel-in-progress") != "false":
+            problems.append("concurrency-cancel-in-progress")
+
+    if "\njobs:\n" not in workflow:
+        problems.append("jobs-missing")
+        return list(dict.fromkeys(problems))
+    blocks = job_blocks(workflow)
+    expected = set(WEEKLY_RELEASE_JOBS)
+    if expected - set(blocks):
+        problems.append("jobs-missing")
+    if set(blocks) - expected:
+        problems.append("jobs-extra")
+    for job in WEEKLY_RELEASE_JOBS:
+        block = blocks.get(job)
+        if block is None:
+            continue
+        if _job_scalar(block, "if") != WEEKLY_RELEASE_GUARDS[job]:
+            problems.append(f"{job}-guard")
+        if _job_scalar(block, "needs") != WEEKLY_RELEASE_NEEDS[job]:
+            problems.append("needs")
+    return list(dict.fromkeys(problems))
+
+
+def test_weekly_release_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _weekly_release_contract_problems(read(WEEKLY_RELEASE_WORKFLOW)) == []
+
+
+def test_weekly_release_schedule_is_exactly_two_friday_crons() -> None:
+    inline, bodies = _release_sections(read(WEEKLY_RELEASE_WORKFLOW))
+    assert inline.get("on", "") == ""
+    triggers = _release_mapping(bodies["on"], 2)
+    schedule = next((value, subbody) for key, value, subbody in triggers if key == "schedule")
+    assert schedule[0] == ""
+    assert sorted(_weekly_schedule_crons(schedule[1]) or []) == [
+        "0 12 * * 5", "0 13 * * 5"
+    ]
+
+
+def test_weekly_release_push_trigger_is_exactly_main_and_nine_paths() -> None:
+    _, bodies = _release_sections(read(WEEKLY_RELEASE_WORKFLOW))
+    triggers = _release_mapping(bodies["on"], 2)
+    push = next((value, subbody) for key, value, subbody in triggers if key == "push")
+    assert push[0] == ""
+    entries = {name: (val, sub) for name, val, sub in _release_mapping(push[1], 4)}
+    assert set(entries) == {"branches", "paths"}
+    assert _release_list(entries["branches"][0], entries["branches"][1]) == ["main"]
+    paths = _release_list(entries["paths"][0], entries["paths"][1])
+    assert paths is not None
+    assert sorted(paths) == sorted(WEEKLY_RELEASE_PATHS)
+    assert len(paths) == 9
+
+
+def test_weekly_release_triggers_are_exactly_schedule_dispatch_and_push() -> None:
+    inline, bodies = _release_sections(read(WEEKLY_RELEASE_WORKFLOW))
+    assert inline.get("on", "") == ""
+    triggers = _release_mapping(bodies["on"], 2)
+    assert [key for key, _, _ in triggers] == ["schedule", "workflow_dispatch", "push"]
+    dispatch = next(
+        (value, subbody) for key, value, subbody in triggers if key == "workflow_dispatch"
+    )
+    assert dispatch == ("", "")
+    for forbidden in ("pull_request", "workflow_run", "workflow_call"):
+        assert forbidden not in bodies["on"]
+
+
+def test_weekly_release_permissions_and_concurrency_are_exact() -> None:
+    inline, bodies = _release_sections(read(WEEKLY_RELEASE_WORKFLOW))
+    assert inline.get("permissions", "") == ""
+    assert _release_mapping(bodies["permissions"], 2) == [("contents", "read", "")]
+    assert inline.get("concurrency", "") == ""
+    assert _release_mapping(bodies["concurrency"], 2) == [
+        ("group", "weekly-release", ""),
+        ("cancel-in-progress", "false", ""),
+    ]
+
+
+def test_weekly_release_job_set_guards_and_needs_are_exact() -> None:
+    blocks = job_blocks(read(WEEKLY_RELEASE_WORKFLOW))
+    assert list(blocks) == list(WEEKLY_RELEASE_JOBS)
+    guards = {job: _job_scalar(blocks[job], "if") for job in WEEKLY_RELEASE_JOBS}
+    needs = {job: _job_scalar(blocks[job], "needs") for job in WEEKLY_RELEASE_JOBS}
+    assert guards == WEEKLY_RELEASE_GUARDS
+    assert needs == WEEKLY_RELEASE_NEEDS
+
+
+def test_weekly_release_schedule_accepts_either_cron_order() -> None:
+    workflow = read(WEEKLY_RELEASE_WORKFLOW)
+    swapped = workflow.replace(
+        "    - cron: '0 12 * * 5'\n    - cron: '0 13 * * 5'\n",
+        "    - cron: '0 13 * * 5'\n    - cron: '0 12 * * 5'\n",
+        1,
+    )
+    assert swapped != workflow
+    assert _weekly_release_contract_problems(swapped) == []
+
+
+WEEKLY_RELEASE_CONTRACT_MUTATIONS = [
+    pytest.param(
+        lambda wf: wf.replace(
+            "    - cron: '0 12 * * 5'\n", "    - cron: '0 11 * * 5'\n", 1
+        ),
+        {"schedule-cron"},
+        id="change-cron",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("    - cron: '0 13 * * 5'\n", "", 1),
+        {"schedule-cron"},
+        id="drop-cron",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "    - cron: '0 13 * * 5'\n",
+            "    - cron: '0 13 * * 5'\n    - cron: '0 14 * * 5'\n",
+            1,
+        ),
+        {"schedule-cron"},
+        id="add-cron",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("      - scripts/release.py\n", "", 1),
+        {"push-paths"},
+        id="drop-path",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "      - docs/releases/abandoned.json\n",
+            "      - docs/releases/abandoned.json\n      - docs/releases/README.md\n",
+            1,
+        ),
+        {"push-paths"},
+        id="add-path",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("    branches: [main]\n", "    branches: [master]\n", 1),
+        {"push-branches"},
+        id="change-branch-to-master",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", 1
+        ),
+        {"on-extra-trigger"},
+        id="add-pull-request",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("  workflow_dispatch:\n", "", 1),
+        {"on-missing-trigger"},
+        id="drop-workflow-dispatch",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  workflow_dispatch:\n", "  workflow_dispatch:\n    ref: main\n", 1
+        ),
+        {"on-workflow-dispatch"},
+        id="workflow-dispatch-ref-filter",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "    branches: [main]\n", "    branches: [main]\n    tags: ['v*']\n", 1
+        ),
+        {"push-tags"},
+        id="add-push-tags",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", 1
+        ),
+        {"concurrency-cancel-in-progress"},
+        id="flip-cancel-in-progress",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  group: weekly-release\n", "  group: weekly-release-other\n", 1
+        ),
+        {"concurrency-group"},
+        id="change-concurrency-group",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "permissions:\n  contents: read\n", "permissions: write-all\n", 1
+        ),
+        {"top-permissions"},
+        id="top-level-write-permission",
+    ),
+    pytest.param(
+        lambda wf: wf + "\n  deploy:\n    if: github.event_name == 'push'\n",
+        {"jobs-extra"},
+        id="add-a-job",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("  tag:\n", "  tagged:\n", 1),
+        {"jobs-missing", "jobs-extra"},
+        id="rename-a-job",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "plan",
+            "    if: github.event_name != 'push'\n",
+            "    if: github.event_name == 'push'\n",
+        ),
+        {"plan-guard"},
+        id="alter-plan-guard",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "open",
+            "    if: needs.plan.outputs.should == 'true' && needs.plan.outputs.bump != 'none'\n",
+            "    if: needs.plan.outputs.should == 'true'\n",
+        ),
+        {"open-guard"},
+        id="alter-open-guard",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "first",
+            "    if: needs.plan.outputs.should == 'true' && needs.plan.outputs.bump == 'none'\n",
+            "    if: needs.plan.outputs.should == 'true'\n",
+        ),
+        {"first-guard"},
+        id="alter-first-guard",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "tag",
+            "    if: github.event_name == 'push'\n",
+            "    if: github.event_name != 'push'\n",
+        ),
+        {"tag-guard"},
+        id="alter-tag-guard",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, "open", "    needs: plan\n", ""),
+        {"needs"},
+        id="drop-open-needs",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), WEEKLY_RELEASE_CONTRACT_MUTATIONS)
+def test_each_weekly_release_contract_mutation_is_caught(mutate, expected) -> None:
+    workflow = read(WEEKLY_RELEASE_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    problems = set(_weekly_release_contract_problems(mutated))
+    assert expected <= problems, sorted(problems)
