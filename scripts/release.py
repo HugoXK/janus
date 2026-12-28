@@ -360,35 +360,74 @@ def _update_changelog(path: Path, version: str, message: str) -> None:
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
+def _refuse_symlink(path: Path) -> None:
+    if path.is_symlink():
+        raise ValueError(f"{path} is a symlink; refusing to stage PyPI distributions")
+
+
 def stage_pypi(dist: Path, out: Path) -> list[Path]:
     """Move the wheel and sdist into `out`, leaving every other file behind.
 
     `pypa/gh-action-pypi-publish` runs `twine check` and `twine upload` over
     every entry in `packages-dir`, so handing it a directory that also holds the
     npm tarball, the SBOM or the manifest fails the release. The selection lives
-    here instead of a shell glob, and it refuses an `out` that would hold
-    anything which is not a distribution.
+    here instead of a shell glob, refuses symlinks and other non-regular
+    candidates before anything moves, and rolls every move back on failure.
     """
 
-    out.mkdir(parents=True, exist_ok=True)
+    _refuse_symlink(out)
+    if out.exists() and not out.is_dir():
+        raise ValueError(f"{out} is not a directory")
+    out_entries = sorted(out.iterdir()) if out.exists() else []
+    for path in out_entries:
+        _refuse_symlink(path)
     unexpected = sorted(
-        path.name
-        for path in out.iterdir()
+        str(path)
+        for path in out_entries
         if not path.is_file() or not path.name.endswith(DISTRIBUTION_SUFFIXES)
     )
     if unexpected:
         raise ValueError(
             f"{out} holds files that are not distributions: {', '.join(unexpected)}"
         )
-    distributions = sorted(
-        path
-        for path in dist.iterdir()
-        if path.is_file() and path.name.endswith(DISTRIBUTION_SUFFIXES)
-    )
+    distributions: list[Path] = []
+    for path in sorted(dist.iterdir()):
+        _refuse_symlink(path)
+        if path.name.endswith(DISTRIBUTION_SUFFIXES):
+            if not path.is_file():
+                raise ValueError(f"{path} is not a regular file")
+            distributions.append(path)
     if not distributions:
         raise ValueError(f"no wheel or sdist in {dist}")
-    for path in distributions:
-        path.replace(out / path.name)
+    snapshots = {path: path.read_bytes() for path in distributions}
+    prior_out = {path.name: path.read_bytes() for path in out_entries}
+    created_out = not out.exists()
+    out.mkdir(parents=True, exist_ok=True)
+    moved: list[Path] = []
+    try:
+        for path in distributions:
+            path.replace(out / path.name)
+            moved.append(path)
+    except Exception as exc:
+        failures: list[str] = []
+        for path in reversed(moved):
+            target = out / path.name
+            try:
+                path.write_bytes(snapshots[path])
+                if path.name in prior_out:
+                    target.write_bytes(prior_out[path.name])
+                else:
+                    target.unlink()
+            except OSError as rollback_exc:
+                failures.append(f"{path}: {rollback_exc}")
+        if created_out and not failures and out.exists():
+            try:
+                out.rmdir()
+            except OSError as rollback_exc:
+                failures.append(f"{out}: {rollback_exc}")
+        if failures:
+            raise OSError(f"{exc}; rollback failed: {'; '.join(failures)}") from exc
+        raise
     return sorted(out.iterdir())
 
 
