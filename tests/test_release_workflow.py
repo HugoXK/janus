@@ -3437,3 +3437,340 @@ def test_each_publish_pypi_contract_mutation_is_caught(mutate, expected) -> None
     workflow = read(".github/workflows/release.yml")
     problems = set(_publish_pypi_contract_problems(mutate(workflow)))
     assert expected <= problems, sorted(problems)
+
+
+# --- #1057: pin the release workflow's top-level contract ---------------------
+
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+RELEASE_TAG_GUARD = "startsWith(github.ref, 'refs/tags/v')"
+RELEASE_REPORT_GUARD = "always() && startsWith(github.ref, 'refs/tags/v')"
+RELEASE_JOBS = (
+    "gate",
+    "release",
+    "sign",
+    "publish-pypi",
+    "publish-image",
+    "publish-github",
+    "report-pypi",
+)
+RELEASE_NEEDS = {
+    "gate": None,
+    "release": "gate",
+    "sign": "release",
+    "publish-pypi": "sign",
+    "publish-image": "sign",
+    "publish-github": "publish-image",
+    "report-pypi": "publish-pypi",
+}
+_RELEASE_TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$")
+
+
+def _release_sections(workflow: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Top-level workflow keys split into inline value and body text."""
+
+    inline: dict[str, str] = {}
+    bodies: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in workflow.splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            match = _RELEASE_TOP_KEY.match(line)
+            if match is not None:
+                current = match.group(1)
+                inline[current] = (match.group(2) or "").split(" #", 1)[0].strip()
+                bodies.setdefault(current, [])
+                continue
+        if current is not None:
+            bodies[current].append(line)
+    return inline, {key: "\n".join(lines) for key, lines in bodies.items()}
+
+
+def _release_mapping(body: str, indent: int) -> list[tuple[str, str, str]]:
+    """(key, inline value, subbody) for each mapping key at ``indent``."""
+
+    entries: list[tuple[str, str, str]] = []
+    key: str | None = None
+    value = ""
+    sublines: list[str] = []
+
+    def flush() -> None:
+        if key is not None:
+            entries.append((key, value, "\n".join(sublines)))
+
+    for line in body.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        leading = len(line) - len(line.lstrip(" "))
+        content = line[indent:]
+        if (
+            leading == indent
+            and content
+            and not content.startswith(" ")
+            and ":" in content
+        ):
+            flush()
+            head, rest = content.split(":", 1)
+            key = head.strip()
+            value = rest.split(" #", 1)[0].strip()
+            sublines = []
+        elif key is not None:
+            sublines.append(line)
+    flush()
+    return entries
+
+
+def _release_contract_problems(workflow: str) -> list[str]:
+    """Every way the workflow could break the pinned top-level contract."""
+
+    problems: list[str] = []
+    inline, bodies = _release_sections(workflow)
+
+    if inline.get("on", ""):
+        problems.append("on-inline")
+    triggers = _release_mapping(bodies.get("on", ""), 2)
+    trigger_keys = [key for key, _, _ in triggers]
+    if "push" not in trigger_keys:
+        problems.append("on-push-missing")
+    if "workflow_dispatch" not in trigger_keys:
+        problems.append("on-workflow-dispatch-missing")
+    if set(trigger_keys) - {"push", "workflow_dispatch"}:
+        problems.append("on-extra-trigger")
+    if len(trigger_keys) != len(set(trigger_keys)):
+        problems.append("on-duplicate-trigger")
+    for key, value, subbody in triggers:
+        if key != "push":
+            continue
+        if value:
+            problems.append("on-push-inline")
+        push_entries = _release_mapping(subbody, 4)
+        push_keys = [name for name, _, _ in push_entries]
+        if [(name, val) for name, val, _ in push_entries if name == "tags"] != [
+            ("tags", "['v*']")
+        ]:
+            problems.append("on-push-tags")
+        if any(name != "tags" for name in push_keys):
+            problems.append("on-push-extra-key")
+        if len(push_keys) != len(set(push_keys)):
+            problems.append("on-push-duplicate-key")
+
+    permission_entries = _release_mapping(bodies.get("permissions", ""), 2)
+    if inline.get("permissions", "") or [
+        (name, val) for name, val, _ in permission_entries
+    ] != [("contents", "read")]:
+        problems.append("top-permissions")
+    if any(subbody for _, _, subbody in permission_entries):
+        problems.append("top-permissions")
+
+    if "concurrency" not in bodies and "concurrency" not in inline:
+        problems.append("concurrency-missing")
+    elif inline.get("concurrency", ""):
+        problems.append("concurrency-inline")
+    else:
+        concurrency = _release_mapping(bodies["concurrency"], 2)
+        values = {name: val for name, val, _ in concurrency}
+        names = [name for name, _, _ in concurrency]
+        if set(names) - {"group", "cancel-in-progress"}:
+            problems.append("concurrency-extra-key")
+        if len(names) != len(set(names)):
+            problems.append("concurrency-duplicate-key")
+        if values.get("group") != "release-${{ github.ref }}":
+            problems.append("concurrency-group")
+        if values.get("cancel-in-progress") != "false":
+            problems.append("concurrency-cancel-in-progress")
+
+    env_entries = _release_mapping(bodies.get("env", ""), 2)
+    if inline.get("env", "") or [
+        (name, val) for name, val, _ in env_entries
+    ] != [("IMAGE", "ghcr.io/hugoxk/janus")]:
+        problems.append("env-image")
+
+    if "\njobs:\n" not in workflow:
+        problems.append("jobs-missing")
+        return list(dict.fromkeys(problems))
+    blocks = job_blocks(workflow)
+    expected = set(RELEASE_JOBS)
+    if expected - set(blocks):
+        problems.append("jobs-missing")
+    if set(blocks) - expected:
+        problems.append("jobs-extra")
+    for job in RELEASE_JOBS:
+        block = blocks.get(job)
+        if block is None:
+            continue
+        guard = _job_scalar(block, "if")
+        if job == "report-pypi":
+            if guard != RELEASE_REPORT_GUARD:
+                problems.append("report-pypi-guard")
+        elif guard != RELEASE_TAG_GUARD:
+            problems.append("tag-guard")
+        expected_need = RELEASE_NEEDS[job]
+        actual_need = _job_scalar(block, "needs")
+        if expected_need is None:
+            if actual_need is not None:
+                problems.append("needs")
+        elif actual_need != expected_need:
+            problems.append("needs")
+    for job, block in blocks.items():
+        if job == "report-pypi":
+            continue
+        need = _job_scalar(block, "needs") or ""
+        if re.search(r"\bpublish-pypi\b", need):
+            problems.append("needs-publish-pypi")
+    return list(dict.fromkeys(problems))
+
+
+def test_release_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _release_contract_problems(read(RELEASE_WORKFLOW)) == []
+
+
+def test_release_workflow_triggers_are_exactly_tag_push_and_dispatch() -> None:
+    inline, bodies = _release_sections(read(RELEASE_WORKFLOW))
+    assert inline.get("on", "") == ""
+    triggers = _release_mapping(bodies["on"], 2)
+    assert [key for key, _, _ in triggers] == ["push", "workflow_dispatch"]
+    push = triggers[0]
+    assert push[1] == ""
+    assert _release_mapping(push[2], 4) == [("tags", "['v*']", "")]
+    for forbidden in ("pull_request", "schedule", "workflow_run", "branches"):
+        assert forbidden not in bodies["on"]
+
+
+def test_release_workflow_top_level_permissions_are_read_only() -> None:
+    inline, bodies = _release_sections(read(RELEASE_WORKFLOW))
+    assert inline.get("permissions", "") == ""
+    assert _release_mapping(bodies["permissions"], 2) == [("contents", "read", "")]
+    assert "write" not in bodies["permissions"]
+    assert not re.search(r"(?m)^\s+\w[\w-]*:[ \t]*write\b", bodies["permissions"])
+
+
+def test_release_workflow_concurrency_and_env_are_exact() -> None:
+    inline, bodies = _release_sections(read(RELEASE_WORKFLOW))
+    assert inline.get("concurrency", "") == ""
+    assert _release_mapping(bodies["concurrency"], 2) == [
+        ("group", "release-${{ github.ref }}", ""),
+        ("cancel-in-progress", "false", ""),
+    ]
+    assert inline.get("env", "") == ""
+    assert _release_mapping(bodies["env"], 2) == [
+        ("IMAGE", "ghcr.io/hugoxk/janus", "")
+    ]
+
+
+def test_release_workflow_job_set_and_guards_are_exact() -> None:
+    blocks = job_blocks(read(RELEASE_WORKFLOW))
+    assert set(blocks) == set(RELEASE_JOBS)
+    assert len(blocks) == len(RELEASE_JOBS)
+    for job in RELEASE_JOBS:
+        guard = _job_scalar(blocks[job], "if")
+        if job == "report-pypi":
+            assert guard == RELEASE_REPORT_GUARD, job
+        else:
+            assert guard == RELEASE_TAG_GUARD, job
+
+
+def test_release_workflow_needs_edges_are_exact() -> None:
+    blocks = job_blocks(read(RELEASE_WORKFLOW))
+    actual = {job: _job_scalar(blocks[job], "needs") for job in RELEASE_JOBS}
+    assert actual == RELEASE_NEEDS
+    assert {
+        job for job, need in actual.items() if need and "publish-pypi" in need
+    } == {"report-pypi"}
+
+
+RELEASE_CONTRACT_MUTATIONS = [
+    pytest.param(
+        lambda wf: wf.replace("  workflow_dispatch:\n", "", 1),
+        {"on-workflow-dispatch-missing"},
+        id="drop-workflow-dispatch",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", 1
+        ),
+        {"on-extra-trigger"},
+        id="add-pull-request-trigger",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "    tags: ['v*']\n", "    tags: ['v*']\n    branches: [main]\n", 1
+        ),
+        {"on-push-extra-key"},
+        id="add-branch-push",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  push:\n    tags: ['v*']\n", "  push:\n    branches: [main]\n", 1
+        ),
+        {"on-push-tags"},
+        id="push-only-branches",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", 1
+        ),
+        {"concurrency-cancel-in-progress"},
+        id="cancel-in-progress-true",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  group: release-${{ github.ref }}\n", "  group: release-main\n", 1
+        ),
+        {"concurrency-group"},
+        id="change-concurrency-group",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  IMAGE: ghcr.io/hugoxk/janus\n", "  IMAGE: ghcr.io/hugoxk/other\n", 1
+        ),
+        {"env-image"},
+        id="change-image-env",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "permissions:\n  contents: read\n", "permissions: write-all\n", 1
+        ),
+        {"top-permissions"},
+        id="top-level-write-permission",
+    ),
+    pytest.param(
+        lambda wf: wf
+        + "\n  deploy:\n    if: startsWith(github.ref, 'refs/tags/v')\n    needs: gate\n",
+        {"jobs-extra"},
+        id="add-a-job",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "sign", "    if: startsWith(github.ref, 'refs/tags/v')\n", ""
+        ),
+        {"tag-guard"},
+        id="drop-tag-guard",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "report-pypi",
+            "    if: always() && startsWith(github.ref, 'refs/tags/v')\n",
+            "    if: startsWith(github.ref, 'refs/tags/v')\n",
+        ),
+        {"report-pypi-guard"},
+        id="drop-report-always",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "publish-github",
+            "    needs: publish-image\n",
+            "    needs: sign\n",
+        ),
+        {"needs"},
+        id="change-needs-edge",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), RELEASE_CONTRACT_MUTATIONS)
+def test_each_release_contract_mutation_is_caught(mutate, expected) -> None:
+    workflow = read(RELEASE_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    problems = set(_release_contract_problems(mutated))
+    assert expected <= problems, sorted(problems)
