@@ -36,10 +36,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--sig", type=Path, required=True)
-    parser.add_argument("--expect-tag", default="")
+    parser.add_argument("--expect-tag", default=None)
     parser.add_argument("--sign", action="store_true")
     args = parser.parse_args(argv)
 
+    if args.expect_tag is not None and not args.expect_tag.removeprefix("v"):
+        print("error: --expect-tag must not be empty", file=sys.stderr)
+        return 2
     try:
         key = read_signing_key()
         if args.sign:
@@ -47,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         report = verify_dist(
             args.dist,
             args.manifest,
-            expect_tag=args.expect_tag or None,
+            expect_tag=args.expect_tag,
             signature_path=args.sig,
             key=key,
         )
