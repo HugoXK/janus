@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import hashlib
+from datetime import datetime, timedelta, timezone
+from xml.sax.saxutils import escape
 
 import httpx
 import pytest
 
-from janus.data.rss import RSSSource, canonical_url
+from janus.data.rss import RSSSource, canonical_url, url_equivalence_key
 from janus.data.scheduler import IngestionScheduler
 from janus.memory.store import JanusStore
 
@@ -428,3 +430,188 @@ def test_retry_after_length_bound_is_pinned() -> None:
     assert rss_module._retry_after_seconds(header("00000000")) == 0.0
     # Nine digits is one past the bound: missing, not a ValueError.
     assert rss_module._retry_after_seconds(header("000000007")) is None
+
+
+WINDOW_START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+WINDOW_END = datetime(2026, 1, 7, tzinfo=timezone.utc)
+
+
+def _rss_item(title: str | None, link: str, published: str) -> str:
+    title_xml = "" if title is None else f"<title>{escape(title)}</title>"
+    return f"<item>{title_xml}<link>{escape(link)}</link><pubDate>{published}</pubDate></item>"
+
+
+def _rss_feed(*items: str) -> str:
+    return '<?xml version="1.0"?><rss version="2.0"><channel>' + "".join(items) + "</channel></rss>"
+
+
+def _feed_source(responses: dict[str, str]) -> RSSSource:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=responses[str(request.url)])
+    return RSSSource(list(responses), client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def _window_fetch(source, start=WINDOW_START, end=WINDOW_END):
+    return source.fetch("ACME", start, end)
+
+
+def test_near_duplicate_urls_fold_and_record_folded_items_in_anchor() -> None:
+    import json
+
+    feed_a = "https://alpha.example/rss"
+    feed_b = "https://beta.example/rss"
+    anchor_url = "https://www.example.com/news/story/?utm_source=alpha#frag"
+    anchor_canonical = "https://www.example.com/news/story/?utm_source=alpha"
+    responses = {
+        feed_a: _rss_feed(_rss_item("Story one", anchor_url, "2026-01-02T12:00:00Z")),
+        feed_b: _rss_feed(
+            _rss_item("Story one (copy)", "http://example.com/news/story?fbclid=1", "2026-01-02T12:05:00Z"),
+            _rss_item("Story one (copy 2)", "https://example.com:443/news/story/?gclid=2", "2026-01-02T12:10:00Z"),
+            _rss_item("Other story", "https://example.com/news/story?id=2", "2026-01-02T12:15:00Z"),
+            _rss_item("Story one (copy 3)", "http://www.example.com:80/news/story?mc_cid=3&mc_eid=4&ref=home", "2026-01-02T12:20:00Z"),
+        ),
+    }
+    rows = _window_fetch(_feed_source(responses), end=datetime(2026, 1, 3, tzinfo=timezone.utc))
+    assert [row.value["url"] for row in rows] == [anchor_canonical, "https://example.com/news/story?id=2"]
+    anchor = rows[0]
+    assert anchor.id == "rss:ACME:" + hashlib.sha256(anchor_canonical.encode()).hexdigest()[:24]
+    own_value = {"title": "Story one", "url": anchor_canonical, "summary": "", "feed": feed_a, "author": ""}
+    assert anchor.raw_hash == hashlib.sha256(json.dumps(own_value, sort_keys=True).encode()).hexdigest()
+    assert anchor.value["syndicated_from"] == [
+        {"feed": feed_b, "url": "http://example.com/news/story?fbclid=1"},
+        {"feed": feed_b, "url": "http://www.example.com:80/news/story?mc_cid=3&mc_eid=4&ref=home"},
+        {"feed": feed_b, "url": "https://example.com:443/news/story/?gclid=2"},
+    ]
+    assert rows[1].value["syndicated_from"] == []
+
+
+@pytest.mark.parametrize(
+    ("offsets", "expected_rows"),
+    [([0, 23], 1), ([0, 24], 1), ([0, 25], 2), ([0, 12, 25], 2), ([0, 23, 46, 69], 3)],
+)
+def test_near_duplicate_headlines_fold_within_24_hours_of_first_anchor(offsets, expected_rows) -> None:
+    feed_a = "https://alpha.example/rss"
+    feed_b = "https://beta.example/rss"
+    base = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+
+    def stamp(hours: int) -> str:
+        return (base + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    first = _rss_item("ACME wins a contract", "https://alpha.example/story", stamp(0))
+    later = [
+        _rss_item("  acme wins: a contract?! - Beta  ", f"https://beta.example/p/{i + 1}", stamp(hours))
+        for i, hours in enumerate(offsets[1:])
+    ]
+    responses = {feed_a: _rss_feed(first)}
+    if later:
+        responses[feed_b] = _rss_feed(*later)
+    rows = _window_fetch(_feed_source(responses))
+    assert len(rows) == expected_rows
+    assert rows[0].value["url"] == "https://alpha.example/story"
+    assert sum(len(row.value["syndicated_from"]) for row in rows) == len(offsets) - expected_rows
+    if offsets[1] <= 24:
+        assert rows[0].value["syndicated_from"][0] == {"feed": feed_b, "url": "https://beta.example/p/1"}
+
+
+def test_empty_missing_titles_meaningful_queries_and_meaningful_tails_stay_separate() -> None:
+    feed = "https://market.example/rss"
+    responses = {
+        feed: _rss_feed(
+            _rss_item("Company - down 5%", "https://alpha.example/down", "2026-01-02T12:00:00Z"),
+            _rss_item("Company - up 5%", "https://beta.example/up", "2026-01-02T12:01:00Z"),
+            _rss_item("", "https://alpha.example/empty", "2026-01-02T12:02:00Z"),
+            _rss_item(None, "https://alpha.example/missing", "2026-01-02T12:03:00Z"),
+            _rss_item("Ticket one", "https://alpha.example/t?id=1", "2026-01-02T12:04:00Z"),
+            _rss_item("Ticket two", "https://alpha.example/t?id=2", "2026-01-02T12:05:00Z"),
+            _rss_item("Acme earnings - Market reaction", "https://market.example/reaction", "2026-01-02T12:06:00Z"),
+            _rss_item("Acme earnings - Market selloff", "https://market.example/selloff", "2026-01-02T12:07:00Z"),
+            _rss_item("Broken link", "http://[bad", "2026-01-02T12:08:00Z"),
+        )
+    }
+    rows = _window_fetch(_feed_source(responses))
+    assert len(rows) == 8
+    assert all(row.value["syndicated_from"] == [] for row in rows)
+    assert {row.value["url"] for row in rows} == {
+        "https://alpha.example/down", "https://beta.example/up", "https://alpha.example/empty",
+        "https://alpha.example/missing", "https://alpha.example/t?id=1", "https://alpha.example/t?id=2",
+        "https://market.example/reaction", "https://market.example/selloff",
+    }
+
+
+def test_proxy_feed_outlet_comes_from_item_url_host() -> None:
+    alpha = "https://alpha.example/rss"
+    proxy = "https://feeds.feedburner.com/BetaWire/rss"
+    responses = {
+        alpha: _rss_feed(_rss_item("Acme wins contract", "https://alpha.example/w", "2026-01-02T12:00:00Z")),
+        proxy: _rss_feed(_rss_item("Acme wins contract - Beta", "https://beta.example/p", "2026-01-02T12:05:00Z")),
+    }
+    rows = _window_fetch(_feed_source(responses))
+    assert [row.value["url"] for row in rows] == ["https://alpha.example/w"]
+    assert rows[0].value["syndicated_from"] == [{"feed": proxy, "url": "https://beta.example/p"}]
+
+
+def test_out_of_window_duplicates_are_ignored_before_grouping() -> None:
+    feed = "https://alpha.example/rss"
+    responses = {feed: _rss_feed(
+        _rss_item("Breaking story", "https://alpha.example/s", "2026-01-01T23:00:00Z"),
+        _rss_item("Breaking story", "https://alpha.example/s", "2026-01-02T01:00:00Z"),
+        _rss_item("Breaking story", "https://alpha.example/s", "2026-01-03T01:00:00Z"),
+    )}
+    rows = _window_fetch(
+        _feed_source(responses), datetime(2026, 1, 2, tzinfo=timezone.utc), datetime(2026, 1, 3, tzinfo=timezone.utc)
+    )
+    assert len(rows) == 1
+    assert rows[0].published_at == datetime(2026, 1, 2, 1, tzinfo=timezone.utc)
+    assert rows[0].value["syndicated_from"] == []
+
+
+def test_anchor_is_earliest_time_then_id_and_fetches_are_deterministic() -> None:
+    feed_a = "https://alpha.example/rss"
+    feed_b = "https://beta.example/rss"
+    story = "Same story across two outlets"
+    responses = {
+        feed_a: _rss_feed(_rss_item(story, "https://alpha.example/p", "2026-01-02T12:00:00Z")),
+        feed_b: _rss_feed(_rss_item(story, "https://beta.example/p", "2026-01-02T12:00:00Z")),
+    }
+    forward = _feed_source(responses)
+    reverse = RSSSource(
+        [feed_b, feed_a],
+        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))),
+    )
+    first = _window_fetch(forward)
+    second = _window_fetch(forward)
+    backwards = _window_fetch(reverse)
+    expected_id = min(
+        "rss:ACME:" + hashlib.sha256(canonical_url(url).encode()).hexdigest()[:24]
+        for url in ("https://alpha.example/p", "https://beta.example/p")
+    )
+    assert [row.id for row in first] == [expected_id]
+    assert [(row.id, row.published_at, row.value, row.raw_hash) for row in first] == [
+        (row.id, row.published_at, row.value, row.raw_hash) for row in second
+    ]
+    assert [(row.id, row.value) for row in backwards] == [(row.id, row.value) for row in first]
+
+
+def test_equal_id_and_time_anchor_tie_breaks_on_feed_not_feed_order() -> None:
+    alpha = "https://alpha.example/rss"
+    beta = "https://beta.example/rss"
+    item = _rss_item("Exact duplicate", "https://alpha.example/p", "2026-01-02T12:00:00Z")
+    responses = {alpha: _rss_feed(item), beta: _rss_feed(item)}
+    forward = _window_fetch(_feed_source(responses))
+    reverse = _window_fetch(
+        RSSSource(
+            [beta, alpha],
+            client=httpx.Client(
+                transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))
+            ),
+        )
+    )
+    assert [row.value for row in forward] == [row.value for row in reverse]
+    assert forward[0].value["feed"] == alpha
+    assert forward[0].value["syndicated_from"] == [{"feed": beta, "url": "https://alpha.example/p"}]
+
+
+def test_url_key_keeps_userinfo_distinct() -> None:
+    assert url_equivalence_key("https://alice@example.com/x") != url_equivalence_key(
+        "https://bob@example.com/x"
+    )

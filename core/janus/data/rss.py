@@ -2,20 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Optional
-from urllib.parse import urlsplit, urlunsplit
+from typing import Iterable, Optional
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 import httpx
 from defusedxml import ElementTree as DefusedElementTree
 from defusedxml.common import DefusedXmlException
 
+from ..memory.entities import normalize_text
 from ..memory.models import Observation, ObservationKind
 from .base import DataSource, DataUnavailable
 from .cache import HttpCache
+from .gdelt_enrich import normalize_headline
 
 
 def canonical_url(url: str) -> str:
@@ -23,6 +26,176 @@ def canonical_url(url: str) -> str:
     return urlunsplit(
         (parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, "")
     )
+
+
+_TRACKING_QUERY_KEYS = frozenset({"fbclid", "gclid", "mc_cid", "mc_eid", "ref"})
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_HEADLINE_WINDOW = timedelta(hours=24)
+_OUTLET_SUFFIX_RE = re.compile(r"\s+-\s+([^-]{1,40})$")
+
+
+def _is_tracking_query_key(key: str) -> bool:
+    folded = key.casefold()
+    return folded.startswith("utm_") or folded in _TRACKING_QUERY_KEYS
+
+
+def url_equivalence_key(
+    url: str,
+) -> tuple[str, str, Optional[int], str, tuple[tuple[str, str], ...]]:
+    """The deterministic key shared by near-equivalent story URLs.
+
+    Scheme (http/https), a leading ``www.``, the default port for the URL's
+    scheme, a trailing path slash, the fragment and tracking query parameters
+    are ignored; meaningful query parameters stay, in order. Userinfo is kept
+    so two accounts on one host stay distinct. A malformed URL keeps a
+    lowercased raw shape instead of raising out of ingestion.
+    """
+
+    raw = url.strip()
+    try:
+        parts = urlsplit(raw)
+        hostname = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return ("invalid", raw.casefold(), None, "", ())
+    scheme = parts.scheme.casefold()
+    if scheme in ("http", "https"):
+        scheme = "https"
+    host = hostname.casefold()
+    if host.startswith("www."):
+        host = host[4:]
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if parts.username:
+        host = f"{parts.username.casefold()}@{host}"
+    if port == _DEFAULT_PORTS.get(parts.scheme.casefold()):
+        port = None
+    query = tuple(
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if not _is_tracking_query_key(key)
+    )
+    return (scheme, host, port, parts.path.rstrip("/"), query)
+
+
+def _feed_outlets(observations: Iterable[Observation]) -> frozenset[str]:
+    """Known outlet names: feed and item hosts plus their first labels."""
+
+    outlets: set[str] = set()
+    for observation in observations:
+        value = observation.value or {}
+        for candidate in (value.get("feed"), value.get("url") or observation.raw_uri):
+            try:
+                host = (urlsplit(str(candidate or "").strip()).hostname or "").casefold()
+            except ValueError:
+                continue
+            if host.startswith("www."):
+                host = host[4:]
+            if host:
+                outlets.add(normalize_text(host))
+                outlets.add(normalize_text(host.split(".")[0]))
+    outlets.discard("")
+    return frozenset(outlets)
+
+
+def _headline_key(title: str, outlets: frozenset[str]) -> str:
+    """Normalize a title, stripping only an exact outlet-name suffix."""
+
+    text = str(title or "")
+    match = _OUTLET_SUFFIX_RE.search(text)
+    if match is not None and normalize_text(match.group(1)) in outlets:
+        text = text[: match.start()]
+    return normalize_headline(text)
+
+
+def _collapse_near_duplicates(
+    observations: Iterable[Observation],
+) -> list[Observation]:
+    """Fold near-duplicate observations into their earliest anchor.
+
+    URL-equivalent observations form one group regardless of time. Non-empty
+    headline-equivalent observations fold only while each member stays within
+    24 hours of its group's earliest anchor member; a suffix is dropped only
+    when it names exactly a feed or item host (or its first label). Each group
+    keeps its earliest ``(published_at, id, feed, url, title)`` member
+    unchanged as the anchor (its id, url and raw_hash) and records every folded
+    member in ``value["syndicated_from"]`` sorted by ``(feed, url)``; singleton
+    anchors get an empty list.
+    """
+
+    ordered = sorted(
+        observations,
+        key=lambda item: (
+            item.published_at,
+            item.id,
+            str((item.value or {}).get("feed") or ""),
+            str((item.value or {}).get("url") or item.raw_uri or ""),
+            str((item.value or {}).get("title") or ""),
+        ),
+    )
+    if not ordered:
+        return []
+
+    parent = list(range(len(ordered)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parent[max(left_root, right_root)] = min(left_root, right_root)
+
+    url_groups: dict[tuple, list[int]] = {}
+    for index, observation in enumerate(ordered):
+        value = observation.value or {}
+        url = str(value.get("url") or observation.raw_uri or "")
+        url_groups.setdefault(url_equivalence_key(url), []).append(index)
+    for indexes in url_groups.values():
+        for index in indexes[1:]:
+            union(indexes[0], index)
+
+    outlets = _feed_outlets(ordered)
+    headline_groups: dict[str, list[int]] = {}
+    for index, observation in enumerate(ordered):
+        title = str((observation.value or {}).get("title") or "")
+        headline = _headline_key(title, outlets)
+        if headline:
+            headline_groups.setdefault(headline, []).append(index)
+    for indexes in headline_groups.values():
+        anchor = find(indexes[0])
+        anchor_time = ordered[anchor].published_at
+        for index in indexes[1:]:
+            root = find(index)
+            if root != anchor and ordered[index].published_at - anchor_time <= _HEADLINE_WINDOW:
+                union(anchor, root)
+                anchor = find(anchor)
+                anchor_time = ordered[anchor].published_at
+
+    groups: dict[int, list[Observation]] = {}
+    for index, observation in enumerate(ordered):
+        groups.setdefault(find(index), []).append(observation)
+    collapsed: list[Observation] = []
+    for members in groups.values():
+        anchor_observation = members[0]
+        value = dict(anchor_observation.value or {})
+        value["syndicated_from"] = sorted(
+            (
+                {
+                    "feed": str((member.value or {}).get("feed") or ""),
+                    "url": str(
+                        (member.value or {}).get("url") or member.raw_uri or ""
+                    ),
+                }
+                for member in members[1:]
+            ),
+            key=lambda item: (item["feed"], item["url"]),
+        )
+        collapsed.append(anchor_observation.model_copy(update={"value": value}))
+    return sorted(collapsed, key=lambda item: (item.published_at, item.id))
 
 
 # Longest server-requested pause, in seconds. A feed that answers
@@ -110,7 +283,19 @@ def _parse_date(value: str) -> Optional[datetime]:
 
 
 class RSSSource(DataSource):
-    """RSS 2.0 and Atom ingestion with canonical-URL dedup.
+    """RSS 2.0 and Atom ingestion with exact and near-duplicate dedup.
+
+    Exact canonical URLs keep the existing ``rss:<entity>:<digest>`` id. In-window
+    observations are also collapsed deterministically: URLs that differ only by
+    scheme (http/https), leading ``www.``, default port, a trailing path slash,
+    fragment or tracking query parameter are one story, and items sharing a
+    non-empty normalized headline within 24 hours of their earliest anchor
+    (exact feed/item outlet suffix stripped) fold even across URLs. Malformed
+    links are skipped. The earliest ``(published_at, id, feed, url, title)``
+    item is the anchor and keeps its own id, url and raw_hash; each folded item's feed and
+    URL is recorded in the anchor's ``value["syndicated_from"]`` sorted by
+    ``(feed, url)`` (empty when none). Only items inside the inclusive
+    ``start <= published_at <= end`` window take part in grouping.
 
     Fetches revalidate instead of re-downloading: a stored ``ETag`` /
     ``Last-Modified`` is sent as ``If-None-Match`` / ``If-Modified-Since`` and a
@@ -153,7 +338,7 @@ class RSSSource(DataSource):
     def fetch(self, entity_id: str, start: datetime, end: datetime) -> list[Observation]:
         if not self.feeds:
             raise DataUnavailable("RSSSource requires at least one feed")
-        observations: dict[str, Observation] = {}
+        observations: list[Observation] = []
         for feed in self.feeds:
             text = self._get_text(feed)
             try:
@@ -166,7 +351,10 @@ class RSSSource(DataSource):
                 url = _link(item)
                 if not url:
                     continue
-                canonical = canonical_url(url)
+                try:
+                    canonical = canonical_url(url)
+                except ValueError:
+                    continue
                 published_at = _parse_date(
                     _child_text(item, ("pubdate", "published", "updated", "date"))
                 )
@@ -181,7 +369,7 @@ class RSSSource(DataSource):
                     "feed": feed,
                     "author": _child_text(item, ("author", "creator")),
                 }
-                observations[observation_id] = Observation(
+                observation = Observation(
                     id=observation_id,
                     entity_id=entity_id,
                     kind=ObservationKind.news,
@@ -195,7 +383,8 @@ class RSSSource(DataSource):
                     ).hexdigest(),
                     raw_uri=canonical,
                 )
-        return sorted(observations.values(), key=lambda item: (item.published_at, item.id))
+                observations.append(observation)
+        return _collapse_near_duplicates(observations)
 
     @staticmethod
     def _items(root: ElementTree.Element) -> list[ElementTree.Element]:
