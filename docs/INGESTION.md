@@ -34,11 +34,12 @@ and the header changes the wait only, never the three-attempt limit. Falling
 back over the cap is deliberately *shorter* than the server asked for: honouring
 `86400` is the bug, not the fix.
 
-`RSSSource` checks `<scheme>://<host>[:port]/robots.txt` once per origin per instance
-before the first feed request, parsing it with `urllib.robotparser` for `Janus` (`*`
-fallback; longest-match `Allow`/`Disallow`). `200` is evaluated, `404`/`410` and an empty
-body allow; `429`, `5xx`, other statuses and transport errors fail closed with
-`DataUnavailable` naming both URLs. Rules live in memory only, never persisted.
+`RSSSource` checks canonical `<scheme>://<host>[:port]/robots.txt` (userinfo stripped,
+default ports normalized) once per origin per instance before the first feed network
+request, parsing with `urllib.robotparser` for `Janus` (`*` fallback; longest-match
+`Allow`/`Disallow`); a fresh `HttpCache` hit makes no request. `200` is evaluated,
+`404`/`410`/empty allow; `429`, `5xx`, other statuses and transport errors fail closed
+via `DataUnavailable` naming both URLs (feed userinfo redacted). Rules stay in memory only.
 
 Adapters return `Observation` objects. They never write to the store directly;
 the scheduler owns persistence.

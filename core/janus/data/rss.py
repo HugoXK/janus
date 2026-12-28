@@ -7,15 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Iterable, Optional
-from urllib.parse import (
-    parse_qsl,
-    quote,
-    unquote,
-    urlparse,
-    urlsplit,
-    urlunparse,
-    urlunsplit,
-)
+from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit, urlunparse, urlunsplit
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
 
@@ -295,13 +287,26 @@ def _parse_date(value: str) -> Optional[datetime]:
 ROBOTS_USER_AGENT = "Janus"
 
 
+def _origin(url: str) -> Optional[str]:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = parts.hostname
+    if scheme not in ("http", "https") or not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    host = f"[{host}]" if ":" in host else host
+    if port is not None and port != _DEFAULT_PORTS[scheme]:
+        host = f"{host}:{port}"
+    return f"{scheme}://{host}"
+
+
 def _robots_allows(parser: RobotFileParser, url: str) -> bool:
     """Longest-match Allow/Disallow (RobotFileParser groups; Allow wins ties)."""
-
     parsed = urlparse(unquote(url))
-    filename = quote(
-        urlunparse(("", "", parsed.path, parsed.params, parsed.query, parsed.fragment))
-    ) or "/"
+    filename = quote(urlunparse(("", "", parsed.path, parsed.params, parsed.query, parsed.fragment))) or "/"
     entries = [e for e in getattr(parser, "entries", []) if e.applies_to(ROBOTS_USER_AGENT)]
     entry = entries[0] if entries else getattr(parser, "default_entry", None)
     matches = [line for line in entry.rulelines if line.applies_to(filename)] if entry else []
@@ -330,10 +335,9 @@ class RSSSource(DataSource):
     ``Last-Modified`` is sent as ``If-None-Match`` / ``If-Modified-Since`` and a
     ``304`` reuses the cached body. A fresh TTL hit still makes no request.
 
-    Before the first feed request on an origin, ``<scheme>://<host>[:port]/robots.txt``
-    is evaluated for ``Janus`` (``*`` fallback) and cached per origin per instance;
-    disallowed feeds, non-200/404/410 statuses and transport errors raise
-    ``DataUnavailable`` without fetching the feed. Rules are not persisted.
+    Before the first network request for a feed on an origin, canonical
+    ``<scheme>://<host>[:port]/robots.txt`` is checked for ``Janus`` (``*`` fallback,
+    cached per instance); failures raise ``DataUnavailable``; fresh cache hits skip it.
     """
 
     name = "rss"
@@ -375,7 +379,6 @@ class RSSSource(DataSource):
             raise DataUnavailable("RSSSource requires at least one feed")
         observations: list[Observation] = []
         for feed in self.feeds:
-            self._check_robots(feed)
             text = self._get_text(feed)
             try:
                 root = DefusedElementTree.fromstring(text)
@@ -440,31 +443,32 @@ class RSSSource(DataSource):
         self._last_request = time.monotonic()
 
     def _check_robots(self, feed: str) -> None:
-        parts = urlsplit(feed)
-        if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        origin = _origin(feed)
+        if origin is None:
             return
-        origin = f"{parts.scheme.lower()}://{parts.netloc.lower()}"
         robots_url = f"{origin}/robots.txt"
+        parsed_feed = urlsplit(feed)
+        display_feed = urlunsplit((parsed_feed.scheme, parsed_feed.netloc.rsplit("@", 1)[-1],
+                                   parsed_feed.path, parsed_feed.query, parsed_feed.fragment))
         rules = self._robots.get(origin)
         if rules is None:
             parser = RobotFileParser()
             try:
-                response = self.client.get(
-                    robots_url, headers={"User-Agent": ROBOTS_USER_AGENT}
-                )
+                self._wait()
+                response = self.client.get(robots_url, headers={"User-Agent": ROBOTS_USER_AGENT})
             except httpx.HTTPError as exc:
                 raise DataUnavailable(
-                    f"robots.txt unavailable for RSS feed {feed} ({robots_url}): {exc}"
+                    f"robots.txt unavailable for RSS feed {display_feed} ({robots_url}): {exc}"
                 ) from exc
             if response.status_code not in (200, 404, 410):
                 raise DataUnavailable(
-                    f"robots.txt unavailable for RSS feed {feed} ({robots_url}): "
+                    f"robots.txt unavailable for RSS feed {display_feed} ({robots_url}): "
                     f"HTTP {response.status_code}"
                 )
             parser.parse([] if response.status_code in (404, 410) else response.text.splitlines())
             rules = self._robots[origin] = parser
         if not _robots_allows(rules, feed):
-            raise DataUnavailable(f"robots.txt disallows RSS feed {feed} ({robots_url})")
+            raise DataUnavailable(f"robots.txt disallows RSS feed {display_feed} ({robots_url})")
 
     def _validators(self, url: str) -> tuple[dict[str, str], Optional[str]]:
         """Headers for one revalidation, plus the cached body a 304 reuses."""
@@ -487,6 +491,7 @@ class RSSSource(DataSource):
             cached = self.cache.get(url)
             if cached is not None:
                 return str(cached)
+        self._check_robots(url)
         headers, cached_body = self._validators(url)
         last_error = ""
         for attempt in range(3):
