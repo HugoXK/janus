@@ -4280,3 +4280,331 @@ def test_each_weekly_release_contract_mutation_is_caught(mutate, expected) -> No
     assert mutated != workflow
     problems = set(_weekly_release_contract_problems(mutated))
     assert expected <= problems, sorted(problems)
+
+# --- #1052: pin the publish-image registry, permissions and build contract ---
+
+IMAGE_JOB = "publish-image"
+IMAGE_LOGIN_ACTION = (
+    "docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550"
+)
+IMAGE_QEMU_ACTION = (
+    "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1"
+)
+IMAGE_BUILDX_ACTION = (
+    "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"
+)
+IMAGE_BUILD_PUSH_ACTION = (
+    "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc"
+)
+IMAGE_LOGIN_INPUTS = {
+    "registry": "ghcr.io",
+    "username": "${{ github.actor }}",
+    "password": "${{ secrets.GITHUB_TOKEN }}",
+}
+IMAGE_BUILD_INPUTS = {
+    "context": ".",
+    "platforms": "linux/amd64,linux/arm64",
+    "push": "true",
+    "tags": "${{ env.IMAGE }}:${{ github.ref_name }}",
+    "labels": "org.opencontainers.image.source=https://github.com/HugoXK/janus",
+    "cache-from": "type=gha",
+    "cache-to": "type=gha,mode=max",
+}
+
+
+def _image_steps_by_ref(image: str) -> dict[str, list[str]]:
+    by_ref: dict[str, list[str]] = {}
+    for step in _job_steps(image):
+        uses = _step_uses(step) or ""
+        by_ref.setdefault(uses.split("@", 1)[0], []).append(uses)
+    return by_ref
+
+
+def _publish_image_contract_problems(workflow: str) -> list[str]:
+    """Every way the workflow could break the publish-image contract."""
+
+    blocks = job_blocks(workflow)
+    image = blocks.get(IMAGE_JOB)
+    if image is None:
+        return ["missing-publish-image"]
+    problems: list[str] = []
+    if _job_scalar(image, "needs") != "sign":
+        problems.append("needs-sign")
+    if _job_scalar(image, "if") != PYPI_TAG_GUARD:
+        problems.append("tag-guard")
+
+    permissions = _job_permissions(image)
+    if permissions.get("contents") != "read":
+        problems.append("contents-read")
+    if re.search(r"(?m)^\s+contents:[ \t]*write\b", image):
+        problems.append("contents-write")
+    if permissions.get("packages") != "write":
+        problems.append("packages-write")
+    if set(permissions) - {"contents", "packages"}:
+        problems.append("extra-permission")
+    writers = [
+        name
+        for name, block in blocks.items()
+        if _job_permissions(block).get("packages") == "write"
+    ]
+    if writers != [IMAGE_JOB]:
+        problems.append("only-packages-writer")
+
+    steps = _job_steps(image)
+    by_ref = _image_steps_by_ref(image)
+    for code, action in (
+        ("login-action-pinned", IMAGE_LOGIN_ACTION),
+        ("qemu-pinned", IMAGE_QEMU_ACTION),
+        ("buildx-pinned", IMAGE_BUILDX_ACTION),
+        ("build-push-pinned", IMAGE_BUILD_PUSH_ACTION),
+    ):
+        ref = action.split("@", 1)[0]
+        if by_ref.get(ref) != [action]:
+            problems.append(code)
+
+    logins = [s for s in steps if (_step_uses(s) or "").startswith("docker/login-action@")]
+    if len(logins) != 1:
+        problems.append("login-step")
+    elif _step_mapping(logins[0], "with") != IMAGE_LOGIN_INPUTS:
+        problems.append("login-inputs")
+    if set(re.findall(r"\bsecrets\.([A-Za-z0-9_]+)", image)) != {"GITHUB_TOKEN"}:
+        problems.append("credential-secret")
+
+    builds = [
+        s
+        for s in steps
+        if (_step_uses(s) or "").startswith("docker/build-push-action@")
+    ]
+    if len(builds) != 1:
+        problems.append("build-push-step")
+    else:
+        inputs = _step_mapping(builds[0], "with")
+        for key, expected in IMAGE_BUILD_INPUTS.items():
+            if inputs.get(key) != expected:
+                problems.append(f"input-{key}")
+        if set(inputs) - set(IMAGE_BUILD_INPUTS):
+            problems.append("input-extra")
+
+    if re.search(r"(?i)continue-on-error", image):
+        problems.append("continue-on-error")
+    if re.search(r"\|\|\s*true\b", image):
+        problems.append("or-true")
+    return problems
+
+
+def test_publish_image_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _publish_image_contract_problems(read(RELEASE_WORKFLOW)) == []
+
+
+def test_publish_image_is_the_only_job_with_packages_write() -> None:
+    blocks = job_blocks(read(RELEASE_WORKFLOW))
+    writers = [
+        name
+        for name, block in blocks.items()
+        if _job_permissions(block).get("packages") == "write"
+    ]
+    assert writers == [IMAGE_JOB]
+
+
+def test_publish_image_login_uses_the_workflow_token_only() -> None:
+    image = job_blocks(read(RELEASE_WORKFLOW))[IMAGE_JOB]
+    logins = [
+        s
+        for s in _job_steps(image)
+        if (_step_uses(s) or "").startswith("docker/login-action@")
+    ]
+    assert len(logins) == 1
+    assert _step_uses(logins[0]) == IMAGE_LOGIN_ACTION
+    assert _step_mapping(logins[0], "with") == IMAGE_LOGIN_INPUTS
+    assert set(re.findall(r"\bsecrets\.([A-Za-z0-9_]+)", image)) == {"GITHUB_TOKEN"}
+
+
+def test_publish_image_build_pushes_both_platforms_with_pinned_inputs() -> None:
+    image = job_blocks(read(RELEASE_WORKFLOW))[IMAGE_JOB]
+    builds = [
+        s
+        for s in _job_steps(image)
+        if (_step_uses(s) or "").startswith("docker/build-push-action@")
+    ]
+    assert len(builds) == 1
+    assert _step_uses(builds[0]) == IMAGE_BUILD_PUSH_ACTION
+    assert _step_mapping(builds[0], "with") == IMAGE_BUILD_INPUTS
+
+
+PUBLISH_IMAGE_CONTRACT_MUTATIONS = [
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, "    needs: sign\n", "    needs: release\n"),
+        {"needs-sign"},
+        id="change-needs-to-release",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "    if: startsWith(github.ref, 'refs/tags/v')\n",
+            "    if: github.ref == 'refs/heads/main'\n",
+        ),
+        {"tag-guard"},
+        id="change-tag-guard",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "      contents: read\n",
+            "      contents: read\n      contents: write\n",
+        ),
+        {"contents-write", "contents-read"},
+        id="add-contents-write",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, "      packages: write\n", ""),
+        {"packages-write", "only-packages-writer"},
+        id="drop-packages-write",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, "      contents: read\n", "      contents: write\n"),
+        {"contents-read", "contents-write"},
+        id="contents-read-becomes-write",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "publish-github",
+            "    permissions:\n      contents: write\n",
+            "    permissions:\n      contents: write\n      packages: write\n",
+        ),
+        {"only-packages-writer"},
+        id="second-job-gets-packages-write",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, IMAGE_LOGIN_ACTION, "docker/login-action@v4"),
+        {"login-action-pinned"},
+        id="unpin-login-action",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, "          registry: ghcr.io\n", "          registry: docker.io\n"),
+        {"login-inputs"},
+        id="change-login-registry",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "          username: ${{ github.actor }}\n",
+            "          username: release-bot\n",
+        ),
+        {"login-inputs"},
+        id="change-login-username",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "          password: ${{ secrets.GITHUB_TOKEN }}\n",
+            "          password: ${{ secrets.GHCR_PAT }}\n",
+        ),
+        {"login-inputs", "credential-secret"},
+        id="login-password-becomes-pat",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, IMAGE_QEMU_ACTION, "docker/setup-qemu-action@v4"),
+        {"qemu-pinned"},
+        id="unpin-qemu-action",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, IMAGE_BUILDX_ACTION, "docker/setup-buildx-action@v4"),
+        {"buildx-pinned"},
+        id="unpin-buildx-action",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, IMAGE_JOB, IMAGE_BUILD_PUSH_ACTION, "docker/build-push-action@v7"
+        ),
+        {"build-push-pinned"},
+        id="unpin-build-push-action",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, "          context: .\n", "          context: dist\n"),
+        {"input-context"},
+        id="change-build-context",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "          platforms: linux/amd64,linux/arm64\n",
+            "          platforms: linux/amd64\n",
+        ),
+        {"input-platforms"},
+        id="drop-linux-arm64",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, IMAGE_JOB, "          push: true\n", "          push: false\n"),
+        {"input-push"},
+        id="push-becomes-false",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "          tags: ${{ env.IMAGE }}:${{ github.ref_name }}\n",
+            "          tags: ${{ env.IMAGE }}:latest\n",
+        ),
+        {"input-tags"},
+        id="change-image-tag",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "          labels: org.opencontainers.image.source=https://github.com/HugoXK/janus\n",
+            "          labels: org.opencontainers.image.source=https://example.invalid/janus\n",
+        ),
+        {"input-labels"},
+        id="change-oci-source-label",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, IMAGE_JOB, "          cache-from: type=gha\n", "          cache-from: type=registry\n"
+        ),
+        {"input-cache-from"},
+        id="change-cache-from",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, IMAGE_JOB, "          cache-to: type=gha,mode=max\n", "          cache-to: type=gha\n"
+        ),
+        {"input-cache-to"},
+        id="drop-cache-max-mode",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            "    timeout-minutes: 45\n",
+            "    timeout-minutes: 45\n    continue-on-error: true\n",
+        ),
+        {"continue-on-error"},
+        id="add-continue-on-error",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            IMAGE_JOB,
+            '          grep -q "linux/arm64" /tmp/image-manifest.txt\n',
+            '          grep -q "linux/arm64" /tmp/image-manifest.txt || true\n',
+        ),
+        {"or-true"},
+        id="swallow-arm64-check",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), PUBLISH_IMAGE_CONTRACT_MUTATIONS)
+def test_each_publish_image_contract_mutation_is_caught(mutate, expected) -> None:
+    workflow = read(RELEASE_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    problems = set(_publish_image_contract_problems(mutated))
+    assert expected <= problems, sorted(problems)
