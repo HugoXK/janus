@@ -214,10 +214,9 @@ def plan(
     }
 
 
-def write_version(path, version: str) -> None:
-    """Write ``version`` into a pyproject.toml, a package.json or a .py file."""
+def _updated(path, text: str, version: str) -> str:
+    """Return ``text`` with its version replaced, or raise ``ValueError``."""
     target = Path(path)
-    text = target.read_text(encoding="utf-8")
     if target.suffix == ".toml":
         updated, count = re.subn(
             r'(?m)^version\s*=\s*"[^"]+"', f'version = "{version}"', text, count=1
@@ -240,7 +239,48 @@ def write_version(path, version: str) -> None:
         raise ValueError(f"{path}: no version writer for this file type")
     if count != 1:
         raise ValueError(f"{path}: no version line to replace")
-    target.write_text(updated, encoding="utf-8")
+    return updated
+
+
+def write_version(path, version: str) -> None:
+    """Write ``version`` into a pyproject.toml, a package.json or a .py file."""
+    target = Path(path)
+    text = target.read_text(encoding="utf-8")
+    target.write_text(_updated(target, text, version), encoding="utf-8")
+
+
+def write_versions(paths, version: str) -> list[str]:
+    """Write ``version`` into every path, or leave every file untouched.
+
+    Every target is read and rendered before the first write, so a missing
+    file, unsupported suffix or missing version line cannot leave the tree
+    half-bumped. If a write itself fails (for example an unwritable target),
+    the files already written are restored byte-for-byte before the original
+    error is raised.
+    """
+    prepared = []
+    for path in paths:
+        target = Path(path)
+        original = target.read_bytes()
+        rendered = _updated(target, original.decode("utf-8"), version).encode("utf-8")
+        prepared.append((path, target, original, rendered))
+
+    written = []
+    try:
+        for _path, target, original, rendered in prepared:
+            target.write_bytes(rendered)
+            written.append((target, original))
+    except Exception as exc:
+        failed = []
+        for target, original in reversed(written):
+            try:
+                target.write_bytes(original)
+            except Exception as rollback_exc:
+                failed.append(f"{target}: {rollback_exc}")
+        if failed:
+            raise OSError(f"{exc}; rollback failed: {'; '.join(failed)}") from exc
+        raise
+    return [path for path, _target, _original, _rendered in prepared]
 
 
 def main(argv=None) -> int:
@@ -258,10 +298,7 @@ def main(argv=None) -> int:
 
     try:
         if args.set:
-            written = []
-            for path in args.write:
-                write_version(path, args.set)
-                written.append(path)
+            written = write_versions(args.write, args.set)
             print(json.dumps({"written": written, "version": args.set}, sort_keys=True))
             return 0
 
@@ -294,9 +331,7 @@ def main(argv=None) -> int:
         )
         written = []
         if result["shouldRelease"] and args.write:
-            for path in args.write:
-                write_version(path, result["version"])
-                written.append(path)
+            written = write_versions(args.write, result["version"])
         result["written"] = written
         result["now"] = now
         print(json.dumps(result, sort_keys=True))

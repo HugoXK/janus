@@ -6,11 +6,14 @@ Run with ``python3 tests/test_weekly_release.py`` (janus, daythread, lares) or
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -225,6 +228,208 @@ class CheckTests(unittest.TestCase):
     def test_check_rejects_a_stale_tree(self) -> None:
         with tempfile.TemporaryDirectory():
             self.assertEqual(wr.main(["--current", "0.3.0", "--check", "0.2.0"]), 1)
+
+
+class TransactionalWriteTests(unittest.TestCase):
+    VALID = {
+        ".toml": '[project]\nname = "x"\nversion = "0.1.0"\n',
+        ".py": '__version__ = "0.1.0"\n',
+        ".json": '{\n  "version": "0.1.0"\n}\n',
+    }
+    NAMES = ["a.toml", "b.py", "c.json"]
+
+    def _tree(self, files: dict[str, str | None]):
+        temp = tempfile.TemporaryDirectory()
+        root = Path(temp.name)
+        paths = []
+        for name, content in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if content is not None:
+                path.write_bytes(content.encode("utf-8"))
+            paths.append(str(path))
+        return temp, paths
+
+    def _snapshot(self, paths: list[str]) -> dict[str, bytes | None]:
+        return {
+            path: Path(path).read_bytes() if Path(path).exists() else None
+            for path in paths
+        }
+
+    def _run(self, argv: list[str]) -> tuple[int, dict]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = wr.main(argv)
+        return rc, json.loads(out.getvalue())
+
+    def test_set_write_happy_path_keeps_json_shape_and_writes_all_targets(self) -> None:
+        files = {name: self.VALID[Path(name).suffix] for name in self.NAMES}
+        temp, paths = self._tree(files)
+        with temp:
+            rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+            self.assertEqual(rc, 0)
+            self.assertEqual(payload, {"written": paths, "version": "0.2.0"})
+            self.assertIn('version = "0.2.0"', Path(paths[0]).read_text(encoding="utf-8"))
+            self.assertIn('__version__ = "0.2.0"', Path(paths[1]).read_text(encoding="utf-8"))
+            self.assertEqual(
+                Path(paths[2]).read_text(encoding="utf-8"),
+                '{\n  "version": "0.2.0"\n}\n',
+            )
+
+    def test_empty_write_list_writes_nothing(self) -> None:
+        temp, paths = self._tree({"untouched.toml": self.VALID[".toml"]})
+        with temp:
+            before = self._snapshot(paths)
+            rc, payload = self._run(["--set", "0.2.0", "--write"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(payload, {"written": [], "version": "0.2.0"})
+            self.assertEqual(self._snapshot(paths), before)
+
+    def test_missing_version_line_at_each_position_writes_nothing(self) -> None:
+        for position in range(3):
+            with self.subTest(position=position):
+                names = [f"f{i}.toml" for i in range(3)]
+                files = {name: self.VALID[".toml"] for name in names}
+                files[names[position]] = '[project]\nname = "x"\n'
+                temp, paths = self._tree(files)
+                with temp:
+                    before = self._snapshot(paths)
+                    rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+                    self.assertEqual(rc, 2)
+                    self.assertIn("no version line to replace", payload["reason"])
+                    self.assertEqual(self._snapshot(paths), before)
+
+    def test_unsupported_suffix_at_each_position_writes_nothing(self) -> None:
+        for position in range(3):
+            with self.subTest(position=position):
+                names = list(self.NAMES)
+                names[position] = f"bad{position}.txt"
+                files = {
+                    name: (
+                        'version = "0.1.0"\n'
+                        if name.endswith(".txt")
+                        else self.VALID[Path(name).suffix]
+                    )
+                    for name in names
+                }
+                temp, paths = self._tree(files)
+                with temp:
+                    before = self._snapshot(paths)
+                    rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+                    self.assertEqual(rc, 2)
+                    self.assertIn("no version writer for this file type", payload["reason"])
+                    self.assertEqual(self._snapshot(paths), before)
+
+    def test_missing_target_at_each_position_writes_nothing(self) -> None:
+        for position in range(3):
+            with self.subTest(position=position):
+                files = {
+                    name: (
+                        None
+                        if index == position
+                        else self.VALID[Path(name).suffix]
+                    )
+                    for index, name in enumerate(self.NAMES)
+                }
+                temp, paths = self._tree(files)
+                with temp:
+                    before = self._snapshot(paths)
+                    rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+                    self.assertEqual(rc, 2)
+                    self.assertIn(paths[position], payload["reason"])
+                    self.assertEqual(self._snapshot(paths), before)
+
+    def test_unwritable_target_at_each_position_restores_written_files(self) -> None:
+        for position in range(3):
+            with self.subTest(position=position):
+                files = {name: self.VALID[Path(name).suffix] for name in self.NAMES}
+                temp, paths = self._tree(files)
+                target = paths[position]
+                real_write_bytes = Path.write_bytes
+
+                def fail_target(path, data, target=target, real=real_write_bytes):
+                    if str(path) == target:
+                        raise PermissionError(f"injected unwritable target: {target}")
+                    return real(path, data)
+
+                with temp, mock.patch.object(Path, "write_bytes", fail_target):
+                    before = self._snapshot(paths)
+                    rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+                    self.assertEqual(rc, 2)
+                    self.assertIn(f"injected unwritable target: {target}", payload["reason"])
+                    self.assertEqual(self._snapshot(paths), before)
+
+    def test_rollback_failure_reports_the_original_and_rollback_errors(self) -> None:
+        names = [f"f{i}.toml" for i in range(3)]
+        files = {name: self.VALID[".toml"] for name in names}
+        temp, paths = self._tree(files)
+        state = {"rollback": False}
+        real_write_bytes = Path.write_bytes
+
+        def fail_second_and_rollback(path, data):
+            if state["rollback"] and str(path) == paths[0]:
+                raise OSError(f"injected rollback failure: {paths[0]}")
+            if str(path) == paths[1]:
+                state["rollback"] = True
+                raise OSError(f"injected write failure: {paths[1]}")
+            return real_write_bytes(path, data)
+
+        with temp, mock.patch.object(Path, "write_bytes", fail_second_and_rollback):
+            rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+            self.assertEqual(rc, 2)
+            self.assertIn(f"injected write failure: {paths[1]}", payload["reason"])
+            self.assertIn("rollback failed", payload["reason"])
+            self.assertIn(f"injected rollback failure: {paths[0]}", payload["reason"])
+
+    def test_plan_write_happy_path_writes_all_targets_and_keeps_json_shape(self) -> None:
+        files = {name: self.VALID[Path(name).suffix] for name in self.NAMES}
+        temp, paths = self._tree(files)
+        with temp:
+            rc, payload = self._run(
+                [
+                    "--current", "0.2.0",
+                    "--last-tag", "v0.2.0",
+                    "--last-tag-date", "2026-11-27T12:00:00Z",
+                    "--now", FRIDAY,
+                    "--published-tags", "v0.2.0",
+                    "--abandoned-tags", "",
+                    "--write", *paths,
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(payload["shouldRelease"])
+            self.assertEqual(payload["version"], "0.3.0")
+            self.assertEqual(payload["written"], paths)
+            self.assertEqual(payload["current"], "0.2.0")
+            self.assertEqual(
+                json.loads(Path(paths[2]).read_text(encoding="utf-8"))["version"],
+                "0.3.0",
+            )
+
+    def test_plan_write_failure_at_each_position_restores_tree(self) -> None:
+        for position in range(3):
+            with self.subTest(position=position):
+                names = [f"f{i}.toml" for i in range(3)]
+                files = {name: self.VALID[".toml"] for name in names}
+                files[names[position]] = '[project]\nname = "x"\n'
+                temp, paths = self._tree(files)
+                with temp:
+                    before = self._snapshot(paths)
+                    rc, payload = self._run(
+                        [
+                            "--current", "0.2.0",
+                            "--last-tag", "v0.2.0",
+                            "--last-tag-date", "2026-11-27T12:00:00Z",
+                            "--now", FRIDAY,
+                            "--published-tags", "v0.2.0",
+                            "--abandoned-tags", "",
+                            "--write", *paths,
+                        ]
+                    )
+                    self.assertEqual(rc, 2)
+                    self.assertFalse(payload["shouldRelease"])
+                    self.assertIn("no version line to replace", payload["reason"])
+                    self.assertEqual(self._snapshot(paths), before)
 
 
 if __name__ == "__main__":
