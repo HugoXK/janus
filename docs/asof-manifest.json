@@ -56,6 +56,9 @@
   "blob metrics": {
     "time_free": "Show blob count and bytes on disk \u2014 content-addressed storage is addressed by hash, not by instant"
   },
+  "blob near-duplicates": {
+    "time_free": "Report near-duplicate text blobs (read-only; never writes) \u2014 content-addressed storage is addressed by hash, not by instant"
+  },
   "brief": {
     "as_of": "--as-of"
   },

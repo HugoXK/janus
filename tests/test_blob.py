@@ -406,8 +406,7 @@ def test_near_duplicates_groups_whitespace_and_one_word_variants(tmp_path) -> No
     assert report.threshold == NEAR_DUPLICATE_DEFAULT_THRESHOLD == 0.8
     assert report.shingle_size == 3
     assert report.scanned == 4 and report.text_blobs == 4
-    assert report.skipped == ()
-    assert len(report.groups) == 1
+    assert report.skipped == () and len(report.groups) == 1
     group = report.groups[0]
     assert same == base
     assert group.digests == tuple(sorted((base, whitespace, one_word)))
