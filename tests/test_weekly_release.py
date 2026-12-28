@@ -359,6 +359,67 @@ class TransactionalWriteTests(unittest.TestCase):
                     self.assertIn(f"injected unwritable target: {target}", payload["reason"])
                     self.assertEqual(self._snapshot(paths), before)
 
+    def test_partial_write_failure_at_each_position_restores_failing_target(self) -> None:
+        for position in range(3):
+            with self.subTest(position=position):
+                files = {name: self.VALID[Path(name).suffix] for name in self.NAMES}
+                temp, paths = self._tree(files)
+                target = paths[position]
+                state = {"failed": False}
+                real_write_bytes = Path.write_bytes
+
+                def partially_write_then_fail(
+                    path, data, target=target, state=state, real=real_write_bytes
+                ):
+                    if str(path) == target and not state["failed"]:
+                        state["failed"] = True
+                        with open(path, "wb") as handle:
+                            handle.write(data[: len(data) // 2])
+                        raise OSError(f"injected partial write failure: {target}")
+                    return real(path, data)
+
+                with temp, mock.patch.object(
+                    Path, "write_bytes", partially_write_then_fail
+                ):
+                    before = self._snapshot(paths)
+                    rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+                    self.assertEqual(rc, 2)
+                    self.assertIn(
+                        f"injected partial write failure: {target}", payload["reason"]
+                    )
+                    self.assertEqual(self._snapshot(paths), before)
+                    self.assertEqual(Path(target).read_bytes(), before[target])
+
+    def test_rollback_restores_three_written_targets_when_fourth_fails(self) -> None:
+        names = [f"f{i}.toml" for i in range(4)]
+        files = {name: self.VALID[".toml"] for name in names}
+        temp, paths = self._tree(files)
+        state = {"failed": False}
+        calls = []
+        real_write_bytes = Path.write_bytes
+
+        def fail_fourth(path, data):
+            calls.append((str(path), data))
+            if str(path) == paths[3] and not state["failed"]:
+                state["failed"] = True
+                raise OSError(f"injected fourth write failure: {paths[3]}")
+            return real_write_bytes(path, data)
+
+        with temp, mock.patch.object(Path, "write_bytes", fail_fourth):
+            before = self._snapshot(paths)
+            rc, payload = self._run(["--set", "0.2.0", "--write", *paths])
+            self.assertEqual(rc, 2)
+            self.assertIn(f"injected fourth write failure: {paths[3]}", payload["reason"])
+            self.assertEqual(self._snapshot(paths), before)
+            failure_index = next(
+                index
+                for index, (path, _data) in enumerate(calls)
+                if path == paths[3]
+            )
+            restored = {path: data for path, data in calls[failure_index + 1 :]}
+            for path in paths[:3]:
+                self.assertEqual(restored.get(path), before[path])
+
     def test_rollback_failure_reports_the_original_and_rollback_errors(self) -> None:
         names = [f"f{i}.toml" for i in range(3)]
         files = {name: self.VALID[".toml"] for name in names}
@@ -405,6 +466,27 @@ class TransactionalWriteTests(unittest.TestCase):
                 json.loads(Path(paths[2]).read_text(encoding="utf-8"))["version"],
                 "0.3.0",
             )
+
+    def test_plan_refusal_with_write_leaves_tree_untouched(self) -> None:
+        files = {name: self.VALID[Path(name).suffix] for name in self.NAMES}
+        temp, paths = self._tree(files)
+        with temp:
+            before = self._snapshot(paths)
+            rc, payload = self._run(
+                [
+                    "--current", "0.2.0",
+                    "--last-tag", "v0.2.0",
+                    "--last-tag-date", "2026-12-04T12:05:00Z",
+                    "--now", SAME_WEEK,
+                    "--published-tags", "v0.2.0",
+                    "--abandoned-tags", "",
+                    "--write", *paths,
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertFalse(payload["shouldRelease"])
+            self.assertEqual(payload["written"], [])
+            self.assertEqual(self._snapshot(paths), before)
 
     def test_plan_write_failure_at_each_position_restores_tree(self) -> None:
         for position in range(3):

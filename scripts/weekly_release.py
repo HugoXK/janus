@@ -255,8 +255,9 @@ def write_versions(paths, version: str) -> list[str]:
     Every target is read and rendered before the first write, so a missing
     file, unsupported suffix or missing version line cannot leave the tree
     half-bumped. If a write itself fails (for example an unwritable target),
-    the files already written are restored byte-for-byte before the original
-    error is raised.
+    every file whose write was attempted -- including the failing target when
+    it was truncated or partially written -- is restored byte-for-byte to its
+    original bytes before the original error is raised.
     """
     prepared = []
     for path in paths:
@@ -265,15 +266,22 @@ def write_versions(paths, version: str) -> list[str]:
         rendered = _updated(target, original.decode("utf-8"), version).encode("utf-8")
         prepared.append((path, target, original, rendered))
 
-    written = []
+    attempted = []
     try:
         for _path, target, original, rendered in prepared:
+            # Record the target before writing: a failed write may already have
+            # truncated or partially overwritten this very file.
+            attempted.append((target, original))
             target.write_bytes(rendered)
-            written.append((target, original))
     except Exception as exc:
         failed = []
-        for target, original in reversed(written):
+        for target, original in reversed(attempted):
             try:
+                try:
+                    if target.read_bytes() == original:
+                        continue
+                except Exception:
+                    pass
                 target.write_bytes(original)
             except Exception as rollback_exc:
                 failed.append(f"{target}: {rollback_exc}")
