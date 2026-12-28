@@ -278,10 +278,11 @@ def write_versions(paths, version: str) -> list[str]:
         for target, original in reversed(attempted):
             try:
                 try:
-                    if target.read_bytes() == original:
-                        continue
+                    unchanged = target.read_bytes() == original
                 except Exception:
-                    pass
+                    unchanged = False
+                if unchanged:
+                    continue
                 target.write_bytes(original)
             except Exception as rollback_exc:
                 failed.append(f"{target}: {rollback_exc}")
