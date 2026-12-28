@@ -5372,3 +5372,352 @@ def test_each_nightly_contract_mutation_is_caught(
         job in problem and key in problem and value in problem
         for problem in problems
     ), (expected, problems)
+
+
+# --- #1077: pin secret-canary.yml schedule, permissions and gitleaks download ---
+
+SECRET_CANARY_WORKFLOW = ".github/workflows/secret-canary.yml"
+SECRET_CANARY_CRON = "23 18 * * 1"
+SECRET_CANARY_VERSION = "8.28.0"
+SECRET_CANARY_SHA256 = (
+    "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb"
+)
+SECRET_CANARY_MODES = ("red", "green")
+SECRET_CANARY_RED_STEP = (
+    "      - name: A planted canary must turn the scanner red\n"
+    "        run: bash scripts/secret_canary.sh red\n"
+)
+SECRET_CANARY_GREEN_STEP = (
+    "      - name: A clean tree must stay green\n"
+    "        run: bash scripts/secret_canary.sh green\n"
+)
+
+
+def _secret_canary_run(step: str) -> str:
+    """The command body of a step: inline ``run:`` value or block scalar body."""
+
+    match = re.search(r"(?m)^run:[ \t]*(.*)$", step)
+    if match is None:
+        return ""
+    inline = match.group(1).split(" #", 1)[0].strip()
+    if inline and inline not in ("|", ">", "|-", ">-"):
+        return inline
+    return step[match.end() :]
+
+
+def _secret_canary_contract_problems(workflow: str) -> list[str]:
+    """Every way secret-canary.yml could stop verifying or scanning."""
+
+    problems: list[str] = []
+    inline, bodies = _release_sections(workflow)
+
+    if inline.get("on", ""):
+        problems.append(f"trigger: expected block mapping, got {inline['on']!r}")
+    triggers = _release_mapping(bodies.get("on", ""), 2)
+    trigger_keys = [key for key, _, _ in triggers]
+    if len(trigger_keys) != len(set(trigger_keys)):
+        problems.append(f"trigger: duplicate trigger keys in {trigger_keys}")
+    for required in ("schedule", "workflow_dispatch"):
+        if required not in trigger_keys:
+            problems.append(
+                f"trigger: {required} missing; expected exactly"
+                " ['schedule', 'workflow_dispatch']"
+            )
+    for key in trigger_keys:
+        if key not in ("schedule", "workflow_dispatch"):
+            problems.append(
+                f"trigger: {key} unexpected; allowed ['schedule', 'workflow_dispatch']"
+            )
+    for key, value, subbody in triggers:
+        if key == "schedule":
+            crons = _weekly_schedule_crons(subbody)
+            if value or crons != [SECRET_CANARY_CRON]:
+                problems.append(
+                    f"trigger schedule: cron expected {SECRET_CANARY_CRON!r},"
+                    f" got {crons!r}"
+                )
+        elif key == "workflow_dispatch":
+            filtered = [
+                line.strip()
+                for line in subbody.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            if value or filtered:
+                problems.append(
+                    f"trigger workflow_dispatch: expected empty,"
+                    f" got {value or filtered!r}"
+                )
+
+    permission_entries = _release_mapping(bodies.get("permissions", ""), 2)
+    permissions = [(name, val) for name, val, _ in permission_entries]
+    if inline.get("permissions", "") or permissions != [("contents", "read")] or any(
+        subbody for _, _, subbody in permission_entries
+    ):
+        got = inline.get("permissions") or permissions
+        problems.append(f"permissions: expected contents: read, got {got!r}")
+
+    if "\njobs:\n" not in workflow:
+        problems.append("jobs: missing jobs block")
+        return list(dict.fromkeys(problems))
+    blocks = job_blocks(workflow)
+    for job in blocks:
+        if job != "canary":
+            problems.append(f"{job}: unexpected job")
+    block = blocks.get("canary")
+    if block is None:
+        problems.append("canary: job missing")
+        return list(dict.fromkeys(problems))
+
+    runs_on = _job_scalar(block, "runs-on")
+    if runs_on != "ubuntu-latest":
+        problems.append(f"canary: runs-on expected 'ubuntu-latest', got {runs_on!r}")
+    timeout = _job_scalar(block, "timeout-minutes")
+    if timeout != "10":
+        problems.append(f"canary: timeout-minutes expected '10', got {timeout!r}")
+    job_permissions = _job_permissions(block)
+    if job_permissions:
+        problems.append(f"canary: permissions expected none, got {job_permissions!r}")
+    elif any(
+        line.strip().startswith("permissions:")
+        and not line.lstrip().startswith("#")
+        for line in block.splitlines()
+    ):
+        problems.append("canary: permissions expected none, got step-level permissions")
+    for match in re.finditer(r"(?m)^[ \t]*continue-on-error:[ \t]*(.*)$", block):
+        value = match.group(1).split(" #", 1)[0].strip().strip("'\"")
+        if value.lower() != "false":
+            problems.append(f"canary: continue-on-error: {value} (must not be set)")
+
+    steps = _job_steps(block)
+    mode_steps: dict[str, list[int]] = {"red": [], "green": []}
+    install: list[tuple[int, str]] = []
+    for index, step in enumerate(steps):
+        run = _secret_canary_run(step)
+        for mode in SECRET_CANARY_MODES:
+            if re.search(rf"\bbash\s+scripts/secret_canary\.sh\s+{mode}\b", run):
+                mode_steps[mode].append(index)
+        if (
+            re.search(r"(?m)^\s*(?:version|sha256)=", run)
+            or "gitleaks_${version}_linux_x64.tar.gz" in run
+        ):
+            install.append((index, step))
+
+    if len(install) != 1:
+        problems.append(
+            f"install: expected exactly one gitleaks install step, got {len(install)}"
+        )
+    else:
+        index, step = install[0]
+        label = _weekly_step_name(step) or f"step[{index}]"
+        run = _secret_canary_run(step)
+        version_match = re.search(r"(?m)^\s*version=([^\s#]+)", run)
+        version = version_match.group(1) if version_match is not None else None
+        if version != SECRET_CANARY_VERSION:
+            problems.append(
+                f"{label}: version expected {SECRET_CANARY_VERSION!r}, got {version!r}"
+            )
+        sha_match = re.search(r"(?m)^\s*sha256=([0-9a-fA-F]+)", run)
+        sha = sha_match.group(1) if sha_match is not None else None
+        if sha != SECRET_CANARY_SHA256:
+            problems.append(
+                f"{label}: sha256 expected {SECRET_CANARY_SHA256!r}, got {sha!r}"
+            )
+        verify = re.search(r"sha256sum\s+-c\s+-", run)
+        extract = re.search(r"(?m)^\s*tar\s+-x", run)
+        if verify is None:
+            problems.append(f"{label}: sha256sum -c - verification missing")
+        if extract is None:
+            problems.append(f"{label}: tar extraction missing")
+        if verify is not None and extract is not None and verify.start() > extract.start():
+            problems.append(f"{label}: sha256sum -c - must run before tar extraction")
+
+    for mode in SECRET_CANARY_MODES:
+        hits = mode_steps[mode]
+        if not hits:
+            problems.append(
+                f"canary: {mode} canary step missing"
+                f" (expected bash scripts/secret_canary.sh {mode})"
+            )
+        elif len(hits) > 1:
+            problems.append(f"canary: {mode} canary step repeated ({len(hits)} times)")
+    if (
+        mode_steps["red"]
+        and mode_steps["green"]
+        and mode_steps["red"][0] > mode_steps["green"][0]
+    ):
+        problems.append("canary: red canary step must run before green")
+    return list(dict.fromkeys(problems))
+
+
+def test_secret_canary_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _secret_canary_contract_problems(read(SECRET_CANARY_WORKFLOW)) == []
+
+
+def test_secret_canary_triggers_are_exactly_schedule_cron_and_dispatch() -> None:
+    inline, bodies = _release_sections(read(SECRET_CANARY_WORKFLOW))
+    assert inline.get("on", "") == ""
+    triggers = _release_mapping(bodies["on"], 2)
+    assert [(key, value) for key, value, _ in triggers] == [
+        ("schedule", ""),
+        ("workflow_dispatch", ""),
+    ]
+    subbodies = {key: subbody for key, _, subbody in triggers}
+    assert _weekly_schedule_crons(subbodies["schedule"]) == [SECRET_CANARY_CRON]
+    assert not [
+        line
+        for line in subbodies["workflow_dispatch"].splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def test_secret_canary_permissions_job_and_modes_are_exact() -> None:
+    workflow = read(SECRET_CANARY_WORKFLOW)
+    inline, bodies = _release_sections(workflow)
+    assert inline.get("permissions", "") == ""
+    assert _release_mapping(bodies["permissions"], 2) == [("contents", "read", "")]
+    blocks = job_blocks(workflow)
+    assert list(blocks) == ["canary"]
+    block = blocks["canary"]
+    assert _job_scalar(block, "runs-on") == "ubuntu-latest"
+    assert _job_scalar(block, "timeout-minutes") == "10"
+    assert _job_permissions(block) == {}
+    assert not re.search(r"(?m)^[ \t]*continue-on-error:[ \t]*(?!false\b)", block)
+    runs = [_secret_canary_run(step) for step in _job_steps(block)]
+    red = next(
+        i for i, run in enumerate(runs) if "bash scripts/secret_canary.sh red" in run
+    )
+    green = next(
+        i for i, run in enumerate(runs) if "bash scripts/secret_canary.sh green" in run
+    )
+    assert red < green
+
+
+SECRET_CANARY_CONTRACT_MUTATIONS = [
+    pytest.param(
+        lambda wf: wf.replace("version=8.28.0", "version=8.28.1", 1),
+        {"Install gitleaks: version expected '8.28.0', got '8.28.1'"},
+        id="version-changed-alone",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            f"sha256={SECRET_CANARY_SHA256}", f"sha256={'0' * 64}", 1
+        ),
+        {f"Install gitleaks: sha256 expected '{SECRET_CANARY_SHA256}', got '{'0' * 64}'"},
+        id="sha256-changed-alone",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            '          echo "${sha256}  ${RUNNER_TEMP}/gitleaks.tar.gz"'
+            " | sha256sum -c -\n",
+            "",
+            1,
+        ),
+        {"Install gitleaks: sha256sum -c - verification missing"},
+        id="sha256sum-verification-removed",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "canary",
+            '          echo "${sha256}  ${RUNNER_TEMP}/gitleaks.tar.gz"'
+            " | sha256sum -c -\n"
+            '          mkdir -p "${RUNNER_TEMP}/bin"\n'
+            '          tar -xzf "${RUNNER_TEMP}/gitleaks.tar.gz"'
+            ' -C "${RUNNER_TEMP}/bin" gitleaks\n',
+            '          mkdir -p "${RUNNER_TEMP}/bin"\n'
+            '          tar -xzf "${RUNNER_TEMP}/gitleaks.tar.gz"'
+            ' -C "${RUNNER_TEMP}/bin" gitleaks\n'
+            '          echo "${sha256}  ${RUNNER_TEMP}/gitleaks.tar.gz"'
+            " | sha256sum -c -\n",
+        ),
+        {"Install gitleaks: sha256sum -c - must run before tar extraction"},
+        id="sha256sum-verification-after-extract",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(SECRET_CANARY_RED_STEP, "", 1),
+        {
+            "canary: red canary step missing"
+            " (expected bash scripts/secret_canary.sh red)"
+        },
+        id="red-step-deleted",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(SECRET_CANARY_GREEN_STEP, "", 1),
+        {
+            "canary: green canary step missing"
+            " (expected bash scripts/secret_canary.sh green)"
+        },
+        id="green-step-deleted",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            SECRET_CANARY_RED_STEP + "\n" + SECRET_CANARY_GREEN_STEP,
+            SECRET_CANARY_GREEN_STEP + "\n" + SECRET_CANARY_RED_STEP,
+            1,
+        ),
+        {"canary: red canary step must run before green"},
+        id="red-green-order-swapped",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "    runs-on: ubuntu-latest\n",
+            "    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n",
+            1,
+        ),
+        {"canary: permissions expected none, got {'contents': 'write'}"},
+        id="job-contents-write-added",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: write\n",
+            1,
+        ),
+        {"permissions: expected contents: read, got [('contents', 'write')]"},
+        id="top-level-contents-write-added",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("    timeout-minutes: 10\n", "", 1),
+        {"canary: timeout-minutes expected '10', got None"},
+        id="timeout-dropped",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("    timeout-minutes: 10\n", "    timeout-minutes: 20\n", 1),
+        {"canary: timeout-minutes expected '10', got '20'"},
+        id="timeout-changed",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("'23 18 * * 1'", "'23 19 * * 1'", 1),
+        {"trigger schedule: cron expected '23 18 * * 1', got ['23 19 * * 1']"},
+        id="cron-changed",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("  workflow_dispatch:\n", "", 1),
+        {
+            "trigger: workflow_dispatch missing; expected exactly"
+            " ['schedule', 'workflow_dispatch']"
+        },
+        id="workflow-dispatch-dropped",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "        run: bash scripts/secret_canary.sh green\n",
+            "        run: bash scripts/secret_canary.sh green\n"
+            "        continue-on-error: true\n",
+            1,
+        ),
+        {"canary: continue-on-error: true (must not be set)"},
+        id="continue-on-error-added",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"), SECRET_CANARY_CONTRACT_MUTATIONS
+)
+def test_each_secret_canary_contract_mutation_is_caught(mutate, expected) -> None:
+    workflow = read(SECRET_CANARY_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    problems = set(_secret_canary_contract_problems(mutated))
+    assert expected <= problems, sorted(problems)
