@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
+import scripts.release as release
 from scripts.release import bump_version, check_versions, main, read_versions
 
 
@@ -263,6 +265,91 @@ def test_bump_without_uv_lock_still_works(tmp_path) -> None:
     bump_version(root, "1.2.3", write=True)
 
     assert not (root / "uv.lock").exists()
+
+
+BUMP_WRITE_TARGETS = (
+    "pyproject.toml",
+    "core/janus/__init__.py",
+    "dsh-plugin/package.json",
+    "dsh-plugin/package-lock.json",
+    "uv.lock",
+    "CHANGELOG.md",
+)
+
+
+def _bump_ready_root(tmp_path):
+    root = _root(tmp_path)
+    (root / "uv.lock").write_text(_uv_lock(), encoding="utf-8")
+    (root / "CHANGELOG.md").write_text(_changelog_with_unreleased(), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("target", BUMP_WRITE_TARGETS)
+def test_bump_write_failure_restores_tree_and_cli_exits_nonzero(
+    tmp_path, capsys, monkeypatch, target: str
+) -> None:
+    root = _bump_ready_root(tmp_path)
+    before = _snapshot(root)
+    blocked = (root / target).resolve()
+    real_write_text = Path.write_text
+
+    def fail_target(self, data, *args, **kwargs):
+        if self.resolve() == blocked:
+            raise OSError(f"injected write failure: {target}")
+        return real_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_target)
+
+    assert main(["--root", str(root), "--bump", "0.2.0", "--write"]) == 1
+    err = capsys.readouterr().err
+    assert "release check failed" in err
+    assert f"injected write failure: {target}" in err
+    assert _snapshot(root) == before
+
+
+def test_bump_post_write_check_failure_restores_tree_and_cli_exits_nonzero(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    root = _bump_ready_root(tmp_path)
+    before = _snapshot(root)
+    real_check_versions = release.check_versions
+    checks = []
+
+    def check_after_write(path):
+        checks.append(path)
+        if len(checks) == 1:
+            return real_check_versions(path)
+        return ["injected post-write version mismatch"]
+
+    monkeypatch.setattr(release, "check_versions", check_after_write)
+
+    assert main(["--root", str(root), "--bump", "0.2.0", "--write"]) == 1
+    err = capsys.readouterr().err
+    assert "release check failed" in err
+    assert "injected post-write version mismatch" in err
+    assert _snapshot(root) == before
+
+
+def test_bump_failure_removes_changelog_created_during_failed_write(
+    tmp_path, monkeypatch
+) -> None:
+    root = _root(tmp_path)
+    (root / "uv.lock").write_text(_uv_lock(), encoding="utf-8")
+    before = _snapshot(root)
+    real_check_versions = release.check_versions
+    checks = []
+
+    def check_after_write(path):
+        checks.append(path)
+        if len(checks) == 1:
+            return real_check_versions(path)
+        return ["injected post-write version mismatch"]
+
+    monkeypatch.setattr(release, "check_versions", check_after_write)
+
+    assert main(["--root", str(root), "--bump", "0.2.0", "--write"]) == 1
+    assert not (root / "CHANGELOG.md").exists()
+    assert _snapshot(root) == before
 
 
 def _changelog_with_unreleased() -> str:
