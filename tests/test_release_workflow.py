@@ -2662,6 +2662,132 @@ def test_the_mismatch_gate_step_passes_only_when_python_refuses(
         assert completed.returncode == 0, output
         assert "mismatched tag refused as expected" in output
         assert "::error::" not in output
+# --- #1047: execute release.yml stage-pypi and manifest steps ----------------
+# The release job moves the wheel and sdist into dist/python before building
+# and signing the manifest. Both steps run as written under bash with fake
+# `python3` and `uv` shims: a dropped flag, a wrong --dist parent directory, a
+# reversed order or a swallowed failure fails here.
+
+STAGE_PYPI_STEP = "give PyPI a distributions-only directory"
+RELEASE_MANIFEST_STEP = "build the manifest to sign"
+STAGE_PYPI_ARGV = "scripts/release.py --stage-pypi dist/python"
+RELEASE_MANIFEST_ARGV = "janus release manifest --dist dist --out dist/MANIFEST.json"
+EXECUTED_STRICTNESS_STEPS += (STAGE_PYPI_STEP, RELEASE_MANIFEST_STEP)
+
+STAGE_MANIFEST_PYTHON_SHIM = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_RELEASE_STEP_LOG"
+printf 'python3\\t%s\\t%s\\n' "$PWD" "$*" >> "$FAKE_RELEASE_STEP_TRACE"
+if [ "${FAKE_STAGE_EXIT:-0}" != "0" ]; then
+  exit "$FAKE_STAGE_EXIT"
+fi
+mkdir -p dist/python
+"""
+
+STAGE_MANIFEST_UV_SHIM = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_RELEASE_STEP_LOG"
+printf 'uv\\t%s\\t%s\\n' "$PWD" "$*" >> "$FAKE_RELEASE_STEP_TRACE"
+if [ "${FAKE_MANIFEST_EXIT:-0}" != "0" ]; then
+  exit "$FAKE_MANIFEST_EXIT"
+fi
+"""
+
+
+def _run_release_stage_manifest_steps(
+    tmp_path: Path, *, stage_exit: int = 0, manifest_exit: int = 0
+):
+    workflow = read(".github/workflows/release.yml")
+    release = job_blocks(workflow)["release"]
+    assert release.index(f"- name: {STAGE_PYPI_STEP}") < release.index(
+        f"- name: {RELEASE_MANIFEST_STEP}"
+    ), "stage-pypi must run before the manifest step in the release job"
+    stage_script = _step_run_script(workflow, STAGE_PYPI_STEP)
+    manifest_script = _step_run_script(workflow, RELEASE_MANIFEST_STEP)
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    (cwd / "dist").mkdir()
+    bin_dir = tmp_path / "bin"
+    _shim(bin_dir, "python3", STAGE_MANIFEST_PYTHON_SHIM)
+    _shim(bin_dir, "uv", STAGE_MANIFEST_UV_SHIM)
+    log = tmp_path / "release-steps.log"
+    trace = tmp_path / "release-steps.trace"
+    env = {
+        **_base_env(tmp_path, bin_dir),
+        "FAKE_RELEASE_STEP_LOG": str(log),
+        "FAKE_RELEASE_STEP_TRACE": str(trace),
+        "FAKE_STAGE_EXIT": str(stage_exit),
+        "FAKE_MANIFEST_EXIT": str(manifest_exit),
+    }
+    # Each workflow step runs in its own shell; the runner stops the job at the
+    # first non-zero step, so the manifest step only runs after staging passes.
+    completed = subprocess.run(
+        [BASH, "-c", stage_script],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode == 0:
+        completed = subprocess.run(
+            [BASH, "-c", manifest_script],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    return completed, log, trace, cwd
+
+
+@REQUIRES_BASH
+def test_the_release_job_stages_pypi_before_building_the_manifest_in_order(
+    tmp_path: Path,
+) -> None:
+    completed, log, trace, cwd = _run_release_stage_manifest_steps(tmp_path)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert _lines(log) == [STAGE_PYPI_ARGV, f"run {RELEASE_MANIFEST_ARGV}"]
+    assert _lines(trace) == [
+        f"python3\t{cwd.resolve()}\t{STAGE_PYPI_ARGV}",
+        f"uv\t{cwd.resolve()}\trun {RELEASE_MANIFEST_ARGV}",
+    ]
+    manifest_tokens = _lines(log)[1].split()
+    manifest_dist = manifest_tokens[manifest_tokens.index("--dist") + 1]
+    assert manifest_dist == "dist"
+    assert manifest_dist != "dist/python"
+    assert manifest_tokens[manifest_tokens.index("--out") + 1] == "dist/MANIFEST.json"
+    assert (cwd / "dist" / "python").is_dir(), "the distributions moved into dist/python"
+
+
+@REQUIRES_BASH
+def test_a_failed_staging_step_stops_the_job_before_the_manifest_step(tmp_path: Path) -> None:
+    completed, log, _trace, cwd = _run_release_stage_manifest_steps(tmp_path, stage_exit=7)
+
+    assert completed.returncode == 7, completed.stdout + completed.stderr
+    assert _lines(log) == [STAGE_PYPI_ARGV]
+    assert not (cwd / "dist" / "python").exists()
+    assert not (cwd / "dist" / "MANIFEST.json").exists()
+
+
+@REQUIRES_BASH
+def test_a_failed_manifest_step_fails_the_job(tmp_path: Path) -> None:
+    completed, log, _trace, cwd = _run_release_stage_manifest_steps(tmp_path, manifest_exit=9)
+
+    assert completed.returncode == 9, completed.stdout + completed.stderr
+    assert _lines(log) == [STAGE_PYPI_ARGV, f"run {RELEASE_MANIFEST_ARGV}"]
+    assert (cwd / "dist" / "python").is_dir()
+
+
+def test_both_release_stage_manifest_steps_are_in_the_strictness_registry() -> None:
+    workflow = read(".github/workflows/release.yml")
+    for step in (STAGE_PYPI_STEP, RELEASE_MANIFEST_STEP):
+        assert step in EXECUTED_STRICTNESS_STEPS
+        assert _shell_strictness_problems(_step_run_script(workflow, step)) == [], step
+
+
 # --- #1042: execute release.yml sign step with a fake python3 shim ---------
 
 SIGN_KEY = "unit-test-signing-key-5c1e9a7d3b6f2e8041c8a9d7e2f0b6a4"

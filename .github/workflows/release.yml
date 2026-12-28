@@ -159,7 +159,9 @@ jobs:
       # nested python/ directory) still travels as the artifact for the GitHub
       # release.
       - name: give PyPI a distributions-only directory
-        run: python3 scripts/release.py --stage-pypi dist/python
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py --stage-pypi dist/python
       # The manifest is built after the move, not before it: it declares every
       # file under dist/ by relative path, and `sign` verifies the tree it
       # downloads — where the distributions live in dist/python/. Building it
@@ -169,7 +171,9 @@ jobs:
       # it runs `npm ci` and `uv build`, so a compromised dependency could read
       # any secret in this environment.
       - name: build the manifest to sign
-        run: uv run janus release manifest --dist dist --out dist/MANIFEST.json
+        run: |
+          set -euo pipefail
+          uv run janus release manifest --dist dist --out dist/MANIFEST.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dist
