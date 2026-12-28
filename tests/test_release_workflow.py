@@ -2186,8 +2186,17 @@ def _run_weekly_open(tmp_path: Path, *, token: str = "open-secret", target: str 
     return credential, open_run, output, gh_log, git_log, label_body, cwd
 
 
+WEEKLY_PREFLIGHT_STEP = "Preflight"
+WEEKLY_PLAN_OPEN_STEPS = (
+    ("plan", "Plan"),
+    ("plan", WEEKLY_PREFLIGHT_STEP),
+    ("open", "Credential"),
+    ("open", "Open"),
+)
+
+
 def test_the_weekly_plan_and_open_scripts_start_with_shell_strictness() -> None:
-    for job, step in (("plan", "Plan"), ("open", "Credential"), ("open", "Open")):
+    for job, step in WEEKLY_PLAN_OPEN_STEPS:
         assert _shell_strictness_problems(_weekly_step_script(job, step)) == [], (job, step)
 
 
@@ -2271,6 +2280,105 @@ def test_the_weekly_open_step_bumps_commits_pushes_opens_and_labels(tmp_path: Pa
         assert any(call.startswith("pr list --repo HugoXK/janus --head release/v0.3.0") for call in gh_calls)
     assert "api -X POST repos/HugoXK/janus/issues/456/labels --input -" in gh_calls
     assert json.loads(label_body.read_text(encoding="utf-8")) == {"labels": ["area:ci", "needs-review"]}
+
+
+# --- #1053: execute weekly-release.yml plan-job Preflight step ---------------
+# The Preflight step runs before a weekly release is planned. Execute it as
+# written under bash in a temp root with a fake `uv` shim that records cwd and
+# argv and can fail at each position: a reordering, a dropped flag, a wrong
+# test path or a swallowed failure fails here.
+
+WEEKLY_PREFLIGHT_INVOCATIONS = (
+    "uv sync --locked --extra dev",
+    "uv run ruff check .",
+    "uv run pytest -q",
+    "uv run python tests/test_weekly_release.py",
+)
+WEEKLY_PREFLIGHT_UV_SHIM = """\
+#!/usr/bin/env bash
+printf '%s\\t%s\\n' "$PWD" "$*" >> "$FAKE_UV_LOG"
+if [ -n "${FAKE_FAIL_INVOCATION-}" ] && [ "uv $*" = "$FAKE_FAIL_INVOCATION" ]; then
+  echo "fake uv: failing uv $*" >&2
+  exit "${FAKE_FAIL_EXIT:-1}"
+fi
+exit 0
+"""
+
+
+def _run_weekly_preflight(
+    tmp_path: Path,
+    *,
+    fail_invocation: str | None = None,
+    fail_exit: int = 9,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    script = _weekly_step_script("plan", WEEKLY_PREFLIGHT_STEP)
+    root = tmp_path / "root"
+    root.mkdir()
+    bin_dir = tmp_path / "bin"
+    log = tmp_path / "uv.log"
+    _shim(bin_dir, "uv", WEEKLY_PREFLIGHT_UV_SHIM)
+    env = _base_env(tmp_path, bin_dir)
+    env["FAKE_UV_LOG"] = str(log)
+    if fail_invocation is not None:
+        env["FAKE_FAIL_INVOCATION"] = fail_invocation
+        env["FAKE_FAIL_EXIT"] = str(fail_exit)
+    completed = subprocess.run(
+        [BASH, "-c", script], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    return completed, root, log
+
+
+@REQUIRES_BASH
+def test_the_weekly_preflight_step_runs_exact_argv_in_order_at_the_repo_root(
+    tmp_path: Path,
+) -> None:
+    completed, root, log = _run_weekly_preflight(tmp_path)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    rows = [line.split("\t", 1) for line in _lines(log)]
+    assert [f"uv {argv}" for _pwd, argv in rows] == list(WEEKLY_PREFLIGHT_INVOCATIONS)
+    for pwd, argv in rows:
+        assert Path(pwd).resolve() == root.resolve(), argv
+
+
+@REQUIRES_BASH
+@pytest.mark.parametrize(
+    ("failed_index", "failure_rc"),
+    [(0, 3), (1, 4), (2, 5), (3, 6)],
+    ids=["sync", "ruff", "pytest", "weekly-tests"],
+)
+def test_a_failed_weekly_preflight_command_stops_before_later_commands(
+    tmp_path: Path, failed_index: int, failure_rc: int
+) -> None:
+    completed, _root, log = _run_weekly_preflight(
+        tmp_path,
+        fail_invocation=WEEKLY_PREFLIGHT_INVOCATIONS[failed_index],
+        fail_exit=failure_rc,
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == failure_rc, output
+    rows = [line.split("\t", 1) for line in _lines(log)]
+    assert [f"uv {argv}" for _pwd, argv in rows] == list(
+        WEEKLY_PREFLIGHT_INVOCATIONS[: failed_index + 1]
+    )
+
+
+def test_each_weekly_preflight_strictness_mutation_is_caught() -> None:
+    replacements = {
+        "line-removed": None,
+        "-e-removed": "set -uo pipefail",
+        "-u-removed": "set -eo pipefail",
+        "-o-pipefail-removed": "set -eu",
+    }
+    assert ("plan", WEEKLY_PREFLIGHT_STEP) in WEEKLY_PLAN_OPEN_STEPS
+    script = _weekly_step_script("plan", WEEKLY_PREFLIGHT_STEP)
+    assert script.startswith(SHELL_STRICTNESS + "\n")
+    rest = script[len(SHELL_STRICTNESS) + 1 :]
+    for label, replacement in replacements.items():
+        mutated = rest if replacement is None else replacement + "\n" + rest
+        assert _shell_strictness_problems(mutated) != [], label
 
 
 # --- #1041: execute publish-release-notes step and pin upload globs ---------
