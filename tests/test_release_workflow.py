@@ -4975,3 +4975,202 @@ def test_each_release_artifact_handoff_mutation_is_caught(
         job in problem and key in problem and value in problem
         for problem in problems
     ), (expected, problems)
+
+
+# --- #1071: pin weekly-release.yml per-job permissions, timeouts and token scoping ---
+
+WEEKLY_RELEASE_JOB_PERMISSIONS = {
+    "plan": {"contents": "read"}, "open": {"contents": "write", "pull-requests": "write"},
+    "first": {"contents": "write", "actions": "write"}, "tag": {"contents": "write", "actions": "write"},
+}
+WEEKLY_RELEASE_JOB_TIMEOUTS = {"plan": "30", "open": "20", "first": "30", "tag": "30"}
+WEEKLY_RELEASE_OPEN_STEPS = ("Credential", "Open")
+WEEKLY_RELEASE_SECRET = re.compile(r"secrets\.([A-Za-z0-9_]+)")
+WEEKLY_RELEASE_STEP_NAME = re.compile(r"(?m)^name:[ \t]*(.*)$")
+
+
+def _weekly_step_name(step: str) -> str:
+    match = WEEKLY_RELEASE_STEP_NAME.search(step)
+    return match.group(1).split(" #", 1)[0].strip() if match else ""
+
+
+def _weekly_job_contract_problems(workflow: str) -> list[str]:
+    """Every way the workflow could widen a permission, timeout or token scope."""
+
+    problems: list[str] = []
+    inline, bodies = _release_sections(workflow)
+    top_inline = inline.get("permissions", "")
+    top_entries = _release_mapping(bodies.get("permissions", ""), 2)
+    top_map = [(key, value) for key, value, _ in top_entries]
+    if top_inline or top_map != [("contents", "read")] or any(
+        sub for _, _, sub in top_entries
+    ):
+        shown = top_inline or ", ".join(f"{key}: {value}" for key, value in top_map)
+        problems.append(
+            f"top-level permissions: {shown!r} (expected contents: read only)"
+        )
+    prefix = workflow.split("\njobs:\n", 1)[0]
+    if "secrets.RELEASE_OPEN_TOKEN" in prefix:
+        problems.append(
+            "top-level: RELEASE_OPEN_TOKEN referenced (allowed only in open)"
+        )
+    blocks = job_blocks(workflow)
+    for job in WEEKLY_RELEASE_JOB_PERMISSIONS:
+        if job not in blocks:
+            problems.append(f"{job}: job missing")
+    for job in blocks:
+        if job not in WEEKLY_RELEASE_JOB_PERMISSIONS:
+            problems.append(f"{job}: unexpected job")
+    for job, expected in WEEKLY_RELEASE_JOB_PERMISSIONS.items():
+        block = blocks.get(job)
+        if block is None:
+            continue
+        actual = _job_permissions(block)
+        for key in sorted(set(actual) | set(expected)):
+            if actual.get(key) != expected.get(key):
+                problems.append(
+                    f"{job}: permissions {key}: {actual.get(key, 'absent')}"
+                    f" (expected {expected.get(key, 'absent')})"
+                )
+        actual_timeout = _job_scalar(block, "timeout-minutes")
+        expected_timeout = WEEKLY_RELEASE_JOB_TIMEOUTS[job]
+        if actual_timeout != expected_timeout:
+            problems.append(
+                f"{job}: timeout-minutes {actual_timeout!r}"
+                f" (expected {expected_timeout!r})"
+            )
+        flag = re.search(r"(?m)^\s*continue-on-error\s*:\s*(.*)$", block)
+        if flag is not None:
+            value = flag.group(1).split(" #", 1)[0].strip()
+            if value != "false":
+                problems.append(f"{job}: continue-on-error: {value} (must not be set)")
+        secrets_used = WEEKLY_RELEASE_SECRET.findall(block)
+        if job == "open":
+            steps = _job_steps(block)
+            allowed = [
+                step
+                for step in steps
+                if _weekly_step_name(step) in WEEKLY_RELEASE_OPEN_STEPS
+            ]
+            for name in WEEKLY_RELEASE_OPEN_STEPS:
+                if not any(
+                    _weekly_step_name(step) == name
+                    and "secrets.RELEASE_OPEN_TOKEN" in step
+                    for step in steps
+                ):
+                    problems.append(
+                        f"{job}: step {name} must reference secrets.RELEASE_OPEN_TOKEN"
+                    )
+            in_allowed = sum(
+                step.count("secrets.RELEASE_OPEN_TOKEN") for step in allowed
+            )
+            if block.count("secrets.RELEASE_OPEN_TOKEN") != in_allowed:
+                problems.append(
+                    f"{job}: RELEASE_OPEN_TOKEN referenced outside"
+                    " Credential/Open steps"
+                )
+            for secret in sorted(
+                set(secrets_used) - {"RELEASE_OPEN_TOKEN", "GITHUB_TOKEN"}
+            ):
+                problems.append(
+                    f"{job}: secrets.{secret} referenced"
+                    " (expected only RELEASE_OPEN_TOKEN)"
+                )
+        else:
+            if "secrets.RELEASE_OPEN_TOKEN" in block:
+                problems.append(
+                    f"{job}: RELEASE_OPEN_TOKEN referenced (allowed only in open)"
+                )
+            for secret in sorted(set(secrets_used) - {"GITHUB_TOKEN"}):
+                problems.append(
+                    f"{job}: secrets.{secret} referenced"
+                    " (expected secrets.GITHUB_TOKEN only)"
+                )
+            if "secrets.GITHUB_TOKEN" not in block:
+                problems.append(f"{job}: missing secrets.GITHUB_TOKEN reference")
+    return list(dict.fromkeys(problems))
+
+
+def test_weekly_release_job_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _weekly_job_contract_problems(read(WEEKLY_RELEASE_WORKFLOW)) == []
+
+
+def test_weekly_release_job_permissions_and_timeouts_are_exactly_pinned() -> None:
+    blocks = job_blocks(read(WEEKLY_RELEASE_WORKFLOW))
+    assert list(blocks) == ["plan", "open", "first", "tag"]
+    actual = {job: _job_permissions(block) for job, block in blocks.items()}
+    assert actual == WEEKLY_RELEASE_JOB_PERMISSIONS
+    assert [_job_scalar(block, "timeout-minutes") for block in blocks.values()] == [
+        "30", "20", "30", "30"
+    ]
+
+
+WEEKLY_RELEASE_JOB_CONTRACT_MUTATIONS = [
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "plan",
+            "      contents: read\n",
+            "      contents: read\n      contents: write\n",
+        ),
+        {"plan: permissions contents: write (expected read)"},
+        id="add-contents-write-to-plan",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, "open", "    timeout-minutes: 20\n", ""),
+        {"open: timeout-minutes None (expected '20')"},
+        id="drop-open-timeout",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "first",
+            "      actions: write\n",
+            "      actions: write\n      id-token: write\n",
+        ),
+        {"first: permissions id-token: write (expected absent)"},
+        id="add-id-token-write",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "plan",
+            "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n",
+            "          GH_TOKEN: ${{ secrets.RELEASE_OPEN_TOKEN }}\n",
+        ),
+        {
+            "plan: RELEASE_OPEN_TOKEN referenced (allowed only in open)",
+            "plan: missing secrets.GITHUB_TOKEN reference",
+        },
+        id="move-release-open-token-into-plan",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "tag",
+            "    timeout-minutes: 30\n",
+            "    timeout-minutes: 30\n    continue-on-error: true\n",
+        ),
+        {"tag: continue-on-error: true (must not be set)"},
+        id="add-job-continue-on-error",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "open",
+            "    timeout-minutes: 20\n",
+            "    timeout-minutes: 30\n",
+        ),
+        {"open: timeout-minutes '30' (expected '20')"},
+        id="change-open-timeout",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("permissions:\n  contents: read\n", "permissions: write-all\n", 1),
+        {"top-level permissions: 'write-all' (expected contents: read only)"},
+        id="top-level-write-all",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), WEEKLY_RELEASE_JOB_CONTRACT_MUTATIONS)
+def test_each_weekly_release_job_contract_mutation_is_caught(mutate, expected) -> None:
+    workflow = read(WEEKLY_RELEASE_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    problems = set(_weekly_job_contract_problems(mutated))
+    assert expected <= problems, sorted(problems)
