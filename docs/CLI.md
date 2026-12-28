@@ -31,6 +31,15 @@ research loop. Run `janus --help` for the full surface and
 top-level name exists because the evaluation is a first-class loop step, not a
 sub-step of `eval`.
 
+## Narrative debriefs
+
+`janus review narrate <prediction-id> [--as-of <ISO>] [--json]` renders a
+citation-required offline narrative from a stored debrief (read-only, default
+cut now). Each sentence carries its stored fact citation, the output names the
+cut, and a prediction or review newer than the cut is refused with the cut
+named. JSON emits `prediction_id`, `review_id`, `as_of`, and `sentences`
+(`text` + `citations`).
+
 ## Persona evolution
 
 `janus persona evolve` runs the offline promotion gate and optionally writes one
@@ -206,6 +215,8 @@ surface, so its shape is stable and pinned by tests rather than by memory:
 - `janus review calibration --json` — the calibration report plus a top-level
   `"as_of"` naming the cut (an ISO-8601 UTC stamp ending in `Z`); every other
   key is unchanged from the uncut report;
+- `janus review narrate --json` — `{"prediction_id", "review_id", "as_of",
+  "sentences": [{"text", "citations"}]}`;
 - `janus review audit --json` — one bundle with six components and digests
   (`docs/DATA_MODEL.md`).
 
@@ -274,6 +285,7 @@ janus review debrief pr-demo --features '{"close": 104}' \
   --calibration 0.7 --lessons "trend held"
 
 # 4. Calibration and the offline-auditable artifact.
+janus review narrate pr-demo --as-of 2026-03-02T00:00:00+00:00 --json
 janus review calibration --json
 janus review audit --decision pr-demo --as-of 2026-03-02T00:00:00+00:00 --json
 

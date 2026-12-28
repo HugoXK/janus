@@ -340,6 +340,8 @@ module that is present in the tree but missing here.
 
 ::: janus.review.debrief
 
+::: janus.review.narrate
+
 ::: janus.review.report
 
 ::: janus.server
