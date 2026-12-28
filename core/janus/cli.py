@@ -4597,6 +4597,42 @@ def review_debrief(
         typer.echo(f"review {payload['id']} for {prediction_id}")
 
 
+@review_app.command("narrate")
+def review_narrate(
+    prediction_id: str = typer.Argument(..., help="Prediction id"),
+    as_of: Optional[str] = typer.Option(
+        None,
+        "--as-of",
+        help="Point-in-time timestamp (default: now)",
+        callback=_as_of_callback,
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Render a citation-required offline narrative debrief (read-only)."""
+
+    from .review.narrate import NarrativeError, narrate_prediction
+
+    stamp = _as_of_option(as_of) if as_of is not None else datetime.now(timezone.utc)
+    store = _open_existing_store(db)
+    try:
+        payload = narrate_prediction(store, prediction_id, as_of=stamp)
+    except NarrativeError as exc:
+        typer.echo(f"error [narrate]: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        store.close()
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"narrative prediction={payload['prediction_id']} review={payload['review_id']} "
+        f"as_of={payload['as_of']}"
+    )
+    for sentence in payload["sentences"]:
+        typer.echo(f"{sentence['text']} [{', '.join(sentence['citations'])}]")
+
+
 @review_app.command("calibration")
 def review_calibration(
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),

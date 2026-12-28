@@ -464,6 +464,9 @@
   "review debrief": {
     "time_free": "Record a debrief for a settled prediction \u2014 review reads or records settled rows that carry their own stamps; there is no separate view to cut"
   },
+  "review narrate": {
+    "as_of": "--as-of"
+  },
   "risk approve": {
     "as_of": "--as-of"
   },
