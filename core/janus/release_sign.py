@@ -35,6 +35,12 @@ NON_ARTIFACTS = frozenset({MANIFEST_NAME, SIGNATURE_NAME})
 # ``hmac.compare_digest`` raises ``TypeError`` for non-ASCII, which would turn a
 # malformed signature file into a traceback inside the install-side verifier.
 _SHA256_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+# A release tag must be a whole semantic version (optional ``v`` prefix):
+# ``$`` alone matches before a trailing newline and lets a malformed tag reach
+# the comparison as a tag-mismatch verdict instead of bad input.
+_SEMVER = re.compile(
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?\Z"
+)
 
 
 class ReleaseError(Exception):
@@ -175,6 +181,22 @@ def write_signature(
 def _normalise_tag(value: str) -> str:
     return value[1:] if value.startswith("v") else value
 
+def validate_expected_tag(value: str) -> str:
+    """Return the version part of ``--expect-tag``, or raise ``ReleaseError``.
+
+    The expected tag is bad input unless it is one full semantic version with
+    an optional leading ``v``: whitespace, a trailing newline, a bare ``v`` or
+    a double prefix must exit 2 rather than become a tag-mismatch verdict.
+    """
+
+    expected = _normalise_tag(value) if isinstance(value, str) else ""
+    if not _SEMVER.match(expected):
+        raise ReleaseError(
+            f"--expect-tag must be a full semantic version after an optional "
+            f"leading 'v', got {value!r}"
+        )
+    return expected
+
 def verify_dist(
     dist: Path,
     manifest_path: Path,
@@ -207,8 +229,8 @@ def verify_dist(
     manifest-level defects.
     """
 
-    if expect_tag is not None and not _normalise_tag(expect_tag):
-        raise ReleaseError("--expect-tag must not be empty")
+    if expect_tag is not None:
+        validate_expected_tag(expect_tag)
     dist = Path(dist)
     manifest_path = Path(manifest_path)
     if not dist.is_dir():
@@ -307,9 +329,8 @@ def verify_dist(
     versions = payload.get("versions")
     declared_tag = versions.get("tag") if isinstance(versions, dict) else None
     if expect_tag is not None:
-        if not isinstance(declared_tag, str) or _normalise_tag(expect_tag) != _normalise_tag(
-            declared_tag
-        ):
+        expected = validate_expected_tag(expect_tag)
+        if not isinstance(declared_tag, str) or expected != _normalise_tag(declared_tag):
             errors.append(f"tag mismatch: expected {expect_tag}, manifest has {declared_tag}")
 
     if signature_path is not None:

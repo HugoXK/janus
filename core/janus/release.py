@@ -48,6 +48,7 @@ from .release_sign import (
     read_signing_key,
     release_files,
     sign_manifest_bytes,
+    validate_expected_tag,
     verify_dist,
     write_signature,
 )
@@ -74,6 +75,7 @@ __all__ = [
     "read_signing_key",
     "release_files",
     "sign_manifest_bytes",
+    "validate_expected_tag",
     "verify_dist",
     "write_manifest",
     "write_signature",

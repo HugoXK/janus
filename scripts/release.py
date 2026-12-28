@@ -10,7 +10,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?$")
+SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z.-]+)?\Z")
 PYPROJECT_VERSION = re.compile(r'(?m)^version\s*=\s*"([^"]+)"')
 INIT_VERSION = re.compile(r'(?m)^__version__\s*=\s*"([^"]+)"')
 UV_LOCK_VERSION = re.compile(r'^(\s*version\s*=\s*")[^"]*(")')
@@ -460,8 +460,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.expect_tag is not None:
         expected = args.expect_tag.removeprefix("v")
         if not expected or not SEMVER.match(expected):
-            print(f"--expect-tag must be a non-empty semantic version, got {args.expect_tag!r}", file=sys.stderr)
+            print(
+                f"--expect-tag must be a full semantic version after an optional "
+                f"leading 'v', got {args.expect_tag!r}",
+                file=sys.stderr,
+            )
             return 2
+    if args.changelog_section is not None and not args.changelog_section.strip():
+        print(
+            f"--changelog-section must be a non-empty version, got {args.changelog_section!r}",
+            file=sys.stderr,
+        )
+        return 2
     root = args.root.resolve()
     if args.pypi_claims:
         tag = args.tag_option if args.tag_option is not None else args.tag
@@ -485,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         for key, value in claims.items():
             print(f"{key}: {value}")
         return 0
-    if args.changelog_section:
+    if args.changelog_section is not None:
         try:
             print(changelog_section(root, args.changelog_section))
         except ValueError as exc:
