@@ -1,11 +1,8 @@
 """Deterministic, read-only narrative debrief for a settled prediction.
 
-The stored ``Prediction``, ``Outcome`` and ``Review`` are the facts: an
-offline template with no provider, network, or store write, no advice and no
-return promise. Every sentence cites the fact ids it restates and every
-number must appear in the cited facts; missing data is reported as
-``insufficient data — `` instead of being filled in. The ``as_of`` cut refuses
-a prediction or review newer than the cut and names the cut.
+Facts are the stored rows: offline template, no provider, network, write,
+advice or return promise; sentences cite facts and numbers, gaps say
+``insufficient data — ``. The ``as_of`` cut picks the latest visible review.
 """
 
 from __future__ import annotations
@@ -20,7 +17,7 @@ from ..memory.models import Outcome, Prediction, Review, as_of_stamp
 from ..memory.store import JanusStore
 
 INSUFFICIENT_PREFIX = "insufficient data — "
-NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
 
 class NarrativeError(ValueError):
@@ -46,8 +43,8 @@ def _labelled_sentences(
     rows: list[tuple[str, str]] = []
     p = f"prediction:{prediction.id}"
     base = (
-        f"Prediction {prediction.id} forecast target {prediction.target} over "
-        f"horizon {prediction.horizon} at as_of {as_of_stamp(prediction.as_of)}"
+        f"Prediction {prediction.id} forecast target {redact(prediction.target)} over "
+        f"horizon {redact(prediction.horizon)} at as_of {as_of_stamp(prediction.as_of)}"
     )
     details: list[str] = []
     if prediction.probability is not None:
@@ -60,8 +57,8 @@ def _labelled_sentences(
     if details:
         rows.append((p, base + " with " + " and ".join(details) + "."))
     else:
-        rows += [(p, base + "."),
-                 (p, f"insufficient data — prediction {prediction.id} has no probability or quantiles.")]
+        rows.append((p, base + "."))
+        rows.append((p, f"insufficient data — prediction {prediction.id} has no probability or quantiles."))
     if outcome is None:
         rows.append((p, f"insufficient data — no visible outcome is recorded for prediction {prediction.id}."))
     else:
@@ -70,7 +67,7 @@ def _labelled_sentences(
         rows.append(
             (f"outcome:{outcome.id}",
              f"Outcome {outcome.id} for prediction {outcome.prediction_id} realized at "
-             f"{as_of_stamp(outcome.realized_at)} from source {outcome.source} "
+             f"{as_of_stamp(outcome.realized_at)} from source {redact(outcome.source)} "
              f"with realized_value {realized}{score}.")
         )
     r = f"review:{review.id}"
@@ -86,9 +83,7 @@ def _labelled_sentences(
     if review.calibration is not None:
         rows.append((r, f"Review {review.id} calibration is {_num(review.calibration)}."))
     else:
-        rows.append(
-            (r, f"insufficient data — calibration is not recorded for review {review.id}.")
-        )
+        rows.append((r, f"insufficient data — calibration is not recorded for review {review.id}."))
     lessons = (review.lessons or "").strip()
     if lessons:
         rows.append((r, f"Review {review.id} lessons: {redact(lessons)}"))
@@ -160,15 +155,12 @@ def narrate_prediction(store: JanusStore, prediction_id: str, *, as_of: datetime
             f"prediction {prediction_id} as_of {as_of_stamp(prediction.as_of)} "
             f"is newer than the as_of cut {cut_text}"
         )
-    reviews = sorted(store.list_reviews(prediction_id), key=lambda item: (item.created_at, item.id), reverse=True)
-    if not reviews:
-        raise NarrativeError(f"no review stored for prediction {prediction_id} at as_of cut {cut_text}")
-    review = reviews[0]
-    if review.created_at > cut:
+    visible = [item for item in store.list_reviews(prediction_id) if item.created_at <= cut]
+    if not visible:
         raise NarrativeError(
-            f"review {review.id} created_at {as_of_stamp(review.created_at)} "
-            f"is newer than the as_of cut {cut_text}"
+            f"no review for prediction {prediction_id} is visible at the as_of cut {cut_text}"
         )
+    review = max(visible, key=lambda item: (item.created_at, item.id))
     outcome = store.get_outcome(prediction.outcome_id) if prediction.outcome_id else None
     if outcome is not None and outcome.realized_at > cut:
         outcome = None

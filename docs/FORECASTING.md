@@ -511,12 +511,14 @@ offline narrative debrief from the stored prediction, outcome, and review. It
 is read-only and deterministic. Every sentence cites the stored fact ids it
 restates (`[prediction:<id>]`, `[outcome:<id>]`, `[review:<id>]`), and every
 number in a sentence must appear in the facts it cites: `validate_narrative`
-rejects an unknown citation, an uncited sentence, or an uncited number.
-Missing optional data is printed as `insufficient data — ...` rather than
-filled in. With `--as-of` (default: now) only a prediction whose `as_of` and a
-review whose `created_at` are at or before the cut are visible, and an outcome
-realized after the cut is reported as missing; a newer prediction or review is
-refused with the cut named. The template makes no provider or network call,
+rejects an unknown citation, an uncited sentence, or an uncited number (it
+checks citations and numbers only, not entailment). Missing optional data is
+printed as `insufficient data — ...` rather than filled in. With `--as-of`
+(default: now) only a prediction whose `as_of` and a review whose `created_at`
+are at or before the cut are visible, and an outcome realized after the cut is
+reported as missing; the latest visible review is used, and a newer prediction
+or a cut with no visible review is refused with the cut named. The template
+makes no provider or network call,
 writes no row, and contains no advice, return promise, or broker field.
 
 `PersonaPolicy` maps a taste profile to feature weights and ranks evidence by

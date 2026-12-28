@@ -23,7 +23,7 @@ from janus.review.narrate import (
 from janus.thesis.tracker import ThesisTracker
 
 runner = CliRunner()
-NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 AS_OF = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
@@ -35,8 +35,7 @@ def _seeded(path, *, review: bool = True):
     ledger = PredictionLedger(store)
     prediction = ledger.record(
         thesis_id=thesis.id, target="direction", horizon="1M", as_of=AS_OF,
-        model_version="logit-v1", features_hash="f", probability=0.7,
-    )
+        model_version="logit-v1", features_hash="f", probability=0.7)
     ledger.settle(
         prediction.id, realized_value={"direction": "up"}, source="test",
         realized_at=AS_OF + timedelta(days=30), score=1.0,
@@ -94,6 +93,10 @@ def test_validator_rejects_unknown_citation_uncited_and_fabricated_number() -> N
         validate_narrative(
             facts, [{"text": "Prediction p1 probability 0.9.", "citations": ["prediction:p1"]}]
         )
+    with pytest.raises(NarrativeError, match="uncited number: 0.7e1"):
+        validate_narrative(
+            facts, [{"text": "Prediction p1 probability 0.7e1.", "citations": ["prediction:p1"]}]
+        )
 
 
 def test_cli_narrate_text_json_stable_and_read_only(tmp_path, monkeypatch) -> None:
@@ -135,7 +138,7 @@ def test_cli_narrate_cut_refusals_and_missing_rows(tmp_path, monkeypatch) -> Non
     assert cut.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") in refused.output
     early = review.created_at - timedelta(seconds=1)
     refused = runner.invoke(app, ["review", "narrate", prediction.id, "--as-of", early.isoformat()])
-    assert refused.exit_code != 0 and review.id in refused.output
+    assert refused.exit_code != 0 and review.id not in refused.output
     assert early.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") in refused.output
     unknown = runner.invoke(app, ["review", "narrate", "pr-nope"])
     assert unknown.exit_code != 0 and "pr-nope" in unknown.output
@@ -143,3 +146,13 @@ def test_cli_narrate_cut_refusals_and_missing_rows(tmp_path, monkeypatch) -> Non
     _store2, prediction2 = _seeded(no_review_path, review=False)
     missing = runner.invoke(app, ["review", "narrate", prediction2.id, "--db", str(no_review_path)])
     assert missing.exit_code != 0 and prediction2.id in missing.output
+
+
+def test_cut_selects_latest_visible_review_and_hides_future_outcome(tmp_path) -> None:
+    store, prediction, future = _seeded(tmp_path / "j.db")
+    store.insert_review(Review(id="r-old", prediction_id=prediction.id, attribution={},
+                               calibration=0.8, lessons="", created_at=AS_OF + timedelta(days=10)))
+    payload = narrate_prediction(store, prediction.id, as_of=AS_OF + timedelta(days=20))
+    texts = [item["text"] for item in payload["sentences"]]
+    assert payload["review_id"] == "r-old" and all(future.id not in t for t in texts)
+    assert any(t.startswith(INSUFFICIENT_PREFIX + "no visible outcome") for t in texts)
