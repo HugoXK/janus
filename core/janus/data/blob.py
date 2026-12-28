@@ -1,7 +1,28 @@
+"""Content-addressed blob storage and read-only near-duplicate detection.
+
+Blobs live at ``<root>/<aa>/<digest>``; :func:`find_near_duplicates` and
+:meth:`LocalBlobStore.near_duplicates` add an optional read-only scan for
+near-duplicate *text* blobs and never write, merge or delete blobs.
+
+Similarity is the max of 3-word-shingle Jaccard
+(``NEAR_DUPLICATE_SHINGLE_SIZE``) and smoothed word-edit similarity
+``1 - word_edit_distance / (longest_words + 3)`` over whitespace-normalized,
+case-folded UTF-8 text; default ``NEAR_DUPLICATE_DEFAULT_THRESHOLD`` is 0.8.
+From two words up a one-word replacement scores >= 0.8 (one-word blobs only
+pair when exact); empty/whitespace-only blobs never group. Sorted digest order
+makes output independent of ``PYTHONHASHSEED``, insertion and filesystem order.
+Non-UTF-8 blobs, vanished/unreadable files and full sealed envelopes
+(``janus1.<key>.<nonce>.<ct>`` / ``januswrap1.<nonce>.<ct>``) are skipped;
+an empty or missing root returns an empty report. Pairwise scoring is O(n^2)
+in time with no sub-threshold score map. Blobs have no bitemporal column: this
+covers the current directory with the ``as_of`` semantics of ``janus blob metrics`` (a snapshot of disk now, never a fake mtime filter).
+"""
+
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import uuid
@@ -10,7 +31,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from janus.memory.encryption import PlaintextBlobError, Sealer
+from janus.memory.encryption import (
+    TOKEN_PREFIX,
+    WRAP_PREFIX,
+    PlaintextBlobError,
+    Sealer,
+)
 
 from ..memory.store import JanusStore
 
@@ -22,6 +48,162 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 #: the row, so this only covers the gap between the two writes and clock skew;
 #: stopping ingest before a real GC is still the safe operation.
 BLOB_GC_GRACE = timedelta(minutes=5)
+
+#: Default similarity threshold for :func:`find_near_duplicates`.
+NEAR_DUPLICATE_DEFAULT_THRESHOLD = 0.8
+#: Number of words per shingle in the near-duplicate similarity metric.
+NEAR_DUPLICATE_SHINGLE_SIZE = 3
+_EDIT_SMOOTHING = 3
+_Features = tuple[frozenset, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class NearDuplicateGroup:
+    """Near-duplicate group: sorted ``digests`` and minimum pairwise similarity."""
+
+    digests: tuple[str, ...]
+    similarity: float
+
+
+@dataclass(frozen=True)
+class NearDuplicateReport:
+    """Read-only near-duplicate scan of the current blob directory."""
+
+    threshold: float
+    shingle_size: int
+    scanned: int
+    text_blobs: int
+    skipped: tuple[str, ...]
+    groups: tuple[NearDuplicateGroup, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "threshold": self.threshold,
+            "shingle_size": self.shingle_size,
+            "scanned": self.scanned,
+            "text_blobs": self.text_blobs,
+            "skipped": list(self.skipped),
+            "groups": [{"digests": list(g.digests), "similarity": g.similarity} for g in self.groups],
+        }
+
+
+def _list_blob_digests(root: Path) -> list[str]:
+    if not root.is_dir():
+        return []
+    return sorted(path.name for path in root.glob("*/*") if _is_blob_path(path))
+
+
+def _is_envelope(data: bytes) -> bool:
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    if text.startswith(f"{TOKEN_PREFIX}."):
+        return text.count(".") == 3
+    return text.startswith(f"{WRAP_PREFIX}.") and text.count(".") == 2
+
+
+def _features(data: bytes) -> Optional[_Features]:
+    """Return normalized (word shingles, words), or ``None`` for skipped blobs."""
+
+    if _is_envelope(data):
+        return None
+    try:
+        words = tuple(data.decode("utf-8").casefold().split())
+    except UnicodeDecodeError:
+        return None
+    if len(words) <= NEAR_DUPLICATE_SHINGLE_SIZE:
+        return (frozenset({words}) if words else frozenset()), words
+    shingles = frozenset(
+        words[i : i + NEAR_DUPLICATE_SHINGLE_SIZE]
+        for i in range(len(words) - NEAR_DUPLICATE_SHINGLE_SIZE + 1)
+    )
+    return shingles, words
+
+
+def _word_distance(left: tuple[str, ...], right: tuple[str, ...]) -> int:
+    previous = list(range(len(right) + 1))
+    for i, word in enumerate(left, 1):
+        current = [i]
+        for j, other in enumerate(right, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (word != other)))
+        previous = current
+    return previous[-1]
+
+
+def _similarity(left: _Features, right: _Features) -> float:
+    """Max of word-shingle Jaccard and smoothed word-edit similarity."""
+
+    left_shingles, left_words = left
+    right_shingles, right_words = right
+    if not left_words or not right_words:
+        return 0.0
+    union = left_shingles | right_shingles
+    jaccard = 1.0 if not union else len(left_shingles & right_shingles) / len(union)
+    longest = max(len(left_words), len(right_words))
+    return max(jaccard, 1.0 - _word_distance(left_words, right_words) / (longest + _EDIT_SMOOTHING))
+
+
+def find_near_duplicates(
+    root: Path, *, threshold: float = NEAR_DUPLICATE_DEFAULT_THRESHOLD
+) -> NearDuplicateReport:
+    """Group near-duplicate text blobs under ``root`` without writing anything.
+
+    Raising ``threshold`` can only shrink the reported set: an edge kept at a
+    higher threshold is also kept at every lower one, so groups only split.
+    """
+
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        raise ValueError("threshold must be a number between 0 and 1")
+    if not math.isfinite(threshold) or not 0.0 <= float(threshold) <= 1.0:
+        raise ValueError("threshold must be a finite number between 0 and 1")
+    threshold = float(threshold)
+    root = Path(root)
+    digests = _list_blob_digests(root)
+    features: dict[str, _Features] = {}
+    skipped: list[str] = []
+    for digest in digests:
+        try:
+            feature = _features((root / digest[:2] / digest).read_bytes())
+        except OSError:
+            feature = None
+        if feature is None:
+            skipped.append(digest)
+        else:
+            features[digest] = feature
+    ids = list(features)
+    parent = {digest: digest for digest in ids}
+
+    def find(digest: str) -> str:
+        while parent[digest] != digest:
+            parent[digest] = parent[parent[digest]]
+            digest = parent[digest]
+        return digest
+
+    for pos, left in enumerate(ids):
+        for right in ids[pos + 1 :]:
+            if _similarity(features[left], features[right]) >= threshold:
+                a, b = find(left), find(right)
+                if a != b:
+                    parent[max(a, b)] = min(a, b)
+    components: dict[str, set[str]] = {}
+    for digest in ids:
+        components.setdefault(find(digest), set()).add(digest)
+    groups: list[NearDuplicateGroup] = []
+    for members in components.values():
+        if len(members) < 2:
+            continue
+        ordered = sorted(members)
+        lowest = min(
+            _similarity(features[left], features[right])
+            for i, left in enumerate(ordered) for right in ordered[i + 1 :]
+        )
+        groups.append(NearDuplicateGroup(tuple(ordered), lowest))
+    groups.sort(key=lambda group: group.digests)
+    return NearDuplicateReport(
+        threshold, NEAR_DUPLICATE_SHINGLE_SIZE, len(digests),
+        len(features), tuple(skipped), tuple(groups),
+    )
 
 
 class BlobReferencedError(RuntimeError):
@@ -195,9 +377,12 @@ class LocalBlobStore:
     def iter_digests(self) -> list[str]:
         """List blobs by an address ``path()`` accepts (#640)."""
 
-        return sorted(
-            path.name for path in self.root.glob("*/*") if _is_blob_path(path)
-        )
+        return _list_blob_digests(self.root)
+
+    def near_duplicates(self, *, threshold: float = NEAR_DUPLICATE_DEFAULT_THRESHOLD) -> NearDuplicateReport:
+        """Report near-duplicate text blobs; read-only (see module docstring)."""
+
+        return find_near_duplicates(self.root, threshold=threshold)
 
     def metrics(self) -> dict[str, int]:
         blobs = 0
@@ -480,10 +665,15 @@ class EncryptedBlobStore:
 
 __all__ = [
     "BLOB_GC_GRACE",
+    "NEAR_DUPLICATE_DEFAULT_THRESHOLD",
+    "NEAR_DUPLICATE_SHINGLE_SIZE",
     "BlobEncryptionStatus",
     "BlobGcResult",
     "BlobReferencedError",
     "EncryptedBlobStore",
     "LocalBlobStore",
+    "NearDuplicateGroup",
+    "NearDuplicateReport",
     "RotationReport",
+    "find_near_duplicates",
 ]
