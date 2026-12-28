@@ -122,6 +122,8 @@ def test_rss_1_0_rdf_is_supported() -> None:
 
 def _conditional_handler(calls: list[httpx.Request], *, etag='"v1"', last_modified="Fri, 02 Jan 2026 12:00:00 GMT"):
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
         calls.append(request)
         if request.headers.get("if-none-match") == etag:
             return httpx.Response(304, headers={"ETag": etag})
@@ -190,6 +192,8 @@ def test_404_drops_the_cached_entry(tmp_path) -> None:
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
         calls.append(request)
         if len(calls) == 1:
             return httpx.Response(200, text=RSS, headers={"ETag": '"v1"'})
@@ -213,9 +217,14 @@ def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
 
     from janus.data.base import DataUnavailable
 
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(304)
+
     source = RSSSource(
         ["https://example.com/rss"],
-        client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304))),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
     with pytest.raises(DataUnavailable, match="304 without a cached body"):
         _fetch(source)
@@ -250,6 +259,8 @@ def _retry_handler(
     succeed_on: int = 2,
 ):
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
         calls.append(request)
         if len(calls) >= succeed_on:
             return httpx.Response(200, text=RSS)
@@ -358,6 +369,8 @@ def test_non_ascii_retry_after_still_ends_as_data_unavailable(monkeypatch) -> No
     monkeypatch.setattr(rss_module, "time", clock)
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
         return httpx.Response(429, headers=[(b"Retry-After", b"\xb2")])
 
     source = rss_module.RSSSource(
@@ -379,6 +392,8 @@ def test_retry_after_does_not_add_attempts(monkeypatch) -> None:
     monkeypatch.setattr(rss_module, "time", clock)
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
         return httpx.Response(429, headers={"Retry-After": "1"})
 
     source = rss_module.RSSSource(
@@ -405,6 +420,8 @@ def test_thousands_of_retry_after_digits_fall_back_instead_of_crashing(monkeypat
     monkeypatch.setattr(rss_module, "time", clock)
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
         return httpx.Response(429, headers={"Retry-After": "1" * 4301})
 
     source = rss_module.RSSSource(
@@ -445,10 +462,16 @@ def _rss_feed(*items: str) -> str:
     return '<?xml version="1.0"?><rss version="2.0"><channel>' + "".join(items) + "</channel></rss>"
 
 
-def _feed_source(responses: dict[str, str]) -> RSSSource:
+def _response_client(responses: dict[str, str]) -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
         return httpx.Response(200, text=responses[str(request.url)])
-    return RSSSource(list(responses), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _feed_source(responses: dict[str, str]) -> RSSSource:
+    return RSSSource(list(responses), client=_response_client(responses))
 
 
 def _window_fetch(source, start=WINDOW_START, end=WINDOW_END):
@@ -576,7 +599,7 @@ def test_anchor_is_earliest_time_then_id_and_fetches_are_deterministic() -> None
     forward = _feed_source(responses)
     reverse = RSSSource(
         [feed_b, feed_a],
-        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))),
+        client=_response_client(responses),
     )
     first = _window_fetch(forward)
     second = _window_fetch(forward)
@@ -601,9 +624,7 @@ def test_equal_id_and_time_anchor_tie_breaks_on_feed_not_feed_order() -> None:
     reverse = _window_fetch(
         RSSSource(
             [beta, alpha],
-            client=httpx.Client(
-                transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))
-            ),
+            client=_response_client(responses),
         )
     )
     assert [row.value for row in forward] == [row.value for row in reverse]
