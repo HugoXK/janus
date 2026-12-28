@@ -414,7 +414,7 @@ def test_ac1_dry_run_prints_the_pinned_merge_command(lane: Lane) -> None:
 
     assert result.returncode == 0, result.stderr
     expected = (
-        f"would run: gh pr merge {PR} -R {REPO} --merge --delete-branch "
+        f"would run: gh pr merge {PR} -R {REPO} --merge "
         f"--match-head-commit {HEAD_A}"
     )
     assert expected in result.stdout
@@ -422,6 +422,20 @@ def test_ac1_dry_run_prints_the_pinned_merge_command(lane: Lane) -> None:
     gated = [call for call in lane.copy_calls() if "merge_gate_status.py" in " ".join(call)]
     assert gated, lane.py_calls()
     assert gated[0][-1] == HEAD_A
+
+
+def test_ac1_merge_command_never_deletes_the_head_branch(lane: Lane) -> None:
+    """#1101: the pinned merge CLI must not pass --delete-branch."""
+
+    script = MERGE_PR.read_text()
+    assert "--delete-branch" not in script
+
+    result = lane.run(dry_run=True)
+
+    assert result.returncode == 0, result.stderr
+    assert f"would run: gh pr merge {PR} -R {REPO} --merge " in result.stdout
+    assert "--delete-branch" not in result.stdout
+    assert lane.merges() == []
 
 
 def test_ac2_head_that_moves_after_gating_aborts_by_name(lane: Lane) -> None:

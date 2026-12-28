@@ -461,7 +461,7 @@ require_mergeable() {
   esac
 }
 
-MERGE_COMMAND=(gh pr merge "$PR" -R "$REPO" --merge --delete-branch --match-head-commit "$HEAD")
+MERGE_COMMAND=(gh pr merge "$PR" -R "$REPO" --merge --match-head-commit "$HEAD")
 if [ "$DRY_RUN" = "1" ]; then
   echo "would run: ${MERGE_COMMAND[*]}"
   exit 0
