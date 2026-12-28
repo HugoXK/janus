@@ -4608,3 +4608,209 @@ def test_each_publish_image_contract_mutation_is_caught(mutate, expected) -> Non
     assert mutated != workflow
     problems = set(_publish_image_contract_problems(mutated))
     assert expected <= problems, sorted(problems)
+
+
+# --- #1065: pin release.yml per-job permissions, timeouts and checkout isolation ---
+
+RELEASE_JOB_PERMISSIONS = {
+    "gate": {"contents": "read", "checks": "read"},
+    "release": {"contents": "read"},
+    "sign": {"contents": "read"},
+    "publish-pypi": {"id-token": "write"},
+    "publish-image": {"contents": "read", "packages": "write"},
+    "publish-github": {"contents": "write"},
+    "report-pypi": {"contents": "read"},
+}
+RELEASE_JOB_TIMEOUTS = {
+    "gate": "10",
+    "release": "30",
+    "sign": "10",
+    "publish-pypi": "10",
+    "publish-image": "45",
+    "publish-github": "10",
+    "report-pypi": "5",
+}
+RELEASE_WRITE_SCOPE_OWNERS = {
+    "contents": "publish-github",
+    "packages": "publish-image",
+    "id-token": "publish-pypi",
+}
+RELEASE_CHECKOUT_JOBS = set(RELEASE_JOBS) - {"publish-pypi", "report-pypi"}
+
+
+def _release_checkout_steps(workflow: str) -> list[tuple[str, str]]:
+    return [
+        (job, step)
+        for job, block in job_blocks(workflow).items()
+        for step in _job_steps(block)
+        if (_step_uses(step) or "").startswith("actions/checkout@")
+    ]
+
+
+def _release_job_hygiene_problems(workflow: str) -> list[str]:
+    """Every way the workflow could break per-job least privilege or isolation."""
+
+    problems: list[str] = []
+    blocks = job_blocks(workflow)
+    for job in RELEASE_JOBS:
+        block = blocks.get(job)
+        if block is None:
+            problems.append("jobs-missing")
+            continue
+        if _job_permissions(block) != RELEASE_JOB_PERMISSIONS[job]:
+            problems.append("permissions")
+        if _job_scalar(block, "timeout-minutes") != RELEASE_JOB_TIMEOUTS[job]:
+            problems.append("timeout")
+        if "continue-on-error" in block:
+            problems.append("continue-on-error")
+    for scope, owner in RELEASE_WRITE_SCOPE_OWNERS.items():
+        writers = [
+            job
+            for job, block in blocks.items()
+            if _job_permissions(block).get(scope) == "write"
+        ]
+        if writers != [owner]:
+            problems.append("write-scope")
+    checkouts = _release_checkout_steps(workflow)
+    if {job for job, _ in checkouts} != RELEASE_CHECKOUT_JOBS:
+        problems.append("checkouts-missing")
+    for _, step in checkouts:
+        if _step_mapping(step, "with").get("persist-credentials") != "false":
+            problems.append("persist-credentials")
+    return list(dict.fromkeys(problems))
+
+
+def test_release_job_hygiene_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _release_job_hygiene_problems(read(RELEASE_WORKFLOW)) == []
+
+
+def test_release_job_permissions_are_exactly_pinned() -> None:
+    blocks = job_blocks(read(RELEASE_WORKFLOW))
+    actual = {job: _job_permissions(blocks[job]) for job in RELEASE_JOBS}
+    assert actual == RELEASE_JOB_PERMISSIONS
+    for scope, owner in RELEASE_WRITE_SCOPE_OWNERS.items():
+        writers = [
+            job
+            for job in RELEASE_JOBS
+            if _job_permissions(blocks[job]).get(scope) == "write"
+        ]
+        assert writers == [owner], scope
+
+
+def test_release_job_timeouts_are_exactly_pinned() -> None:
+    blocks = job_blocks(read(RELEASE_WORKFLOW))
+    actual = {
+        job: _job_scalar(blocks[job], "timeout-minutes") for job in RELEASE_JOBS
+    }
+    assert actual == RELEASE_JOB_TIMEOUTS
+
+
+def test_release_jobs_and_steps_never_set_continue_on_error() -> None:
+    assert re.search(
+        r"(?m)^\s*continue-on-error\s*:", read(RELEASE_WORKFLOW)
+    ) is None
+
+
+def test_every_release_checkout_disables_persisted_credentials() -> None:
+    checkouts = _release_checkout_steps(read(RELEASE_WORKFLOW))
+    assert {job for job, _ in checkouts} == RELEASE_CHECKOUT_JOBS
+    for job, step in checkouts:
+        assert _step_mapping(step, "with") == {"persist-credentials": "false"}, job
+
+
+RELEASE_JOB_HYGIENE_MUTATIONS = [
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "sign",
+            "      contents: read\n",
+            "      contents: read\n      contents: write\n",
+        ),
+        {"permissions", "write-scope"},
+        id="grant-contents-write-to-sign",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "gate",
+            "      checks: read\n",
+            "      checks: read\n      packages: write\n",
+        ),
+        {"permissions", "write-scope"},
+        id="grant-packages-write-to-gate",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, "gate", "      checks: read\n", ""),
+        {"permissions"},
+        id="drop-checks-read",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, "gate", "    timeout-minutes: 10\n", ""),
+        {"timeout"},
+        id="drop-gate-timeout",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "release", "    timeout-minutes: 30\n", "    timeout-minutes: 20\n"
+        ),
+        {"timeout"},
+        id="shorten-release-timeout",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, "publish-image", "    timeout-minutes: 45\n", ""),
+        {"timeout"},
+        id="drop-publish-image-timeout",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "release",
+            "    timeout-minutes: 30\n",
+            "    timeout-minutes: 30\n    continue-on-error: true\n",
+        ),
+        {"continue-on-error"},
+        id="add-job-continue-on-error",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "gate",
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7\n"
+            "        with:\n"
+            "          persist-credentials: false\n",
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7\n"
+            "        continue-on-error: true\n",
+        ),
+        {"continue-on-error", "persist-credentials"},
+        id="add-step-continue-on-error-and-drop-credentials",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "publish-image",
+            "        with:\n          persist-credentials: false\n",
+            "        with:\n          persist-credentials: true\n",
+        ),
+        {"persist-credentials"},
+        id="enable-persisted-credentials-in-publish-image",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "sign",
+            "        with:\n          persist-credentials: false\n",
+            "",
+        ),
+        {"persist-credentials"},
+        id="drop-persist-credentials-in-sign",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), RELEASE_JOB_HYGIENE_MUTATIONS)
+def test_each_release_job_hygiene_mutation_is_caught(mutate, expected) -> None:
+    workflow = read(RELEASE_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    problems = set(_release_job_hygiene_problems(mutated))
+    assert expected <= problems, sorted(problems)
