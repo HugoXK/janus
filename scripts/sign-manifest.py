@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "core"))
 from janus.release_sign import (  # noqa: E402  (path set up above)
     ReleaseError,
     read_signing_key,
+    validate_expected_tag,
     verify_dist,
     write_signature,
 )
@@ -40,9 +41,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sign", action="store_true")
     args = parser.parse_args(argv)
 
-    if args.expect_tag is not None and not args.expect_tag.removeprefix("v"):
-        print("error: --expect-tag must not be empty", file=sys.stderr)
-        return 2
+    if args.expect_tag is not None:
+        try:
+            validate_expected_tag(args.expect_tag)
+        except ReleaseError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     try:
         key = read_signing_key()
         if args.sign:

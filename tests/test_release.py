@@ -74,6 +74,28 @@ def test_invalid_version_is_rejected(tmp_path) -> None:
         bump_version(_root(tmp_path), "v2", write=True)
 
 
+def _write_all_versions(root: Path, version: str) -> None:
+    (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+    (root / "core/janus/__init__.py").write_text(f'__version__ = "{version}"\n')
+    for name in ("package.json", "package-lock.json"):
+        package = json.loads((root / "dsh-plugin" / name).read_text())
+        package["version"] = version
+        if name == "package-lock.json":
+            package["packages"][""]["version"] = version
+        (root / "dsh-plugin" / name).write_text(json.dumps(package, indent=2) + "\n")
+
+
+def test_check_versions_rejects_a_trailing_newline(tmp_path) -> None:
+    root = _root(tmp_path)
+    _write_all_versions(root, "0.1.0\n")
+    assert check_versions(root) == ["invalid semantic version: 0.1.0\n"]
+
+
+def test_bump_rejects_a_trailing_newline_target(tmp_path) -> None:
+    with pytest.raises(ValueError, match="semantic version"):
+        bump_version(_root(tmp_path), "0.2.0\n", write=True)
+
+
 @pytest.mark.parametrize("target", ["0.1.0", "0.0.9", "0.1.0+build.5", "0.1.0-alpha.1"])
 @pytest.mark.parametrize("write", [False, True])
 def test_bump_refuses_non_increasing_target(tmp_path, target, write) -> None:
@@ -492,6 +514,9 @@ def test_pypi_claims_accepts_tag_option_and_a_custom_repository(tmp_path, capsys
         ["--pypi-claims", "not-a-tag"],
         ["--pypi-claims", "0.3.0"],
         ["--pypi-claims", "v0.3.0", "--tag", "v0.4.0"],
+        ["--pypi-claims", "v0.3.0\n"],
+        ["--pypi-claims", "v0.3.0 "],
+        ["--pypi-claims", "vv0.3.0"],
     ],
 )
 def test_pypi_claims_rejects_an_empty_or_invalid_tag(tmp_path, capsys, argv) -> None:
@@ -549,14 +574,35 @@ def test_changelog_section_refuses_an_empty_release_section(
     assert expected in err
 
 
-@pytest.mark.parametrize("tag", ["", "v"])
-def test_expect_tag_refuses_empty_and_bare_v(tmp_path, capsys, tag) -> None:
+@pytest.mark.parametrize(
+    "tag", ["", "v", " ", "vv0.4.0", "0.1.0\n", "v0.1.0\n", "v0.1.0 "]
+)
+def test_expect_tag_refuses_empty_and_malformed_tags(tmp_path, capsys, tag) -> None:
     root = _root(tmp_path)
     before = _snapshot(root)
     assert main(["--root", str(root), "--expect-tag", tag]) == 2
     captured = capsys.readouterr()
     assert "--expect-tag" in captured.err and captured.out == ""
     assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\t\n"])
+def test_changelog_section_refuses_empty_or_whitespace_value_before_reading_files(
+    tmp_path, capsys, monkeypatch, value: str
+) -> None:
+    root = _root(tmp_path)
+
+    def _must_not_read(*args, **kwargs):
+        raise AssertionError("the flag validation must run before any file is read")
+
+    monkeypatch.setattr(release, "changelog_section", _must_not_read)
+    monkeypatch.setattr(release, "check_versions", _must_not_read)
+    monkeypatch.setattr(release, "read_versions", _must_not_read)
+
+    assert main(["--root", str(root), "--changelog-section", value]) == 2
+    captured = capsys.readouterr()
+    assert "--changelog-section" in captured.err
+    assert "versions ok" not in captured.out + captured.err
 
 
 @pytest.mark.parametrize(("tag", "rc"), [("0.1.0", 0), ("v0.1.0", 0), ("9.9.9", 1), ("v9.9.9", 1)])
