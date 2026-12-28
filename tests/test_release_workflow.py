@@ -3102,3 +3102,338 @@ def test_the_release_expect_tag_step_fails_without_github_ref_name(tmp_path: Pat
 def test_the_release_build_steps_are_registered_for_shell_strictness() -> None:
     for step in RELEASE_BUILD_STEPS:
         assert step in EXECUTED_STRICTNESS_STEPS, step
+
+
+# --- #1051: pin the publish-pypi trusted-publishing contract ----------------
+
+PYPI_JOB = "publish-pypi"
+PYPI_ACTION_REF = "pypa/gh-action-pypi-publish"
+PYPI_ACTION_SHA = "7245906fb61fa33a13554f9d5fb856fe61758086"
+PYPI_ACTION = f"{PYPI_ACTION_REF}@{PYPI_ACTION_SHA}"
+PYPI_TAG_GUARD = "startsWith(github.ref, 'refs/tags/v')"
+PYPI_ALLOWED_INPUTS = {"packages-dir": "dist/python/"}
+DOWNLOAD_ACTION = re.compile(r"actions/download-artifact@[0-9a-f]{40}")
+
+
+def _job_scalar(job: str, field: str) -> str | None:
+    match = re.search(rf"(?m)^    {re.escape(field)}:[ \t]*(.*)$", job)
+    if match is None:
+        return None
+    return match.group(1).split(" #", 1)[0].strip()
+
+
+def _job_permissions(job: str) -> dict[str, str]:
+    match = re.search(r"(?m)^    permissions:[ \t]*(.*)$", job)
+    if match is None:
+        return {}
+    inline = match.group(1).split(" #", 1)[0].strip()
+    if inline:
+        return {"<inline>": inline}
+    permissions: dict[str, str] = {}
+    for line in job[match.end() :].splitlines()[1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith("      "):
+            break
+        key, separator, value = line.strip().partition(":")
+        if separator:
+            permissions[key.strip()] = value.split(" #", 1)[0].strip()
+    return permissions
+
+
+def _job_steps(job: str) -> list[str]:
+    match = re.search(r"(?m)^    steps:[ \t]*$", job)
+    assert match is not None, "job has no steps block"
+    steps: list[str] = []
+    for line in job[match.end() :].splitlines()[1:]:
+        if line.startswith("      - "):
+            steps.append(line[8:])
+        elif steps:
+            steps[-1] += "\n" + (line[8:] if line.startswith("        ") else line)
+    return steps
+
+
+def _step_uses(step: str) -> str | None:
+    match = re.search(r"(?m)^uses:[ \t]*(.*)$", step)
+    if match is None:
+        return None
+    return match.group(1).split(" #", 1)[0].strip()
+
+
+def _step_mapping(step: str, key: str) -> dict[str, str]:
+    match = re.search(rf"(?m)^{re.escape(key)}:[ \t]*$", step)
+    if match is None:
+        return {}
+    mapping: dict[str, str] = {}
+    for line in step[match.end() :].splitlines()[1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith("  "):
+            break
+        item, separator, value = line.strip().partition(":")
+        if separator:
+            mapping[item.strip()] = value.strip()
+    return mapping
+
+
+def _publish_pypi_contract_problems(workflow: str) -> list[str]:
+    """Every way this workflow could break the trusted-publish contract."""
+
+    blocks = job_blocks(workflow)
+    pypi = blocks.get(PYPI_JOB)
+    if pypi is None:
+        return ["missing-publish-pypi"]
+    problems: list[str] = []
+    if _job_scalar(pypi, "needs") != "sign":
+        problems.append("needs-sign")
+    if _job_scalar(pypi, "if") != PYPI_TAG_GUARD:
+        problems.append("tag-guard")
+    if _job_scalar(pypi, "environment") != "pypi":
+        problems.append("environment-pypi")
+
+    permissions = _job_permissions(pypi)
+    if permissions.get("id-token") != "write":
+        problems.append("id-token-permission")
+    if any(
+        value in {"write", "write-all"}
+        for key, value in permissions.items()
+        if key != "id-token"
+    ):
+        problems.append("other-write-scope")
+
+    token_writers = [
+        name
+        for name, block in blocks.items()
+        if re.search(r"(?m)^\s+id-token:[ \t]*write\b", block)
+    ]
+    global_header = workflow.split("\njobs:\n", 1)[0]
+    if token_writers != [PYPI_JOB] or re.search(
+        r"(?m)^\s+id-token:[ \t]*write\b", global_header
+    ):
+        problems.append("sole-id-token-writer")
+
+    secret_names = re.findall(r"\bsecrets\.([A-Za-z0-9_]+)", workflow)
+    if any(
+        re.search(r"PYPI|TWINE|API_?KEY|UPLOAD", name, re.I) for name in secret_names
+    ):
+        problems.append("pypi-secret")
+    if re.search(r"\bsecrets\.", pypi):
+        problems.append("pypi-secret")
+
+    steps = _job_steps(pypi)
+    if len(steps) != 2:
+        problems.append("two-steps")
+    first = steps[0] if steps else ""
+    if DOWNLOAD_ACTION.fullmatch(_step_uses(first) or "") is None:
+        problems.append("first-step-download")
+    if _step_mapping(first, "with") != {"name": "signed-dist", "path": "dist"}:
+        problems.append("download-signed-dist")
+
+    uploads = [
+        step
+        for step in steps
+        if (_step_uses(step) or "").startswith(PYPI_ACTION_REF + "@")
+    ]
+    if len(uploads) != 1:
+        problems.append("upload-step")
+    else:
+        upload = uploads[0]
+        if _step_uses(upload) != PYPI_ACTION:
+            problems.append("upload-action-pinned")
+        inputs = _step_mapping(upload, "with")
+        if inputs.get("packages-dir") != PYPI_ALLOWED_INPUTS["packages-dir"]:
+            problems.append("packages-dir")
+        if set(inputs) - set(PYPI_ALLOWED_INPUTS):
+            problems.append("no-extra-inputs")
+        if re.search(r"(?m)^env:[ \t]*", upload) or re.search(r"\bsecrets\.", upload):
+            problems.append("pypi-credential")
+        credential_keys = {
+            "password",
+            "user",
+            "username",
+            "token",
+            "api-key",
+            "api_key",
+        }
+        if any(key.lower() in credential_keys for key in inputs) or any(
+            "secrets." in value for value in inputs.values()
+        ):
+            problems.append("pypi-credential")
+
+    if re.search(r"(?i)continue-on-error", pypi):
+        problems.append("continue-on-error")
+    if re.search(r"\|\|\s*true\b", pypi):
+        problems.append("or-true")
+    return problems
+
+
+def test_publish_pypi_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _publish_pypi_contract_problems(read(".github/workflows/release.yml")) == []
+
+
+def test_publish_pypi_requires_sign_and_the_version_tag_guard() -> None:
+    pypi = job_blocks(read(".github/workflows/release.yml"))[PYPI_JOB]
+    assert _job_scalar(pypi, "needs") == "sign"
+    assert _job_scalar(pypi, "if") == PYPI_TAG_GUARD
+
+
+def test_publish_pypi_has_only_the_oidc_write_permission() -> None:
+    pypi = job_blocks(read(".github/workflows/release.yml"))[PYPI_JOB]
+    assert _job_permissions(pypi) == {"id-token": "write"}
+    assert _job_scalar(pypi, "environment") == "pypi"
+
+
+def test_publish_pypi_is_the_only_oidc_job_and_uses_no_pypi_secret() -> None:
+    workflow = read(".github/workflows/release.yml")
+    blocks = job_blocks(workflow)
+    writers = [name for name, block in blocks.items() if "id-token: write" in block]
+    assert writers == [PYPI_JOB]
+    secret_names = set(re.findall(r"\bsecrets\.([A-Za-z0-9_]+)", workflow))
+    assert not {
+        name
+        for name in secret_names
+        if re.search(r"PYPI|TWINE|API_?KEY|UPLOAD", name, re.I)
+    }
+    assert "secrets." not in blocks[PYPI_JOB]
+
+
+def test_publish_pypi_downloads_signed_dist_then_uploads_pinned_action() -> None:
+    pypi = job_blocks(read(".github/workflows/release.yml"))[PYPI_JOB]
+    steps = _job_steps(pypi)
+    assert len(steps) == 2
+    assert DOWNLOAD_ACTION.fullmatch(_step_uses(steps[0]) or "") is not None
+    assert _step_mapping(steps[0], "with") == {"name": "signed-dist", "path": "dist"}
+    assert _step_uses(steps[1]) == PYPI_ACTION
+    assert _step_mapping(steps[1], "with") == {"packages-dir": "dist/python/"}
+    assert re.search(r"(?m)^env:[ \t]*", steps[1]) is None
+
+
+def test_publish_pypi_has_no_continue_on_error_or_or_true() -> None:
+    pypi = job_blocks(read(".github/workflows/release.yml"))[PYPI_JOB]
+    assert "continue-on-error" not in pypi
+    assert not re.search(r"\|\|\s*true\b", pypi)
+
+
+def _replace_in_job(workflow: str, job: str, old: str, new: str) -> str:
+    block = job_blocks(workflow)[job]
+    assert old in block, (job, old)
+    mutated = workflow.replace(block, block.replace(old, new, 1), 1)
+    assert mutated != workflow
+    return mutated
+
+
+PYPI_CONTRACT_MUTATIONS = [
+    pytest.param(
+        lambda wf: _replace_in_job(wf, PYPI_JOB, "      id-token: write\n", ""),
+        {"id-token-permission"},
+        id="drop-id-token-write",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(wf, PYPI_JOB, "    environment: pypi\n", ""),
+        {"environment-pypi"},
+        id="remove-environment-pypi",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            PYPI_JOB,
+            "          packages-dir: dist/python/\n",
+            "          packages-dir: dist/\n",
+        ),
+        {"packages-dir"},
+        id="packages-dir-becomes-dist",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, PYPI_JOB, PYPI_ACTION, f"{PYPI_ACTION_REF}@release/v1"
+        ),
+        {"upload-action-pinned"},
+        id="unpin-action-sha",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            PYPI_JOB,
+            "          packages-dir: dist/python/\n",
+            "          packages-dir: dist/python/\n"
+            "          password: ${{ secrets.PYPI_API_TOKEN }}\n",
+        ),
+        {"no-extra-inputs", "pypi-credential", "pypi-secret"},
+        id="add-password-input",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, PYPI_JOB, "    needs: sign\n", "    needs: release\n"
+        ),
+        {"needs-sign"},
+        id="needs-release-instead-of-sign",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            PYPI_JOB,
+            f"    if: {PYPI_TAG_GUARD}\n",
+            "    if: github.ref == 'refs/heads/main'\n",
+        ),
+        {"tag-guard"},
+        id="drop-version-tag-guard",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            PYPI_JOB,
+            "      id-token: write\n",
+            "      id-token: write\n      contents: write\n",
+        ),
+        {"other-write-scope"},
+        id="add-other-write-scope",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "publish-image",
+            "    permissions:\n",
+            "    permissions:\n      id-token: write\n",
+        ),
+        {"sole-id-token-writer"},
+        id="second-job-requests-id-token",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, PYPI_JOB, "          path: dist\n", "          path: build\n"
+        ),
+        {"download-signed-dist"},
+        id="download-into-wrong-dir",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, PYPI_JOB, "          name: signed-dist\n", "          name: dist\n"
+        ),
+        {"download-signed-dist"},
+        id="download-unsigned-dist",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            PYPI_JOB,
+            "    timeout-minutes: 10\n",
+            "    timeout-minutes: 10\n    continue-on-error: true\n",
+        ),
+        {"continue-on-error"},
+        id="continue-on-error-true",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, PYPI_JOB, "    steps:\n", "    steps:\n      - run: echo ok || true\n"
+        ),
+        {"or-true"},
+        id="or-true-step",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), PYPI_CONTRACT_MUTATIONS)
+def test_each_publish_pypi_contract_mutation_is_caught(mutate, expected) -> None:
+    workflow = read(".github/workflows/release.yml")
+    problems = set(_publish_pypi_contract_problems(mutate(workflow)))
+    assert expected <= problems, sorted(problems)
