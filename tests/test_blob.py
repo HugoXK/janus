@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,10 +13,12 @@ from typer.testing import CliRunner
 from janus.cli import app
 from janus.data.blob import (
     BLOB_GC_GRACE,
+    NEAR_DUPLICATE_DEFAULT_THRESHOLD,
     BlobReferencedError,
     EncryptedBlobStore,
     LocalBlobStore,
     _is_blob_path,
+    find_near_duplicates,
 )
 from janus.memory.models import Observation, ObservationKind
 from janus.memory.store import JanusStore
@@ -371,3 +375,151 @@ def test_every_listed_digest_is_addressable(tmp_path) -> None:
     store = LocalBlobStore(root)
 
     assert all(store.path(digest) for digest in store.iter_digests())
+
+
+def _near_text() -> str:
+    return (
+        "The company reported quarterly revenue growth of twelve percent driven by "
+        "strong demand across cloud services and enterprise software segments while "
+        "management raised its full year outlook on improving margins and disciplined "
+        "cost control throughout the region."
+    )
+
+
+def _near_payloads() -> list[bytes]:
+    base = _near_text()
+    return [
+        base.encode(),
+        ("\t " + base.replace(" ", "\n\t  ") + "\n\n").encode(),
+        base.replace("twelve percent", "fifteen percent").encode(),
+        b"Completely unrelated weather report about hurricanes and ocean temperatures.",
+    ]
+
+
+def test_near_duplicates_groups_whitespace_and_one_word_variants(tmp_path) -> None:
+    store = LocalBlobStore(tmp_path / "blobs")
+    base, whitespace, one_word, unrelated = (store.put(item) for item in _near_payloads())
+    same = store.put(_near_payloads()[0])
+
+    report = store.near_duplicates()
+
+    assert report.threshold == NEAR_DUPLICATE_DEFAULT_THRESHOLD == 0.8
+    assert report.shingle_size == 3
+    assert report.scanned == 4 and report.text_blobs == 4
+    assert report.skipped == ()
+    assert len(report.groups) == 1
+    group = report.groups[0]
+    assert same == base
+    assert group.digests == tuple(sorted((base, whitespace, one_word)))
+    assert 0.8 <= group.similarity <= 1.0
+    assert unrelated not in {d for item in report.groups for d in item.digests}
+    assert find_near_duplicates(store.root) == report
+
+
+def test_near_duplicates_skips_binary_and_threshold_only_shrinks(tmp_path) -> None:
+    missing = tmp_path / "missing"
+    empty = find_near_duplicates(missing)
+    assert empty.to_dict() == {
+        "threshold": 0.8,
+        "shingle_size": 3,
+        "scanned": 0,
+        "text_blobs": 0,
+        "skipped": [],
+        "groups": [],
+    }
+    assert not missing.exists()
+
+    store = LocalBlobStore(tmp_path / "blobs")
+    binary = store.put(b"\xff\xfe\x00not utf-8")
+    envelope = store.put(b"janus1.key.nonce.cipher")
+    skipped = store.near_duplicates()
+    assert skipped.scanned == 2 and skipped.text_blobs == 0
+    assert skipped.skipped == tuple(sorted((binary, envelope)))
+    assert skipped.groups == ()
+
+    base = _near_text()
+    store.put(base.encode())
+    store.put(base.replace(" ", "\n").encode())
+    store.put(base.replace("twelve percent", "fifteen percent").encode())
+    reported = {}
+    for threshold in (0.0, 0.8, 0.95, 1.0):
+        report = store.near_duplicates(threshold=threshold)
+        assert report.threshold == threshold
+        reported[threshold] = {
+            digest for group in report.groups for digest in group.digests
+        }
+    assert reported[0.0] == reported[0.8]
+    assert reported[0.8] >= reported[0.95] >= reported[1.0]
+    assert len(reported[1.0]) == 2
+    for bad in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            store.near_duplicates(threshold=bad)
+
+
+def test_near_duplicates_deterministic_across_hashseed_and_insertion_order(
+    tmp_path,
+) -> None:
+    payloads = _near_payloads() + [b"\xff\xfe"]
+    forward = LocalBlobStore(tmp_path / "forward")
+    reverse = LocalBlobStore(tmp_path / "reverse")
+    for data in payloads:
+        forward.put(data)
+    for data in reversed(payloads):
+        reverse.put(data)
+    assert forward.near_duplicates().to_dict() == reverse.near_duplicates().to_dict()
+    outputs = []
+    for seed in ("0", "1", "12345"):
+        proc = subprocess.run(
+            [sys.executable, "-m", "janus.cli", "blob", "near-duplicates",
+             "--root", str(forward.root), "--json"],
+            capture_output=True, text=True, check=False,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        )
+        assert proc.returncode == 0, proc.stderr
+        outputs.append(proc.stdout)
+    assert outputs[0] == outputs[1] == outputs[2]
+    data = json.loads(outputs[0])
+    assert data["groups"][0]["digests"] == sorted(data["groups"][0]["digests"])
+
+
+def test_blob_near_duplicates_cli_is_read_only_and_stable(tmp_path) -> None:
+    root = tmp_path / "blobs"
+    store = LocalBlobStore(root)
+    base = _near_text()
+    left = store.put(base.encode())
+    right = store.put(base.replace(" ", "\n").encode())
+    binary = store.put(b"\xff\xfe\x00not utf-8")
+
+    def snapshot() -> dict[str, tuple[bytes, int]]:
+        return {
+            p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+
+    before = snapshot()
+    metrics_before = runner.invoke(app, ["blob", "metrics", "--root", str(root)])
+    first = runner.invoke(app, ["blob", "near-duplicates", "--root", str(root)])
+    second = runner.invoke(app, ["blob", "near-duplicates", "--root", str(root)])
+    as_json = runner.invoke(app, ["blob", "near-duplicates", "--root", str(root), "--json"])
+    metrics_after = runner.invoke(app, ["blob", "metrics", "--root", str(root)])
+    after = snapshot()
+
+    assert first.exit_code == 0, first.output
+    assert first.output == second.output
+    assert "threshold=0.8 shingle_size=3 scanned=3 text_blobs=2 skipped=1 groups=1" in first.output
+    assert f"group similarity=1.000000 digests={','.join(sorted((left, right)))}" in first.output
+    assert f"skipped_digest={binary}" in first.output
+    assert json.loads(as_json.stdout) == {
+        "threshold": 0.8,
+        "shingle_size": 3,
+        "scanned": 3,
+        "text_blobs": 2,
+        "skipped": [binary],
+        "groups": [{"digests": sorted([left, right]), "similarity": 1.0}],
+    }
+    assert metrics_before.exit_code == metrics_after.exit_code == 0
+    assert metrics_before.output == metrics_after.output
+    assert before == after
+    bad = runner.invoke(app, ["blob", "near-duplicates", "--root", str(root), "--threshold", "1.5"])
+    assert bad.exit_code == 1 and "error [near_duplicates]" in bad.output

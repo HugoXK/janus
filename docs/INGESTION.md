@@ -326,6 +326,30 @@ stray file is neither counted nor deleted.
 any observation still names the digest; use `janus blob gc` for reference-safe
 removal.
 
+### Near-duplicate detection
+
+`LocalBlobStore.near_duplicates(threshold=0.8)` (or the pure
+`find_near_duplicates(root, threshold=...)`) is an optional, read-only scan for
+near-duplicate UTF-8 text blobs. It never writes, merges, or deletes blobs, and
+leaves `metrics`, `gc`, `delete`, and `EncryptedBlobStore` unchanged. Similarity
+is the Jaccard index over 3-word shingles of whitespace-normalized, case-folded
+text; raising the threshold can only shrink the reported set. Sorted digest
+order and integer-set arithmetic make output independent of `PYTHONHASHSEED`,
+insertion order, and filesystem order. Identical bytes share one digest and can
+never form a pair. Non-UTF-8 blobs, vanished/unreadable files, and
+encrypted-store envelopes (`janus1.`/`januswrap1.`) are skipped and listed in
+`skipped`; an empty or missing root returns an empty report. Blobs have no
+bitemporal column, so this is a snapshot of the current blob directory with the
+same `as_of` semantics as `janus blob metrics` (no mtime filtering).
+
+`janus blob near-duplicates [--threshold F] [--json] [--root PATH]` prints a
+header line `threshold=… shingle_size=… scanned=… text_blobs=… skipped=… groups=…`,
+one `group similarity=<6dp> digests=<d1>,<d2>` line per group, and one
+`skipped_digest=<digest>` line per skipped blob; `--json` emits the same fields
+(`threshold`, `shingle_size`, `scanned`, `text_blobs`, `skipped`, `groups`).
+An out-of-range threshold exits 1 with `error [near_duplicates]: …`; an empty
+store exits 0. No result triggers GC or deletion.
+
 ## Scheduler
 
 ```python

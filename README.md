@@ -217,7 +217,7 @@ matches a taste profile. The numbers are a smoke test, not a benchmark.
 
 | Area | Now | Next |
 | --- | --- | --- |
-| **Memory** | Bitemporal store on SQLite or PostgreSQL, published/observed modes, snapshots, entity graph, provenance, audit chain with signed checkpoints, retention, field-level encryption with key rotation, point-in-time retrieval index | Near-duplicate detection, distributed/multi-writer store |
+| **Memory** | Bitemporal store on SQLite or PostgreSQL, published/observed modes, snapshots, entity graph, provenance, audit chain with signed checkpoints, retention, field-level encryption with key rotation, point-in-time retrieval index, optional read-only near-duplicate detection | distributed/multi-writer store |
 | **Foresight** | Prediction ledger, baseline logistic and GBDT quantile models, scenario trees, conformal intervals, calibration service, online drift, settlement, model registry, regime model card | Real-market validation, richer model zoo |
 | **Analysis** | RSI/MACD/ATR/Bollinger/OBV, breadth, rule-based and HMM regime, sector RRG, fundamentals with accruals and cash conversion, factors, events, liquidity/capacity, VaR/CVaR and stress, covariance shrinkage, options, sentiment, transcripts, feature store, dashboard contracts | Change-point regime, deeper fundamental models |
 | **Review** | Debrief, attribution, counterfactual replay, persona tournaments, held-out persona evolution | Narrative debriefs |
