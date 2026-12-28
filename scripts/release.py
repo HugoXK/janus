@@ -14,6 +14,14 @@ SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:[-+][0-9A-Za-z
 PYPROJECT_VERSION = re.compile(r'(?m)^version\s*=\s*"([^"]+)"')
 INIT_VERSION = re.compile(r'(?m)^__version__\s*=\s*"([^"]+)"')
 UV_LOCK_VERSION = re.compile(r'^(\s*version\s*=\s*")[^"]*(")')
+BUMP_TARGETS = (
+    "pyproject.toml",
+    "core/janus/__init__.py",
+    "dsh-plugin/package.json",
+    "dsh-plugin/package-lock.json",
+    "uv.lock",
+    "CHANGELOG.md",
+)
 
 
 DISTRIBUTION_SUFFIXES = (".whl", ".tar.gz")
@@ -180,6 +188,30 @@ def _uv_lock_root_version_index(lines: list[str]) -> int | None:
     return None
 
 
+def _snapshot_bump_targets(root: Path) -> dict[Path, bytes | None]:
+    snapshots: dict[Path, bytes | None] = {}
+    for relative in BUMP_TARGETS:
+        path = root / relative
+        try:
+            snapshots[path] = path.read_bytes()
+        except FileNotFoundError:
+            snapshots[path] = None
+    return snapshots
+
+
+def _restore_bump_targets(snapshots: dict[Path, bytes | None]) -> list[str]:
+    failures: list[str] = []
+    for path, data in snapshots.items():
+        try:
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+        except OSError as exc:
+            failures.append(f"{path}: {exc}")
+    return failures
+
+
 def bump_version(
     root: Path,
     version: str,
@@ -204,26 +236,35 @@ def bump_version(
             raise ValueError(f"could not find root package version in {lock_path}")
     changes = {hit.label: f"{hit.value} -> {version}" for hit in read_versions(root)}
     if write:
-        _replace_once(root / "pyproject.toml", PYPROJECT_VERSION, version)
-        _replace_once(root / "core/janus/__init__.py", INIT_VERSION, version)
-        for name in ("package.json", "package-lock.json"):
-            path = root / "dsh-plugin" / name
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            if name == "package-lock.json":
-                payload["version"] = version
-                payload["packages"][""]["version"] = version
-            else:
-                payload["version"] = version
-            path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        _update_uv_lock(root, version)
-        _update_changelog(root / "CHANGELOG.md", version, changelog_message)
-        errors = check_versions(root)
-        values = {hit.value for hit in read_versions(root)}
-        if errors or values != {version}:
-            raise ValueError(
-                f"version files do not agree on {version} after write: "
-                f"{errors or sorted(values)}"
-            )
+        snapshots = _snapshot_bump_targets(root)
+        try:
+            _replace_once(root / "pyproject.toml", PYPROJECT_VERSION, version)
+            _replace_once(root / "core/janus/__init__.py", INIT_VERSION, version)
+            for name in ("package.json", "package-lock.json"):
+                path = root / "dsh-plugin" / name
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if name == "package-lock.json":
+                    payload["version"] = version
+                    payload["packages"][""]["version"] = version
+                else:
+                    payload["version"] = version
+                path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            _update_uv_lock(root, version)
+            _update_changelog(root / "CHANGELOG.md", version, changelog_message)
+            errors = check_versions(root)
+            values = {hit.value for hit in read_versions(root)}
+            if errors or values != {version}:
+                raise ValueError(
+                    f"version files do not agree on {version} after write: "
+                    f"{errors or sorted(values)}"
+                )
+        except Exception as exc:
+            restore_failures = _restore_bump_targets(snapshots)
+            if restore_failures:
+                raise OSError(
+                    f"{exc}; rollback failed: {'; '.join(restore_failures)}"
+                ) from exc
+            raise
     return changes
 
 

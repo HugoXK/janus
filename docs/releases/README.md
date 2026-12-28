@@ -43,6 +43,11 @@ the current files, the target and the editable-root `uv.lock` entry before
 writing anything, so a mismatched tree or a malformed lock leaves every file
 byte-identical.
 
+`--write` is also transactional after preflight: it snapshots every target before
+the first write, and if a write or the post-write version-agreement check fails it
+restores all of them byte-for-byte (removing a `CHANGELOG.md` it created) and exits
+1 with the original error.
+
 At the start of a release or review pass, check that no scheduled workflow has
 been left disabled in the Actions UI:
 
