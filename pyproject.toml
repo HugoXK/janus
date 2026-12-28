@@ -29,6 +29,9 @@ dependencies = [
 dev = [
   "pytest>=8",
   "pytest-cov>=5",
+  # #1090: tests parse the nightly workflow as YAML; PyYAML otherwise only
+  # arrives through the docs extra.
+  "pyyaml>=6",
   "hypothesis>=6",
   "ruff>=0.5",
   "mypy>=1.10",

@@ -85,6 +85,8 @@ EXPECTED_PYTHON_NAMES = {
     "tomli",
     "pytest",
     "pytest-cov",
+    # #1090: the nightly workflow contract parses YAML, so PyYAML is a dev extra.
+    "pyyaml",
     "hypothesis",
     "ruff",
     "mypy",
