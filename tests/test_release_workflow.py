@@ -4814,3 +4814,164 @@ def test_each_release_job_hygiene_mutation_is_caught(mutate, expected) -> None:
     assert mutated != workflow
     problems = set(_release_job_hygiene_problems(mutated))
     assert expected <= problems, sorted(problems)
+
+
+# --- #1070: pin release.yml artifact handoff between release, sign and publish ---
+
+RELEASE_ARTIFACT_UPLOAD = "actions/upload-artifact"
+RELEASE_ARTIFACT_DOWNLOAD = "actions/download-artifact"
+RELEASE_ARTIFACT_KEYS = ("name", "path", "if-no-files-found")
+RELEASE_PUBLISH_JOBS = ("publish-pypi", "publish-github")
+RELEASE_ARTIFACT_HANDOFFS: dict[str, list[tuple[str, dict[str, str]]]] = {
+    "release": [
+        ("upload", {"name": "dist", "path": "dist", "if-no-files-found": "error"}),
+    ],
+    "sign": [
+        ("download", {"name": "dist", "path": "dist"}),
+        (
+            "upload",
+            {"name": "signed-dist", "path": "dist", "if-no-files-found": "error"},
+        ),
+    ],
+    "publish-pypi": [
+        ("download", {"name": "signed-dist", "path": "dist"}),
+    ],
+    "publish-github": [
+        ("download", {"name": "signed-dist", "path": "dist"}),
+    ],
+}
+
+
+def _release_artifact_steps(block: str, verb: str) -> list[str]:
+    action = (
+        RELEASE_ARTIFACT_UPLOAD if verb == "upload" else RELEASE_ARTIFACT_DOWNLOAD
+    )
+    return [
+        step
+        for step in _job_steps(block)
+        if (_step_uses(step) or "").startswith(action + "@")
+    ]
+
+
+def _release_artifact_handoff_problems(workflow: str) -> list[str]:
+    """Every way an artifact handoff could lose bytes or feed a publish job wrong ones."""
+
+    problems: list[str] = []
+    blocks = job_blocks(workflow)
+    for job, expected in RELEASE_ARTIFACT_HANDOFFS.items():
+        block = blocks.get(job)
+        if block is None:
+            problems.append(f"{job}: job missing")
+            continue
+        for verb in ("upload", "download"):
+            wanted = [mapping for kind, mapping in expected if kind == verb]
+            actual = _release_artifact_steps(block, verb)
+            if len(actual) != len(wanted):
+                problems.append(
+                    f"{job}: {verb} step count expected {len(wanted)}, got {len(actual)}"
+                )
+                continue
+            for want, step in zip(wanted, actual):
+                got = _step_mapping(step, "with")
+                for key in RELEASE_ARTIFACT_KEYS:
+                    if got.get(key) != want.get(key):
+                        problems.append(
+                            f"{job}: {verb} {key} expected {want.get(key)!r}, "
+                            f"got {got.get(key)!r}"
+                        )
+    for job in RELEASE_PUBLISH_JOBS:
+        for step in _release_artifact_steps(blocks[job], "download"):
+            if _step_mapping(step, "with").get("name") == "dist":
+                problems.append(
+                    f"{job}: download name 'dist' is the unsigned artifact "
+                    "(expected 'signed-dist')"
+                )
+    return problems
+
+
+def test_release_artifact_handoff_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _release_artifact_handoff_problems(read(RELEASE_WORKFLOW)) == []
+
+
+def test_release_artifact_handoff_pins_every_upload_and_download() -> None:
+    blocks = job_blocks(read(RELEASE_WORKFLOW))
+    for job, expected in RELEASE_ARTIFACT_HANDOFFS.items():
+        for verb in ("upload", "download"):
+            steps = _release_artifact_steps(blocks[job], verb)
+            assert [
+                _step_mapping(step, "with") for step in steps
+            ] == [mapping for kind, mapping in expected if kind == verb], (job, verb)
+
+
+def test_both_publish_jobs_download_only_the_signed_artifact() -> None:
+    blocks = job_blocks(read(RELEASE_WORKFLOW))
+    for job in RELEASE_PUBLISH_JOBS:
+        steps = _release_artifact_steps(blocks[job], "download")
+        assert steps, job
+        assert [
+            _step_mapping(step, "with").get("name") for step in steps
+        ] == ["signed-dist"] * len(steps), job
+
+
+RELEASE_ARTIFACT_HANDOFF_MUTATIONS = [
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "release", "          if-no-files-found: error\n", ""
+        ),
+        ("release", "if-no-files-found", "error"),
+        id="release-upload-without-if-no-files-found",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "release", "          name: dist\n", "          name: signed-dist\n"
+        ),
+        ("release", "name", "signed-dist"),
+        id="release-upload-wrong-name",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "sign", "          path: dist\n", "          path: build\n"
+        ),
+        ("sign", "path", "build"),
+        id="sign-download-wrong-path",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "sign", "          name: signed-dist\n", "          name: dist\n"
+        ),
+        ("sign", "name", "dist"),
+        id="sign-upload-unsigned-name",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf,
+            "publish-github",
+            "          name: signed-dist\n",
+            "          name: dist\n",
+        ),
+        ("publish-github", "name", "dist"),
+        id="publish-github-downloads-unsigned-dist",
+    ),
+    pytest.param(
+        lambda wf: _replace_in_job(
+            wf, "sign", "          if-no-files-found: error\n", ""
+        ),
+        ("sign", "if-no-files-found", "error"),
+        id="sign-upload-without-if-no-files-found",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), RELEASE_ARTIFACT_HANDOFF_MUTATIONS)
+def test_each_release_artifact_handoff_mutation_is_caught(
+    mutate, expected: tuple[str, str, str]
+) -> None:
+    workflow = read(RELEASE_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    job, key, value = expected
+    problems = _release_artifact_handoff_problems(mutated)
+    assert any(
+        job in problem and key in problem and value in problem
+        for problem in problems
+    ), (expected, problems)
