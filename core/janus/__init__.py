@@ -4,5 +4,5 @@ Memory records what you believed, what you knew, and how it turned out.
 Foresight turns that record into calibrated probabilities about what comes next.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 __all__ = ["__version__"]

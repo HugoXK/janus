@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.3.1]
+
+Release v0.3.1
+
 ## [0.3.0]
 
 Release v0.3.0
