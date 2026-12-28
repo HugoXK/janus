@@ -16,7 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from janus.cli import app
-from scripts.release import stage_pypi
+from scripts.release import main, stage_pypi
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
@@ -254,6 +254,128 @@ def test_staging_for_pypi_requires_a_distribution(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="no wheel or sdist"):
         stage_pypi(dist, dist / "python")
+
+
+def _stage_files(tmp_path: Path) -> tuple[Path, Path]:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "janus-0.1.0-py3-none-any.whl").write_bytes(b"PK\x03\x04wheel-bytes")
+    (dist / "janus-0.1.0.tar.gz").write_bytes(b"\x1f\x8b sdist-bytes")
+    (dist / "janus-dsh-0.1.0.tgz").write_bytes(b"\x1f\x8b plugin-bytes")
+    return dist, dist / "python"
+
+
+def _state(dist: Path, out: Path) -> tuple[list, tuple]:
+    def entry(p: Path) -> tuple[str, bool, bytes | None]:
+        return (p.name, p.is_symlink(), None if p.is_symlink() or p.is_dir() else p.read_bytes())
+
+    if out.is_symlink():
+        out_state: tuple = ("symlink", str(out.readlink()))
+    elif out.exists():
+        out_state = ("dir", sorted(entry(p) for p in out.iterdir()))
+    else:
+        out_state = ("absent",)
+    return sorted(entry(p) for p in dist.iterdir()), out_state
+
+
+def _install_move_failure(monkeypatch, fail_on: int, error_cls: type[OSError] = OSError) -> None:
+    real_replace = Path.replace
+    moves = 0
+
+    def fail_replace(self, target):
+        nonlocal moves
+        moves += 1
+        if moves == fail_on:
+            raise error_cls(f"injected move failure {fail_on}")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+
+
+@pytest.mark.parametrize("kind", ["dist-wheel", "dist-sdist", "out-link", "out-dir-link", "dist-dir", "out-dir"])
+def test_staging_refuses_symlinks_and_non_regular_candidates(tmp_path: Path, kind: str) -> None:
+    dist, out = _stage_files(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.whl").write_bytes(b"outside")
+    if kind in ("dist-wheel", "dist-sdist"):
+        name = "janus-0.1.0-py3-none-any.whl" if kind == "dist-wheel" else "janus-0.1.0.tar.gz"
+        target = dist / name
+        target.unlink()
+        target.symlink_to(outside / "x.whl")
+    elif kind == "out-link":
+        out.mkdir()
+        target = out / "janus-0.1.0-py3-none-any.whl"
+        target.symlink_to(outside / "x.whl")
+    elif kind == "out-dir-link":
+        target = out
+        target.symlink_to(outside, target_is_directory=True)
+    elif kind == "dist-dir":
+        target = dist / "not-a-file.whl"
+        target.mkdir()
+    else:
+        out.mkdir()
+        target = out / "not-a-file.whl"
+        target.mkdir()
+    before = _state(dist, out)
+    with pytest.raises(ValueError, match=re.escape(str(target))) as raised:
+        stage_pypi(dist, out)
+    assert any(part in str(raised.value) for part in ("symlink", "not a regular file", "not distributions"))
+    assert _state(dist, out) == before
+
+
+@pytest.mark.parametrize(("fail_on", "error_cls"), [(1, OSError), (2, OSError), (2, PermissionError)])
+def test_stage_pypi_move_failure_rolls_back_and_cli_exits_one(tmp_path: Path, capsys, monkeypatch, fail_on: int, error_cls: type[OSError]) -> None:
+    dist, out = _stage_files(tmp_path)
+    before = _state(dist, out)
+    _install_move_failure(monkeypatch, fail_on, error_cls)
+    assert main(["--root", str(tmp_path), "--stage-pypi", "dist/python"]) == 1
+    err = capsys.readouterr().err
+    assert "pypi staging failed" in err
+    assert f"injected move failure {fail_on}" in err
+    assert _state(dist, out) == before
+    assert not out.exists()
+
+
+def test_stage_pypi_failure_keeps_a_preexisting_out(tmp_path: Path, monkeypatch) -> None:
+    dist, out = _stage_files(tmp_path)
+    out.mkdir()
+    (out / "janus-0.1.0-py3-none-any.whl").write_bytes(b"prior-wheel")
+    before = _state(dist, out)
+    _install_move_failure(monkeypatch, 2)
+    assert main(["--root", str(tmp_path), "--stage-pypi", "dist/python"]) == 1
+    assert _state(dist, out) == before
+
+
+def test_stage_pypi_reports_rollback_failures(tmp_path: Path, capsys, monkeypatch) -> None:
+    dist, out = _stage_files(tmp_path)
+    _install_move_failure(monkeypatch, 2)
+    real_write_bytes = Path.write_bytes
+
+    def fail_restore(self, data):
+        if self.name == "janus-0.1.0-py3-none-any.whl":
+            raise OSError("injected rollback failure")
+        return real_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", fail_restore)
+    assert main(["--root", str(tmp_path), "--stage-pypi", "dist/python"]) == 1
+    err = capsys.readouterr().err
+    assert "rollback failed" in err
+    assert "injected rollback failure" in err
+
+
+def test_stage_pypi_cli_happy_path_output(tmp_path: Path, capsys) -> None:
+    dist, out = _stage_files(tmp_path)
+    assert main(["--root", str(tmp_path), "--stage-pypi", "dist/python"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        f"pypi: {out / 'janus-0.1.0-py3-none-any.whl'}",
+        f"pypi: {out / 'janus-0.1.0.tar.gz'}",
+    ]
+    assert sorted(p.name for p in out.iterdir()) == [
+        "janus-0.1.0-py3-none-any.whl",
+        "janus-0.1.0.tar.gz",
+    ]
 
 
 def test_every_action_is_pinned_to_a_commit() -> None:
