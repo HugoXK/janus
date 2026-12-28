@@ -14,6 +14,11 @@
 
 set -euo pipefail
 
+if [ "$#" -gt 1 ]; then
+  echo "usage: $0 [red|green]" >&2
+  exit 2
+fi
+
 mode="${1:-red}"
 workdir="$(mktemp -d)"
 trap 'rm -rf "${workdir}"' EXIT
