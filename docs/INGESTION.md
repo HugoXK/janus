@@ -328,26 +328,29 @@ removal.
 
 ### Near-duplicate detection
 
-`LocalBlobStore.near_duplicates(threshold=0.8)` (or the pure
+`LocalBlobStore.near_duplicates(threshold=0.8)` (or pure
 `find_near_duplicates(root, threshold=...)`) is an optional, read-only scan for
-near-duplicate UTF-8 text blobs. It never writes, merges, or deletes blobs, and
+near-duplicate UTF-8 text blobs; it never writes, merges, or deletes blobs and
 leaves `metrics`, `gc`, `delete`, and `EncryptedBlobStore` unchanged. Similarity
-is the Jaccard index over 3-word shingles of whitespace-normalized, case-folded
-text; raising the threshold can only shrink the reported set. Sorted digest
-order and integer-set arithmetic make output independent of `PYTHONHASHSEED`,
-insertion and filesystem order. Identical bytes share one digest and can
-never form a pair. Non-UTF-8 blobs, vanished/unreadable files, and
-encrypted-store envelopes (`janus1.`/`januswrap1.`) are skipped and listed in
-`skipped`; an empty or missing root returns an empty report. Blobs have no
-bitemporal column: this snapshots the current blob directory with the same
-`as_of` semantics as `janus blob metrics` (no mtime filtering).
+is the max of 3-word-shingle Jaccard and smoothed word-edit similarity
+`1 - word_edit_distance / (longest_words + 3)` over whitespace-normalized,
+case-folded text; raising the threshold only shrinks the reported set. The edit
+term covers short texts: from two words up a one-word replacement scores >= 0.8
+at the default; one-word blobs only pair when exact and empty/whitespace-only
+blobs never group. Sorted digest order makes output independent of
+`PYTHONHASHSEED`, insertion and filesystem order; identical bytes share one
+digest and never pair. Non-UTF-8 blobs, unreadable files, and full sealed
+envelopes (`janus1.<key>.<nonce>.<ct>` / `januswrap1.<nonce>.<ct>`) are skipped;
+plaintext with those prefixes is still scanned. Pairwise scoring is O(n^2) time
+with no sub-threshold score map; an empty or missing root returns an empty
+report. Blobs have no bitemporal column: this snapshots the current directory
+with `janus blob metrics` `as_of` semantics (no mtime filtering).
 
-`janus blob near-duplicates [--threshold F] [--json] [--root PATH]` prints a
-header line `threshold=… shingle_size=… scanned=… text_blobs=… skipped=… groups=…`,
-one `group similarity=<6dp> digests=<d1>,<d2>` line per group, and one
+`janus blob near-duplicates [--threshold F] [--json] [--root PATH]` prints
+`threshold=… shingle_size=… scanned=… text_blobs=… skipped=… groups=…`, one
+`group similarity=<6dp> digests=<d1>,<d2>` line per group, and one
 `skipped_digest=<digest>` line per skipped blob; `--json` emits the same fields.
-An out-of-range threshold exits 1 with `error [near_duplicates]: …`; an empty
-store exits 0. No result triggers GC or deletion.
+An out-of-range threshold exits 1 with `error [near_duplicates]: …`; an empty store exits 0. No result triggers GC or deletion.
 
 ## Scheduler
 

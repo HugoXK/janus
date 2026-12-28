@@ -22,11 +22,7 @@ import typer
 from . import __version__, metrics as metrics_module
 from .config import load_settings
 from .contracts import SCHEMA_VERSION, check_schema, write_schema
-from .data.blob import (
-    NEAR_DUPLICATE_DEFAULT_THRESHOLD,
-    LocalBlobStore,
-    find_near_duplicates,
-)
+from .data.blob import NEAR_DUPLICATE_DEFAULT_THRESHOLD, LocalBlobStore, find_near_duplicates
 from .data.licensing import (
     LICENSE_AUDIT_KINDS,
     SHIPPED_SOURCES,
@@ -1285,7 +1281,7 @@ def blob_metrics(
 def blob_near_duplicates(
     root: Optional[Path] = typer.Option(None, "--root", help="Blob store root"),
     threshold: float = typer.Option(
-        NEAR_DUPLICATE_DEFAULT_THRESHOLD, "--threshold", help="Jaccard similarity in [0, 1]"
+        NEAR_DUPLICATE_DEFAULT_THRESHOLD, "--threshold", help="Similarity threshold in [0, 1]"
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
@@ -1300,15 +1296,11 @@ def blob_near_duplicates(
         typer.echo(json.dumps(report.to_dict(), indent=2, sort_keys=True))
         return
     typer.echo(
-        f"threshold={report.threshold:g} shingle_size={report.shingle_size} "
-        f"scanned={report.scanned} text_blobs={report.text_blobs} "
-        f"skipped={len(report.skipped)} groups={len(report.groups)}"
+        f"threshold={report.threshold:g} shingle_size={report.shingle_size} scanned={report.scanned} "
+        f"text_blobs={report.text_blobs} skipped={len(report.skipped)} groups={len(report.groups)}"
     )
     for group in report.groups:
-        typer.echo(
-            f"group similarity={group.similarity:.6f} "
-            f"digests={','.join(group.digests)}"
-        )
+        typer.echo(f"group similarity={group.similarity:.6f} digests={','.join(group.digests)}")
     for digest in report.skipped:
         typer.echo(f"skipped_digest={digest}")
 
