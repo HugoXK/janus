@@ -180,8 +180,8 @@ def _collapse_near_duplicates(
         groups.setdefault(find(index), []).append(observation)
     collapsed: list[Observation] = []
     for members in groups.values():
-        anchor = members[0]
-        value = dict(anchor.value or {})
+        anchor_observation = members[0]
+        value = dict(anchor_observation.value or {})
         value["syndicated_from"] = sorted(
             (
                 {
@@ -194,7 +194,7 @@ def _collapse_near_duplicates(
             ),
             key=lambda item: (item["feed"], item["url"]),
         )
-        collapsed.append(anchor.model_copy(update={"value": value}))
+        collapsed.append(anchor_observation.model_copy(update={"value": value}))
     return sorted(collapsed, key=lambda item: (item.published_at, item.id))
 
 
