@@ -207,6 +207,8 @@ def verify_dist(
     manifest-level defects.
     """
 
+    if expect_tag is not None and not _normalise_tag(expect_tag):
+        raise ReleaseError("--expect-tag must not be empty")
     dist = Path(dist)
     manifest_path = Path(manifest_path)
     if not dist.is_dir():
@@ -304,7 +306,7 @@ def verify_dist(
 
     versions = payload.get("versions")
     declared_tag = versions.get("tag") if isinstance(versions, dict) else None
-    if expect_tag:
+    if expect_tag is not None:
         if not isinstance(declared_tag, str) or _normalise_tag(expect_tag) != _normalise_tag(
             declared_tag
         ):

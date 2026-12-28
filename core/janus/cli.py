@@ -9984,6 +9984,15 @@ def release_verify(
             public_key_path=public_key,
         )
     except ReleaseError as exc:
+        if as_json:
+            _emit_json(
+                {
+                    "ok": False,
+                    "artifacts": [],
+                    "errors": [str(exc)],
+                    "input_errors": [str(exc)],
+                }
+            )
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if as_json:

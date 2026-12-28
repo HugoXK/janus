@@ -400,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--message", default="", help="Changelog entry for the bump")
     parser.add_argument(
         "--expect-tag",
-        default="",
+        default=None,
         help="Fail unless the package version matches this release tag",
     )
     parser.add_argument(
@@ -426,9 +426,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--owner-id", help="Numeric owner ID for the OIDC sub claim")
     parser.add_argument("--repo-id", help="Numeric repository ID for the OIDC sub claim")
     args = parser.parse_args(argv)
-    if args.pypi_claims and (args.write or args.bump is not None):
-        print("--pypi-claims cannot be combined with --write or --bump", file=sys.stderr)
+    mode_flags = [
+        flag
+        for flag, active in (
+            ("--bump", args.bump is not None),
+            ("--changelog-section", args.changelog_section is not None),
+            ("--stage-pypi", args.stage_pypi is not None),
+            ("--pypi-claims", args.pypi_claims),
+        )
+        if active
+    ]
+    if args.pypi_claims and (
+        args.write or args.bump is not None or args.changelog_section is not None
+        or args.stage_pypi is not None or args.expect_tag is not None
+    ):
+        print("--pypi-claims cannot be combined with --write, --bump, --changelog-section, --stage-pypi or --expect-tag", file=sys.stderr)
         return 2
+    if len(mode_flags) > 1:
+        print(f"{' and '.join(mode_flags)} cannot be combined", file=sys.stderr)
+        return 2
+    if args.expect_tag is not None and (
+        args.bump is not None or args.write
+        or args.changelog_section is not None or args.stage_pypi is not None
+    ):
+        print("--expect-tag cannot be combined with --bump, --write, --changelog-section or --stage-pypi", file=sys.stderr)
+        return 2
+    if args.write and (args.changelog_section is not None or args.stage_pypi is not None):
+        print("--write cannot be combined with --changelog-section or --stage-pypi", file=sys.stderr)
+        return 2
+    if args.write and args.bump is None:
+        print("--write requires --bump", file=sys.stderr)
+        return 2
+    if args.expect_tag is not None:
+        expected = args.expect_tag.removeprefix("v")
+        if not expected or not SEMVER.match(expected):
+            print(f"--expect-tag must be a non-empty semantic version, got {args.expect_tag!r}", file=sys.stderr)
+            return 2
     root = args.root.resolve()
     if args.pypi_claims:
         tag = args.tag_option if args.tag_option is not None else args.tag
@@ -490,13 +523,14 @@ def main(argv: list[str] | None = None) -> int:
             print(error, file=sys.stderr)
         return 1
     version = read_versions(root)[0].value
-    expected = args.expect_tag.removeprefix("v")
-    if expected and version != expected:
-        print(
-            f"tag {args.expect_tag} does not match version {version}",
-            file=sys.stderr,
-        )
-        return 1
+    if args.expect_tag is not None:
+        expected = args.expect_tag.removeprefix("v")
+        if version != expected:
+            print(
+                f"tag {args.expect_tag} does not match version {version}",
+                file=sys.stderr,
+            )
+            return 1
     print(f"versions ok: {version}")
     return 0
 

@@ -460,3 +460,44 @@ def test_the_stdlib_signer_imports_no_dependency_tree() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("tag", ["", "v"])
+def test_verify_dist_refuses_an_explicitly_empty_expect_tag(tmp_path: Path, tag: str) -> None:
+    _, dist, manifest, _, _ = signed(tmp_path)
+    with pytest.raises(ReleaseError, match="--expect-tag"):
+        verify_dist(dist, manifest, expect_tag=tag)
+    assert verify_dist(dist, manifest, expect_tag=None)["ok"] is True
+    assert verify_dist(dist, manifest, expect_tag="0.2.0")["ok"] is True
+    assert verify_dist(dist, manifest, expect_tag="v0.2.0")["ok"] is True
+
+
+def test_cli_verify_refuses_an_explicitly_empty_expect_tag(tmp_path, monkeypatch) -> None:
+    _, dist, manifest, _, _ = signed(tmp_path)
+    monkeypatch.setenv(KEY_ENV, KEY)
+    base = ["release", "verify", "--dist", str(dist), "--manifest", str(manifest)]
+    plain = runner.invoke(app, [*base, "--expect-tag", ""])
+    assert plain.exit_code == 2 and "--expect-tag" in plain.output
+    checked = runner.invoke(app, [*base, "--expect-tag", "", "--json"])
+    assert checked.exit_code == 2, checked.output
+    report = json.loads(checked.stdout)
+    assert report["ok"] is False and report["input_errors"]
+    assert any("--expect-tag" in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("tag", ["", "v"])
+def test_sign_script_refuses_an_explicitly_empty_expect_tag(tmp_path: Path, tag: str) -> None:
+    root = make_root(tmp_path)
+    dist = make_dist(tmp_path)
+    manifest = dist / MANIFEST_NAME
+    write_manifest(dist, manifest, root=root)
+    signature = dist / SIGNATURE_NAME
+    args = ["--dist", str(dist), "--manifest", str(manifest), "--sig", str(signature)]
+    omitted = run_sign_script([*args, "--sign"])
+    assert omitted.returncode == 0, omitted.stderr
+    assert run_sign_script(args).returncode == 0, "omitting --expect-tag still verifies"
+    signature.unlink()
+    refused = run_sign_script([*args, "--expect-tag", tag, "--sign"])
+    assert refused.returncode == 2
+    assert "--expect-tag" in refused.stderr
+    assert not signature.exists()

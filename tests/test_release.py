@@ -547,3 +547,61 @@ def test_changelog_section_refuses_an_empty_release_section(
     err = capsys.readouterr().err
     assert "changelog section failed" in err
     assert expected in err
+
+
+@pytest.mark.parametrize("tag", ["", "v"])
+def test_expect_tag_refuses_empty_and_bare_v(tmp_path, capsys, tag) -> None:
+    root = _root(tmp_path)
+    before = _snapshot(root)
+    assert main(["--root", str(root), "--expect-tag", tag]) == 2
+    captured = capsys.readouterr()
+    assert "--expect-tag" in captured.err and captured.out == ""
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize(("tag", "rc"), [("0.1.0", 0), ("v0.1.0", 0), ("9.9.9", 1), ("v9.9.9", 1)])
+def test_expect_tag_matches_with_or_without_v(tmp_path, capsys, tag, rc) -> None:
+    root = _root(tmp_path)
+    assert main(["--root", str(root), "--expect-tag", tag]) == rc
+    captured = capsys.readouterr()
+    if rc == 0:
+        assert "versions ok: 0.1.0" in captured.out
+    else:
+        assert f"tag {tag} does not match version 0.1.0" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--bump", "0.2.0", "--changelog-section", "0.1.0"], "cannot be combined"),
+        (["--bump", "0.2.0", "--stage-pypi", "staged"], "cannot be combined"),
+        (["--bump", "0.2.0", "--expect-tag", "v0.1.0"], "cannot be combined"),
+        (["--write", "--changelog-section", "0.1.0"], "cannot be combined"),
+        (["--write", "--stage-pypi", "staged"], "cannot be combined"),
+        (["--write", "--expect-tag", "v0.1.0"], "cannot be combined"),
+        (["--write"], "requires --bump"),
+        (["--pypi-claims", "v0.1.0", "--write"], "cannot be combined"),
+        (["--pypi-claims", "v0.1.0", "--bump", "0.2.0"], "cannot be combined"),
+        (["--pypi-claims", "v0.1.0", "--changelog-section", "0.1.0"], "cannot be combined"),
+        (["--pypi-claims", "v0.1.0", "--stage-pypi", "staged"], "cannot be combined"),
+        (["--pypi-claims", "v0.1.0", "--expect-tag", "v0.1.0"], "cannot be combined"),
+        (["--changelog-section", "0.1.0", "--stage-pypi", "staged"], "cannot be combined"),
+        (["--changelog-section", "0.1.0", "--expect-tag", "v0.1.0"], "cannot be combined"),
+        (["--stage-pypi", "staged", "--expect-tag", "v0.1.0"], "cannot be combined"),
+        (["--bump", "0.2.0", "--changelog-section", "0.1.0", "--stage-pypi", "staged"], "cannot be combined"),
+    ],
+)
+def test_conflicting_flag_combinations_exit_two_without_touching_the_tree(
+    tmp_path, capsys, argv, message
+) -> None:
+    root = _root(tmp_path)
+    (root / "CHANGELOG.md").write_text("# Changelog\n\n## [0.1.0]\n\n- notes.\n", encoding="utf-8")
+    dist = root / "dist"
+    dist.mkdir()
+    (dist / "janus-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
+    before = _snapshot(root)
+    assert main(["--root", str(root), *argv]) == 2
+    captured = capsys.readouterr()
+    assert message in captured.err and captured.out == ""
+    assert _snapshot(root) == before
+    assert not (root / "staged").exists()

@@ -41,7 +41,10 @@ to or lower than the current version (SemVer precedence, build metadata ignored)
 and refuses a tree whose four version files disagree. Its preflight validates
 the current files, the target and the editable-root `uv.lock` entry before
 writing anything, so a mismatched tree or a malformed lock leaves every file
-byte-identical.
+byte-identical. Contradictory flag combinations (for example `--write` without
+`--bump`, `--bump` with `--changelog-section`, `--stage-pypi` or
+`--expect-tag`, or `--pypi-claims` with another mode) exit `2` before touching
+any file; a supplied `--expect-tag` that is empty or bare `v` is also exit `2`.
 
 `--write` is also transactional after preflight: it snapshots every target before
 the first write, and if a write or the post-write version-agreement check fails it

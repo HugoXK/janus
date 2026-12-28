@@ -127,8 +127,10 @@ for exactly this).
 
 Exit codes: `0` everything matches, `1` at least one byte-level error, `2` bad
 input (missing `--dist`, unknown `manifest_version`, unreadable JSON, no
-`artifacts` list, a `sbom.path` that is not `SBOM.json`, or an artifact path that
-escapes `--dist`). `--json` emits
+`artifacts` list, a `sbom.path` that is not `SBOM.json`, an artifact path that
+escapes `--dist`, or a supplied `--expect-tag` that is empty or bare `v`). An
+omitted `--expect-tag` still skips the tag check; an explicitly empty value is
+refused (exit `2`), never treated as "not asked". `--json` emits
 `{"ok", "artifacts", "errors", "input_errors"}` and the same verdict —
 `input_errors` is non-empty exactly when the exit code is `2`; the text form is
 `ok true|false artifacts <n>` plus one `error: …` line per problem.
@@ -175,7 +177,13 @@ order is the failure containment:
 
 1. **`gate`** — `scripts/release.py --expect-tag "${GITHUB_REF_NAME#v}"` must
    pass, and the same command with the deliberately wrong tag
-   `0.0.0-not-a-release` must fail. The tag's `CHANGELOG.md` must also carry a
+   `0.0.0-not-a-release` must fail. A supplied `--expect-tag` must be a
+   non-empty semantic version after an optional leading `v`; empty or bare `v`
+   exits `2` instead of skipping the check. Conflicting flag combinations
+   (`--bump`/`--write` with `--changelog-section`, `--stage-pypi` or
+   `--expect-tag`; `--write` without `--bump`; `--pypi-claims` with another
+   mode; `--changelog-section` with `--stage-pypi`; more than one mode at once)
+   also exit `2` before any file is touched. The tag's `CHANGELOG.md` must also carry a
    `## [X]` section for the version (`--changelog-section`), so a release page
    cannot publish without its change list. The section must also be non-empty:
    a heading followed only by blank lines is rejected (`--changelog-section`
