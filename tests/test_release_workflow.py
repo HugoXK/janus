@@ -4975,3 +4975,201 @@ def test_each_release_artifact_handoff_mutation_is_caught(
         job in problem and key in problem and value in problem
         for problem in problems
     ), (expected, problems)
+
+
+# --- #1076: pin nightly.yml schedule, job graph, timeouts and permissions ---
+
+NIGHTLY_WORKFLOW = ".github/workflows/nightly.yml"
+NIGHTLY_TRIGGERS = ("schedule", "workflow_dispatch")
+NIGHTLY_CRON = "17 19 * * *"
+NIGHTLY_JOBS = ("demo", "benchmark", "fuzz")
+NIGHTLY_JOB_NAMES = {
+    "demo": "nightly demo and tests",
+    "benchmark": "nightly as-of budgets",
+    "fuzz": "nightly property sweep (500 examples)",
+}
+NIGHTLY_TIMEOUTS = {"demo": "20", "benchmark": "30", "fuzz": "20"}
+
+
+def _nightly_runs(block: str) -> list[str]:
+    runs: list[str] = []
+    for step in _job_steps(block):
+        match = re.search(r"(?m)^run:[ \t]*(.*)$", step)
+        if match is not None:
+            runs.append(match.group(1).split(" #", 1)[0].strip())
+    return runs
+
+
+def _nightly_contract_problems(workflow: str) -> list[str]:
+    """Every way nightly.yml could lose its safety-net schedule or job graph."""
+
+    problems: list[str] = []
+    inline, bodies = _release_sections(workflow)
+    if inline.get("on", ""):
+        problems.append(f"trigger: expected block mapping, got {inline['on']!r}")
+    triggers = _release_mapping(bodies.get("on", ""), 2)
+    trigger_keys = [key for key, _, _ in triggers]
+    for key in NIGHTLY_TRIGGERS:
+        if key not in trigger_keys:
+            problems.append(f"trigger: {key} missing; expected exactly {list(NIGHTLY_TRIGGERS)}")
+    for key in trigger_keys:
+        if key not in NIGHTLY_TRIGGERS:
+            problems.append(f"trigger: {key} unexpected; allowed {list(NIGHTLY_TRIGGERS)}")
+    if len(trigger_keys) != len(set(trigger_keys)):
+        problems.append(f"trigger: duplicate trigger keys in {trigger_keys}")
+    for key, value, subbody in triggers:
+        if key == "schedule":
+            crons = _weekly_schedule_crons(subbody)
+            if value or crons != [NIGHTLY_CRON]:
+                problems.append(f"trigger schedule: cron expected {NIGHTLY_CRON!r}, got {crons!r}")
+        elif key == "workflow_dispatch":
+            filtered = [
+                line.strip() for line in subbody.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            if value or filtered:
+                problems.append(
+                    f"trigger workflow_dispatch: expected empty, got {value or filtered!r}"
+                )
+
+    permission_entries = _release_mapping(bodies.get("permissions", ""), 2)
+    permissions = [(name, val) for name, val, _ in permission_entries]
+    if inline.get("permissions", "") or permissions != [("contents", "read")] or any(
+        subbody for _, _, subbody in permission_entries
+    ):
+        got = inline.get("permissions") or permissions
+        problems.append(f"permissions: expected contents: read, got {got!r}")
+
+    if "\njobs:\n" not in workflow:
+        problems.append("jobs: missing jobs block")
+        return list(dict.fromkeys(problems))
+    blocks = job_blocks(workflow)
+    got_jobs = list(blocks)
+    if got_jobs != list(NIGHTLY_JOBS):
+        problems.append(f"jobs: expected order {list(NIGHTLY_JOBS)}, got {got_jobs}")
+    for job in NIGHTLY_JOBS:
+        block = blocks.get(job)
+        if block is None:
+            problems.append(f"{job}: job missing")
+            continue
+        name = _job_scalar(block, "name")
+        if name != NIGHTLY_JOB_NAMES[job]:
+            problems.append(f"{job}: name expected {NIGHTLY_JOB_NAMES[job]!r}, got {name!r}")
+        runs_on = _job_scalar(block, "runs-on")
+        if runs_on != "ubuntu-latest":
+            problems.append(f"{job}: runs-on expected 'ubuntu-latest', got {runs_on!r}")
+        timeout = _job_scalar(block, "timeout-minutes")
+        if timeout != NIGHTLY_TIMEOUTS[job]:
+            problems.append(f"{job}: timeout-minutes expected {NIGHTLY_TIMEOUTS[job]}, got {timeout!r}")
+        job_permissions = _job_permissions(block)
+        if job_permissions:
+            problems.append(f"{job}: permissions expected none, got {job_permissions!r}")
+        for match in re.finditer(r"(?m)^[ \t]*continue-on-error:[ \t]*(.*)$", block):
+            val = match.group(1).split(" #", 1)[0].strip().strip("'\"")
+            if val.lower() in {"true", "yes", "on", "1"}:
+                problems.append(f"{job}: continue-on-error expected none, got {val!r}")
+        runs = _nightly_runs(block)
+        if job == "benchmark" and not any(
+            re.search(r"(?:^|\s)-m\s+benchmark(?:\s|$)", run) for run in runs
+        ):
+            problems.append(f"benchmark: run expected '-m benchmark', got {runs!r}")
+        if job == "fuzz" and "make fuzz" not in runs:
+            problems.append(f"fuzz: run expected 'make fuzz', got {runs!r}")
+    for job in blocks:
+        if job not in NIGHTLY_JOBS:
+            problems.append(f"{job}: unexpected job")
+    return list(dict.fromkeys(problems))
+
+
+def test_nightly_contract_holds_for_the_checked_in_workflow() -> None:
+    assert _nightly_contract_problems(read(NIGHTLY_WORKFLOW)) == []
+
+
+def test_nightly_permissions_and_job_graph_are_exact() -> None:
+    inline, bodies = _release_sections(read(NIGHTLY_WORKFLOW))
+    assert inline.get("permissions", "") == ""
+    assert _release_mapping(bodies["permissions"], 2) == [("contents", "read", "")]
+    blocks = job_blocks(read(NIGHTLY_WORKFLOW))
+    assert list(blocks) == list(NIGHTLY_JOBS)
+    for job in NIGHTLY_JOBS:
+        assert _job_scalar(blocks[job], "name") == NIGHTLY_JOB_NAMES[job], job
+        assert _job_scalar(blocks[job], "runs-on") == "ubuntu-latest", job
+        assert _job_scalar(blocks[job], "timeout-minutes") == NIGHTLY_TIMEOUTS[job], job
+        assert _job_permissions(blocks[job]) == {}, job
+        assert not re.search(r"(?m)^[ \t]*continue-on-error:[ \t]*true\b", blocks[job]), job
+
+
+NIGHTLY_CONTRACT_MUTATIONS = [
+    pytest.param(
+        lambda wf: wf.replace("'17 19 * * *'", "'17 20 * * *'"),
+        ("schedule", "cron", "17 20 * * *"),
+        id="cron-changed",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("  workflow_dispatch:\n", "", 1),
+        ("workflow_dispatch", "trigger", "missing"),
+        id="workflow-dispatch-dropped",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n", 1),
+        ("push", "trigger", "unexpected"),
+        id="push-trigger-added",
+    ),
+    pytest.param(
+        lambda wf: wf.split("\n  fuzz:\n", 1)[0] + "\n",
+        ("fuzz", "job", "missing"),
+        id="fuzz-job-removed",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("  fuzz:\n", "  fuzz2:\n", 1),
+        ("fuzz2", "unexpected", "job"),
+        id="job-renamed",
+    ),
+    pytest.param(
+        lambda wf: wf + "\n  extra:\n    name: extra\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 5\n    steps:\n      - run: echo hi\n",
+        ("extra", "unexpected", "job"),
+        id="job-added",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("    timeout-minutes: 30\n", "    timeout-minutes: 20\n", 1),
+        ("benchmark", "timeout-minutes", "20"),
+        id="benchmark-timeout-changed",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "  demo:\n", "  demo:\n    permissions:\n      contents: write\n", 1
+        ),
+        ("demo", "permissions", "write"),
+        id="job-gains-contents-write",
+    ),
+    pytest.param(
+        lambda wf: wf.replace(
+            "      - run: uv run pytest -q\n",
+            "      - run: uv run pytest -q\n        continue-on-error: true\n",
+            1,
+        ),
+        ("demo", "continue-on-error", "true"),
+        id="continue-on-error-added",
+    ),
+    pytest.param(
+        lambda wf: wf.replace("-m benchmark", "-m smoke", 1),
+        ("benchmark", "run", "-m smoke"),
+        id="benchmark-marker-replaced",
+    ),
+]
+
+
+@pytest.mark.parametrize(("mutate", "expected"), NIGHTLY_CONTRACT_MUTATIONS)
+def test_each_nightly_contract_mutation_is_caught(
+    mutate, expected: tuple[str, str, str]
+) -> None:
+    workflow = read(NIGHTLY_WORKFLOW)
+    mutated = mutate(workflow)
+    assert mutated != workflow
+    job, key, value = expected
+    problems = _nightly_contract_problems(mutated)
+    assert any(
+        job in problem and key in problem and value in problem
+        for problem in problems
+    ), (expected, problems)
