@@ -25,6 +25,16 @@ class SectorFundamentalsError(ValueError):
         super().__init__(f"sector {sector!r} field {field!r}: {reason}")
 
 
+class SectorSmoothingError(ValueError):
+    """Unsupported RRG smoothing mode."""
+
+    def __init__(self, smoothing: str) -> None:
+        self.smoothing = smoothing
+        super().__init__(
+            f"unsupported smoothing {smoothing!r}; accepted values: none, jdk"
+        )
+
+
 def _number(value: Any) -> float | None:
     try:
         number = float(value)
@@ -200,17 +210,39 @@ def classify_quadrant(rs_ratio: float, rs_momentum: float) -> str:
     return "improving"
 
 
+def _trailing_wma(series: pd.DataFrame) -> pd.DataFrame:
+    """Trailing 5-period weighted moving average with weights 1..5."""
+
+    weights = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    values = series.to_numpy(dtype=float)
+    smoothed = np.full(values.shape, np.nan, dtype=float)
+    for end in range(4, len(values)):
+        window = values[end - 4 : end + 1]
+        valid = np.isfinite(window).all(axis=0)
+        if valid.any():
+            smoothed[end, valid] = (window[:, valid].T @ weights) / weights.sum()
+    return pd.DataFrame(smoothed, index=series.index, columns=series.columns)
+
+
 def rrg_coordinates(
     sector_prices: pd.DataFrame,
     benchmark: pd.Series,
     window: int = 63,
     momentum_window: int = 21,
+    smoothing: str = "none",
 ) -> pd.DataFrame:
-    """A simplified Relative Rotation Graph.
+    """Relative Rotation Graph coordinates.
 
-    ``rs_ratio`` and ``rs_momentum`` are normalized around 100. The exact JdK
-    smoothing is intentionally omitted; the quadrant semantics are preserved.
+    ``rs_ratio`` and ``rs_momentum`` are normalized around 100. The default
+    ``smoothing="none"`` returns the unsmoothed latest coordinates.
+    ``smoothing="jdk"`` replaces each series with a trailing 5-period weighted
+    moving average (weights 1..5 oldest to newest, ``min_periods=5``, no
+    look-ahead or back-fill) before quadrant classification. Other smoothing
+    values raise :class:`SectorSmoothingError`.
     """
+
+    if smoothing not in ("none", "jdk"):
+        raise SectorSmoothingError(smoothing)
 
     sectors = sector_prices
     bench = benchmark.reindex(sectors.index).ffill()
@@ -218,6 +250,9 @@ def rrg_coordinates(
     rolling_mean = rs.rolling(window=window, min_periods=window).mean()
     rs_ratio = 100.0 * rs.div(rolling_mean)
     rs_momentum = 100.0 * rs_ratio.div(rs_ratio.shift(momentum_window))
+    if smoothing == "jdk":
+        rs_ratio = _trailing_wma(rs_ratio)
+        rs_momentum = _trailing_wma(rs_momentum)
 
     latest_ratio = rs_ratio.iloc[-1] if len(rs_ratio) else pd.Series(dtype=float)
     latest_momentum = rs_momentum.iloc[-1] if len(rs_momentum) else pd.Series(dtype=float)
@@ -250,6 +285,7 @@ def sector_snapshot(
     *,
     fundamentals: pd.DataFrame | None = None,
     as_of: datetime | None = None,
+    smoothing: str = "none",
 ) -> pd.DataFrame:
     """Price rotation plus the nullable sector fundamentals (contract v2).
 
@@ -267,9 +303,12 @@ def sector_snapshot(
     or unknown are skipped and counted in ``frame.attrs["skipped_fundamentals"]``.
     A negative ``price`` or a non-positive ``shares_outstanding`` raises
     :class:`SectorFundamentalsError` naming the sector and field.
+
+    ``smoothing`` is forwarded to :func:`rrg_coordinates`; the existing
+    ``fillna(100.0)`` for both RRG axes is unchanged.
     """
 
-    rrg = rrg_coordinates(sector_prices, benchmark, window=window)
+    rrg = rrg_coordinates(sector_prices, benchmark, window=window, smoothing=smoothing)
     returns = relative_returns(sector_prices, benchmark, window=63)
     latest_returns = returns.iloc[-1].rename("relative_return_63d") if len(returns) else None
     breadth = sector_breadth(sector_prices, breadth_window)

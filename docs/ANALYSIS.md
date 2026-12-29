@@ -436,9 +436,31 @@ the default and the HMM stays an opt-in research field.
 
 ## Sector rotation
 
-`rrg_coordinates` is a **simplified** Relative Rotation Graph: RS ratio and RS
-momentum are normalized around 100, and the four quadrants are preserved. The
-exact JdK smoothing is not implemented; the API and tests make that explicit.
+`rrg_coordinates` computes RS ratio and RS momentum normalized around 100 from
+the raw relative-strength series and preserves the four quadrants. By default
+(`smoothing="none"`) the output is the unsmoothed coordinates, byte-identical
+to the original simplified RRG. The opt-in `smoothing="jdk"` mode applies the
+standard JdK presentation smoothing to both series before quadrant
+classification; any other value raises `SectorSmoothingError`.
+
+The raw series are:
+
+- `rs_ratio = 100 * rs / rolling_mean(rs, window)`, where `rs = sector_price /
+  benchmark_price` and the benchmark is forward-filled to the sector index.
+- `rs_momentum = 100 * rs_ratio / rs_ratio.shift(momentum_window)`.
+
+With `smoothing="jdk"`, each `rs_ratio` and `rs_momentum` series is replaced by
+a trailing 5-period weighted moving average with weights `1, 2, 3, 4, 5`
+(oldest to newest), normalized by `15`:
+
+`smoothed[t] = (1*x[t-4] + 2*x[t-3] + 3*x[t-2] + 4*x[t-1] + 5*x[t]) / 15`
+
+The window is trailing only: there is no look-ahead and no back-fill. A point
+is computed only when all five observations ending at that point are finite;
+otherwise it is `NaN`. `rrg_coordinates` still returns one row per sector
+carrying the latest point's `rs_ratio`, `rs_momentum`, and `quadrant`.
+`sector_snapshot` forwards `smoothing` and keeps its existing `fillna(100.0)`
+for the two RRG axes.
 
 | Quadrant | RS ratio | RS momentum | Reading |
 | --- | --- | --- | --- |
