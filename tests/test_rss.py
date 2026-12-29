@@ -628,6 +628,104 @@ def test_url_key_keeps_userinfo_distinct() -> None:
     )
 
 
+def _atom_entry(title: str, links: str, updated: str) -> str:
+    return f"<entry><title>{escape(title)}</title>{links}<updated>{updated}</updated></entry>"
+
+
+def _atom_feed(*entries: str) -> str:
+    return '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">' + "".join(entries) + "</feed>"
+
+
+def test_atom_link_prefers_alternate_and_falls_back_to_first_href() -> None:
+    feed = "https://feeds.example.com/news/atom.xml"
+    responses = {feed: _atom_feed(
+        _atom_entry("Alternate after non-alt rels",
+            '<link rel="self" href="https://example.com/s1-self"/>'
+            '<link rel="enclosure" href="https://example.com/s1-enc"/>'
+            '<link rel="related" href="https://example.com/s1-rel"/>'
+            '<link rel="via" href="https://example.com/s1-via"/>'
+            '<link rel="alternate" href="https://example.com/story-1"/>', "2026-01-02T12:00:00Z"),
+        _atom_entry("Alternate before no-rel",
+            '<link rel="alternate" href="https://example.com/s2-alt"/><link href="https://example.com/s2-norel"/>',
+            "2026-01-02T12:01:00Z"),
+        _atom_entry("No-rel before alternate",
+            '<link href="https://example.com/s3"/><link rel="alternate" href="https://example.com/s3-alt"/>',
+            "2026-01-02T12:02:00Z"),
+        _atom_entry("No alternate uses first href",
+            '<link rel="self" href="https://example.com/s4-self"/><link rel="enclosure" href="https://example.com/s4-enc"/>',
+            "2026-01-02T12:03:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert [row.value["url"] for row in rows] == [
+        "https://example.com/story-1", "https://example.com/s2-alt",
+        "https://example.com/s3", "https://example.com/s4-self",
+    ]
+
+
+def test_relative_links_resolve_against_each_feed_url() -> None:
+    atom = "https://feeds.example.com/news/atom.xml"
+    rss = "https://example.com/rss"
+    responses = {
+        atom: _atom_feed(
+            _atom_entry("Atom parent", '<link rel="alternate" href="../stories/1"/>', "2026-01-02T12:00:00Z"),
+            _atom_entry("Atom root", '<link href="/news/2"/>', "2026-01-02T12:01:00Z"),
+        ),
+        rss: _rss_feed(
+            _rss_item("RSS root", "/a", "2026-01-02T12:02:00Z"),
+            _rss_item("RSS sibling", "b", "2026-01-02T12:03:00Z"),
+        ),
+    }
+    rows = _window_fetch(_feed_source(responses))
+    assert {row.value["title"]: row.value["url"] for row in rows} == {
+        "Atom parent": "https://feeds.example.com/stories/1",
+        "Atom root": "https://feeds.example.com/news/2",
+        "RSS root": "https://example.com/a",
+        "RSS sibling": "https://example.com/b",
+    }
+    for row in rows:
+        assert row.raw_uri == row.value["url"]
+        assert row.id == "rss:ACME:" + hashlib.sha256(row.value["url"].encode()).hexdigest()[:24]
+
+
+@pytest.mark.parametrize("link", [
+    "javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "ftp://example.com/a",
+    "http://", "https://", "http:///no-host", "http://[bad", "http://exa mple.com/x",
+    "not a url", "", "   ",
+])
+def test_refused_and_malformed_links_are_skipped_while_siblings_return(link: str) -> None:
+    feed = "https://example.com/rss"
+    responses = {feed: _rss_feed(
+        _rss_item("Refused", link, "2026-01-02T12:00:00Z"),
+        _rss_item("Sibling", "/ok", "2026-01-02T12:01:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert [row.value["url"] for row in rows] == ["https://example.com/ok"]
+
+
+def test_missing_link_is_skipped_without_raising() -> None:
+    feed = "https://example.com/rss"
+    responses = {feed: _rss_feed(
+        "<item><title>Missing</title><pubDate>2026-01-02T12:00:00Z</pubDate></item>",
+        _rss_item("Sibling", "/ok", "2026-01-02T12:01:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert [row.value["url"] for row in rows] == ["https://example.com/ok"]
+
+
+def test_resolved_links_drive_id_raw_uri_and_exact_dedup() -> None:
+    feed = "https://example.com/rss"
+    canonical = "https://example.com/news/1"
+    responses = {feed: _rss_feed(
+        _rss_item("Relative story", "/news/1#section", "2026-01-02T12:00:00Z"),
+        _rss_item("Absolute duplicate", canonical, "2026-01-02T12:05:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert len(rows) == 1
+    assert rows[0].value["url"] == canonical
+    assert rows[0].raw_uri == canonical
+    assert rows[0].id == "rss:ACME:" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
+    assert rows[0].value["syndicated_from"] == [{"feed": feed, "url": canonical}]
+
 def _fetch_xml(xml: str):
     source = RSSSource(
         ["https://example.com/feed"],
