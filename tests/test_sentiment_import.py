@@ -185,17 +185,20 @@ def test_features_store_mode_is_read_only_over_existing_store(tmp_path: Path) ->
     assert db.read_bytes() == before and _count(db) == 3
 
 
-def _huge_int_fixture(tmp_path: Path) -> Path:
+def _huge_int_fixture(tmp_path: Path, field: str) -> Path:
     rows = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    rows[0]["score"] = "__HUGE__"
+    rows[0][field] = "__HUGE__"
     text = json.dumps(rows).replace('"__HUGE__"', "1" + "0" * 4300)
-    path = tmp_path / "huge-int.json"
+    path = tmp_path / f"huge-int-{field}.json"
     path.write_text(text, encoding="utf-8")
     return path
 
 
-def test_unparseable_huge_integer_literal_exits_2_import_and_features(tmp_path: Path) -> None:
-    path = _huge_int_fixture(tmp_path)
+@pytest.mark.parametrize("field", ["score", "extra"])
+def test_unparseable_huge_integer_literal_exits_2_import_and_features(
+    tmp_path: Path, field: str
+) -> None:
+    path = _huge_int_fixture(tmp_path, field)
     with pytest.raises(ValueError):
         json.loads(path.read_text(encoding="utf-8"))
     db = tmp_path / "janus.db"
