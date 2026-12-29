@@ -24,6 +24,7 @@ import httpx
 from defusedxml import ElementTree as DefusedElementTree
 from defusedxml.common import DefusedXmlException
 
+from ..logging import redact
 from ..memory.entities import normalize_text
 from ..memory.models import Observation, ObservationKind
 from .base import DataSource, DataUnavailable
@@ -401,6 +402,11 @@ class RSSSource(DataSource):
     Before the first network request for a feed on an origin, canonical
     ``<scheme>://<host>[:port]/robots.txt`` is checked for ``Janus`` (``*`` fallback,
     cached per instance); failures raise ``DataUnavailable``; fresh cache hits skip it.
+
+    Per-feed failures do not abort healthy feeds. ``failures`` maps each failed
+    feed's redacted display URL to its stable reason and is reset at the start of
+    every ``fetch``; when every feed fails, one ``DataUnavailable`` lists those
+    sorted URL/reason pairs.
     """
 
     name = "rss"
@@ -420,6 +426,7 @@ class RSSSource(DataSource):
         self.min_interval = min_interval
         self._last_request = 0.0
         self._robots: dict[str, RobotFileParser] = {}
+        self.failures: dict[str, str] = {}
 
     @property
     def client(self) -> httpx.Client:
@@ -438,17 +445,30 @@ class RSSSource(DataSource):
         }
 
     def fetch(self, entity_id: str, start: datetime, end: datetime) -> list[Observation]:
+        self.failures = {}
         if not self.feeds:
             raise DataUnavailable("RSSSource requires at least one feed")
         observations: list[Observation] = []
+        failed = 0
         for feed in self.feeds:
-            text = self._get_text(feed)
+            display = str(redact(feed))
+            try:
+                text = self._get_text(feed)
+            except DataUnavailable as exc:
+                failed += 1
+                self.failures[display] = str(redact(str(exc)))
+                continue
             try:
                 root = DefusedElementTree.fromstring(text)
-            except ElementTree.ParseError as exc:
-                raise DataUnavailable(f"invalid RSS/Atom feed: {feed}") from exc
-            except DefusedXmlException as exc:
-                raise DataUnavailable(f"unsafe RSS/Atom feed: {feed}") from exc
+            except ElementTree.ParseError:
+                failed += 1
+                self.failures[display] = f"invalid RSS/Atom feed: {display}"
+                continue
+            except DefusedXmlException:
+                failed += 1
+                self.failures[display] = f"unsafe RSS/Atom feed: {display}"
+                continue
+            feed_observations: list[Observation] = []
             for item in self._items(root):
                 url = _link(item)
                 if not url:
@@ -484,7 +504,13 @@ class RSSSource(DataSource):
                     ).hexdigest(),
                     raw_uri=canonical,
                 )
-                observations.append(observation)
+                feed_observations.append(observation)
+            observations.extend(feed_observations)
+        if failed == len(self.feeds):
+            details = "; ".join(
+                f"{feed}: {reason}" for feed, reason in sorted(self.failures.items())
+            )
+            raise DataUnavailable(f"RSS feeds failed: {details}")
         return _collapse_near_duplicates(observations)
 
     @staticmethod

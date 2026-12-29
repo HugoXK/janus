@@ -46,6 +46,15 @@ request, parsing with `urllib.robotparser` for `Janus` (`*` fallback; longest-ma
 `404`/`410`/empty allow; `429`, `5xx`, other statuses and transport errors fail closed
 via `DataUnavailable` naming both URLs (feed userinfo redacted). Rules stay in memory only.
 
+`RSSSource.fetch` isolates each feed: a `DataUnavailable` from one feed (HTTP 404/410,
+invalid or unsafe XML, exhausted retries, a robots/cache refusal) does not abort the
+others. The per-instance `failures` map is reset to `{}` on every `fetch` and records
+each failed feed's redacted display URL (userinfo and secret query values masked with
+`core/janus/logging.py` `redact()`) mapped to its stable reason; healthy feeds'
+observations are still returned. When every feed fails, `fetch` raises one
+`DataUnavailable` listing the sorted redacted URL/reason pairs. A healthy feed with no
+in-window items is not a failure (`fetch` returns `[]` and `failures` stays `{}`).
+
 Adapters return `Observation` objects. They never write to the store directly;
 the scheduler owns persistence.
 
