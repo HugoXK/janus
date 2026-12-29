@@ -199,6 +199,34 @@ def test_cache_control_no_cache_revalidates_after_a_304(tmp_path) -> None:
     assert [(row.id, row.value) for row in third] == [(row.id, row.value) for row in first]
 
 
+def test_huge_cache_control_max_age_does_not_crash_a_cached_fetch(tmp_path) -> None:
+    from janus.data.cache import HttpCache
+
+    huge = "9" * 4301
+    calls: list[httpx.Request] = []
+
+    @_no_robots
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            text=RSS,
+            headers={"ETag": '"v1"', "Cache-Control": f"max-age={huge}"},
+        )
+
+    cache = HttpCache(tmp_path / "cache", ttl_seconds=86400)
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        cache=cache,
+    )
+
+    assert _fetch(source)
+    entry = cache.entry("https://example.com/rss")
+    assert entry is not None and entry.max_age is None
+    assert cache.get("https://example.com/rss") == RSS
+
+
 def test_fresh_cache_hit_makes_no_request(tmp_path) -> None:
     from janus.data.cache import HttpCache
 

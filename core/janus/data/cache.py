@@ -13,6 +13,10 @@ from typing import Any, Optional
 # "a payload that happens to be a dict" unambiguous.
 _ENVELOPE = "__janus_http_cache__"
 
+# A max-age far beyond any realistic cache lifetime is malformed. Bound the
+# digit count before int() so a remote header cannot hit its conversion limit.
+_MAX_AGE_DIGITS = 10
+
 
 @dataclass(frozen=True)
 class CachePolicy:
@@ -46,7 +50,7 @@ def parse_cache_control(header: Optional[str]) -> CachePolicy:
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] == '"':
                 value = value[1:-1].strip()
-            if value.isascii() and value.isdigit():
+            if value.isascii() and value.isdigit() and len(value) <= _MAX_AGE_DIGITS:
                 max_age = int(value)
     # ``no-cache`` is stored as an immediately stale entry: the validators stay
     # available for revalidation, but a fresh hit can never be served.
