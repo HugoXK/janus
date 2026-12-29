@@ -760,7 +760,7 @@ path.
   `agentdescent_tasks_invalid` exit 2; `dependency_missing` and
   `promotion_conflict` exit 1.
 
-## Attribution and the luck null (v1)
+## Attribution and the luck null (v2)
 
 `core/janus/review/attribution.py` replaces the heuristic split for the cases a
 review needs to argue about: which candidate deserves the credit when candidates
@@ -775,25 +775,30 @@ report is additive.
   coalition `S` explains (`corr^2` between the coalition's summed contributions
   and the outcome). Shares are these values normalised to sum to `1.0`; a
   negative share means the candidate worked against the outcome.
-- **Luck:** `attribute` returns `{"as_of", "shares", "luck": {"point", "lo",
-  "hi"}}`. The luck point is `1 - explained`, i.e. the part of the outcome the
-  evidence does not account for. The `lo`/`hi` band is the spread of a seeded
-  permutation null (default 200 draws) that destroys the evidence/outcome
-  pairing, applied symmetrically and clipped to `[0, 1]`; a pure-noise corpus
-  therefore reports `1.0` with its upper bound pinned there.
-- **Reproducing the band:** the payload is the three documented keys, so it does
-  not carry the seed. The default is `seed=0`; `lo`/`hi` for a given corpus are
-  reproducible only with that seed (the same inputs and seed are byte-identical,
-  a different seed moves the band). Recording the seed belongs to a future
-  payload version, not to this one.
+- **Luck:** `attribute` returns `{"payload_version": 2, "as_of", "shares",
+  "luck": {"point", "lo", "hi", "seed", "draws", "alpha"}}`. The luck point is
+  `1 - explained`, i.e. the part of the outcome the evidence does not account
+  for. The `lo`/`hi` band is the spread of a seeded permutation null (default
+  200 draws) that destroys the evidence/outcome pairing, applied symmetrically
+  and clipped to `[0, 1]`; a pure-noise corpus therefore reports `1.0` with its
+  upper bound pinned there.
+- **Reproducing the band:** the v2 payload echoes `seed`, `draws` and `alpha`
+  inside `luck`, so a saved report carries the parameters that determine its
+  band. The defaults are `seed=0`, `draws=200` and `alpha=0.05`; the same inputs
+  and parameters are byte-identical, and changing only `seed` leaves the shares
+  unchanged but moves the band. The three-key v1 payload is replaced; there is
+  no compatibility flag.
 - **Point in time:** `as_of` is required, tz-aware, and part of the payload; the
-  same `as_of`, seed and inputs produce byte-identical JSON — within a process
-  and across processes, because a coalition's `frozenset` order is sorted before
-  it is summed.
+  same `as_of`, parameters and inputs produce byte-identical JSON — within a
+  process and across processes, because a coalition's `frozenset` order is
+  sorted before it is summed.
 - **Failure states:** no observations, fewer than two candidates, a candidate
-  with no observations, a non-finite contribution, a naive `as_of`, or a game
-  whose values are all zero raise `AttributionError` naming the candidate or
-  field. No path returns a zero-filled split.
+  with no observations, a non-finite contribution, a naive `as_of`, an invalid
+  `seed` (must be an integer; `bool` rejected), an invalid `draws` (must be a
+  positive integer; `bool` rejected), an invalid `alpha` (must be a finite
+  number strictly between 0 and 1; `bool` rejected), or a game whose values are
+  all zero raise `AttributionError` naming the candidate or field. No path
+  returns a zero-filled split.
 - **Approximation:** Shapley is exact *for the game it is given*. The game is
   that candidates contribute additively to the outcome; correlated candidates
   break that assumption, so the shares are an attribution of the linear signal,
