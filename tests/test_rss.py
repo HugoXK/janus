@@ -120,7 +120,12 @@ def test_rss_1_0_rdf_is_supported() -> None:
     assert rows[0].published_at == datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
 
 
+def _no_robots(handler):
+    return lambda request: httpx.Response(404) if request.url.path == "/robots.txt" else handler(request)
+
+
 def _conditional_handler(calls: list[httpx.Request], *, etag='"v1"', last_modified="Fri, 02 Jan 2026 12:00:00 GMT"):
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.headers.get("if-none-match") == etag:
@@ -189,6 +194,7 @@ def test_404_drops_the_cached_entry(tmp_path) -> None:
 
     calls: list[httpx.Request] = []
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if len(calls) == 1:
@@ -215,7 +221,7 @@ def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
 
     source = RSSSource(
         ["https://example.com/rss"],
-        client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304))),
+        client=httpx.Client(transport=httpx.MockTransport(_no_robots(lambda request: httpx.Response(304)))),
     )
     with pytest.raises(DataUnavailable, match="304 without a cached body"):
         _fetch(source)
@@ -249,6 +255,7 @@ def _retry_handler(
     *,
     succeed_on: int = 2,
 ):
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if len(calls) >= succeed_on:
@@ -357,6 +364,7 @@ def test_non_ascii_retry_after_still_ends_as_data_unavailable(monkeypatch) -> No
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers=[(b"Retry-After", b"\xb2")])
 
@@ -378,6 +386,7 @@ def test_retry_after_does_not_add_attempts(monkeypatch) -> None:
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "1"})
 
@@ -404,6 +413,7 @@ def test_thousands_of_retry_after_digits_fall_back_instead_of_crashing(monkeypat
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "1" * 4301})
 
@@ -445,10 +455,13 @@ def _rss_feed(*items: str) -> str:
     return '<?xml version="1.0"?><rss version="2.0"><channel>' + "".join(items) + "</channel></rss>"
 
 
+def _response_client(responses: dict[str, str]) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(
+        _no_robots(lambda r: httpx.Response(200, text=responses[str(r.url)]))))
+
+
 def _feed_source(responses: dict[str, str]) -> RSSSource:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text=responses[str(request.url)])
-    return RSSSource(list(responses), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    return RSSSource(list(responses), client=_response_client(responses))
 
 
 def _window_fetch(source, start=WINDOW_START, end=WINDOW_END):
@@ -576,7 +589,7 @@ def test_anchor_is_earliest_time_then_id_and_fetches_are_deterministic() -> None
     forward = _feed_source(responses)
     reverse = RSSSource(
         [feed_b, feed_a],
-        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))),
+        client=_response_client(responses),
     )
     first = _window_fetch(forward)
     second = _window_fetch(forward)
@@ -601,9 +614,7 @@ def test_equal_id_and_time_anchor_tie_breaks_on_feed_not_feed_order() -> None:
     reverse = _window_fetch(
         RSSSource(
             [beta, alpha],
-            client=httpx.Client(
-                transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))
-            ),
+            client=_response_client(responses),
         )
     )
     assert [row.value for row in forward] == [row.value for row in reverse]
@@ -714,3 +725,141 @@ def test_resolved_links_drive_id_raw_uri_and_exact_dedup() -> None:
     assert rows[0].raw_uri == canonical
     assert rows[0].id == "rss:ACME:" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
     assert rows[0].value["syndicated_from"] == [{"feed": feed, "url": canonical}]
+
+def _fetch_xml(xml: str):
+    source = RSSSource(
+        ["https://example.com/feed"],
+        client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, text=xml)
+            )
+        ),
+    )
+    return source.fetch(
+        "ACME",
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 3, tzinfo=timezone.utc),
+    )
+
+
+def test_atom_xhtml_content_collects_descendant_text() -> None:
+    atom = """<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>ACME <b>bold</b> title</title>
+    <link href="https://example.com/atom-xhtml"/>
+    <updated>2026-01-02T12:00:00Z</updated>
+    <author>ACME <b>News</b></author>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Hello <b>world</b></div></content>
+  </entry>
+</feed>
+"""
+    rows = _fetch_xml(atom)
+
+    assert len(rows) == 1
+    assert rows[0].value["title"] == "ACME bold title"
+    assert rows[0].value["summary"] == "Hello world"
+    assert rows[0].value["author"] == "ACME News"
+
+
+def test_rss_nested_description_no_longer_truncates() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Nested description</title>
+    <link>https://example.com/nested</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description><p>ACME</p><p>wins</p></description>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+
+    assert rows[0].value["summary"] == "ACME wins"
+
+
+def test_cdata_and_escaped_html_stay_literal() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>CDATA</title>
+    <link>https://example.com/cdata</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description><![CDATA[<p>ACME</p>]]></description>
+  </item>
+  <item>
+    <title>Escaped</title>
+    <link>https://example.com/escaped</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description>&lt;p&gt;ACME &lt;b&gt;wins&lt;/b&gt;&lt;/p&gt;</description>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+    by_url = {row.value["url"]: row.value for row in rows}
+
+    assert by_url["https://example.com/cdata"]["summary"] == "<p>ACME</p>"
+    assert by_url["https://example.com/escaped"]["summary"] == "<p>ACME <b>wins</b></p>"
+
+
+def test_empty_and_missing_text_fields_yield_empty_strings() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title/>
+    <link>https://example.com/empty</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description><p/><b> </b></description>
+  </item>
+  <item>
+    <title>   </title>
+    <link>https://example.com/blank</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+    by_url = {row.value["url"]: row.value for row in rows}
+
+    for url in ("https://example.com/empty", "https://example.com/blank"):
+        assert by_url[url]["title"] == ""
+        assert by_url[url]["summary"] == ""
+        assert by_url[url]["author"] == ""
+
+
+def test_empty_titles_still_dedup_by_canonical_url() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title/>
+    <link>https://example.com/same</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+  </item>
+  <item>
+    <title/>
+    <link>https://example.com/same#fragment</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+
+    assert len(rows) == 1
+    assert rows[0].value["title"] == ""
+
+
+def test_whitespace_runs_and_newlines_collapse_to_one_space() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>  ACME \n\t  wins  </title>
+    <link>https://example.com/space</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description>line1\n\tline2</description>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+
+    assert rows[0].value["title"] == "ACME wins"
+    assert rows[0].value["summary"] == "line1 line2"
