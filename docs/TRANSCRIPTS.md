@@ -29,15 +29,45 @@ must carry an offset — a naive `published_at` is rejected, not guessed.
 - `payload_hash` is SHA-256 over canonical JSON of
   `{version, entity_id, source, published_at, turns}`. The transcript id equals
   that hash, so the same content imported twice is one row (idempotent).
-- `blob_hash` currently equals `payload_hash`: the importer hashes the payload
-  it was given. The column exists so a future blob import can record the stored
-  document's hash without a schema change; the source string is kept so an
-  operator can find the original file.
+- `blob_hash` is the SHA-256 of the original document stored in the blob store
+  when `--document` is supplied, and otherwise equals `payload_hash` because no
+  separate document was stored. `payload_hash` and `id` never change: the
+  payload still addresses the normalized transcript, while the source string is
+  kept so an operator can find the original file.
 - Each turn stores `locator` (`turn=<ordinal>;section=<section>`, with `\` and
   `;` inside a section backslash-escaped) and `excerpt_hash` (SHA-256 of the
   normalized text), so a quote can be tied back to the exact turn.
 - `observed_at` is the import time and is stable on re-import: the first import
   wins, and a later re-import returns the stored call.
+
+## Storing the original document
+
+```sh
+janus transcript import call.json --db janus.db --document raw-call.pdf
+janus transcript import call.json --db janus.db --document raw-call.pdf --blob-root /path/to/blobs --json
+```
+
+`--document PATH` stores the raw file bytes (any format; stored, not parsed) in
+the content-addressed blob store under `--blob-root` (default:
+`<JANUS_HOME>/blobs`, the same root `janus blob` uses) and records the
+document's SHA-256 as the row's `blob_hash`; identical bytes share one blob
+file. Without `--document`, behavior is unchanged: `blob_hash == payload_hash`,
+no blob is written, and the output/row are identical to the payload-only path.
+`--blob-root` must be a non-empty directory path (empty exits 2 naming the flag).
+
+- **Idempotency and conflicts.** Re-importing the same transcript id with the
+  same `blob_hash` (including both default) returns the existing row unchanged,
+  preserving its original `observed_at`; identical document bytes store one
+  blob. A different `blob_hash` for an existing id (changed document bytes, or
+  one import used `--document` and the other did not) exits 2 naming the
+  transcript id and both digests, leaving the row and existing blob unchanged.
+  The conflict is checked before a new blob is written; a concurrent insert
+  race that produces a digest mismatch exits 2 without altering the stored row.
+- **Input errors.** Missing, unreadable, directory, zero-byte, or empty
+  `--document` exits 2 naming `--document`, writing no row and no blob.
+- **Blob GC.** `janus blob gc` keeps a blob referenced by a transcript row
+  (`blob_hash`) as well as by an observation (`raw_hash`); only genuinely
+  unreferenced blobs are deleted under the existing grace window.
 
 ## Query contract
 

@@ -94,6 +94,7 @@ into the read models:
 | `janus sources poll-run` | One pass over the sources `poll-plan` marks due | `docs/INGESTION.md` |
 | `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
 | `janus options import` | One validated, point-in-time option-chain snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
+| `janus transcript import` | One validated transcript, optionally with its original document stored in the blob store | `docs/TRANSCRIPTS.md` |
 
 `janus ingest` takes `--source` and `--entities`, plus either an explicit
 `--start`/`--end` window (`YYYY-MM-DD` for a whole UTC day, or an ISO timestamp
@@ -119,6 +120,17 @@ one option-chain document, validates `kind`, `entity_id`, `id`, timestamps,
 idempotent; a different document with an existing id is refused without a
 write. Invalid input exits `2` and names the field; `--source` overrides the
 document's source.
+
+`janus transcript import SOURCE --db PATH [--document PATH] [--blob-root PATH]
+[--json]` stores one parsed transcript; with `--document` it also stores the
+original document bytes in the content-addressed blob store at `--blob-root`
+(default `<JANUS_HOME>/blobs`) and records the document's SHA-256 as
+`blob_hash` while `payload_hash`/`id` stay the payload hash. Without
+`--document`, behavior is unchanged and no blob is written. A missing,
+unreadable, directory, zero-byte, or empty `--document`, an empty `--blob-root`,
+or a re-import of the same transcript id with a different `blob_hash` exits `2`
+naming the flag or both digests, with no new row or blob on error; re-importing
+the same bytes is idempotent.
 
 `--from-store` reads observations, never the clock: the vector is built from
 rows visible at `--as-of`, and too little history is an exit `2` refusal. The

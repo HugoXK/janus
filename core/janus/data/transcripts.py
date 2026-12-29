@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -10,10 +11,30 @@ from ..memory.models import utcnow
 from ..memory.store import JanusStore
 
 TRANSCRIPT_VERSION = 1
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 class TranscriptError(Exception):
     """Base class for transcript failures."""
+
+
+class TranscriptDocumentError(TranscriptError):
+    """A --document or --blob-root input cannot be stored (CLI exit 2)."""
+
+
+class TranscriptConflictError(TranscriptError):
+    """An existing transcript id already names a different stored document."""
+
+    def __init__(
+        self, transcript_id: str, existing_blob_hash: str, new_blob_hash: str
+    ) -> None:
+        self.transcript_id = transcript_id
+        self.existing_blob_hash = existing_blob_hash
+        self.new_blob_hash = new_blob_hash
+        super().__init__(
+            f"transcript {transcript_id} already exists with blob_hash "
+            f"{existing_blob_hash}; refusing blob_hash {new_blob_hash}"
+        )
 
 
 class TranscriptFormatError(TranscriptError):
@@ -139,15 +160,16 @@ def parse_transcript(
     payload: Mapping[str, Any],
     *,
     observed_at: Optional[datetime] = None,
+    blob_hash: Optional[str] = None,
 ) -> TranscriptCall:
     """Validate a JSON transcript and derive content-addressed ids.
 
     The transcript id is a hash of the normalized content (not of the import
     time), so re-importing the same call is idempotent and deterministic.
 
-    ``blob_hash`` currently equals ``payload_hash``: the importer hashes the
-    payload it was given. It is a separate column so a future blob import can
-    record the stored document's hash without a schema change.
+    ``blob_hash`` is the SHA-256 of the stored original document when one was
+    supplied, as 64 lowercase hex characters; when omitted it defaults to
+    ``payload_hash`` because no separate document was stored.
     """
 
     if not isinstance(payload, Mapping):
@@ -174,6 +196,14 @@ def parse_transcript(
     payload_text = _canonical(content)
     payload_hash = _sha256(payload_text)
     transcript_id = payload_hash
+    if blob_hash is None:
+        stored_blob_hash = payload_hash
+    else:
+        if not isinstance(blob_hash, str) or _HEX64.fullmatch(blob_hash) is None:
+            raise TranscriptFormatError(
+                f"blob_hash must be 64 lowercase hex characters: {blob_hash!r}"
+            )
+        stored_blob_hash = blob_hash
 
     parsed: list[TranscriptTurn] = []
     for ordinal, turn in enumerate(turns):
@@ -196,7 +226,7 @@ def parse_transcript(
         source=source,
         published_at=published_at,
         observed_at=observed,
-        blob_hash=payload_hash,
+        blob_hash=stored_blob_hash,
         payload_hash=payload_hash,
         turns=tuple(parsed),
     )
@@ -213,8 +243,11 @@ class TranscriptStore:
         payload: Mapping[str, Any],
         *,
         observed_at: Optional[datetime] = None,
+        blob_hash: Optional[str] = None,
     ) -> TranscriptCall:
-        call = parse_transcript(payload, observed_at=observed_at)
+        call = parse_transcript(
+            payload, observed_at=observed_at, blob_hash=blob_hash
+        )
         with self.store.locked():
             cursor = self.store.connection.execute(
                 """
@@ -238,7 +271,12 @@ class TranscriptStore:
                 # between our parse and this INSERT. The database, not a
                 # check-then-insert, is what makes a re-import idempotent.
                 self.store.connection.commit()
-                return self.get_call(call.id)
+                existing = self.get_call(call.id)
+                if existing.blob_hash != call.blob_hash:
+                    raise TranscriptConflictError(
+                        call.id, existing.blob_hash, call.blob_hash
+                    )
+                return existing
             self.store.connection.executemany(
                 """
                 INSERT INTO transcript_turn
