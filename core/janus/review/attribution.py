@@ -12,11 +12,12 @@ produced. This module answers those:
   and reports how much of the observed alignment a pairing that carries no
   information still produces -- that ratio is the luck share, with its interval
   taken from the permutation distribution rather than a normal approximation;
-* ``attribute`` combines them into exactly ``{"as_of", "shares", "luck":
-  {"point", "lo", "hi"}}``.
+* ``attribute`` combines them into a versioned payload: ``{"payload_version":
+  2, "as_of", "shares", "luck": {"point", "lo", "hi", "seed", "draws",
+  "alpha"}}``, echoing the parameters that determine the luck band.
 
-Everything is deterministic for a given ``as_of``, seed and inputs: the same
-call produces byte-identical JSON. Candidates are treated as independent for
+Everything is deterministic for a given ``as_of``, parameters and inputs: the
+same call produces byte-identical JSON. Candidates are treated as independent for
 the luck estimate, and the Shapley value is exact for the game it is given --
 the approximation error is in the game, not in the arithmetic, and is stated in
 ``docs/ANALYSIS.md``.
@@ -35,6 +36,22 @@ from ..analysis.feature_store import _normalize_as_of
 
 class AttributionError(ValueError):
     """Attribution cannot be computed without inventing a number."""
+
+
+def _validate_parameters(*, seed: int, draws: int, alpha: float) -> None:
+    """Reject parameter values that cannot be echoed in the v2 payload."""
+
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise AttributionError("seed must be an integer")
+    if isinstance(draws, bool) or not isinstance(draws, int) or draws <= 0:
+        raise AttributionError("draws must be a positive integer")
+    if (
+        isinstance(alpha, bool)
+        or not isinstance(alpha, (int, float))
+        or not math.isfinite(float(alpha))
+        or not 0.0 < float(alpha) < 1.0
+    ):
+        raise AttributionError("alpha must be a finite number strictly between 0 and 1")
 
 
 @dataclass(frozen=True)
@@ -201,10 +218,14 @@ def attribute(
 ) -> dict[str, object]:
     """Attribute a set of settled observations at ``as_of``.
 
-    Returns exactly ``{"as_of", "shares", "luck": {"point", "lo", "hi"}}``.
+    Returns exactly ``{"payload_version": 2, "as_of", "shares", "luck":
+    {"point", "lo", "hi", "seed", "draws", "alpha"}}``. The parameters are
+    validated and echoed so a saved report can be replayed from its own bytes.
     Two candidates are required: with one candidate there is nothing to
     compare, and a candidate that never appears cannot be attributed.
     """
+
+    _validate_parameters(seed=seed, draws=draws, alpha=alpha)
 
     try:
         clock = _normalize_as_of(as_of)
@@ -280,4 +301,9 @@ def attribute(
     draws_values = _permutation_draws(observations, names, draws=draws, seed=seed)
     luck = null_model(observed=observed, draws=draws_values, alpha=alpha)
 
-    return {"as_of": clock, "shares": shares, "luck": luck}
+    return {
+        "payload_version": 2,
+        "as_of": clock,
+        "shares": shares,
+        "luck": {**luck, "seed": seed, "draws": draws, "alpha": alpha},
+    }

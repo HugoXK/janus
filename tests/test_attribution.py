@@ -183,12 +183,77 @@ def test_injected_skill_is_mostly_not_luck() -> None:
     assert payload["shares"]["technical"] > payload["shares"]["macro"]
 
 
-def test_the_payload_shape_is_exactly_the_documented_three_keys() -> None:
-    payload = attribute(as_of=AS_OF, observations=_skill_fixture(), draws=200, seed=3)
+def test_the_payload_shape_is_exactly_the_documented_v2_keys() -> None:
+    payload = attribute(
+        as_of=AS_OF,
+        observations=_skill_fixture(),
+        draws=200,
+        seed=3,
+        alpha=0.05,
+    )
 
-    assert set(payload) == {"as_of", "shares", "luck"}
+    assert payload["payload_version"] == 2
+    assert set(payload) == {"payload_version", "as_of", "shares", "luck"}
     assert payload["as_of"] == "2026-02-24T00:00:00+00:00"
-    assert set(payload["luck"]) == {"point", "lo", "hi"}
+    assert set(payload["luck"]) == {"point", "lo", "hi", "seed", "draws", "alpha"}
+    assert payload["luck"]["seed"] == 3
+    assert payload["luck"]["draws"] == 200
+    assert payload["luck"]["alpha"] == 0.05
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("seed", True),
+        ("seed", 1.5),
+        ("seed", "0"),
+        ("draws", 0),
+        ("draws", -1),
+        ("draws", True),
+        ("draws", 1.5),
+        ("alpha", 0),
+        ("alpha", 1),
+        ("alpha", float("nan")),
+        ("alpha", True),
+    ],
+)
+def test_invalid_parameters_raise_with_the_field_name(
+    field: str, bad_value: object
+) -> None:
+    with pytest.raises(AttributionError, match=field):
+        attribute(
+            as_of=AS_OF,
+            observations=_skill_fixture(),
+            **{field: bad_value},
+        )
+
+
+def test_seed_accepts_any_integer() -> None:
+    payload = attribute(
+        as_of=AS_OF,
+        observations=_skill_fixture(),
+        draws=10,
+        seed=-7,
+    )
+
+    assert payload["luck"]["seed"] == -7
+
+
+def test_attribution_report_passes_parameters_through() -> None:
+    from janus.review.debrief import attribution_report
+
+    payload = attribution_report(
+        as_of=AS_OF,
+        observations=_skill_fixture(),
+        draws=50,
+        seed=7,
+        alpha=0.2,
+    )
+
+    assert payload["payload_version"] == 2
+    assert payload["luck"]["seed"] == 7
+    assert payload["luck"]["draws"] == 50
+    assert payload["luck"]["alpha"] == 0.2
 
 
 def test_a_naive_as_of_is_refused_with_the_field_name() -> None:
