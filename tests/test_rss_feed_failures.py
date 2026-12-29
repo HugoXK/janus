@@ -8,7 +8,6 @@ import pytest
 from janus.data.base import DataUnavailable
 from janus.data.rss import RSSSource
 from janus.data.scheduler import IngestionScheduler
-from janus.logging import redact
 from janus.memory.store import JanusStore
 
 RSS = (
@@ -18,6 +17,8 @@ RSS = (
 )
 
 BAD = "https://user:pass@example.com/bad?token=secret-token"
+USERNAME_ONLY = "https://only-credential@example.com/bad?token=secret-token"
+REDACTED_BAD = "https://example.com/bad?token=***"
 
 WINDOW = (datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 3, tzinfo=timezone.utc))
 
@@ -61,7 +62,7 @@ def test_partial_failures_keep_healthy_items_and_redact(monkeypatch) -> None:
         (httpx.Response(200, text=bomb), "unsafe RSS/Atom feed"),
         (httpx.Response(503), "after retries"),
     ]
-    expected_key = redact(BAD)
+    expected_key = REDACTED_BAD
     for response, reason in cases:
         source = _source(_handler(response))
         rows = _fetch(source)
@@ -71,6 +72,27 @@ def test_partial_failures_keep_healthy_items_and_redact(monkeypatch) -> None:
         assert reason in source.failures[expected_key]
         assert "user:pass" not in expected_key
         assert "user:pass" not in source.failures[expected_key] and "secret-token" not in source.failures[expected_key]
+
+
+def test_username_only_userinfo_is_stripped_from_failures_and_all_fail_message() -> None:
+    expected = "https://example.com/bad?token=***"
+    cases = [
+        (httpx.Response(404), "RSS request failed: HTTP 404"),
+        (httpx.Response(200, text="<not-xml>"), f"invalid RSS/Atom feed: {expected}"),
+    ]
+    for response, reason in cases:
+        source = _source(_handler(response), [USERNAME_ONLY])
+
+        with pytest.raises(DataUnavailable) as caught:
+            _fetch(source)
+
+        message = str(caught.value)
+        assert source.failures == {expected: reason}
+        assert expected in message
+        assert "only-credential" not in message
+        assert "only-credential" not in "".join(source.failures)
+        assert "only-credential" not in "".join(source.failures.values())
+        assert "secret-token" not in message and "secret-token" not in source.failures[expected]
 
 
 def test_all_feeds_failing_lists_sorted_redacted_urls_and_reasons() -> None:
@@ -85,9 +107,10 @@ def test_all_feeds_failing_lists_sorted_redacted_urls_and_reasons() -> None:
         _fetch(source)
 
     message = str(caught.value)
-    assert message.index(redact(second)) < message.index(redact(first))
+    expected_second = "https://a.example.com/bad?token=***"
+    assert message.index(expected_second) < message.index(first)
     assert "HTTP 404" in message
-    assert source.failures == {redact(second): "RSS request failed: HTTP 404", redact(first): "RSS request failed: HTTP 404"}
+    assert source.failures == {expected_second: "RSS request failed: HTTP 404", first: "RSS request failed: HTTP 404"}
     assert "secret-a" not in message and "secret-b" not in message and first in message
 
 
@@ -107,7 +130,7 @@ def test_healthy_empty_feed_is_not_a_failure() -> None:
 
     source = _source(handler)
     assert _fetch(source) == []
-    assert list(source.failures) == [redact(BAD)]
+    assert list(source.failures) == [REDACTED_BAD]
 
 
 def test_failure_state_resets_and_shared_source_keeps_entities_separate() -> None:
@@ -125,7 +148,7 @@ def test_failure_state_resets_and_shared_source_keeps_entities_separate() -> Non
     source = _source(handler, [BAD])
     with pytest.raises(DataUnavailable):
         _fetch(source)
-    assert list(source.failures) == [redact(BAD)]
+    assert list(source.failures) == [REDACTED_BAD]
 
     acme = _fetch(source, "ACME")
     beta = _fetch(source, "BETA")
@@ -150,4 +173,4 @@ def test_credentials_stay_out_of_dead_letters_and_logs(caplog) -> None:
     )
     assert "secret-token" not in janus_logs
     assert "user:pass" not in janus_logs
-    assert list(source.failures) == [redact(BAD)]
+    assert list(source.failures) == [REDACTED_BAD]

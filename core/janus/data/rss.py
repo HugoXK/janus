@@ -345,6 +345,12 @@ def _parse_date(value: str) -> Optional[datetime]:
 
 # robots.txt user agent: names the client so a publisher can grant a group.
 ROBOTS_USER_AGENT = "Janus"
+_URL_USERINFO = re.compile(r"(?i)\b(https?://)[^\s/?#]+@")
+
+
+def _strip_userinfo(text: str) -> str:
+    """Drop all URL userinfo (including username-only) before redaction."""
+    return _URL_USERINFO.sub(r"\1", text)
 
 
 def _origin(url: str) -> Optional[str]:
@@ -451,12 +457,12 @@ class RSSSource(DataSource):
         observations: list[Observation] = []
         failed = 0
         for feed in self.feeds:
-            display = str(redact(feed))
+            display = str(redact(_strip_userinfo(feed)))
             try:
                 text = self._get_text(feed)
             except DataUnavailable as exc:
                 failed += 1
-                self.failures[display] = str(redact(str(exc)))
+                self.failures[display] = str(redact(_strip_userinfo(str(exc))))
                 continue
             try:
                 root = DefusedElementTree.fromstring(text)
@@ -535,9 +541,7 @@ class RSSSource(DataSource):
         if origin is None:
             return
         robots_url = f"{origin}/robots.txt"
-        parsed_feed = urlsplit(feed)
-        display_feed = urlunsplit((parsed_feed.scheme, parsed_feed.netloc.rsplit("@", 1)[-1],
-                                   parsed_feed.path, parsed_feed.query, parsed_feed.fragment))
+        display_feed = _strip_userinfo(feed)
         rules = self._robots.get(origin)
         if rules is None:
             parser = RobotFileParser()
