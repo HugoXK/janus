@@ -527,7 +527,7 @@ See [docs/CONSENSUS.md](docs/CONSENSUS.md).
 
 The six core loop groups (`thesis`, `forecast`, `review`, `persona`, `features`,
 `beliefbench`), their `--json` shapes and their exit codes are in
-[docs/CLI.md](docs/CLI.md). Run `janus --help` for the full surface: 47 command
+[docs/CLI.md](docs/CLI.md). Run `janus --help` for the full surface: 48 command
 groups and 20 top-level commands.
 
 ## Data sources

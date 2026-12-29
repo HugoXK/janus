@@ -94,6 +94,7 @@ into the read models:
 | `janus sources poll-run` | One pass over the sources `poll-plan` marks due | `docs/INGESTION.md` |
 | `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
 | `janus options import` | One validated, point-in-time option-chain snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
+| `janus short-interest import` | One validated, point-in-time short-interest snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
 
 `janus ingest` takes `--source` and `--entities`, plus either an explicit
 `--start`/`--end` window (`YYYY-MM-DD` for a whole UTC day, or an ISO timestamp
@@ -119,6 +120,21 @@ one option-chain document, validates `kind`, `entity_id`, `id`, timestamps,
 idempotent; a different document with an existing id is refused without a
 write. Invalid input exits `2` and names the field; `--source` overrides the
 document's source.
+
+`janus short-interest import --input PATH --db PATH [--source NAME] [--json]`
+reads one short-interest document, validates `kind`, `entity_id`, `id`,
+timestamps, `value` shape, `settlement_date` against `published_at` and
+`raw_hash`, then writes one observation. The same snapshot is idempotent and
+preserves the original `observed_at`; a different `value` or `raw_hash` for an
+existing id is refused with exit `2` naming the id and writes nothing. Invalid
+input exits `2` naming the field; `--source` overrides the document's source.
+
+`janus short-interest features --entity ID --as-of T --db PATH [--max-age-days 30] [--json]`
+reads the newest stored row at or before `--as-of` (ties broken by observation
+id) and emits the documented JSON payload. No row at the cut is `insufficient
+data` (exit `3`); a row older than `--max-age-days` against `--as-of` is a
+stale error naming its id and age in days (exit `3`); an undecodable stored row
+fails closed naming its id (exit `3`).
 
 `--from-store` reads observations, never the clock: the vector is built from
 rows visible at `--as-of`, and too little history is an exit `2` refusal. The

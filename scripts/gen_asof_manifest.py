@@ -73,6 +73,7 @@ WHY = {
     "eval": "evaluation reads the dataset it is handed; the cut belongs to the caller",
     "options": "it computes from explicit inputs rather than from a store view",
     "sentiment": "it scores supplied text rather than reading a view",
+    "short-interest": "it validates and stores one offline snapshot rather than selecting a view",
     "factors": "it takes its window from explicit arguments",
     "events": "it resolves supplied identifiers against stored records rather than selecting a view",
     "sources": "the source registry is current state rather than a time series",
