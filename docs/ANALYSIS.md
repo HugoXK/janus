@@ -603,6 +603,32 @@ janus sentiment features --as-of 2026-02-24T00:00:00+00:00 \
   --input tests/fixtures/sentiment/items.json --json
 ```
 
+### Offline import and stored reads
+
+`janus sentiment import --entity ID --input PATH --db PATH [--source NAME] [--json]`
+reads a JSON list of objects with non-empty `source`, timezone-aware `published_at`,
+finite `score` in `[-1.0, 1.0]`, and a `credibility` tier (extra fields preserved),
+validating every row before writing anything. The row `source` stays in `value["source"]`;
+`--source` sets only top-level provenance (default `import`), never a missing row `source`.
+Invalid rows exit `2` naming the row index and field and write nothing.
+
+Each row becomes one `Observation(kind=sentiment)` with the row's `published_at`,
+import-time `observed_at`, the row fields in `value`, and content-addressed id
+`sentiment:<entity>:<sha256 hex of canonical row JSON>` over
+`json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False)` (UTF-8);
+`raw_hash` is `sha256:` plus that digest. Identical re-import leaves the row unchanged
+(including `observed_at`) without duplicating it; different content, even at the same
+`source`/`published_at` with another `score`, gets a distinct id and both survive.
+`--json` reports `entity_id`, `source`, `status`, `imported`, `unchanged`, sorted `ids`.
+
+`janus sentiment features --as-of T --db PATH --entity ID [--half-life-hours H] [--json]`
+reads all stored `sentiment` rows for the entity, applies the `published_at <= T` cut in
+memory (future rows count in `coverage.items_dropped_future`), rebuilds items from
+`value["source"]`, the observation's `published_at`, `value["score"]` and
+`value["credibility"]`, and returns byte-identical JSON to the equivalent `--input` list.
+`--db`/`--entity` are exclusive with `--input` and must be paired (exit `2`); a malformed
+stored `value` exits `2` naming the observation id.
+
 ### Point-in-time and decay
 
 Only rows with `published_at <= as_of` participate; a row published later is
@@ -611,8 +637,9 @@ is normal filtering, not an error). The cut happens **before** the rest of the
 row is validated: `published_at` is read on every row, and a row that does not
 participate cannot fail the replay because of a score or credibility tier that
 did not exist at `as_of`. Rows that do participate are still validated loudly.
-The `--input` loader applies that cut before it validates a row too, so a
-fixture and the same rows passed to the library produce the same score.
+The `--input` loader and the store-backed read apply that cut before they
+validate a row too, so a fixture, the same rows passed to the library, and
+stored rows produce the same score.
 `published_at` and `as_of` must carry a timezone offset — a naive timestamp is
 rejected by field name on any row rather than guessed into UTC.
 

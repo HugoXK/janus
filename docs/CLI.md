@@ -94,6 +94,8 @@ into the read models:
 | `janus sources poll-run` | One pass over the sources `poll-plan` marks due | `docs/INGESTION.md` |
 | `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
 | `janus options import` | One validated, point-in-time option-chain snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
+| `janus sentiment import` | One validated batch of sentiment observations from a local JSON list | `docs/ANALYSIS.md` |
+| `janus sentiment features` | Scores local `--input` or stored `--db`/`--entity` sentiment rows at `--as-of`; writes nothing | `docs/ANALYSIS.md` |
 
 `janus ingest` takes `--source` and `--entities`, plus either an explicit
 `--start`/`--end` window (`YYYY-MM-DD` for a whole UTC day, or an ISO timestamp
@@ -119,6 +121,20 @@ one option-chain document, validates `kind`, `entity_id`, `id`, timestamps,
 idempotent; a different document with an existing id is refused without a
 write. Invalid input exits `2` and names the field; `--source` overrides the
 document's source.
+
+`janus sentiment import --entity ID --input PATH --db PATH [--source NAME] [--json]`
+validates a JSON list of `(source, published_at, score, credibility)` rows before writing
+one `sentiment` observation per row with content-addressed id
+`sentiment:<entity>:<sha256 of canonical row JSON>`. `--source` sets only observation
+provenance (default `import`), never a row's `source`. Identical re-import keeps
+`observed_at`; invalid rows exit `2` naming row and field and write nothing; `--json`
+reports counts and ids.
+
+`janus sentiment features --as-of T (--input PATH | --db PATH --entity ID) [--half-life-hours H] [--json]`
+scores rows at or before `T`; store mode reads the entity's `sentiment` rows, counts future
+rows in `coverage.items_dropped_future`, and matches the equivalent `--input` JSON.
+`--db`/`--entity` are exclusive with `--input` and must be paired; malformed stored rows
+exit `2` naming the observation id.
 
 `--from-store` reads observations, never the clock: the vector is built from
 rows visible at `--as-of`, and too little history is an exit `2` refusal. The

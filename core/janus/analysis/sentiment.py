@@ -135,7 +135,7 @@ def _coerce_item(raw: SentimentItem | Mapping[str, Any]) -> SentimentItem:
         )
     try:
         score = float(item.score)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise SentimentInputError(f"score must be a finite number, got {item.score!r}") from exc
     if not math.isfinite(score):
         raise SentimentInputError(f"score must be a finite number, got {item.score!r}")
