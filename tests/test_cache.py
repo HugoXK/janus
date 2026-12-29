@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from janus.data.cache import HttpCache
+from janus.data.cache import HttpCache, parse_cache_control
 
 URL = "https://example.com/feed"
 
@@ -22,6 +22,12 @@ def test_malformed_or_missing_max_age_falls_back_to_the_global_ttl(tmp_path) -> 
     cache = HttpCache(tmp_path / "expired-fallback", ttl_seconds=0)
     cache.set(URL, "body", cache_control="max-age=oops")
     assert cache.get(URL) is None
+
+
+def test_oversized_max_age_falls_back_without_raising() -> None:
+    huge = "9" * 4301
+
+    assert parse_cache_control(f"max-age={huge}").max_age is None
 
 
 def test_public_max_age_controls_freshness_and_keeps_validators(tmp_path) -> None:
