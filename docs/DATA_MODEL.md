@@ -112,8 +112,11 @@ and `raw_hash` is the SHA-256 of the canonical `value`:
 ```
 
 `right` is `call` or `put`; `implied_vol` is a decimal (`0.34` is 34%) and is
-read, not solved. `docs/ANALYSIS.md` defines how the snapshot is selected and
-which metrics are read from it.
+read, not solved. The offline importer validates this shape, the canonical
+`options:<entity>:<capture ISO>` id, and the `sha256:` raw hash before writing;
+the same snapshot is idempotent and differing content for an existing id is
+refused without a write. `docs/ANALYSIS.md` defines how the snapshot is
+selected and which metrics are read from it.
 
 ### `thesis`
 

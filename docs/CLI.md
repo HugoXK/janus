@@ -93,6 +93,7 @@ into the read models:
 | `janus ingest` | Observations from one shipped adapter via the scheduler | `docs/INGESTION.md` |
 | `janus sources poll-run` | One pass over the sources `poll-plan` marks due | `docs/INGESTION.md` |
 | `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
+| `janus options import` | One validated, point-in-time option-chain snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
 
 `janus ingest` takes `--source` and `--entities`, plus either an explicit
 `--start`/`--end` window (`YYYY-MM-DD` for a whole UTC day, or an ISO timestamp
@@ -111,6 +112,13 @@ nothing, and no due source exits `0` with `no sources due` or JSON `[]`.
 Invalid input and preflight failures exit `2`, a licence refusal exits `3`
 (taking precedence over source/store failures), and source or store failures
 exit `1`.
+
+`janus options import --input PATH --db PATH [--source NAME] [--json]` reads
+one option-chain document, validates `kind`, `entity_id`, `id`, timestamps,
+`value` shape and `raw_hash`, then writes one observation. The same snapshot is
+idempotent; a different document with an existing id is refused without a
+write. Invalid input exits `2` and names the field; `--source` overrides the
+document's source.
 
 `--from-store` reads observations, never the clock: the vector is built from
 rows visible at `--as-of`, and too little history is an exit `2` refusal. The

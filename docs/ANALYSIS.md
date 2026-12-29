@@ -517,7 +517,18 @@ Options features are a **read** over one stored chain snapshot. A snapshot is an
 fetches, downloads, or prices an option. `yfinance` has no historical chain
 endpoint, so a point-in-time provider or a nightly operator capture is
 split-out. The committed fixtures under `tests/fixtures/options/` are the
-format such an ingestion path must satisfy.
+format such an ingestion path must satisfy. The offline path is:
+
+```sh
+janus options import --input PATH --db PATH --source operator --json
+```
+
+The importer validates the fixture shape, requires `id` to be
+`options:<entity>:<capture ISO>`, and requires `raw_hash` to be the SHA-256 of
+the canonical `value` JSON. It writes one row, is idempotent for the same
+snapshot, and refuses different content for an existing id without modifying
+the store. Invalid input exits `2`, names the offending field, and writes
+nothing.
 
 ```sh
 janus options implied --entity ACME --as-of 2026-02-15 \
