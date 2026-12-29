@@ -20,13 +20,15 @@ class OptionImportError(ValueError):
 
 
 def _finite(value: Any, field: str) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(float(value))
-    ):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise OptionImportError(f"{field} must be a finite number, got {value!r}")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise OptionImportError(f"{field} must be a finite number, got {value!r}") from exc
+    if not math.isfinite(number):
+        raise OptionImportError(f"{field} must be a finite number, got {value!r}")
+    return number
 
 
 def _timestamp(value: Any, field: str) -> datetime:
@@ -97,6 +99,8 @@ def load_option_chain(source: Path, *, source_override: str | None = None) -> Ob
         document = json.loads(source.read_text(encoding="utf-8"))
     except OSError as exc:
         raise OptionImportError(f"input cannot be read: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise OptionImportError(f"input is not valid UTF-8: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise OptionImportError(f"input is not valid JSON: {exc}") from exc
     if not isinstance(document, dict):

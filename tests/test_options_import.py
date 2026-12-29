@@ -115,6 +115,31 @@ def test_invalid_documents_exit_two_name_the_field_and_write_nothing(tmp_path: P
         assert _count(db) == 1, field
 
 
+def test_non_utf8_input_exits_two_and_writes_nothing(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    assert _invoke(FIXTURE, db).exit_code == 0
+    bad = tmp_path / "non-utf8.json"
+    bad.write_bytes(b"\xff\xfe{}")
+    result = _invoke(bad, db)
+    assert result.exit_code == 2, result.output
+    assert "error [option-import]: input is not valid UTF-8" in result.output
+    assert _count(db) == 1
+
+
+def test_overflowing_integer_exits_two_names_field_and_writes_nothing(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    assert _invoke(FIXTURE, db).exit_code == 0
+    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    document["value"]["expiries"][0]["contracts"][0]["strike"] = 10**400
+    result = _invoke(_write(tmp_path, document), db)
+    assert result.exit_code == 2, result.output
+    assert (
+        "error [option-import]: value.expiries[0].contracts[0].strike must be a finite number"
+        in result.output
+    )
+    assert _count(db) == 1
+
+
 def test_future_snapshot_is_not_selected_as_of(tmp_path: Path) -> None:
     db = tmp_path / "janus.db"
     next_day = ROOT / "tests" / "fixtures" / "options" / "ACME" / "next_day.json"
