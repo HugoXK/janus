@@ -120,7 +120,12 @@ def test_rss_1_0_rdf_is_supported() -> None:
     assert rows[0].published_at == datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
 
 
+def _no_robots(handler):
+    return lambda request: httpx.Response(404) if request.url.path == "/robots.txt" else handler(request)
+
+
 def _conditional_handler(calls: list[httpx.Request], *, etag='"v1"', last_modified="Fri, 02 Jan 2026 12:00:00 GMT"):
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.headers.get("if-none-match") == etag:
@@ -189,6 +194,7 @@ def test_404_drops_the_cached_entry(tmp_path) -> None:
 
     calls: list[httpx.Request] = []
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if len(calls) == 1:
@@ -215,7 +221,7 @@ def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
 
     source = RSSSource(
         ["https://example.com/rss"],
-        client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304))),
+        client=httpx.Client(transport=httpx.MockTransport(_no_robots(lambda request: httpx.Response(304)))),
     )
     with pytest.raises(DataUnavailable, match="304 without a cached body"):
         _fetch(source)
@@ -249,6 +255,7 @@ def _retry_handler(
     *,
     succeed_on: int = 2,
 ):
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if len(calls) >= succeed_on:
@@ -357,6 +364,7 @@ def test_non_ascii_retry_after_still_ends_as_data_unavailable(monkeypatch) -> No
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers=[(b"Retry-After", b"\xb2")])
 
@@ -378,6 +386,7 @@ def test_retry_after_does_not_add_attempts(monkeypatch) -> None:
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "1"})
 
@@ -404,6 +413,7 @@ def test_thousands_of_retry_after_digits_fall_back_instead_of_crashing(monkeypat
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "1" * 4301})
 
@@ -445,10 +455,13 @@ def _rss_feed(*items: str) -> str:
     return '<?xml version="1.0"?><rss version="2.0"><channel>' + "".join(items) + "</channel></rss>"
 
 
+def _response_client(responses: dict[str, str]) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(
+        _no_robots(lambda r: httpx.Response(200, text=responses[str(r.url)]))))
+
+
 def _feed_source(responses: dict[str, str]) -> RSSSource:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text=responses[str(request.url)])
-    return RSSSource(list(responses), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    return RSSSource(list(responses), client=_response_client(responses))
 
 
 def _window_fetch(source, start=WINDOW_START, end=WINDOW_END):
@@ -576,7 +589,7 @@ def test_anchor_is_earliest_time_then_id_and_fetches_are_deterministic() -> None
     forward = _feed_source(responses)
     reverse = RSSSource(
         [feed_b, feed_a],
-        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))),
+        client=_response_client(responses),
     )
     first = _window_fetch(forward)
     second = _window_fetch(forward)
@@ -601,9 +614,7 @@ def test_equal_id_and_time_anchor_tie_breaks_on_feed_not_feed_order() -> None:
     reverse = _window_fetch(
         RSSSource(
             [beta, alpha],
-            client=httpx.Client(
-                transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))
-            ),
+            client=_response_client(responses),
         )
     )
     assert [row.value for row in forward] == [row.value for row in reverse]
