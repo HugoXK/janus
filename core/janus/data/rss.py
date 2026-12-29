@@ -247,11 +247,22 @@ def _retry_wait(response: httpx.Response, attempt: int) -> float:
     return honoured
 
 
+def _element_text(element: ElementTree.Element) -> str:
+    """All descendant text in document order, whitespace-normalized.
+
+    Runs are joined with a space before collapsing so block markup such as
+    ``<p>ACME</p><p>wins</p>`` reads as ``ACME wins`` instead of gluing words.
+    Escaped or CDATA markup stays literal: no HTML tag stripping happens here.
+    """
+
+    return " ".join(" ".join(element.itertext()).split())
+
+
 def _child_text(element: ElementTree.Element, names: tuple[str, ...]) -> str:
     for child in element:
         tag = child.tag.split("}")[-1].lower()
         if tag in names:
-            return (child.text or "").strip()
+            return _element_text(child)
     return ""
 
 
