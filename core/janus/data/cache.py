@@ -15,12 +15,54 @@ _ENVELOPE = "__janus_http_cache__"
 
 
 @dataclass(frozen=True)
+class CachePolicy:
+    """The freshness directives understood from one ``Cache-Control`` header."""
+
+    max_age: Optional[int] = None
+    no_store: bool = False
+
+
+def parse_cache_control(header: Optional[str]) -> CachePolicy:
+    """Parse the directives the RSS cache honours, case-insensitively.
+
+    Unknown directives and malformed ``max-age`` values are ignored; the latter
+    leaves ``max_age`` unset so the cache keeps its global TTL fallback.
+    ``no-store`` and ``no-cache`` are presence flags, including the quoted-value
+    forms HTTP allows. ``no-cache`` becomes ``max_age=0`` because the stored
+    validators still need to be revalidated on every fetch.
+    """
+
+    max_age: Optional[int] = None
+    no_cache = False
+    no_store = False
+    for raw in (header or "").split(","):
+        name, _, value = raw.strip().partition("=")
+        name = name.strip().lower()
+        if name == "no-store":
+            no_store = True
+        elif name == "no-cache":
+            no_cache = True
+        elif name == "max-age":
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1].strip()
+            if value.isascii() and value.isdigit():
+                max_age = int(value)
+    # ``no-cache`` is stored as an immediately stale entry: the validators stay
+    # available for revalidation, but a fresh hit can never be served.
+    if no_cache:
+        max_age = 0
+    return CachePolicy(max_age=max_age, no_store=no_store)
+
+
+@dataclass(frozen=True)
 class CacheEntry:
-    """A cached body together with the validators the server gave for it."""
+    """A cached body together with its validators and freshness policy."""
 
     value: Any
     etag: Optional[str] = None
     last_modified: Optional[str] = None
+    max_age: Optional[int] = None
 
 
 class HttpCache:
@@ -56,10 +98,14 @@ class HttpCache:
         except (json.JSONDecodeError, OSError):
             return None
         if isinstance(payload, dict) and payload.get(_ENVELOPE) == 1:
+            max_age = payload.get("max_age")
+            if isinstance(max_age, bool) or not isinstance(max_age, int) or max_age < 0:
+                max_age = None
             return CacheEntry(
                 value=payload.get("value"),
                 etag=payload.get("etag"),
                 last_modified=payload.get("last_modified"),
+                max_age=max_age,
             )
         # A file written before validators existed: body only, still usable.
         return CacheEntry(value=payload)
@@ -67,11 +113,15 @@ class HttpCache:
     def get(self, key: str) -> Optional[Any]:
         """Return the body only while it is fresh; ``None`` means "refetch"."""
 
-        path = self._path(key)
-        if not path.exists() or not self._fresh(path):
-            return None
         entry = self._read(key)
-        return None if entry is None else entry.value
+        if entry is None:
+            return None
+        if entry.max_age is None:
+            if not self._fresh(self._path(key)):
+                return None
+        elif time.time() - self._path(key).stat().st_mtime >= entry.max_age:
+            return None
+        return entry.value
 
     def entry(self, key: str) -> Optional[CacheEntry]:
         """Return the stored entry regardless of TTL, for revalidation."""
@@ -85,12 +135,18 @@ class HttpCache:
         *,
         etag: Optional[str] = None,
         last_modified: Optional[str] = None,
+        cache_control: Optional[str] = None,
     ) -> None:
+        policy = parse_cache_control(cache_control)
+        if policy.no_store:
+            self.delete(key)
+            return
         payload = {
             _ENVELOPE: 1,
             "value": value,
             "etag": etag,
             "last_modified": last_modified,
+            "max_age": policy.max_age,
         }
         self._path(key).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
 

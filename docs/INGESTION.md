@@ -24,6 +24,17 @@ makes no request, `200` replaces body and validators, and `404`/`410` drop the
 entry so a retracted feed is not served from cache. A `304` with no cached body
 is an explicit error, not an empty feed.
 
+A `200` response's `Cache-Control` overrides the global TTL per entry, parsed
+case-insensitively and without caring about directive order. `max-age=N` (including
+quoted values) is fresh only while its age is strictly less than `N` seconds, so
+`max-age=0` revalidates immediately; `no-cache` stores the body and validators but
+always revalidates; `no-store` writes nothing and deletes any existing entry.
+`no-store` wins over `no-cache`, which wins over `max-age`. Missing, malformed,
+negative or non-numeric `max-age` falls back to `HttpCache.ttl_seconds`, and
+entries from the older envelope without these fields remain readable. Other
+directives are ignored, and a `304` still reuses the cached body while refreshing
+the freshness stamp.
+
 RSS/Atom item links use the first Atom `href` with `rel="alternate"` (or no
 `rel`), falling back to the first `href` (and to RSS text links). Relative links
 resolve against the feed URL; only `http`/`https` links with a host are kept, and
