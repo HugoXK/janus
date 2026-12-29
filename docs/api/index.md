@@ -112,6 +112,8 @@ module that is present in the tree but missing here.
 
 ::: janus.data.macro
 
+::: janus.data.options_import
+
 ::: janus.data.quality
 
 ::: janus.data.registry

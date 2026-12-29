@@ -24,6 +24,22 @@ makes no request, `200` replaces body and validators, and `404`/`410` drop the
 entry so a retracted feed is not served from cache. A `304` with no cached body
 is an explicit error, not an empty feed.
 
+A `200` response's `Cache-Control` overrides the global TTL per entry, parsed
+case-insensitively and without caring about directive order. `max-age=N` (including
+quoted values) is fresh only while its age is strictly less than `N` seconds, so
+`max-age=0` revalidates immediately; `no-cache` stores the body and validators but
+always revalidates; `no-store` writes nothing and deletes any existing entry.
+`no-store` wins over `no-cache`, which wins over `max-age`. Missing, malformed,
+negative or non-numeric `max-age` falls back to `HttpCache.ttl_seconds`, and
+entries from the older envelope without these fields remain readable. Other
+directives are ignored, and a `304` still reuses the cached body while refreshing
+the freshness stamp.
+
+RSS/Atom item links use the first Atom `href` with `rel="alternate"` (or no
+`rel`), falling back to the first `href` (and to RSS text links). Relative links
+resolve against the feed URL; only `http`/`https` links with a host are kept, and
+missing, malformed or other-scheme links skip that item without failing the feed.
+
 On `429` and `5xx`, an integer `Retry-After` (delta-seconds) replaces the local
 `0.5 * 2**attempt` pause, capped at 60 seconds. Known limits: only the
 delta-seconds form is read — an HTTP-date `Retry-After` needs the client clock
@@ -33,6 +49,22 @@ digit is treated the same way, so a hostile header cannot park a CLI for a day;
 and the header changes the wait only, never the three-attempt limit. Falling
 back over the cap is deliberately *shorter* than the server asked for: honouring
 `86400` is the bug, not the fix.
+
+`RSSSource` checks canonical `<scheme>://<host>[:port]/robots.txt` (userinfo stripped,
+default ports normalized) once per origin per instance before the first feed network
+request, parsing with `urllib.robotparser` for `Janus` (`*` fallback; longest-match
+`Allow`/`Disallow`); a fresh `HttpCache` hit makes no request. `200` is evaluated,
+`404`/`410`/empty allow; `429`, `5xx`, other statuses and transport errors fail closed
+via `DataUnavailable` naming both URLs (feed userinfo stripped). Rules stay in memory only.
+
+`RSSSource.fetch` isolates each feed: a `DataUnavailable` from one feed (HTTP 404/410,
+invalid or unsafe XML, exhausted retries, a robots/cache refusal) does not abort the
+others. The per-instance `failures` map is reset to `{}` on every `fetch` and records
+each failed feed's redacted display URL (all userinfo stripped, then secret query values
+masked with `core/janus/logging.py` `redact()`) mapped to its stable reason; healthy feeds'
+observations are still returned. When every feed fails, `fetch` raises one
+`DataUnavailable` listing the sorted redacted URL/reason pairs. A healthy feed with no
+in-window items is not a failure (`fetch` returns `[]` and `failures` stays `{}`).
 
 Adapters return `Observation` objects. They never write to the store directly;
 the scheduler owns persistence.

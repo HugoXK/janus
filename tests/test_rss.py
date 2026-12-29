@@ -120,7 +120,12 @@ def test_rss_1_0_rdf_is_supported() -> None:
     assert rows[0].published_at == datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
 
 
+def _no_robots(handler):
+    return lambda request: httpx.Response(404) if request.url.path == "/robots.txt" else handler(request)
+
+
 def _conditional_handler(calls: list[httpx.Request], *, etag='"v1"', last_modified="Fri, 02 Jan 2026 12:00:00 GMT"):
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if request.headers.get("if-none-match") == etag:
@@ -166,6 +171,62 @@ def test_conditional_get_sends_validators_and_reuses_a_304(tmp_path) -> None:
     assert [(row.id, row.value) for row in second] == [(row.id, row.value) for row in first]
 
 
+def test_cache_control_no_cache_revalidates_after_a_304(tmp_path) -> None:
+    from janus.data.cache import HttpCache
+
+    calls: list[httpx.Request] = []
+
+    @_no_robots
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.headers.get("if-none-match") == '"v1"':
+            return httpx.Response(304, headers={"ETag": '"v1"'})
+        return httpx.Response(200, text=RSS, headers={"ETag": '"v1"', "Cache-Control": "no-cache"})
+
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        cache=HttpCache(tmp_path / "cache", ttl_seconds=86400),
+    )
+
+    first = _fetch(source)
+    second = _fetch(source)
+    third = _fetch(source)
+    assert len(calls) == 3
+    assert calls[1].headers["if-none-match"] == '"v1"'
+    assert calls[2].headers["if-none-match"] == '"v1"'
+    assert [(row.id, row.value) for row in second] == [(row.id, row.value) for row in first]
+    assert [(row.id, row.value) for row in third] == [(row.id, row.value) for row in first]
+
+
+def test_huge_cache_control_max_age_does_not_crash_a_cached_fetch(tmp_path) -> None:
+    from janus.data.cache import HttpCache
+
+    huge = "9" * 4301
+    calls: list[httpx.Request] = []
+
+    @_no_robots
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            text=RSS,
+            headers={"ETag": '"v1"', "Cache-Control": f"max-age={huge}"},
+        )
+
+    cache = HttpCache(tmp_path / "cache", ttl_seconds=86400)
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        cache=cache,
+    )
+
+    assert _fetch(source)
+    entry = cache.entry("https://example.com/rss")
+    assert entry is not None and entry.max_age is None
+    assert cache.get("https://example.com/rss") == RSS
+
+
 def test_fresh_cache_hit_makes_no_request(tmp_path) -> None:
     from janus.data.cache import HttpCache
 
@@ -189,6 +250,7 @@ def test_404_drops_the_cached_entry(tmp_path) -> None:
 
     calls: list[httpx.Request] = []
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if len(calls) == 1:
@@ -215,7 +277,7 @@ def test_unsolicited_304_without_a_cached_body_is_explicit() -> None:
 
     source = RSSSource(
         ["https://example.com/rss"],
-        client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304))),
+        client=httpx.Client(transport=httpx.MockTransport(_no_robots(lambda request: httpx.Response(304)))),
     )
     with pytest.raises(DataUnavailable, match="304 without a cached body"):
         _fetch(source)
@@ -249,6 +311,7 @@ def _retry_handler(
     *,
     succeed_on: int = 2,
 ):
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         if len(calls) >= succeed_on:
@@ -357,6 +420,7 @@ def test_non_ascii_retry_after_still_ends_as_data_unavailable(monkeypatch) -> No
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers=[(b"Retry-After", b"\xb2")])
 
@@ -378,6 +442,7 @@ def test_retry_after_does_not_add_attempts(monkeypatch) -> None:
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "1"})
 
@@ -404,6 +469,7 @@ def test_thousands_of_retry_after_digits_fall_back_instead_of_crashing(monkeypat
     clock = _Clock()
     monkeypatch.setattr(rss_module, "time", clock)
 
+    @_no_robots
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "1" * 4301})
 
@@ -445,10 +511,13 @@ def _rss_feed(*items: str) -> str:
     return '<?xml version="1.0"?><rss version="2.0"><channel>' + "".join(items) + "</channel></rss>"
 
 
+def _response_client(responses: dict[str, str]) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(
+        _no_robots(lambda r: httpx.Response(200, text=responses[str(r.url)]))))
+
+
 def _feed_source(responses: dict[str, str]) -> RSSSource:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text=responses[str(request.url)])
-    return RSSSource(list(responses), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    return RSSSource(list(responses), client=_response_client(responses))
 
 
 def _window_fetch(source, start=WINDOW_START, end=WINDOW_END):
@@ -576,7 +645,7 @@ def test_anchor_is_earliest_time_then_id_and_fetches_are_deterministic() -> None
     forward = _feed_source(responses)
     reverse = RSSSource(
         [feed_b, feed_a],
-        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))),
+        client=_response_client(responses),
     )
     first = _window_fetch(forward)
     second = _window_fetch(forward)
@@ -601,9 +670,7 @@ def test_equal_id_and_time_anchor_tie_breaks_on_feed_not_feed_order() -> None:
     reverse = _window_fetch(
         RSSSource(
             [beta, alpha],
-            client=httpx.Client(
-                transport=httpx.MockTransport(lambda r: httpx.Response(200, text=responses[str(r.url)]))
-            ),
+            client=_response_client(responses),
         )
     )
     assert [row.value for row in forward] == [row.value for row in reverse]
@@ -615,3 +682,240 @@ def test_url_key_keeps_userinfo_distinct() -> None:
     assert url_equivalence_key("https://alice@example.com/x") != url_equivalence_key(
         "https://bob@example.com/x"
     )
+
+
+def _atom_entry(title: str, links: str, updated: str) -> str:
+    return f"<entry><title>{escape(title)}</title>{links}<updated>{updated}</updated></entry>"
+
+
+def _atom_feed(*entries: str) -> str:
+    return '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">' + "".join(entries) + "</feed>"
+
+
+def test_atom_link_prefers_alternate_and_falls_back_to_first_href() -> None:
+    feed = "https://feeds.example.com/news/atom.xml"
+    responses = {feed: _atom_feed(
+        _atom_entry("Alternate after non-alt rels",
+            '<link rel="self" href="https://example.com/s1-self"/>'
+            '<link rel="enclosure" href="https://example.com/s1-enc"/>'
+            '<link rel="related" href="https://example.com/s1-rel"/>'
+            '<link rel="via" href="https://example.com/s1-via"/>'
+            '<link rel="alternate" href="https://example.com/story-1"/>', "2026-01-02T12:00:00Z"),
+        _atom_entry("Alternate before no-rel",
+            '<link rel="alternate" href="https://example.com/s2-alt"/><link href="https://example.com/s2-norel"/>',
+            "2026-01-02T12:01:00Z"),
+        _atom_entry("No-rel before alternate",
+            '<link href="https://example.com/s3"/><link rel="alternate" href="https://example.com/s3-alt"/>',
+            "2026-01-02T12:02:00Z"),
+        _atom_entry("No alternate uses first href",
+            '<link rel="self" href="https://example.com/s4-self"/><link rel="enclosure" href="https://example.com/s4-enc"/>',
+            "2026-01-02T12:03:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert [row.value["url"] for row in rows] == [
+        "https://example.com/story-1", "https://example.com/s2-alt",
+        "https://example.com/s3", "https://example.com/s4-self",
+    ]
+
+
+def test_relative_links_resolve_against_each_feed_url() -> None:
+    atom = "https://feeds.example.com/news/atom.xml"
+    rss = "https://example.com/rss"
+    responses = {
+        atom: _atom_feed(
+            _atom_entry("Atom parent", '<link rel="alternate" href="../stories/1"/>', "2026-01-02T12:00:00Z"),
+            _atom_entry("Atom root", '<link href="/news/2"/>', "2026-01-02T12:01:00Z"),
+        ),
+        rss: _rss_feed(
+            _rss_item("RSS root", "/a", "2026-01-02T12:02:00Z"),
+            _rss_item("RSS sibling", "b", "2026-01-02T12:03:00Z"),
+        ),
+    }
+    rows = _window_fetch(_feed_source(responses))
+    assert {row.value["title"]: row.value["url"] for row in rows} == {
+        "Atom parent": "https://feeds.example.com/stories/1",
+        "Atom root": "https://feeds.example.com/news/2",
+        "RSS root": "https://example.com/a",
+        "RSS sibling": "https://example.com/b",
+    }
+    for row in rows:
+        assert row.raw_uri == row.value["url"]
+        assert row.id == "rss:ACME:" + hashlib.sha256(row.value["url"].encode()).hexdigest()[:24]
+
+
+@pytest.mark.parametrize("link", [
+    "javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "ftp://example.com/a",
+    "http://", "https://", "http:///no-host", "http://[bad", "http://exa mple.com/x",
+    "not a url", "", "   ",
+])
+def test_refused_and_malformed_links_are_skipped_while_siblings_return(link: str) -> None:
+    feed = "https://example.com/rss"
+    responses = {feed: _rss_feed(
+        _rss_item("Refused", link, "2026-01-02T12:00:00Z"),
+        _rss_item("Sibling", "/ok", "2026-01-02T12:01:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert [row.value["url"] for row in rows] == ["https://example.com/ok"]
+
+
+def test_missing_link_is_skipped_without_raising() -> None:
+    feed = "https://example.com/rss"
+    responses = {feed: _rss_feed(
+        "<item><title>Missing</title><pubDate>2026-01-02T12:00:00Z</pubDate></item>",
+        _rss_item("Sibling", "/ok", "2026-01-02T12:01:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert [row.value["url"] for row in rows] == ["https://example.com/ok"]
+
+
+def test_resolved_links_drive_id_raw_uri_and_exact_dedup() -> None:
+    feed = "https://example.com/rss"
+    canonical = "https://example.com/news/1"
+    responses = {feed: _rss_feed(
+        _rss_item("Relative story", "/news/1#section", "2026-01-02T12:00:00Z"),
+        _rss_item("Absolute duplicate", canonical, "2026-01-02T12:05:00Z"),
+    )}
+    rows = _window_fetch(_feed_source(responses))
+    assert len(rows) == 1
+    assert rows[0].value["url"] == canonical
+    assert rows[0].raw_uri == canonical
+    assert rows[0].id == "rss:ACME:" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
+    assert rows[0].value["syndicated_from"] == [{"feed": feed, "url": canonical}]
+
+def _fetch_xml(xml: str):
+    source = RSSSource(
+        ["https://example.com/feed"],
+        client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, text=xml)
+            )
+        ),
+    )
+    return source.fetch(
+        "ACME",
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 3, tzinfo=timezone.utc),
+    )
+
+
+def test_atom_xhtml_content_collects_descendant_text() -> None:
+    atom = """<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>ACME <b>bold</b> title</title>
+    <link href="https://example.com/atom-xhtml"/>
+    <updated>2026-01-02T12:00:00Z</updated>
+    <author>ACME <b>News</b></author>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Hello <b>world</b></div></content>
+  </entry>
+</feed>
+"""
+    rows = _fetch_xml(atom)
+
+    assert len(rows) == 1
+    assert rows[0].value["title"] == "ACME bold title"
+    assert rows[0].value["summary"] == "Hello world"
+    assert rows[0].value["author"] == "ACME News"
+
+
+def test_rss_nested_description_no_longer_truncates() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Nested description</title>
+    <link>https://example.com/nested</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description><p>ACME</p><p>wins</p></description>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+
+    assert rows[0].value["summary"] == "ACME wins"
+
+
+def test_cdata_and_escaped_html_stay_literal() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>CDATA</title>
+    <link>https://example.com/cdata</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description><![CDATA[<p>ACME</p>]]></description>
+  </item>
+  <item>
+    <title>Escaped</title>
+    <link>https://example.com/escaped</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description>&lt;p&gt;ACME &lt;b&gt;wins&lt;/b&gt;&lt;/p&gt;</description>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+    by_url = {row.value["url"]: row.value for row in rows}
+
+    assert by_url["https://example.com/cdata"]["summary"] == "<p>ACME</p>"
+    assert by_url["https://example.com/escaped"]["summary"] == "<p>ACME <b>wins</b></p>"
+
+
+def test_empty_and_missing_text_fields_yield_empty_strings() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title/>
+    <link>https://example.com/empty</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description><p/><b> </b></description>
+  </item>
+  <item>
+    <title>   </title>
+    <link>https://example.com/blank</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+    by_url = {row.value["url"]: row.value for row in rows}
+
+    for url in ("https://example.com/empty", "https://example.com/blank"):
+        assert by_url[url]["title"] == ""
+        assert by_url[url]["summary"] == ""
+        assert by_url[url]["author"] == ""
+
+
+def test_empty_titles_still_dedup_by_canonical_url() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title/>
+    <link>https://example.com/same</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+  </item>
+  <item>
+    <title/>
+    <link>https://example.com/same#fragment</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+
+    assert len(rows) == 1
+    assert rows[0].value["title"] == ""
+
+
+def test_whitespace_runs_and_newlines_collapse_to_one_space() -> None:
+    rss = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>  ACME \n\t  wins  </title>
+    <link>https://example.com/space</link>
+    <pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+    <description>line1\n\tline2</description>
+  </item>
+</channel></rss>
+"""
+    rows = _fetch_xml(rss)
+
+    assert rows[0].value["title"] == "ACME wins"
+    assert rows[0].value["summary"] == "line1 line2"

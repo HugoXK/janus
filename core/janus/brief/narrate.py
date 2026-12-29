@@ -352,7 +352,7 @@ def validate_narration(
 
 
 def _prompt(payload: Mapping[str, Any], facts: list[dict[str, Any]]) -> str:
-    allowed = "\n".join(f"- {fact['id']}: {fact['text']}" for fact in facts)
+    allowed = "\n".join(f"- {fact['id']}: {redact(fact['text'])}" for fact in facts)
     return (
         "Rewrite the following deterministic market-brief facts as concise prose. "
         "Use only the facts below. Every sentence must carry one or more fact ids "

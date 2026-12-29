@@ -7,13 +7,24 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Iterable, Optional
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import (
+    parse_qsl,
+    quote,
+    unquote,
+    urljoin,
+    urlparse,
+    urlsplit,
+    urlunparse,
+    urlunsplit,
+)
+from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
 
 import httpx
 from defusedxml import ElementTree as DefusedElementTree
 from defusedxml.common import DefusedXmlException
 
+from ..logging import redact
 from ..memory.entities import normalize_text
 from ..memory.models import Observation, ObservationKind
 from .base import DataSource, DataUnavailable
@@ -246,25 +257,75 @@ def _retry_wait(response: httpx.Response, attempt: int) -> float:
     return honoured
 
 
+def _element_text(element: ElementTree.Element) -> str:
+    """All descendant text in document order, whitespace-normalized.
+
+    Runs are joined with a space before collapsing so block markup such as
+    ``<p>ACME</p><p>wins</p>`` reads as ``ACME wins`` instead of gluing words.
+    Escaped or CDATA markup stays literal: no HTML tag stripping happens here.
+    """
+
+    return " ".join(" ".join(element.itertext()).split())
+
+
 def _child_text(element: ElementTree.Element, names: tuple[str, ...]) -> str:
     for child in element:
         tag = child.tag.split("}")[-1].lower()
         if tag in names:
-            return (child.text or "").strip()
+            return _element_text(child)
     return ""
 
 
 def _link(element: ElementTree.Element) -> str:
+    href_links: list[tuple[str, str]] = []
+    text_link = ""
     for child in element:
         tag = child.tag.split("}")[-1].lower()
-        if tag == "link":
-            text = (child.text or "").strip()
-            if text:
-                return text
-            href = child.attrib.get("href")
-            if href:
-                return href.strip()
-    return ""
+        if tag != "link":
+            continue
+        href = (child.attrib.get("href") or "").strip()
+        text = (child.text or "").strip()
+        if href:
+            rel = (child.attrib.get("rel") or "").strip().casefold()
+            href_links.append((rel, href))
+        if text and not text_link:
+            text_link = text
+    for rel, href in href_links:
+        if rel in ("", "alternate"):
+            return href
+    if href_links:
+        return href_links[0][1]
+    return text_link
+
+
+_ALLOWED_LINK_SCHEMES = frozenset({"http", "https"})
+
+
+def _resolved_link(link: str, feed: str) -> Optional[str]:
+    raw = link.strip()
+    if not raw or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw
+    ):
+        return None
+    try:
+        raw_parts = urlsplit(raw)
+        if (
+            raw_parts.scheme.casefold() in _ALLOWED_LINK_SCHEMES
+            and not raw_parts.hostname
+        ):
+            return None
+        if raw.startswith("//") and not raw_parts.hostname:
+            return None
+        absolute = urljoin(feed, raw)
+        parts = urlsplit(absolute)
+        if parts.scheme.casefold() not in _ALLOWED_LINK_SCHEMES:
+            return None
+        if not parts.hostname:
+            return None
+        _ = parts.port
+        return canonical_url(absolute)
+    except ValueError:
+        return None
 
 
 def _parse_date(value: str) -> Optional[datetime]:
@@ -282,11 +343,54 @@ def _parse_date(value: str) -> Optional[datetime]:
     return stamp.astimezone(timezone.utc)
 
 
+# robots.txt user agent: names the client so a publisher can grant a group.
+ROBOTS_USER_AGENT = "Janus"
+_URL_USERINFO = re.compile(r"(?i)\b(https?://)[^\s/?#]+@")
+
+
+def _strip_userinfo(text: str) -> str:
+    """Drop all URL userinfo (including username-only) before redaction."""
+    return _URL_USERINFO.sub(r"\1", text)
+
+
+def _origin(url: str) -> Optional[str]:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = parts.hostname
+    if scheme not in ("http", "https") or not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    host = f"[{host}]" if ":" in host else host
+    if port is not None and port != _DEFAULT_PORTS[scheme]:
+        host = f"{host}:{port}"
+    return f"{scheme}://{host}"
+
+
+def _robots_allows(parser: RobotFileParser, url: str) -> bool:
+    """Longest-match Allow/Disallow (RobotFileParser groups; Allow wins ties)."""
+    parsed = urlparse(unquote(url))
+    filename = quote(urlunparse(("", "", parsed.path, parsed.params, parsed.query, parsed.fragment))) or "/"
+    entries = [e for e in getattr(parser, "entries", []) if e.applies_to(ROBOTS_USER_AGENT)]
+    entry = entries[0] if entries else getattr(parser, "default_entry", None)
+    matches = [line for line in entry.rulelines if line.applies_to(filename)] if entry else []
+    if not matches:
+        return True
+    longest = max(len(line.path) for line in matches)
+    return any(line.allowance for line in matches if len(line.path) == longest)
+
+
 class RSSSource(DataSource):
     """RSS 2.0 and Atom ingestion with exact and near-duplicate dedup.
 
-    Exact canonical URLs keep the existing ``rss:<entity>:<digest>`` id. In-window
-    observations are also collapsed deterministically: URLs that differ only by
+    Atom links prefer the first ``rel="alternate"`` (or rel-less) ``href`` and
+    otherwise fall back to the first ``href``; RSS text links are also read.
+    Relative links resolve against the feed URL, and only http(s) links with a
+    host survive canonicalization. Exact canonical URLs keep the existing
+    ``rss:<entity>:<digest>`` id. In-window observations are also collapsed
+    deterministically: URLs that differ only by
     scheme (http/https), leading ``www.``, default port, a trailing path slash,
     fragment or tracking query parameter are one story, and items sharing a
     non-empty normalized headline within 24 hours of their earliest anchor
@@ -300,6 +404,15 @@ class RSSSource(DataSource):
     Fetches revalidate instead of re-downloading: a stored ``ETag`` /
     ``Last-Modified`` is sent as ``If-None-Match`` / ``If-Modified-Since`` and a
     ``304`` reuses the cached body. A fresh TTL hit still makes no request.
+
+    Before the first network request for a feed on an origin, canonical
+    ``<scheme>://<host>[:port]/robots.txt`` is checked for ``Janus`` (``*`` fallback,
+    cached per instance); failures raise ``DataUnavailable``; fresh cache hits skip it.
+
+    Per-feed failures do not abort healthy feeds. ``failures`` maps each failed
+    feed's redacted display URL to its stable reason and is reset at the start of
+    every ``fetch``; when every feed fails, one ``DataUnavailable`` lists those
+    sorted URL/reason pairs.
     """
 
     name = "rss"
@@ -318,6 +431,8 @@ class RSSSource(DataSource):
         self.cache = cache
         self.min_interval = min_interval
         self._last_request = 0.0
+        self._robots: dict[str, RobotFileParser] = {}
+        self.failures: dict[str, str] = {}
 
     @property
     def client(self) -> httpx.Client:
@@ -336,24 +451,36 @@ class RSSSource(DataSource):
         }
 
     def fetch(self, entity_id: str, start: datetime, end: datetime) -> list[Observation]:
+        self.failures = {}
         if not self.feeds:
             raise DataUnavailable("RSSSource requires at least one feed")
         observations: list[Observation] = []
+        failed = 0
         for feed in self.feeds:
-            text = self._get_text(feed)
+            display = str(redact(_strip_userinfo(feed)))
+            try:
+                text = self._get_text(feed)
+            except DataUnavailable as exc:
+                failed += 1
+                self.failures[display] = str(redact(_strip_userinfo(str(exc))))
+                continue
             try:
                 root = DefusedElementTree.fromstring(text)
-            except ElementTree.ParseError as exc:
-                raise DataUnavailable(f"invalid RSS/Atom feed: {feed}") from exc
-            except DefusedXmlException as exc:
-                raise DataUnavailable(f"unsafe RSS/Atom feed: {feed}") from exc
+            except ElementTree.ParseError:
+                failed += 1
+                self.failures[display] = f"invalid RSS/Atom feed: {display}"
+                continue
+            except DefusedXmlException:
+                failed += 1
+                self.failures[display] = f"unsafe RSS/Atom feed: {display}"
+                continue
+            feed_observations: list[Observation] = []
             for item in self._items(root):
                 url = _link(item)
                 if not url:
                     continue
-                try:
-                    canonical = canonical_url(url)
-                except ValueError:
+                canonical = _resolved_link(url, feed)
+                if canonical is None:
                     continue
                 published_at = _parse_date(
                     _child_text(item, ("pubdate", "published", "updated", "date"))
@@ -383,7 +510,13 @@ class RSSSource(DataSource):
                     ).hexdigest(),
                     raw_uri=canonical,
                 )
-                observations.append(observation)
+                feed_observations.append(observation)
+            observations.extend(feed_observations)
+        if failed == len(self.feeds):
+            details = "; ".join(
+                f"{feed}: {reason}" for feed, reason in sorted(self.failures.items())
+            )
+            raise DataUnavailable(f"RSS feeds failed: {details}")
         return _collapse_near_duplicates(observations)
 
     @staticmethod
@@ -402,6 +535,32 @@ class RSSSource(DataSource):
         if elapsed < self.min_interval:
             time.sleep(self.min_interval - elapsed)
         self._last_request = time.monotonic()
+
+    def _check_robots(self, feed: str) -> None:
+        origin = _origin(feed)
+        if origin is None:
+            return
+        robots_url = f"{origin}/robots.txt"
+        display_feed = _strip_userinfo(feed)
+        rules = self._robots.get(origin)
+        if rules is None:
+            parser = RobotFileParser()
+            try:
+                self._wait()
+                response = self.client.get(robots_url, headers={"User-Agent": ROBOTS_USER_AGENT})
+            except httpx.HTTPError as exc:
+                raise DataUnavailable(
+                    f"robots.txt unavailable for RSS feed {display_feed} ({robots_url}): {exc}"
+                ) from exc
+            if response.status_code not in (200, 404, 410):
+                raise DataUnavailable(
+                    f"robots.txt unavailable for RSS feed {display_feed} ({robots_url}): "
+                    f"HTTP {response.status_code}"
+                )
+            parser.parse([] if response.status_code in (404, 410) else response.text.splitlines())
+            rules = self._robots[origin] = parser
+        if not _robots_allows(rules, feed):
+            raise DataUnavailable(f"robots.txt disallows RSS feed {display_feed} ({robots_url})")
 
     def _validators(self, url: str) -> tuple[dict[str, str], Optional[str]]:
         """Headers for one revalidation, plus the cached body a 304 reuses."""
@@ -424,6 +583,7 @@ class RSSSource(DataSource):
             cached = self.cache.get(url)
             if cached is not None:
                 return str(cached)
+        self._check_robots(url)
         headers, cached_body = self._validators(url)
         last_error = ""
         for attempt in range(3):
@@ -455,6 +615,7 @@ class RSSSource(DataSource):
                     text,
                     etag=response.headers.get("etag"),
                     last_modified=response.headers.get("last-modified"),
+                    cache_control=response.headers.get("cache-control"),
                 )
             return text
         raise DataUnavailable(f"RSS request failed after retries: {last_error}")

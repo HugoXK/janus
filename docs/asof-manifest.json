@@ -362,6 +362,9 @@
   "options implied": {
     "as_of": "--as-of"
   },
+  "options import": {
+    "time_free": "Validate and store one local option-chain snapshot \u2014 it computes from explicit inputs rather than from a store view"
+  },
   "persona evolve": {
     "as_of": "--as-of"
   },

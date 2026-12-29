@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import tempfile
 import webbrowser
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -117,6 +118,7 @@ from .analysis.options import (
     implied_features,
     select_snapshot,
 )
+from .data.options_import import OptionImportError, load_option_chain
 from .analysis.sentiment import (
     DEFAULT_HALF_LIFE_HOURS as SENTIMENT_HALF_LIFE_HOURS,
     SentimentInputError,
@@ -7051,6 +7053,40 @@ def options_implied(
             f"front {summary['front']}  back {summary['back']}  "
             f"id={summary['observation_id']}  published={summary['published_at']}"
         )
+
+
+@options_app.command("import")
+def options_import(
+    input_path: Path = typer.Option(
+        ..., "--input", exists=True, dir_okay=False, readable=True,
+        help="Fixture-shaped option-chain JSON document",
+    ),
+    db: str = typer.Option(..., "--db", help="SQLite path"),
+    source: Optional[str] = typer.Option(None, "--source", help="Override the document's source"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Validate and store one local option-chain snapshot."""
+
+    try:
+        observation = load_option_chain(input_path, source_override=source)
+        with closing(_open_store(db)) as store:
+            existing = store.get_observation(observation.id)
+            if existing is not None:
+                if existing != observation:
+                    raise OptionImportError(
+                        f"id {observation.id!r} already exists with different content"
+                    )
+                status = "unchanged"
+            else:
+                store.insert_observation(observation)
+                status = "imported"
+    except OptionImportError as exc:
+        typer.echo(f"error [option-import]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json({"status": status, "id": observation.id, "entity_id": observation.entity_id, "source": observation.source})
+        return
+    typer.echo(f"{status} {observation.id}")
 
 
 @sentiment_app.command("features")
