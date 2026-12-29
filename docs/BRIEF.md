@@ -126,9 +126,12 @@ and the number is not free.
 The boundary is deliberate: the provider narrates, it never computes, ranks, or
 writes. There is no store handle in the module and no provider SDK in the
 default install. The provider key is read from `JANUS_NARRATE_API_KEY` only, not
-from a command-line option and never from the payload. A prompt-injection string
-in a stored headline is copied as data and still has to satisfy the citation
-validator.
+from a command-line option and never from the payload. Each fact's `text` passes
+through the same `redact()` mask boundary as the template path before it is
+placed in the provider prompt, so credential-shaped substrings are masked in the
+request while citation ids, numbers and direction remain intact. A
+prompt-injection string in a stored headline is copied as data and still has to
+satisfy the citation validator.
 
 Residual prompt-injection risk, stated because the validator is a heuristic and
 not an entailment check: accepted prose is still model prose. A hostile or
