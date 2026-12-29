@@ -134,7 +134,9 @@ reports counts and ids.
 scores rows at or before `T`; store mode reads the entity's `sentiment` rows, counts future
 rows in `coverage.items_dropped_future`, and matches the equivalent `--input` JSON.
 `--db`/`--entity` are exclusive with `--input` and must be paired; malformed stored rows
-exit `2` naming the observation id.
+exit `2` naming the observation id. Store mode opens the store read-only and writes nothing,
+so a missing store, a foreign SQLite file or a behind-schema store exits `1` with
+`store_unavailable` instead of creating or migrating a database.
 
 `--from-store` reads observations, never the clock: the vector is built from
 rows visible at `--as-of`, and too little history is an exit `2` refusal. The

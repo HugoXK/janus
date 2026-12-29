@@ -41,7 +41,7 @@ def load_sentiment_observations(
         raise SentimentImportError("--source must be a non-empty string")
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise SentimentImportError(f"input cannot be read as JSON: {exc}") from exc
     if not isinstance(payload, list):
         raise SentimentImportError("input must be a JSON list of sentiment items")

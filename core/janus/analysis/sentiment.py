@@ -199,10 +199,10 @@ def load_sentiment_items(
     _require_aware(as_of, "as_of")
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise SentimentInputError(f"sentiment fixture is not valid JSON: {exc}") from exc
     except UnicodeDecodeError as exc:
         raise SentimentInputError(f"sentiment fixture is not UTF-8 text: {exc}") from exc
+    except ValueError as exc:
+        raise SentimentInputError(f"sentiment fixture is not valid JSON: {exc}") from exc
     if not isinstance(payload, list):
         raise SentimentInputError("sentiment fixture must be a JSON list of items")
     rows: list[SentimentItem | Mapping[str, Any]] = []

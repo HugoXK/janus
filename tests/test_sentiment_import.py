@@ -166,3 +166,43 @@ def test_features_store_mode_usage_errors_exit_2(tmp_path: Path) -> None:
         result = _run("sentiment", "features", "--as-of", AS_OF, "--json", *extra)
         assert result.exit_code == 2, (extra, result.output)
         assert "Traceback" not in result.output
+
+
+def test_features_store_mode_refuses_missing_store_without_creating_it(tmp_path: Path) -> None:
+    db = tmp_path / "missing.db"
+    result = _features(db)
+    assert result.exit_code == 1, result.output
+    assert "store_unavailable" in result.output and "no store at" in result.output
+    assert not db.exists()
+
+
+def test_features_store_mode_is_read_only_over_existing_store(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    assert _import(FIXTURE, db).exit_code == 0
+    before = db.read_bytes()
+    result = _features(db)
+    assert result.exit_code == 0, result.output
+    assert db.read_bytes() == before and _count(db) == 3
+
+
+def _huge_int_fixture(tmp_path: Path) -> Path:
+    rows = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    rows[0]["score"] = "__HUGE__"
+    text = json.dumps(rows).replace('"__HUGE__"', "1" + "0" * 4300)
+    path = tmp_path / "huge-int.json"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_unparseable_huge_integer_literal_exits_2_import_and_features(tmp_path: Path) -> None:
+    path = _huge_int_fixture(tmp_path)
+    with pytest.raises(ValueError):
+        json.loads(path.read_text(encoding="utf-8"))
+    db = tmp_path / "janus.db"
+    imported = _import(path, db)
+    assert imported.exit_code == 2, imported.output
+    assert "error [sentiment-import]" in imported.output
+    assert "Traceback" not in imported.output and not db.exists()
+    result = _run("sentiment", "features", "--as-of", AS_OF, "--input", str(path), "--json")
+    assert result.exit_code == 2, result.output
+    assert "invalid sentiment input" in result.output and "Traceback" not in result.output

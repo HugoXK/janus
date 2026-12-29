@@ -7156,7 +7156,7 @@ def sentiment_features_cmd(
         else:
             if db is None or entity is None:
                 raise typer.BadParameter("--db and --entity must be used together")
-            with closing(_open_store(db)) as store:
+            with closing(_open_existing_store(db)) as store:
                 items = load_stored_sentiment_items(store, entity, as_of=stamp)
         result = sentiment_features(items, as_of=stamp, half_life_hours=half_life_hours)
     except FileNotFoundError as exc:

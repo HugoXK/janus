@@ -627,7 +627,10 @@ memory (future rows count in `coverage.items_dropped_future`), rebuilds items fr
 `value["source"]`, the observation's `published_at`, `value["score"]` and
 `value["credibility"]`, and returns byte-identical JSON to the equivalent `--input` list.
 `--db`/`--entity` are exclusive with `--input` and must be paired (exit `2`); a malformed
-stored `value` exits `2` naming the observation id.
+stored `value` exits `2` naming the observation id. Store mode opens the database read-only
+(`mode=ro`) and writes nothing: a missing store, a foreign SQLite file or a store whose
+schema is behind this build exits `1` with `store_unavailable` and never creates or migrates
+a file.
 
 ### Point-in-time and decay
 
@@ -637,9 +640,11 @@ is normal filtering, not an error). The cut happens **before** the rest of the
 row is validated: `published_at` is read on every row, and a row that does not
 participate cannot fail the replay because of a score or credibility tier that
 did not exist at `as_of`. Rows that do participate are still validated loudly.
-The `--input` loader and the store-backed read apply that cut before they
-validate a row too, so a fixture, the same rows passed to the library, and
-stored rows produce the same score.
+The `--input` loader applies that cut before it validates a row too, so a
+fixture, the same rows passed to the library, and stored rows produce the same
+score. The store-backed read first requires every stored `value` to carry the
+four item fields (a missing one exits `2` naming the observation id) and then
+applies the cut before score/credibility validation.
 `published_at` and `as_of` must carry a timezone offset — a naive timestamp is
 rejected by field name on any row rather than guessed into UTC.
 
