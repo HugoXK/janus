@@ -57,9 +57,12 @@ def _validate_value(value: Any) -> dict[str, Any]:
         where = f"value.expiries[{index}]"
         if not isinstance(expiry, dict):
             raise OptionImportError(f"{where} must be an object")
+        expiry_text = expiry.get("expiry")
+        if not isinstance(expiry_text, str):
+            raise OptionImportError(f"{where}.expiry must be an ISO date")
         try:
-            parsed.append(date.fromisoformat(expiry.get("expiry")))
-        except (TypeError, ValueError) as exc:
+            parsed.append(date.fromisoformat(expiry_text))
+        except ValueError as exc:
             raise OptionImportError(f"{where}.expiry must be an ISO date") from exc
         contracts = expiry.get("contracts")
         if not isinstance(contracts, list) or not contracts:
