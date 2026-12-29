@@ -585,6 +585,7 @@ class RSSSource(DataSource):
                     text,
                     etag=response.headers.get("etag"),
                     last_modified=response.headers.get("last-modified"),
+                    cache_control=response.headers.get("cache-control"),
                 )
             return text
         raise DataUnavailable(f"RSS request failed after retries: {last_error}")

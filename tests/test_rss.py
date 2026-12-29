@@ -171,6 +171,34 @@ def test_conditional_get_sends_validators_and_reuses_a_304(tmp_path) -> None:
     assert [(row.id, row.value) for row in second] == [(row.id, row.value) for row in first]
 
 
+def test_cache_control_no_cache_revalidates_after_a_304(tmp_path) -> None:
+    from janus.data.cache import HttpCache
+
+    calls: list[httpx.Request] = []
+
+    @_no_robots
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.headers.get("if-none-match") == '"v1"':
+            return httpx.Response(304, headers={"ETag": '"v1"'})
+        return httpx.Response(200, text=RSS, headers={"ETag": '"v1"', "Cache-Control": "no-cache"})
+
+    source = RSSSource(
+        ["https://example.com/rss"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        cache=HttpCache(tmp_path / "cache", ttl_seconds=86400),
+    )
+
+    first = _fetch(source)
+    second = _fetch(source)
+    third = _fetch(source)
+    assert len(calls) == 3
+    assert calls[1].headers["if-none-match"] == '"v1"'
+    assert calls[2].headers["if-none-match"] == '"v1"'
+    assert [(row.id, row.value) for row in second] == [(row.id, row.value) for row in first]
+    assert [(row.id, row.value) for row in third] == [(row.id, row.value) for row in first]
+
+
 def test_fresh_cache_hit_makes_no_request(tmp_path) -> None:
     from janus.data.cache import HttpCache
 
