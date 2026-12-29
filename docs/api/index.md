@@ -124,6 +124,8 @@ module that is present in the tree but missing here.
 
 ::: janus.data.sec_edgar
 
+::: janus.data.sentiment_import
+
 ::: janus.data.tiingo
 
 ::: janus.data.transcripts

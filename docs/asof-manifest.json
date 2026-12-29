@@ -494,6 +494,9 @@
   "sentiment features": {
     "as_of": "--as-of"
   },
+  "sentiment import": {
+    "time_free": "Validate and store one local JSON list of sentiment rows \u2014 it imports supplied rows or scores supplied text rather than selecting a stored view"
+  },
   "serve": {
     "time_free": "Serve the local JSON API used by the DSH plugin \u2014 the request that reaches it carries its own as_of"
   },
