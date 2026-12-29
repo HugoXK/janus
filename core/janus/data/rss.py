@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Iterable, Optional
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -255,16 +255,55 @@ def _child_text(element: ElementTree.Element, names: tuple[str, ...]) -> str:
 
 
 def _link(element: ElementTree.Element) -> str:
+    href_links: list[tuple[str, str]] = []
+    text_link = ""
     for child in element:
         tag = child.tag.split("}")[-1].lower()
-        if tag == "link":
-            text = (child.text or "").strip()
-            if text:
-                return text
-            href = child.attrib.get("href")
-            if href:
-                return href.strip()
-    return ""
+        if tag != "link":
+            continue
+        href = (child.attrib.get("href") or "").strip()
+        text = (child.text or "").strip()
+        if href:
+            rel = (child.attrib.get("rel") or "").strip().casefold()
+            href_links.append((rel, href))
+        if text and not text_link:
+            text_link = text
+    for rel, href in href_links:
+        if rel in ("", "alternate"):
+            return href
+    if href_links:
+        return href_links[0][1]
+    return text_link
+
+
+_ALLOWED_LINK_SCHEMES = frozenset({"http", "https"})
+
+
+def _resolved_link(link: str, feed: str) -> Optional[str]:
+    raw = link.strip()
+    if not raw or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw
+    ):
+        return None
+    try:
+        raw_parts = urlsplit(raw)
+        if (
+            raw_parts.scheme.casefold() in _ALLOWED_LINK_SCHEMES
+            and not raw_parts.hostname
+        ):
+            return None
+        if raw.startswith("//") and not raw_parts.hostname:
+            return None
+        absolute = urljoin(feed, raw)
+        parts = urlsplit(absolute)
+        if parts.scheme.casefold() not in _ALLOWED_LINK_SCHEMES:
+            return None
+        if not parts.hostname:
+            return None
+        _ = parts.port
+        return canonical_url(absolute)
+    except ValueError:
+        return None
 
 
 def _parse_date(value: str) -> Optional[datetime]:
@@ -285,8 +324,12 @@ def _parse_date(value: str) -> Optional[datetime]:
 class RSSSource(DataSource):
     """RSS 2.0 and Atom ingestion with exact and near-duplicate dedup.
 
-    Exact canonical URLs keep the existing ``rss:<entity>:<digest>`` id. In-window
-    observations are also collapsed deterministically: URLs that differ only by
+    Atom links prefer the first ``rel="alternate"`` (or rel-less) ``href`` and
+    otherwise fall back to the first ``href``; RSS text links are also read.
+    Relative links resolve against the feed URL, and only http(s) links with a
+    host survive canonicalization. Exact canonical URLs keep the existing
+    ``rss:<entity>:<digest>`` id. In-window observations are also collapsed
+    deterministically: URLs that differ only by
     scheme (http/https), leading ``www.``, default port, a trailing path slash,
     fragment or tracking query parameter are one story, and items sharing a
     non-empty normalized headline within 24 hours of their earliest anchor
@@ -351,9 +394,8 @@ class RSSSource(DataSource):
                 url = _link(item)
                 if not url:
                     continue
-                try:
-                    canonical = canonical_url(url)
-                except ValueError:
+                canonical = _resolved_link(url, feed)
+                if canonical is None:
                     continue
                 published_at = _parse_date(
                     _child_text(item, ("pubdate", "published", "updated", "date"))
