@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,12 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "options" / "ACME"
 PACK = "2026-02-15T00:00:00+00:00"
 runner = CliRunner()
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Strip ANSI styling: under CI Typer forces colour and the rich highlighter splits option names."""
+    return _ANSI.sub("", text)
 
 
 def _fixture(name: str) -> Observation:
@@ -370,7 +377,10 @@ def test_docs_define_the_metrics_and_the_limitations() -> None:
         "put_call_oi",
         "implied_move_pct",
         "2.5%",
-        "no pricer",
+        "Black-Scholes",
+        "options greeks",
+        "European",
+        "solved",
         "moneyness",
         "max_age_hours",
     ):
@@ -384,3 +394,262 @@ def test_docs_define_the_metrics_and_the_limitations() -> None:
 def test_insufficient_data_keeps_the_typed_message() -> None:
     with pytest.raises(InsufficientData):
         select_snapshot([], datetime(2026, 2, 15, tzinfo=timezone.utc))
+
+
+# Solved IV and greeks ------------------------------------------------------
+
+CALL_MID = 10.450583572185565
+PUT_MID = 5.573526022256971
+
+
+def _chain(
+    snapshot_id: str,
+    published: str,
+    *,
+    spot: float = 100.0,
+    expiry: str = "2027-02-15",
+    call_mid: float = CALL_MID,
+    put_mid: float = PUT_MID,
+    call_quote: dict[str, float] | None = None,
+    put_quote: dict[str, float] | None = None,
+) -> Observation:
+    contracts = []
+    for right, mid, quote in (
+        ("call", call_mid, call_quote),
+        ("put", put_mid, put_quote),
+    ):
+        row: dict[str, object] = {
+            "right": right,
+            "strike": 100.0,
+            "implied_vol": 0.99,
+            "last": 0.0,
+            "open_interest": 1.0,
+            **(quote if quote is not None else {"bid": mid, "ask": mid}),
+        }
+        contracts.append(row)
+    value = {
+        "underlying_price": spot,
+        "currency": "USD",
+        "expiries": [{"expiry": expiry, "contracts": contracts}],
+    }
+    stamp = datetime.fromisoformat(published)
+    return Observation(
+        id=snapshot_id,
+        entity_id="ACME",
+        kind=ObservationKind.option_chain,
+        source="fixture",
+        published_at=stamp,
+        observed_at=stamp,
+        value=value,
+        raw_hash="sha256:" + hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest(),
+    )
+
+
+def _greeks_db(base: Path, *observations: Observation) -> Path:
+    path = base / "greeks.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = open_store(str(path))
+    try:
+        for observation in observations:
+            store.insert_observation(observation)
+    finally:
+        store.close()
+    return path
+
+
+def _greeks(db: Path, *extra: str):
+    return runner.invoke(
+        app,
+        [
+            "options",
+            "greeks",
+            "--entity",
+            "ACME",
+            "--as-of",
+            PACK,
+            "--db",
+            str(db),
+            *extra,
+        ],
+    )
+
+
+def _greeks_payload(result) -> dict[str, Any]:
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def test_greeks_json_shape_selects_as_of_and_ignores_stored_iv(tmp_path: Path) -> None:
+    db = _greeks_db(
+        tmp_path,
+        _chain("options:ACME:early", "2026-02-13T21:00:00+00:00"),
+        _chain("options:ACME:later", "2026-02-16T00:00:00+00:00", spot=200.0),
+    )
+
+    payload = _greeks_payload(_greeks(db, "--json", "--rate", "0.05"))
+
+    assert set(payload) == {
+        "as_of",
+        "entity_id",
+        "snapshot_id",
+        "observation_id",
+        "published_at",
+        "underlying_price",
+        "rate",
+        "dividend_yield",
+        "expiries",
+    }
+    assert payload["as_of"] == PACK
+    assert payload["snapshot_id"] == "options:ACME:early"
+    assert payload["observation_id"] == "options:ACME:early"
+    assert payload["underlying_price"] == 100.0
+    assert payload["rate"] == 0.05
+    assert payload["dividend_yield"] == 0.0
+    row = payload["expiries"][0]
+    assert set(row) == {"expiry", "time_to_expiry_years", "contracts"}
+    assert row["expiry"] == "2027-02-15"
+    assert row["time_to_expiry_years"] == pytest.approx(1.0, abs=1e-12)
+    assert [contract["right"] for contract in row["contracts"]] == ["call", "put"]
+    for contract in row["contracts"]:
+        assert set(contract) == {
+            "right",
+            "strike",
+            "mid",
+            "solved_iv",
+            "delta",
+            "gamma",
+            "vega",
+            "theta",
+            "rho",
+        }
+        assert contract["solved_iv"] == pytest.approx(0.20, abs=1e-8)
+    assert row["contracts"][0]["mid"] == pytest.approx(CALL_MID, abs=1e-12)
+    assert row["contracts"][0]["delta"] == pytest.approx(0.6368306511756191, abs=1e-9)
+
+
+def test_greeks_json_is_byte_identical_across_hash_seeds(tmp_path: Path) -> None:
+    db = _greeks_db(
+        tmp_path, _chain("options:ACME:early", "2026-02-13T21:00:00+00:00")
+    )
+    command = [
+        sys.executable,
+        "-c",
+        "from janus.cli import app; app()",
+        "options",
+        "greeks",
+        "--entity",
+        "ACME",
+        "--as-of",
+        PACK,
+        "--db",
+        str(db),
+        "--json",
+        "--rate",
+        "0.05",
+    ]
+    outputs = []
+    for seed in ("0", "12345"):
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT / "core") + os.pathsep + env.get("PYTHONPATH", "")
+        env["PYTHONHASHSEED"] = seed
+        completed = subprocess.run(command, capture_output=True, text=True, env=env, check=False)
+        assert completed.returncode == 0, completed.stderr
+        outputs.append(completed.stdout)
+
+    assert outputs[0] == outputs[1]
+    assert json.loads(outputs[0])["snapshot_id"] == "options:ACME:early"
+
+
+def test_greeks_text_lines_name_contract_and_snapshot(tmp_path: Path) -> None:
+    db = _greeks_db(
+        tmp_path, _chain("options:ACME:early", "2026-02-13T21:00:00+00:00")
+    )
+
+    result = _greeks(db, "--rate", "0.05")
+
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert "call" in lines[0] and "put" in lines[1]
+    for line in lines:
+        assert "2027-02-15" in line
+        assert "strike=100" in line
+        assert "iv=20.00%" in line
+        assert "delta=" in line
+        assert "vega=" in line
+        assert "snapshot=options:ACME:early" in line
+        assert "id=options:ACME:early" in line
+        assert "published=2026-02-13T21:00:00+00:00" in line
+
+
+@pytest.mark.parametrize(
+    ("snapshot_id", "published", "chain", "needle"),
+    [
+        (
+            "options:ACME:stale",
+            "2026-02-10T00:00:00+00:00",
+            {},
+            "stale option chain options:ACME:stale",
+        ),
+        (
+            "options:ACME:expired",
+            "2026-02-13T21:00:00+00:00",
+            {"expiry": "2026-02-15"},
+            "2026-02-15",
+        ),
+        (
+            "options:ACME:missing",
+            "2026-02-13T21:00:00+00:00",
+            {"call_quote": {"ask": CALL_MID}},
+            "missing bid at call 100.0 expiry 2027-02-15",
+        ),
+        (
+            "options:ACME:crossed",
+            "2026-02-13T21:00:00+00:00",
+            {"call_quote": {"bid": CALL_MID + 1.0, "ask": CALL_MID}},
+            "crossed quote at call 100.0 expiry 2027-02-15",
+        ),
+        (
+            "options:ACME:lower",
+            "2026-02-13T21:00:00+00:00",
+            {"call_mid": 0.0},
+            "lower bound",
+        ),
+        (
+            "options:ACME:high",
+            "2026-02-13T21:00:00+00:00",
+            {"call_mid": 99.0},
+            "MAX_IMPLIED_VOL=3.0",
+        ),
+    ],
+)
+def test_greeks_fail_closed_exit_3_without_json(
+    tmp_path: Path,
+    snapshot_id: str,
+    published: str,
+    chain: dict[str, Any],
+    needle: str,
+) -> None:
+    result = _greeks(
+        _greeks_db(tmp_path, _chain(snapshot_id, published, **chain)), "--json"
+    )
+
+    assert result.exit_code == 3, result.output
+    assert needle in result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"), [("--rate", "nan"), ("--dividend-yield", "inf"), ("--max-age-hours", "-1")]
+)
+def test_greeks_invalid_flags_exit_2_naming_flag(
+    tmp_path: Path, flag: str, value: str
+) -> None:
+    db = _greeks_db(
+        tmp_path, _chain("options:ACME:early", "2026-02-13T21:00:00+00:00")
+    )
+
+    result = _greeks(db, flag, value)
+
+    assert result.exit_code == 2
+    assert flag in _plain(result.stderr)

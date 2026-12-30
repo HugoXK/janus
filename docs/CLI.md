@@ -133,6 +133,17 @@ idempotent; a different document with an existing id is refused without a
 write. Invalid input exits `2` and names the field; `--source` overrides the
 document's source.
 
+`janus options greeks --entity ID --as-of T [--max-age-hours 96] [--rate 0.0]
+[--dividend-yield 0.0] [--db PATH] [--json]` selects the newest chain at or
+before `T` and, for every contract, solves European Black-Scholes-Merton
+implied volatility from the mid and prints delta, gamma, vega, theta and rho.
+It never reads the snapshot's `implied_vol`; text output is one line per
+contract with snapshot provenance. Crossed or missing quotes, no-arbitrage
+violations, solved IV above `3.0`, stale snapshots and expiries at or before
+`--as-of` exit `3`; invalid or non-finite `--rate`, `--dividend-yield` or
+negative `--max-age-hours` exit `2`; non-convergence exits `4`. `--json` emits
+the exact point-in-time payload.
+
 `janus transcript import SOURCE --db PATH [--document PATH] [--blob-root PATH]
 [--json]` stores one parsed transcript; with `--document` it also stores the
 original document bytes in the content-addressed blob store at `--blob-root`

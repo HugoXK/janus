@@ -3,7 +3,8 @@
 Nothing here fetches or solves: a chain snapshot is an :class:`Observation` of
 kind ``option_chain``, and every number below is a read over that one atomic
 row. ``implied_vol`` comes from the snapshot, so no Black-Scholes inversion,
-risk-free rate, dividend assumption, or pricer version enters the output.
+risk-free rate, dividend assumption, or pricer version enters the output. The
+separate :mod:`janus.analysis.pricing` module backs ``options greeks``.
 
 The three decisions that keep this surface honest:
 
@@ -85,7 +86,9 @@ def _as_number(value: Any, *, where: str) -> float | None:
     return number
 
 
-def _parse_contract(row: Any, *, expiry: str, index: int) -> Contract:
+def _parse_contract(
+    row: Any, *, expiry: str, index: int, validate_implied_vol: bool = True
+) -> Contract:
     where = f"contract {index} in expiry {expiry}"
     if not isinstance(row, dict):
         raise DataQualityError(f"{where} must be an object")
@@ -95,7 +98,11 @@ def _parse_contract(row: Any, *, expiry: str, index: int) -> Contract:
     strike = _as_number(row.get("strike"), where=f"{where} strike")
     if strike is None or strike <= 0:
         raise DataQualityError(f"{where}: strike must be positive")
-    implied_vol = _as_number(row.get("implied_vol"), where=f"{where} implied_vol")
+    implied_vol = (
+        _as_number(row.get("implied_vol"), where=f"{where} implied_vol")
+        if validate_implied_vol
+        else None
+    )
     if implied_vol is not None and not 0.0 <= implied_vol <= MAX_IMPLIED_VOL:
         # A decimal IV above 3.0 is a percentage that was not converted; name it
         # instead of quietly rescaling the number.
@@ -117,7 +124,9 @@ def _parse_contract(row: Any, *, expiry: str, index: int) -> Contract:
     )
 
 
-def parse_snapshot(snapshot: Observation) -> tuple[float, tuple[Expiry, ...]]:
+def parse_snapshot(
+    snapshot: Observation, *, validate_implied_vol: bool = True
+) -> tuple[float, tuple[Expiry, ...]]:
     """Return ``(underlying_price, expiries sorted by date)`` with validation."""
 
     payload = snapshot.value
@@ -157,7 +166,12 @@ def parse_snapshot(snapshot: Observation) -> tuple[float, tuple[Expiry, ...]]:
             Expiry(
                 expiry=expiry_date,
                 contracts=tuple(
-                    _parse_contract(contract, expiry=expiry_date.isoformat(), index=index)
+                    _parse_contract(
+                        contract,
+                        expiry=expiry_date.isoformat(),
+                        index=index,
+                        validate_implied_vol=validate_implied_vol,
+                    )
                     for index, contract in enumerate(contracts)
                 ),
             )

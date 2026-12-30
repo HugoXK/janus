@@ -534,9 +534,11 @@ for the same inputs and `as_of`: no wall-clock and no network are read.
 
 ## Options-implied (v1)
 
-Options features are a **read** over one stored chain snapshot. A snapshot is an
+Options features are **reads** over one stored chain snapshot. A snapshot is an
 `Observation` of kind `option_chain` (see `docs/DATA_MODEL.md`); nothing here
-fetches, downloads, or prices an option. `yfinance` has no historical chain
+fetches or downloads a chain. `options implied` reports stored implied
+volatilities; `options greeks` solves volatility from the mid and applies a
+European Black-Scholes-Merton pricer. `yfinance` has no historical chain
 endpoint, so a point-in-time provider or a nightly operator capture is
 split-out. The committed fixtures under `tests/fixtures/options/` are the
 format such an ingestion path must satisfy. The offline path is:
@@ -556,6 +558,26 @@ nothing.
 janus options implied --entity ACME --as-of 2026-02-15 \
   --max-age-hours 96 --db ~/.janus/janus.db --json
 ```
+
+```sh
+janus options greeks --entity ACME --as-of 2026-02-15 \
+  --max-age-hours 96 --rate 0.05 --dividend-yield 0.0 \
+  --db ~/.janus/janus.db --json
+```
+
+`options greeks` selects the same newest snapshot at or before `--as-of`, uses
+the same mid rule, and never reads a stored `implied_vol`. For each contract it
+solves the European Black-Scholes-Merton implied volatility from the mid over a
+fixed `[1e-8, 3.0]` bracket, then evaluates greeks. Time to expiry is
+`(expiry - as_of.date()).days / 365.0`; an expiry at or before `as_of` is an
+error naming it. `--rate` and `--dividend-yield` are flat continuously
+compounded decimals (default `0.0`); no curve is bootstrapped. Delta is per
+1.00 spot, gamma per 1.00 spot squared, vega per 1.00 volatility, theta per
+year (`-dPrice/dT`), and rho per 1.00 rate. A solved IV above `3.0` is an
+error, not a clamp, and a mid at or outside its no-arbitrage bound is an error,
+not a clamped price. Any failing contract fails the whole read; no JSON is
+emitted. The text surface prints one line per contract with expiry, right,
+strike, mid, solved IV percent, delta, vega, and snapshot provenance.
 
 ### Snapshot selection
 
@@ -589,13 +611,14 @@ surface multiplies by 100 and prints `+6.0p`.
   `bid`/`ask` is an error naming `(right, strike, expiry)`; `last` is never
   substituted for a mid.
 
-`implied_vol` is read from the snapshot and never solved. There is no pricer:
-no Black-Scholes inversion, so no risk-free rate, dividend, or American-exercise
-assumption enters the result, and skew is **moneyness**-defined rather than
-delta-defined (delta skew would need that excluded pricer). An `implied_vol`
-outside `[0, 3.0]` is a data-quality error — it catches a percentage that was
-not converted instead of silently rescaling it. A contract without
-`implied_vol` is `insufficient data`; the whole snapshot without one says so.
+`options implied` reads `implied_vol` from the snapshot and never solves it.
+Its skew is **moneyness**-defined rather than delta-defined. `options greeks`
+is the pricing path: it solves IV from the mid under the European
+Black-Scholes-Merton assumptions above and never reads a stored `implied_vol`.
+For `options implied`, an `implied_vol` outside `[0, 3.0]` is a data-quality
+error — it catches a percentage that was not converted instead of silently
+rescaling it. A contract without `implied_vol` is `insufficient data` for
+`options implied`; the whole snapshot without one says so.
 
 Every expiry row and the summary carry `snapshot_id`, `observation_id`,
 `published_at`, `strikes_used`, and `expiries_used`, so each number can be
@@ -605,9 +628,9 @@ read.
 
 ### Limitations
 
-No chain ingestion or capture job, no greeks, no delta skew, no vol-surface
-interpolation or arbitrage checks, no forward/dividend/rate curve, no
-American-vs-European modelling, no FX on strikes, and no feature-store
+No chain ingestion or capture job, no delta skew, no vol-surface interpolation
+or arbitrage checks, no forward/dividend/rate curve, no American exercise (the
+pricer is European only), no FX on strikes, and no feature-store
 materialization in this slice. One snapshot is one underlying and one currency.
 Open interest must be present for every contract; a missing value fails closed
 rather than being read as zero.

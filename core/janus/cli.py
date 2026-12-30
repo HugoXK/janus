@@ -122,8 +122,18 @@ from .analysis.options import (
     DEFAULT_MAX_AGE_HOURS,
     InsufficientData,
     OptionsError,
+    _mid,
     implied_features,
+    parse_snapshot,
     select_snapshot,
+)
+from .analysis.pricing import (
+    IVNotConverged,
+    IVOutOfRange,
+    NoArbitrageViolation,
+    PricingInputError,
+    greeks,
+    implied_volatility,
 )
 from .data.options_import import OptionImportError, load_option_chain
 from .data.sentiment_import import (
@@ -7237,6 +7247,137 @@ def options_implied(
             f"front {summary['front']}  back {summary['back']}  "
             f"id={summary['observation_id']}  published={summary['published_at']}"
         )
+
+
+@options_app.command("greeks")
+def options_greeks(
+    entity: str = typer.Option(..., "--entity", help="Underlying entity id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    max_age_hours: int = typer.Option(
+        DEFAULT_MAX_AGE_HOURS,
+        "--max-age-hours",
+        help="Refuse a chain older than this many hours against --as-of",
+    ),
+    rate: float = typer.Option(
+        0.0, "--rate", help="Flat continuously compounded risk-free rate"
+    ),
+    dividend_yield: float = typer.Option(
+        0.0, "--dividend-yield", help="Flat continuously compounded dividend yield"
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Solve implied volatility from each mid and print European BSM greeks."""
+
+    stamp = _as_of_option(as_of)
+    if max_age_hours < 0:
+        raise typer.BadParameter("--max-age-hours must be >= 0")
+    if not math.isfinite(rate):
+        raise typer.BadParameter("--rate must be finite")
+    if not math.isfinite(dividend_yield):
+        raise typer.BadParameter("--dividend-yield must be finite")
+    observations = _open_store(db).query_observations_as_of(
+        entity, stamp, kind=ObservationKind.option_chain
+    )
+    try:
+        snapshot = select_snapshot(observations, stamp, max_age_hours)
+        spot, expiries = parse_snapshot(snapshot, validate_implied_vol=False)
+        rows: list[dict[str, Any]] = []
+        for expiry in expiries:
+            time_to_expiry = (expiry.expiry - stamp.date()).days / 365.0
+            if time_to_expiry <= 0:
+                raise InsufficientData(
+                    f"expiry {expiry.expiry.isoformat()} is at or before "
+                    f"as_of {stamp.date().isoformat()}"
+                )
+            contracts = []
+            for contract in expiry.contracts:
+                mid = _mid(contract, expiry.expiry)
+                try:
+                    solved_iv = implied_volatility(
+                        mid,
+                        spot,
+                        contract.strike,
+                        time_to_expiry,
+                        rate,
+                        dividend_yield,
+                        contract.right,
+                    )
+                    values = greeks(
+                        spot,
+                        contract.strike,
+                        time_to_expiry,
+                        rate,
+                        dividend_yield,
+                        solved_iv,
+                        contract.right,
+                    )
+                except (
+                    PricingInputError,
+                    NoArbitrageViolation,
+                    IVOutOfRange,
+                    IVNotConverged,
+                ) as exc:
+                    raise type(exc)(
+                        f"{contract.right} strike {contract.strike:g} expiry "
+                        f"{expiry.expiry.isoformat()}: {exc}"
+                    ) from exc
+                contracts.append(
+                    {
+                        "right": contract.right,
+                        "strike": contract.strike,
+                        "mid": mid,
+                        "solved_iv": solved_iv,
+                        **values,
+                    }
+                )
+            rows.append(
+                {
+                    "expiry": expiry.expiry.isoformat(),
+                    "time_to_expiry_years": time_to_expiry,
+                    "contracts": contracts,
+                }
+            )
+        snapshot_id = snapshot.snapshot_id or snapshot.id
+        payload = {
+            "as_of": stamp.isoformat(),
+            "entity_id": snapshot.entity_id,
+            "snapshot_id": snapshot_id,
+            "observation_id": snapshot.id,
+            "published_at": snapshot.published_at.isoformat(),
+            "underlying_price": spot,
+            "rate": rate,
+            "dividend_yield": dividend_yield,
+            "expiries": rows,
+        }
+    except InsufficientData as exc:
+        typer.echo(f"insufficient data — {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except (
+        PricingInputError,
+        NoArbitrageViolation,
+        IVOutOfRange,
+        IVNotConverged,
+    ) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+    except OptionsError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=3) from exc
+
+    if as_json:
+        _emit_json(payload)
+        return
+    for row in rows:
+        for contract in row["contracts"]:
+            typer.echo(
+                f"{row['expiry']}  {contract['right']}  "
+                f"strike={contract['strike']:g}  mid={contract['mid']:.6g}  "
+                f"iv={contract['solved_iv'] * 100:.2f}%  "
+                f"delta={contract['delta']:.6g}  vega={contract['vega']:.6g}  "
+                f"snapshot={snapshot_id}  id={snapshot.id}  "
+                f"published={snapshot.published_at.isoformat()}"
+            )
 
 
 @options_app.command("import")
