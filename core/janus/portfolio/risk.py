@@ -69,6 +69,26 @@ class NameRisk:
 
 
 @dataclass(frozen=True)
+class SectorRisk:
+    """One sector's additive share of parametric VaR."""
+
+    sector: str
+    weight: float
+    component_var: float
+    share: float
+    symbols: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sector": self.sector,
+            "weight": self.weight,
+            "component_var": self.component_var,
+            "share": self.share,
+            "symbols": list(self.symbols),
+        }
+
+
+@dataclass(frozen=True)
 class FactorExposure:
     """One factor beta from the portfolio-return regression."""
 
@@ -122,10 +142,11 @@ class RiskReport:
     factor_exposures: tuple[FactorExposure, ...] = ()
     factor_r2: Optional[float] = None
     stress: tuple[StressResult, ...] = ()
+    sectors: Optional[tuple[SectorRisk, ...]] = None
     risk_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "as_of": self.as_of.isoformat(),
             "confidence": self.confidence,
             "horizon_days": self.horizon_days,
@@ -151,6 +172,9 @@ class RiskReport:
             "stress": [item.to_dict() for item in self.stress],
             "risk_hash": self.risk_hash,
         }
+        if self.sectors is not None:
+            payload["sectors"] = [item.to_dict() for item in self.sectors]
+        return payload
 
 
 def _canonical(payload: Any) -> str:
@@ -284,6 +308,7 @@ def risk_report(
     min_observations: int = 60,
     factor_returns: Optional[pd.DataFrame] = None,
     stress: Optional[Mapping[str, tuple[Mapping[str, float], str]]] = None,
+    sector_of: Optional[Mapping[str, str]] = None,
 ) -> RiskReport:
     """Compute VaR/CVaR, component risk, optional factor betas and stresses."""
 
@@ -292,6 +317,30 @@ def risk_report(
     except BudgetInputError as exc:
         raise RiskInputError(str(exc)) from exc
     book = _weights(weights)
+    sector_lookup: Optional[dict[str, str]] = None
+    if sector_of is not None:
+        if not isinstance(sector_of, Mapping):
+            raise RiskInputError("sector_of must be a mapping")
+        missing = sorted(symbol for symbol in book if symbol not in sector_of)
+        if missing:
+            raise RiskInputError(
+                "sector_of is missing a sector for " + ", ".join(missing)
+            )
+        blank = sorted(
+            symbol
+            for symbol in book
+            if not isinstance(sector_of[symbol], str) or not sector_of[symbol].strip()
+        )
+        if blank:
+            raise RiskInputError(
+                "sector_of needs a non-empty string sector for " + ", ".join(blank)
+            )
+        extra = sorted(str(symbol) for symbol in sector_of if symbol not in book)
+        if extra:
+            raise RiskInputError(
+                "sector_of names symbol(s) not in the book: " + ", ".join(extra)
+            )
+        sector_lookup = {symbol: sector_of[symbol].strip() for symbol in book}
     if not math.isfinite(equity) or equity <= 0:
         raise RiskInputError("equity must be a positive finite number")
     if not 0.0 < confidence < 1.0:
@@ -372,6 +421,27 @@ def risk_report(
             )
         )
 
+    sector_risks: Optional[tuple[SectorRisk, ...]] = None
+    if sector_lookup is not None:
+        buckets: dict[str, list[NameRisk]] = {}
+        for holding in names:
+            buckets.setdefault(sector_lookup[holding.symbol], []).append(holding)
+        rows: list[SectorRisk] = []
+        for sector, members in sorted(buckets.items()):
+            weight = math.fsum(member.weight for member in members)
+            component = math.fsum(member.component_var for member in members)
+            share = component / parametric_var if parametric_var != 0.0 else 0.0
+            rows.append(
+                SectorRisk(
+                    sector=sector,
+                    weight=weight,
+                    component_var=component,
+                    share=share,
+                    symbols=tuple(sorted(member.symbol for member in members)),
+                )
+            )
+        sector_risks = tuple(rows)
+
     worst_index = daily.idxmin()
     worst_return = float(daily.loc[worst_index])
     status = "ok" if sigma > 0.0 else "zero_volatility"
@@ -435,6 +505,7 @@ def risk_report(
         factor_exposures=tuple(exposures),
         factor_r2=factor_r2,
         stress=tuple(scenarios),
+        sectors=sector_risks,
     )
     payload = report.to_dict()
     payload["risk_hash"] = risk_digest(payload)

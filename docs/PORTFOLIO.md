@@ -119,7 +119,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio history ACCOUNT --as-of T [--report-currency CODE] [--json \| --csv]` | export the NAV series at explicit cuts, optionally converted per cut |
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
 | `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L\|auto --sectors FILE] [--json]` | spend one drawdown budget across the book |
-| `janus portfolio risk --prices FILE --weights FILE --as-of T [--equity E --confidence C --horizon N --window W --min-observations K --factors FILE --stress FILE] [--json]` | VaR/CVaR, component risk, factor betas and stress for an explicit book |
+| `janus portfolio risk --prices FILE --weights FILE --as-of T [--equity E --confidence C --horizon N --window W --min-observations K --factors FILE --stress FILE --sectors FILE] [--json]` | VaR/CVaR, component risk, optional sector roll-up, factor betas and stress for an explicit book |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--cost-bps BPS] [--json]` | plan trades to target weights, optionally estimating linear cost |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
@@ -276,10 +276,12 @@ Four limitations, stated because they change what the number means:
    then one common scale; that path is unchanged. `janus portfolio optimize`
    (`core/janus/portfolio/optimizer.py`) is the separate constrained allocator,
    not a silent change to this report.
-4. **The sector view is a sum, not a model.** `--sectors` adds weights within a
-   sector; there is no sector covariance, no sector limit and no roll-up of the
-   risk contributions. The same deterministic report is exposed through the
-   `janus_portfolio_budget` MCP tool, so the CLI and MCP share one contract.
+4. **The budget's sector view is a sum, not a model.** `--sectors` adds weights
+   within a sector in the budget report; `janus portfolio risk --sectors` adds
+   the additive sector roll-up of parametric VaR described below. Neither is a
+   sector covariance model or a sector limit. The same deterministic budget
+   report is exposed through the `janus_portfolio_budget` MCP tool, so the CLI
+   and MCP share one contract.
 
 ## Three limits of the model
 
@@ -296,8 +298,10 @@ Four limitations, stated because they change what the number means:
    valued at its last fill price and named in `unpriced` with `priced: false`;
    it is never silently valued at zero. Prices are never fetched automatically.
 
-Not in scope: robust (non-shrinkage) covariance estimation, sector risk
-decomposition, and return attribution.
+Not in scope: robust (non-shrinkage) covariance estimation and return
+attribution. Sector risk decomposition is limited to the additive
+parametric-VaR roll-up from `janus portfolio risk --sectors`; there is no
+sector covariance model or sector limit.
 `janus portfolio optimize` adds gross sector caps only, not a sector risk model.
 The covariance used by `## Risk budget` is the sample estimator shrunk toward a
 constant-correlation target, and the doc says so above.
@@ -374,13 +378,18 @@ janus portfolio risk \
   --prices prices.csv --weights weights.json \
   --as-of 2026-03-02T00:00:00+00:00 \
   --confidence 0.95 --horizon 20 \
-  --factors factors.csv --stress scenarios.json --json
+  --factors factors.csv --stress scenarios.json \
+  --sectors sectors.csv --json
 ```
 
 `weights.json` is a symbol → target-weight object. Weights must be finite,
 non-negative and sum to at most `1.0`; the remainder is reported as
 `cash_weight`. A symbol absent from the panel, a weight above the budget, or a
-naive `--as-of` exits `2`. Too little aligned history exits `3`.
+naive `--as-of` exits `2`. Too little aligned history exits `3`. The repeatable
+`--sectors FILE` option takes the same `symbol,sector` CSV as `portfolio
+budget`; every held symbol needs a non-empty sector, CSV duplicate/empty rows
+are refused naming the file and symbol, and a map entry outside the book is
+refused naming the extra symbol(s).
 
 ### What the numbers mean
 
@@ -393,6 +402,13 @@ naive `--as-of` exits `2`. Too little aligned history exits `3`.
 - **Component VaR** is each name's additive share, `w_i (Σw)_i / σ_p² · VaR`.
   The components sum exactly to the parametric VaR, and `share` sums to `1`
   (or to `0` when the book has no variance).
+- **Sector roll-up** (`--sectors`) groups the name rows by sector: `weight` is
+  the sum of name weights, `component_var` is the sum of name component VaRs,
+  `share` is `component_var / parametric_var` (0.0 for a zero-variance book),
+  and `symbols` lists the contributing names. Rows are sorted by sector and
+  sum to the portfolio parametric VaR; this is an additive decomposition of
+  parametric VaR, not a sector covariance model or a sector limit. Without
+  `--sectors`, the payload has no `sectors` key and `risk_hash` is unchanged.
 - **Factor betas** come from one OLS regression of the portfolio's weighted
   daily return on an operator-supplied wide factor-return CSV
   (`date,factor1,...`). The report includes R²; a factor panel needs no prices
@@ -405,8 +421,9 @@ naive `--as-of` exits `2`. Too little aligned history exits `3`.
 ### Point-in-time and determinism
 
 Bars after `--as-of` are dropped before any return is computed; a future bar
-cannot move a past report. Names are sorted, ties are stable, and the payload
-carries a `risk_hash` over every field except itself:
+cannot move a past report. Names and sector rows are sorted, ties are stable,
+and the payload (including `sectors` when `--sectors` is given) carries a
+`risk_hash` over every field except itself:
 
 ```bash
 janus portfolio risk ... --json | python -c 'import hashlib,json,sys; d=json.load(sys.stdin); h=d.pop("risk_hash"); print(h == hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",",":")).encode()).hexdigest())'
@@ -421,9 +438,10 @@ zero components rather than dividing by zero.
 The estimator is still the sample covariance over one trailing window; there is
 no regime weighting, robust estimator, EVT or Monte Carlo simulation. Betas are
 univariate OLS, not a multi-factor risk model with idiosyncratic covariance.
-Stress scenarios are caller-authored, not historical replays with factor
-propagation. The output is research: it places no order and has no broker or
-execution path.
+The sector roll-up is an additive decomposition of parametric VaR, not a
+sector covariance model or a sector limit. Stress scenarios are
+caller-authored, not historical replays with factor propagation. The output is
+research: it places no order and has no broker or execution path.
 
 ## Tests
 
