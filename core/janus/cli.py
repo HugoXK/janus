@@ -9577,7 +9577,9 @@ def _sector_map(path: Path) -> dict[str, str]:
                 f"--sectors: {path} has a row with an empty symbol or sector"
             )
         if symbol in mapping:
-            raise typer.BadParameter(f"--sectors: {symbol} appears more than once")
+            raise typer.BadParameter(
+                f"--sectors: {path}: symbol {symbol!r} appears more than once"
+            )
         mapping[symbol] = sector
     return mapping
 
@@ -9980,6 +9982,9 @@ def portfolio_risk(
     stress: Optional[Path] = typer.Option(
         None, "--stress", help="Stress-scenario JSON file"
     ),
+    sectors: Optional[list[Path]] = typer.Option(
+        None, "--sectors", help="CSV of symbol,sector; repeatable"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Machine-readable output"),
 ) -> None:
     """VaR/CVaR, component risk, factor betas and stress tests for a book.
@@ -10009,6 +10014,18 @@ def portfolio_risk(
     if not isinstance(raw_weights, dict) or not raw_weights:
         raise typer.BadParameter("--weights: expected a non-empty JSON object")
 
+    sector_of: Optional[dict[str, str]] = None
+    if sectors:
+        sector_of = {}
+        for path in sectors:
+            mapping = _sector_map(path)
+            for symbol, sector_name in mapping.items():
+                if symbol in sector_of:
+                    raise typer.BadParameter(
+                        f"--sectors: {path}: symbol {symbol!r} appears more than once"
+                    )
+                sector_of[symbol] = sector_name
+
     try:
         # A risk report needs closes, not volume.
         panel, _ = load_panel_csv(prices_path, require_volume=False)
@@ -10029,6 +10046,7 @@ def portfolio_risk(
             min_observations=min_observations,
             factor_returns=factor_returns,
             stress=scenarios,
+            sector_of=sector_of,
         )
     except InsufficientRiskHistory as exc:
         typer.echo(f"portfolio risk: {exc}", err=True)
@@ -10054,6 +10072,12 @@ def portfolio_risk(
         typer.echo(
             f"stress {scenario.name} return={scenario.return_pct:.6f} "
             f"pnl={scenario.pnl:.2f} {scenario.description}".rstrip()
+        )
+    for sector in report.sectors or ():
+        typer.echo(
+            f"sector {sector.sector} weight={sector.weight:.6f} "
+            f"component_var={sector.component_var:.6f} share={sector.share:.6f} "
+            f"symbols={','.join(sector.symbols)}"
         )
     typer.echo(
         f"sigma_p={report.sigma_p:.6f} annualized_vol={report.annualized_volatility:.6f} "
