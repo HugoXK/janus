@@ -372,7 +372,10 @@ def test_default_rrg_output_is_byte_identical_to_pre_change_fixture() -> None:
     )
 
     pd.testing.assert_frame_equal(default, rrg_coordinates(prices, bench, smoothing="none"))
-    pd.testing.assert_frame_equal(default, expected, check_exact=True)
+    # Cross-runner float rounding can differ by one ULP in rs_ratio (e.g.
+    # 72.1913186338855 vs 72.19131863388552); compare within a tight tolerance
+    # instead of exact frame equality. Reproductions: #1132, #1133, #1138, #1141.
+    pd.testing.assert_frame_equal(default, expected, check_exact=False, rtol=1e-12)
 
 
 def test_rrg_jdk_fewer_than_five_ratio_observations_is_nan_and_neutral() -> None:
