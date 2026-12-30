@@ -1,0 +1,15 @@
+{
+  "id": "short_interest:ACME:2026-02-13",
+  "entity_id": "ACME",
+  "kind": "short_interest",
+  "source": "operator",
+  "published_at": "2026-02-14T01:00:00+00:00",
+  "observed_at": "2026-02-14T01:05:00+00:00",
+  "value": {
+    "settlement_date": "2026-02-13",
+    "short_interest_shares": 1250000,
+    "float_shares": 5000000,
+    "days_to_cover": 2.5
+  },
+  "raw_hash": "sha256:8bc9632fc1404f856762a3f922d67a30aa7d52474c241f9b24a4dfb5709ff6da"
+}

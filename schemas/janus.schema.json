@@ -106,7 +106,8 @@
             "macro",
             "filing",
             "sentiment",
-            "option_chain"
+            "option_chain",
+            "short_interest"
           ],
           "title": "ObservationKind",
           "type": "string"

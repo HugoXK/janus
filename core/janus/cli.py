@@ -126,6 +126,13 @@ from .analysis.options import (
     select_snapshot,
 )
 from .data.options_import import OptionImportError, load_option_chain
+from .analysis.short_interest import (
+    DEFAULT_MAX_AGE_DAYS as SHORT_INTEREST_MAX_AGE_DAYS,
+    ShortInterestError,
+    ShortInterestInsufficient,
+    short_interest_features,
+)
+from .data.short_interest_import import ShortInterestImportError, load_short_interest
 from .data.sentiment_import import (
     DEFAULT_IMPORT_SOURCE, SentimentImportError, load_sentiment_observations,
     load_stored_sentiment_items, store_sentiment_observations,
@@ -330,6 +337,9 @@ options_app = typer.Typer(
 sentiment_app = typer.Typer(
     help="Score local sentiment rows with source credibility and exponential decay."
 )
+short_interest_app = typer.Typer(
+    help="Import offline short-interest snapshots and read them at an as-of cut."
+)
 app.add_typer(share_app, name="share")
 app.add_typer(team_app, name="team")
 team_app.add_typer(team_audit_app, name="audit")
@@ -362,6 +372,7 @@ fundamentals_app = typer.Typer(help="Point-in-time fundamentals and earnings qua
 app.add_typer(fundamentals_app, name="fundamentals")
 app.add_typer(options_app, name="options")
 app.add_typer(sentiment_app, name="sentiment")
+app.add_typer(short_interest_app, name="short-interest")
 app.add_typer(exec_app, name="exec")
 
 
@@ -7362,6 +7373,89 @@ def sentiment_features_cmd(
         f"{coverage['items_dropped_aged']} aged dropped, "
         f"half_life {result['sentiment_half_life_hours']:g}h, "
         f"sources {' '.join(coverage['sources']) or 'none'}"
+    )
+
+
+@short_interest_app.command("import")
+def short_interest_import_cmd(
+    input_path: Path = typer.Option(
+        ..., "--input", exists=True, dir_okay=False, readable=True,
+        help="Fixture-shaped short-interest JSON document",
+    ),
+    db: str = typer.Option(..., "--db", help="SQLite path"),
+    source: Optional[str] = typer.Option(None, "--source", help="Override the document's source"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Validate and store one local short-interest snapshot."""
+
+    try:
+        observation = load_short_interest(input_path, source_override=source)
+        with closing(_open_store(db)) as store:
+            existing = store.get_observation(observation.id)
+            if existing is not None:
+                if (
+                    existing.kind != observation.kind
+                    or existing.entity_id != observation.entity_id
+                    or existing.value != observation.value
+                    or existing.raw_hash != observation.raw_hash
+                ):
+                    raise ShortInterestImportError(
+                        f"id {observation.id!r} already exists with different content"
+                    )
+                status = "unchanged"
+            else:
+                store.insert_observation(observation)
+                status = "imported"
+    except ShortInterestImportError as exc:
+        typer.echo(f"error [short-interest-import]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        _emit_json({"status": status, "id": observation.id,
+                    "entity_id": observation.entity_id, "source": observation.source})
+        return
+    typer.echo(f"{status} {observation.id}")
+
+
+@short_interest_app.command("features")
+def short_interest_features_cmd(
+    entity: str = typer.Option(..., "--entity", help="Entity id"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
+    max_age_days: int = typer.Option(
+        SHORT_INTEREST_MAX_AGE_DAYS,
+        "--max-age-days",
+        help="Refuse a snapshot older than this many days against --as-of",
+    ),
+    db: str = typer.Option(..., "--db", help="SQLite path"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Read the newest stored short-interest snapshot at or before --as-of."""
+
+    stamp = _as_of_option(as_of)
+    if max_age_days < 0:
+        raise typer.BadParameter("--max-age-days must be >= 0")
+    with closing(_open_existing_store(db)) as store:
+        observations = store.query_observations_as_of(
+            entity, stamp, kind=ObservationKind.short_interest
+        )
+    try:
+        result = short_interest_features(
+            observations, entity_id=entity, as_of=stamp, max_age_days=max_age_days
+        )
+    except ShortInterestInsufficient as exc:
+        typer.echo(f"insufficient data — {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except ShortInterestError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=3) from exc
+    if as_json:
+        _emit_json(result)
+        return
+    typer.echo(
+        f"short_interest_pct {result['short_interest_pct']:.6g}  "
+        f"days_to_cover {result['days_to_cover']:g}  "
+        f"settlement {result['settlement_date']}  "
+        f"age_days {result['age_days']:.2f}  "
+        f"id={result['observation_id']}  published={result['published_at']}"
     )
 
 

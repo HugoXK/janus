@@ -713,8 +713,18 @@ even when tie-sharing rows are shuffled in the input.
   endpoints, no social scraping. The producer is offline and deterministic.
 - **Optionality:** the feature is opt-in; nothing in the forecast engine reads
   it in this slice.
-- **`short_interest` is not implemented:** no free source is wired, so it stays
-  an open item documented here rather than a nullable-but-fabricated column.
+- **`short_interest` (delivered offline):** `janus short-interest import`
+  validates and stores one local snapshot (`short_interest:<entity>:<settlement_date>`,
+  canonical `sha256:` raw hash), and `janus short-interest features --entity ID
+  --as-of T` reads the newest stored row at or before the cut, ties broken by
+  observation id. A row older than `--max-age-days` (default 30) against
+  `as_of` is a stale error (exit 3), never a silent filter. The payload carries
+  `short_interest_pct = short_interest_shares / float_shares` as a decimal and
+  `days_to_cover` exactly as stored; the read opens an existing store
+  read-only (a missing `--db` exits 1 and creates no file), and missing data,
+  staleness and undecodable or out-of-range rows fail closed (exit 3). No
+  live, paid or free source is wired: this is an offline import and read
+  surface only, and no forecast engine reads it yet.
 - No return promises and no execution path; this module only scores rows that
   are already on disk.
 

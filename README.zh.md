@@ -434,7 +434,7 @@ janus consensus show ACME --as-of 2026-02-02T00:00:00+00:00 --metric eps --json
 
 六组命令（`thesis`、`forecast`、`review`、`persona`、`features`、`beliefbench`）的
 `--json` 形状与退出码见 [docs/CLI.md](docs/CLI.md)。运行 `janus --help` 查看完整
-命令面：47 个命令组与 20 个顶层命令。
+命令面：48 个命令组与 20 个顶层命令。
 
 ## 数据源
 

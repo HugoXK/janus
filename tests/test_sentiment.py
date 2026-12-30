@@ -232,7 +232,7 @@ def test_sentiment_does_not_touch_the_regime_model() -> None:
 
 
 def test_docs_state_coverage_and_short_interest_open_item() -> None:
-    """AC9: ANALYSIS.md documents coverage, optionality, and the open item."""
+    """AC9: ANALYSIS.md documents coverage, optionality, and the delivered short interest."""
 
     docs = (Path(__file__).parent.parent / "docs" / "ANALYSIS.md").read_text()
     assert "## Sentiment features (v1)" in docs
@@ -240,6 +240,9 @@ def test_docs_state_coverage_and_short_interest_open_item() -> None:
     assert "short_interest" in section
     assert "optional" in section.lower()
     assert "no paid" in section.lower() or "no live" in section.lower()
+    assert "janus short-interest import" in section
+    assert "janus short-interest features" in section
+    assert "not implemented" not in section
 
 
 def test_future_row_with_unknown_tier_is_dropped_not_raised() -> None:
