@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -125,7 +126,7 @@ def test_cli_json_text_exit_codes_and_hash_seed_identity(tmp_path: Path) -> None
                                 (["--start", "2026-01-06"], 3, "1 return observation"), (["--start", "2025-12-01", "--end", "2025-12-31"], 3, "no bars")):
         failed = runner.invoke(app, args + extra)
         assert failed.exit_code == code, failed.output
-        assert needle in failed.output
+        assert needle in re.sub(r"\x1b\[[0-9;]*m", "", failed.output)
     command = [sys.executable, "-c", "from janus.cli import app; app()"] + args + ["--factors", str(factor_file), "--json"]
     outputs = []
     for seed in ("0", "12345"):
