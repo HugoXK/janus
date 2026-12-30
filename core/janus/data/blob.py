@@ -336,8 +336,9 @@ class LocalBlobStore:
     """Content-addressed storage for raw source documents.
 
     Identical bytes share one file. ``gc`` only deletes blobs that no
-    observation references through ``raw_hash``, so deleting one observation
-    cannot orphan a blob still used by another.
+    observation references through ``raw_hash`` and no transcript references
+    through ``blob_hash``, so deleting one observation cannot orphan a blob
+    still used by another.
     """
 
     def __init__(self, root: Path) -> None:
@@ -396,10 +397,17 @@ class LocalBlobStore:
         return {"blobs": blobs, "bytes": size}
 
     def referenced_digests(self, store: JanusStore) -> set[str]:
+        """Digests kept by GC: observations plus transcript documents."""
+
         rows = store.connection.execute(
             "SELECT DISTINCT raw_hash FROM observation WHERE raw_hash <> ''"
         ).fetchall()
-        return {str(row["raw_hash"]) for row in rows}
+        referenced = {str(row["raw_hash"]) for row in rows}
+        transcripts = store.connection.execute(
+            "SELECT DISTINCT blob_hash FROM transcript WHERE blob_hash <> ''"
+        ).fetchall()
+        referenced.update(str(row["blob_hash"]) for row in transcripts)
+        return referenced
 
     def gc(
         self,

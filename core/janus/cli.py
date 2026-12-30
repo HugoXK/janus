@@ -35,7 +35,14 @@ from .data.licensing import (
     load_postures,
     resolve_posture,
 )
-from .data.transcripts import TranscriptError, TranscriptNotFoundError, TranscriptStore
+from .data.transcripts import (
+    TranscriptConflictError,
+    TranscriptDocumentError,
+    TranscriptError,
+    TranscriptNotFoundError,
+    TranscriptStore,
+    parse_transcript,
+)
 from .analysis.consensus import ConsensusError, ConsensusStore, revision, surprise
 from .analysis.factors import (
     FACTORS_V1,
@@ -5772,13 +5779,77 @@ def persona_evolve(
 def transcript_import(
     source: Path = typer.Argument(..., help="Transcript JSON file"),
     db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    document: Optional[str] = typer.Option(
+        None, "--document", help="Original document to store in the blob store"
+    ),
+    blob_root: Optional[str] = typer.Option(
+        None, "--blob-root", help="Blob store root (default: JANUS_HOME/blobs)"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
     """Import one point-in-time earnings-call transcript."""
 
     try:
+        root: Optional[Path] = None
+        if blob_root is not None:
+            if not blob_root.strip():
+                raise TranscriptDocumentError(
+                    "--blob-root must be a non-empty directory path"
+                )
+            root = Path(blob_root)
+        document_hash: Optional[str] = None
+        document_bytes: Optional[bytes] = None
+        if document is not None:
+            if not document.strip():
+                raise TranscriptDocumentError(
+                    "--document must be a non-empty file path"
+                )
+            document_path = Path(document)
+            if document_path.is_dir():
+                raise TranscriptDocumentError(
+                    f"--document must be a file, not a directory: {document_path}"
+                )
+            try:
+                data = document_path.read_bytes()
+            except OSError as exc:
+                raise TranscriptDocumentError(
+                    f"--document could not be read: {document_path}: {exc}"
+                ) from exc
+            if not data:
+                raise TranscriptDocumentError(
+                    f"--document is empty: {document_path}"
+                )
+            document_bytes = data
+            document_hash = hashlib.sha256(data).hexdigest()
         payload = json.loads(source.read_text(encoding="utf-8"))
-        call = TranscriptStore(_open_store(db)).import_call(payload)
+        call = parse_transcript(payload, blob_hash=document_hash)
+        store = TranscriptStore(_open_store(db))
+        if document_bytes is not None:
+            try:
+                existing = store.get_call(call.id)
+            except KeyError:
+                existing = None
+            if existing is not None and existing.blob_hash != call.blob_hash:
+                raise TranscriptConflictError(
+                    call.id, existing.blob_hash, call.blob_hash
+                )
+            blob_path = root if root is not None else _blob_root(None)
+            try:
+                blob_store = LocalBlobStore(blob_path)
+            except OSError as exc:
+                raise TranscriptDocumentError(
+                    f"--blob-root is not a usable directory: {exc}"
+                ) from exc
+            try:
+                blob_store.put(document_bytes)
+            except OSError as exc:
+                raise TranscriptDocumentError(
+                    f"--blob-root could not store the document: {exc}"
+                ) from exc
+        call = store.import_call(payload, blob_hash=document_hash)
+    except (TranscriptDocumentError, TranscriptConflictError) as exc:
+        typer.echo(f"error [transcript]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     except (json.JSONDecodeError, TranscriptError) as exc:
         typer.echo(f"error [transcript]: {exc}", err=True)
         raise typer.Exit(code=1) from exc
