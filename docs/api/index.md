@@ -50,6 +50,8 @@ module that is present in the tree but missing here.
 
 ::: janus.analysis.panel_features
 
+::: janus.analysis.pricing
+
 ::: janus.analysis.regime
 
 ::: janus.analysis.regime_eval
