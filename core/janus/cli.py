@@ -120,6 +120,7 @@ from .analysis.macro_betas import (
 )
 from .analysis.options import (
     DEFAULT_MAX_AGE_HOURS,
+    MAX_MAX_AGE_HOURS,
     InsufficientData,
     OptionsError,
     _mid,
@@ -7221,9 +7222,14 @@ def options_implied(
     stamp = _as_of_option(as_of)
     if max_age_hours < 0:
         raise typer.BadParameter("--max-age-hours must be >= 0")
-    observations = _open_store(db).query_observations_as_of(
-        entity, stamp, kind=ObservationKind.option_chain
-    )
+    if max_age_hours > MAX_MAX_AGE_HOURS:
+        raise typer.BadParameter(
+            f"--max-age-hours must be <= {MAX_MAX_AGE_HOURS}"
+        )
+    with closing(_open_existing_store(db)) as store:
+        observations = store.query_observations_as_of(
+            entity, stamp, kind=ObservationKind.option_chain
+        )
     try:
         snapshot = select_snapshot(observations, stamp, max_age_hours)
         result = implied_features(snapshot)
@@ -7283,13 +7289,18 @@ def options_greeks(
     stamp = _as_of_option(as_of)
     if max_age_hours < 0:
         raise typer.BadParameter("--max-age-hours must be >= 0")
+    if max_age_hours > MAX_MAX_AGE_HOURS:
+        raise typer.BadParameter(
+            f"--max-age-hours must be <= {MAX_MAX_AGE_HOURS}"
+        )
     if not math.isfinite(rate):
         raise typer.BadParameter("--rate must be finite")
     if not math.isfinite(dividend_yield):
         raise typer.BadParameter("--dividend-yield must be finite")
-    observations = _open_store(db).query_observations_as_of(
-        entity, stamp, kind=ObservationKind.option_chain
-    )
+    with closing(_open_existing_store(db)) as store:
+        observations = store.query_observations_as_of(
+            entity, stamp, kind=ObservationKind.option_chain
+        )
     try:
         snapshot = select_snapshot(observations, stamp, max_age_hours)
         spot, expiries = parse_snapshot(snapshot, validate_implied_vol=False)

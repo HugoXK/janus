@@ -23,7 +23,13 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from janus.analysis.options import DEFAULT_MAX_AGE_HOURS, InsufficientData, select_snapshot
+from janus.analysis.options import (
+    DEFAULT_MAX_AGE_HOURS,
+    MAX_MAX_AGE_HOURS,
+    InsufficientData,
+    OptionsError,
+    select_snapshot,
+)
 from janus.analysis import options as options_module
 from janus.cli import app
 from janus.contracts import SCHEMA_VERSION, check_schema
@@ -396,6 +402,16 @@ def test_insufficient_data_keeps_the_typed_message() -> None:
         select_snapshot([], datetime(2026, 2, 15, tzinfo=timezone.utc))
 
 
+def test_select_snapshot_rejects_unbounded_max_age_as_typed_error() -> None:
+    chain = _chain("options:ACME:early", "2026-02-13T21:00:00+00:00")
+    with pytest.raises(OptionsError, match="max_age_hours"):
+        select_snapshot(
+            [chain],
+            datetime(2026, 2, 15, tzinfo=timezone.utc),
+            MAX_MAX_AGE_HOURS + 1,
+        )
+
+
 # Solved IV and greeks ------------------------------------------------------
 
 CALL_MID = 10.450583572185565
@@ -640,7 +656,13 @@ def test_greeks_fail_closed_exit_3_without_json(
 
 
 @pytest.mark.parametrize(
-    ("flag", "value"), [("--rate", "nan"), ("--dividend-yield", "inf"), ("--max-age-hours", "-1")]
+    ("flag", "value"),
+    [
+        ("--rate", "nan"),
+        ("--dividend-yield", "inf"),
+        ("--max-age-hours", "-1"),
+        ("--max-age-hours", str(MAX_MAX_AGE_HOURS + 1)),
+    ],
 )
 def test_greeks_invalid_flags_exit_2_naming_flag(
     tmp_path: Path, flag: str, value: str
@@ -653,3 +675,39 @@ def test_greeks_invalid_flags_exit_2_naming_flag(
 
     assert result.exit_code == 2
     assert flag in _plain(result.stderr)
+
+
+@pytest.mark.parametrize("command", ["implied", "greeks"])
+def test_read_commands_refuse_missing_store_without_creating_it(
+    tmp_path: Path, command: str
+) -> None:
+    db = tmp_path / "missing.db"
+    result = runner.invoke(
+        app,
+        [
+            "options",
+            command,
+            "--entity",
+            "ACME",
+            "--as-of",
+            PACK,
+            "--db",
+            str(db),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "store_unavailable" in result.output and "no store at" in result.output
+    assert "Traceback" not in result.output
+    assert not db.exists()
+
+
+def test_implied_huge_max_age_exits_2_without_traceback(tmp_path: Path) -> None:
+    result = _implied(
+        _db(tmp_path), PACK, "--max-age-hours", str(MAX_MAX_AGE_HOURS + 1)
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "Traceback" not in result.output
+    assert "--max-age-hours" in _plain(result.stderr)

@@ -136,14 +136,15 @@ document's source.
 
 `janus options greeks --entity ID --as-of T [--max-age-hours 96] [--rate 0.0]
 [--dividend-yield 0.0] [--db PATH] [--json]` selects the newest chain at or
-before `T` and, for every contract, solves European Black-Scholes-Merton
-implied volatility from the mid. Text output prints delta and vega; `--json`
-carries delta, gamma, vega, theta and rho. It never reads the snapshot's
-`implied_vol`; text output is one line per contract with snapshot provenance.
-Crossed or missing quotes, no-arbitrage violations, solved IV above `3.0`, stale
-snapshots and expiries at or before `--as-of` exit `3`; invalid or non-finite
-`--rate`, `--dividend-yield` or negative `--max-age-hours` exit `2`;
-non-convergence exits `4`. `--json` emits the exact point-in-time payload.
+before `T` from an existing store opened read-only and, for every contract,
+solves European Black-Scholes-Merton implied volatility from the mid. Text output
+prints delta and vega; `--json` carries delta, gamma, vega, theta and rho. It
+never reads the snapshot's `implied_vol`; text output is one line per contract
+with snapshot provenance. Crossed or missing quotes, no-arbitrage violations,
+solved IV above `3.0`, stale snapshots and expiries at or before `--as-of` exit
+`3`; invalid or non-finite `--rate`, `--dividend-yield` or `--max-age-hours`
+outside its allowed range exit `2`; non-convergence exits `4`. `--json` emits the
+exact point-in-time payload.
 
 `janus short-interest import --input PATH --db PATH [--source NAME] [--json]`
 validates and stores one short-interest snapshot (id `short_interest:<entity>:<settlement_date>`,
