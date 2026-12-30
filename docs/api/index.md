@@ -64,6 +64,8 @@ module that is present in the tree but missing here.
 
 ::: janus.analysis.sentiment
 
+::: janus.analysis.short_interest
+
 ::: janus.api_schema
 
 ::: janus.brief.alert_job
@@ -125,6 +127,8 @@ module that is present in the tree but missing here.
 ::: janus.data.scheduler
 
 ::: janus.data.sec_edgar
+
+::: janus.data.short_interest_import
 
 ::: janus.data.sentiment_import
 

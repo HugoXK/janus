@@ -157,11 +157,127 @@ def test_naive_or_missing_published_at_raises_naming_the_field() -> None:
 
 
 def test_unknown_event_type_raises_a_typed_error_naming_it() -> None:
-    row = dict(EVENTS[0], event_type="litigation")
+    row = dict(EVENTS[0], event_type="dividend")
 
     with pytest.raises(UnknownEventType) as caught:
         normalize_event(row)
-    assert "litigation" in str(caught.value)
+    assert "dividend" in str(caught.value)
+
+
+def test_litigation_and_insider_events_emit_flags_and_provenance() -> None:
+    rows = [
+        {
+            "event_type": "litigation",
+            "entity_id": ENTITY,
+            "published_at": "2026-02-15T12:00:00Z",
+            "source_observation_id": "obs-litigation",
+            "payload": {"case": "patent"},
+        },
+        {
+            "event_type": "insider",
+            "entity_id": ENTITY,
+            "published_at": "2026-02-18T12:00:00Z",
+            "source_observation_id": "obs-insider",
+            "payload": {"role": "CFO"},
+        },
+    ]
+    report = compute_event_features(
+        rows, as_of=AS_OF, windows=DEFAULT_EVENT_WINDOWS_DAYS, entity_id=ENTITY
+    )
+
+    assert report.features == {
+        "event_litigation_30d": True,
+        "event_insider_30d": True,
+    }
+    assert report.provenance["event_litigation_30d"] == ["obs-litigation"]
+    assert report.provenance["event_insider_30d"] == ["obs-insider"]
+    assert normalize_event(rows[0]).event_type == "litigation"
+    assert normalize_event(rows[1]).event_type == "insider"
+
+
+def test_new_event_windows_follow_configuration_overrides() -> None:
+    settings = Settings(
+        data={"analysis": {"event_windows": {"litigation": 5, "insider": 7}}}
+    )
+    windows = load_event_windows(settings)
+    assert windows == {
+        "earnings": 30,
+        "guidance": 30,
+        "ma": 30,
+        "litigation": 5,
+        "insider": 7,
+    }
+
+    rows = [
+        {
+            "event_type": "litigation",
+            "entity_id": ENTITY,
+            "published_at": "2026-02-26T12:00:00Z",
+            "source_observation_id": "obs-litigation",
+        },
+        {
+            "event_type": "insider",
+            "entity_id": ENTITY,
+            "published_at": "2026-02-25T12:00:00Z",
+            "source_observation_id": "obs-insider",
+        },
+    ]
+    report = compute_event_features(rows, as_of=AS_OF, windows=windows, entity_id=ENTITY)
+    assert report.features == {"event_litigation_5d": True, "event_insider_7d": True}
+    assert report.provenance["event_litigation_5d"] == ["obs-litigation"]
+    assert report.provenance["event_insider_7d"] == ["obs-insider"]
+
+    stale = compute_event_features(
+        [dict(rows[0], published_at="2026-02-20T12:00:00Z")],
+        as_of=AS_OF,
+        windows=windows,
+        entity_id=ENTITY,
+    )
+    assert stale.features == {}
+
+
+def test_new_event_types_keep_point_in_time_and_provenance_rules() -> None:
+    base = {
+        "event_type": "litigation",
+        "entity_id": ENTITY,
+        "published_at": "2026-02-15T12:00:00Z",
+    }
+    naive = dict(base, published_at="2026-02-15T12:00:00")
+    with pytest.raises(EventTimeError, match="published_at"):
+        normalize_event(naive)
+    with pytest.raises(MissingProvenance, match="source_observation_id"):
+        normalize_event(base)
+
+    rows = [
+        dict(base, source_observation_id="obs-litigation"),
+        dict(
+            base,
+            event_type="insider",
+            published_at="2026-02-18T12:00:00Z",
+            source_observation_id="obs-insider",
+        ),
+    ]
+    first = compute_event_features(
+        rows, as_of=AS_OF, windows=DEFAULT_EVENT_WINDOWS_DAYS, entity_id=ENTITY
+    )
+    second = compute_event_features(
+        list(reversed(rows)),
+        as_of=AS_OF,
+        windows=DEFAULT_EVENT_WINDOWS_DAYS,
+        entity_id=ENTITY,
+    )
+    assert first.to_dict() == second.to_dict()
+    future = dict(
+        base, published_at="2026-03-05T12:00:00Z", source_observation_id="obs-future"
+    )
+    withheld = compute_event_features(
+        rows + [future],
+        as_of=AS_OF,
+        windows=DEFAULT_EVENT_WINDOWS_DAYS,
+        entity_id=ENTITY,
+    )
+    assert withheld.provenance["event_litigation_30d"] == ["obs-litigation"]
+    assert withheld.to_dict() == first.to_dict()
 
 
 def test_event_without_provenance_is_skipped_and_counted() -> None:

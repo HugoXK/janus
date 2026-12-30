@@ -98,11 +98,12 @@ qualifier. "Courtesy", "courtyard", "probation", "settlement cycle" and
 
 ## Event windows (v1)
 
-`core/janus/analysis/events.py` normalizes tagged earnings, guidance, and M&A
-events into one record (`event_type`, `entity_id`, `published_at`,
-`source_observation_id`, `payload`) with a stable `event_id`. Machine event types
-are `earnings`, `guidance`, and `ma`; `m&a` is accepted as an alias and
-normalized to `ma`. Litigation and insider events are outside this slice.
+`core/janus/analysis/events.py` normalizes tagged earnings, guidance, M&A,
+litigation, and insider events into one record (`event_type`, `entity_id`,
+`published_at`, `source_observation_id`, `payload`) with a stable `event_id`.
+Machine event types are `earnings`, `guidance`, `ma`, `litigation`, and
+`insider`; `m&a` is accepted as an alias and normalized to `ma`. Each type has
+a default 30-day window (`earnings`, `guidance`, `ma`, `litigation`, `insider`).
 
 An event is visible only when `published_at <= as_of`. A missing or naive
 `published_at` raises `EventTimeError` naming `published_at`; it is never
@@ -112,8 +113,9 @@ row with no `source_observation_id` is skipped and listed in
 `skipped_no_provenance`, never dropped silently.
 
 The feature vector carries `event_<type>_<window>d` flags, for example
-`event_earnings_30d`, and every flag lists the source observation ids that
-prove it. Window lengths come from configuration, not constants:
+`event_earnings_30d`, `event_litigation_30d`, or `event_insider_30d`, and every
+flag lists the source observation ids that prove it. Window lengths come from
+configuration, not constants:
 `[data.analysis.event_windows]` in `config.toml` (resolved by
 `load_event_windows`); a configured window changes both the flag name and its
 lookback.
@@ -734,8 +736,18 @@ even when tie-sharing rows are shuffled in the input.
   endpoints, no social scraping. The producer is offline and deterministic.
 - **Optionality:** the feature is opt-in; nothing in the forecast engine reads
   it in this slice.
-- **`short_interest` is not implemented:** no free source is wired, so it stays
-  an open item documented here rather than a nullable-but-fabricated column.
+- **`short_interest` (delivered offline):** `janus short-interest import`
+  validates and stores one local snapshot (`short_interest:<entity>:<settlement_date>`,
+  canonical `sha256:` raw hash), and `janus short-interest features --entity ID
+  --as-of T` reads the newest stored row at or before the cut, ties broken by
+  observation id. A row older than `--max-age-days` (default 30) against
+  `as_of` is a stale error (exit 3), never a silent filter. The payload carries
+  `short_interest_pct = short_interest_shares / float_shares` as a decimal and
+  `days_to_cover` exactly as stored; the read opens an existing store
+  read-only (a missing `--db` exits 1 and creates no file), and missing data,
+  staleness and undecodable or out-of-range rows fail closed (exit 3). No
+  live, paid or free source is wired: this is an offline import and read
+  surface only, and no forecast engine reads it yet.
 - No return promises and no execution path; this module only scores rows that
   are already on disk.
 

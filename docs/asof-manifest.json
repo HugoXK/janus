@@ -539,6 +539,12 @@
   "share verify": {
     "time_free": "Verify a signed share envelope against the request it claims to approve \u2014 the share workflow is present-state and each signed bundle carries its own snapshot"
   },
+  "short-interest features": {
+    "as_of": "--as-of"
+  },
+  "short-interest import": {
+    "time_free": "Validate and store one local short-interest snapshot \u2014 it validates and stores one offline snapshot rather than selecting a view"
+  },
   "snapshot": {
     "as_of": "--as-of"
   },

@@ -104,6 +104,7 @@ into the read models:
 | `janus sources poll-run` | One pass over the sources `poll-plan` marks due | `docs/INGESTION.md` |
 | `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
 | `janus options import` | One validated, point-in-time option-chain snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
+| `janus short-interest import` | One validated, point-in-time short-interest snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
 | `janus transcript import` | One validated transcript, optionally with its original document stored in the blob store | `docs/TRANSCRIPTS.md` |
 | `janus sentiment import` | One validated batch of sentiment observations from a local JSON list | `docs/ANALYSIS.md` |
 | `janus sentiment features` | Scores local `--input` or stored `--db`/`--entity` sentiment rows at `--as-of`; writes nothing | `docs/ANALYSIS.md` |
@@ -136,13 +137,23 @@ document's source.
 `janus options greeks --entity ID --as-of T [--max-age-hours 96] [--rate 0.0]
 [--dividend-yield 0.0] [--db PATH] [--json]` selects the newest chain at or
 before `T` and, for every contract, solves European Black-Scholes-Merton
-implied volatility from the mid and prints delta, gamma, vega, theta and rho.
-It never reads the snapshot's `implied_vol`; text output is one line per
-contract with snapshot provenance. Crossed or missing quotes, no-arbitrage
-violations, solved IV above `3.0`, stale snapshots and expiries at or before
-`--as-of` exit `3`; invalid or non-finite `--rate`, `--dividend-yield` or
-negative `--max-age-hours` exit `2`; non-convergence exits `4`. `--json` emits
-the exact point-in-time payload.
+implied volatility from the mid. Text output prints delta and vega; `--json`
+carries delta, gamma, vega, theta and rho. It never reads the snapshot's
+`implied_vol`; text output is one line per contract with snapshot provenance.
+Crossed or missing quotes, no-arbitrage violations, solved IV above `3.0`, stale
+snapshots and expiries at or before `--as-of` exit `3`; invalid or non-finite
+`--rate`, `--dividend-yield` or negative `--max-age-hours` exit `2`;
+non-convergence exits `4`. `--json` emits the exact point-in-time payload.
+
+`janus short-interest import --input PATH --db PATH [--source NAME] [--json]`
+validates and stores one short-interest snapshot (id `short_interest:<entity>:<settlement_date>`,
+canonical `sha256:` raw hash); re-import is idempotent and differing content
+for an existing id is refused (exit `2`). Invalid input exits `2` naming the field.
+
+`janus short-interest features --entity ID --as-of T --db PATH [--max-age-days 30] [--json]`
+reads the newest stored row at or before `--as-of` (ties by observation id)
+from an existing store opened read-only, and emits the documented JSON payload.
+Missing data, staleness and bad rows fail closed (exit `3`); a missing `--db` exits `1`.
 
 `janus transcript import SOURCE --db PATH [--document PATH] [--blob-root PATH]
 [--json]` stores one parsed transcript; with `--document` it also stores the

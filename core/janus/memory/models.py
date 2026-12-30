@@ -51,6 +51,7 @@ class ObservationKind(str, Enum):
     filing = "filing"
     sentiment = "sentiment"
     option_chain = "option_chain"
+    short_interest = "short_interest"
 
 
 class ThesisStatus(str, Enum):
