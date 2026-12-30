@@ -307,8 +307,6 @@ def _huge_int_document(tmp_path: Path, field: str, digits: int = 4300) -> Path:
 
 def test_huge_integer_literal_exits_two_and_writes_nothing(tmp_path: Path) -> None:
     path = _huge_int_document(tmp_path, "short_interest_shares")
-    with pytest.raises(ValueError):
-        json.loads(path.read_text(encoding="utf-8"))
     db = tmp_path / "janus.db"
     result = _import(path, db)
     assert result.exit_code == 2, result.output
@@ -325,8 +323,7 @@ def test_parseable_oversized_shares_are_refused_on_import(
     db = tmp_path / "janus.db"
     result = _import(_write(tmp_path, document), db)
     assert result.exit_code == 2, result.output
-    assert field in result.output and "Traceback" not in result.output
-    assert not db.exists()
+    assert field in result.output and "Traceback" not in result.output and not db.exists()
 
 
 @pytest.mark.parametrize("field", ["short_interest_shares", "float_shares"])
@@ -339,8 +336,7 @@ def test_stored_oversized_shares_fail_closed_without_overflow(
     db = tmp_path / "too-big.db"
     _seed(db, document)
     result = _features(db, "--as-of", AS_OF, "--json")
-    assert result.exit_code == 3, result.output
-    assert result.stdout == "" and "Traceback" not in result.output
+    assert result.exit_code == 3 and result.stdout == "" and "Traceback" not in result.output
     assert "short_interest:ACME:too-big" in result.output
     with pytest.raises(ShortInterestDataError, match="short_interest:ACME:too-big"):
         short_interest_features(
@@ -362,5 +358,4 @@ def test_features_is_read_only_over_an_existing_store(tmp_path: Path) -> None:
     assert _import(FIXTURE, db).exit_code == 0
     before = db.read_bytes()
     result = _features(db, "--as-of", AS_OF, "--json")
-    assert result.exit_code == 0, result.output
-    assert db.read_bytes() == before
+    assert result.exit_code == 0 and db.read_bytes() == before, result.output

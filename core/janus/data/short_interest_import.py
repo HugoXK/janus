@@ -17,8 +17,6 @@ class ShortInterestImportError(ValueError):
     """The input document is not a valid short-interest snapshot."""
 
 
-# Shares must fit a signed 64-bit integer so a stored row can always be
-# converted to a finite float ratio (shares / float_shares) on read.
 MAX_SHORT_INTEREST_SHARES = (1 << 63) - 1
 
 
