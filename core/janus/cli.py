@@ -138,6 +138,7 @@ from .analysis.pricing import (
 from .data.options_import import OptionImportError, load_option_chain
 from .analysis.short_interest import (
     DEFAULT_MAX_AGE_DAYS as SHORT_INTEREST_MAX_AGE_DAYS,
+    MAX_AGE_DAYS_LIMIT as SHORT_INTEREST_MAX_AGE_DAYS_LIMIT,
     ShortInterestError,
     ShortInterestInsufficient,
     short_interest_features,
@@ -7572,8 +7573,11 @@ def short_interest_features_cmd(
     """Read the newest stored short-interest snapshot at or before --as-of."""
 
     stamp = _as_of_option(as_of)
-    if max_age_days < 0:
-        raise typer.BadParameter("--max-age-days must be >= 0")
+    if not 0 <= max_age_days <= SHORT_INTEREST_MAX_AGE_DAYS_LIMIT:
+        raise typer.BadParameter(
+            "--max-age-days must be between 0 and "
+            f"{SHORT_INTEREST_MAX_AGE_DAYS_LIMIT}"
+        )
     with closing(_open_existing_store(db)) as store:
         observations = store.query_observations_as_of(
             entity, stamp, kind=ObservationKind.short_interest

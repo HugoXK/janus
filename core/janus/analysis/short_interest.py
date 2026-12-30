@@ -17,6 +17,7 @@ from ..data.short_interest_import import MAX_SHORT_INTEREST_SHARES
 from ..memory.models import Observation, ObservationKind
 
 DEFAULT_MAX_AGE_DAYS = 30
+MAX_AGE_DAYS_LIMIT = timedelta.max.days
 
 
 class ShortInterestError(RuntimeError):
@@ -96,8 +97,14 @@ def short_interest_features(
 
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
-    if isinstance(max_age_days, bool) or not isinstance(max_age_days, int) or max_age_days < 0:
-        raise ValueError("max_age_days must be an integer >= 0")
+    if (
+        isinstance(max_age_days, bool)
+        or not isinstance(max_age_days, int)
+        or not 0 <= max_age_days <= MAX_AGE_DAYS_LIMIT
+    ):
+        raise ValueError(
+            f"max_age_days must be an integer between 0 and {MAX_AGE_DAYS_LIMIT}"
+        )
     rows = [
         observation
         for observation in observations

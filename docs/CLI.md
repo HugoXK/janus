@@ -154,6 +154,8 @@ for an existing id is refused (exit `2`). Invalid input exits `2` naming the fie
 reads the newest stored row at or before `--as-of` (ties by observation id)
 from an existing store opened read-only, and emits the documented JSON payload.
 Missing data, staleness and bad rows fail closed (exit `3`); a missing `--db` exits `1`.
+`--max-age-days` must be a non-negative integer that fits in a `timedelta`; an
+out-of-range flag exits `2`.
 
 `janus transcript import SOURCE --db PATH [--document PATH] [--blob-root PATH]
 [--json]` stores one parsed transcript; with `--document` it also stores the
