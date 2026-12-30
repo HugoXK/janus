@@ -98,11 +98,12 @@ qualifier. "Courtesy", "courtyard", "probation", "settlement cycle" and
 
 ## Event windows (v1)
 
-`core/janus/analysis/events.py` normalizes tagged earnings, guidance, and M&A
-events into one record (`event_type`, `entity_id`, `published_at`,
-`source_observation_id`, `payload`) with a stable `event_id`. Machine event types
-are `earnings`, `guidance`, and `ma`; `m&a` is accepted as an alias and
-normalized to `ma`. Litigation and insider events are outside this slice.
+`core/janus/analysis/events.py` normalizes tagged earnings, guidance, M&A,
+litigation, and insider events into one record (`event_type`, `entity_id`,
+`published_at`, `source_observation_id`, `payload`) with a stable `event_id`.
+Machine event types are `earnings`, `guidance`, `ma`, `litigation`, and
+`insider`; `m&a` is accepted as an alias and normalized to `ma`. Each type has
+a default 30-day window (`earnings`, `guidance`, `ma`, `litigation`, `insider`).
 
 An event is visible only when `published_at <= as_of`. A missing or naive
 `published_at` raises `EventTimeError` naming `published_at`; it is never
@@ -112,8 +113,9 @@ row with no `source_observation_id` is skipped and listed in
 `skipped_no_provenance`, never dropped silently.
 
 The feature vector carries `event_<type>_<window>d` flags, for example
-`event_earnings_30d`, and every flag lists the source observation ids that
-prove it. Window lengths come from configuration, not constants:
+`event_earnings_30d`, `event_litigation_30d`, or `event_insider_30d`, and every
+flag lists the source observation ids that prove it. Window lengths come from
+configuration, not constants:
 `[data.analysis.event_windows]` in `config.toml` (resolved by
 `load_event_windows`); a configured window changes both the flag name and its
 lookback.
