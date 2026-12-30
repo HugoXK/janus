@@ -34,6 +34,9 @@ from typing import Any, Iterable
 from ..memory.models import Observation, ObservationKind
 
 DEFAULT_MAX_AGE_HOURS = 96
+# ``timedelta`` holds at most 999,999,999 days; a larger hour count raises
+# OverflowError instead of answering the staleness question.
+MAX_MAX_AGE_HOURS = timedelta.max.days * 24 + 23
 MONEYNESS_TOLERANCE = 0.025
 MAX_IMPLIED_VOL = 3.0
 RIGHTS = ("call", "put")
@@ -189,6 +192,10 @@ def select_snapshot(
 
     if max_age_hours < 0:
         raise ValueError("max_age_hours must be >= 0")
+    if max_age_hours > MAX_MAX_AGE_HOURS:
+        raise OptionsError(
+            f"max_age_hours {max_age_hours} exceeds {MAX_MAX_AGE_HOURS}"
+        )
     chains = [
         observation
         for observation in observations
