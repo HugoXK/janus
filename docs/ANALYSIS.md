@@ -436,9 +436,31 @@ the default and the HMM stays an opt-in research field.
 
 ## Sector rotation
 
-`rrg_coordinates` is a **simplified** Relative Rotation Graph: RS ratio and RS
-momentum are normalized around 100, and the four quadrants are preserved. The
-exact JdK smoothing is not implemented; the API and tests make that explicit.
+`rrg_coordinates` computes RS ratio and RS momentum normalized around 100 from
+the raw relative-strength series and preserves the four quadrants. By default
+(`smoothing="none"`) the output is the unsmoothed coordinates, byte-identical
+to the original simplified RRG. The opt-in `smoothing="jdk"` mode applies the
+standard JdK presentation smoothing to both series before quadrant
+classification; any other value raises `SectorSmoothingError`.
+
+The raw series are:
+
+- `rs_ratio = 100 * rs / rolling_mean(rs, window)`, where `rs = sector_price /
+  benchmark_price` and the benchmark is forward-filled to the sector index.
+- `rs_momentum = 100 * rs_ratio / rs_ratio.shift(momentum_window)`.
+
+With `smoothing="jdk"`, each `rs_ratio` and `rs_momentum` series is replaced by
+a trailing 5-period weighted moving average with weights `1, 2, 3, 4, 5`
+(oldest to newest), normalized by `15`:
+
+`smoothed[t] = (1*x[t-4] + 2*x[t-3] + 3*x[t-2] + 4*x[t-1] + 5*x[t]) / 15`
+
+The window is trailing only: there is no look-ahead and no back-fill. A point
+is computed only when all five observations ending at that point are finite;
+otherwise it is `NaN`. `rrg_coordinates` still returns one row per sector
+carrying the latest point's `rs_ratio`, `rs_momentum`, and `quadrant`.
+`sector_snapshot` forwards `smoothing` and keeps its existing `fillna(100.0)`
+for the two RRG axes.
 
 | Quadrant | RS ratio | RS momentum | Reading |
 | --- | --- | --- | --- |
@@ -603,6 +625,35 @@ janus sentiment features --as-of 2026-02-24T00:00:00+00:00 \
   --input tests/fixtures/sentiment/items.json --json
 ```
 
+### Offline import and stored reads
+
+`janus sentiment import --entity ID --input PATH --db PATH [--source NAME] [--json]`
+reads a JSON list of objects with non-empty `source`, timezone-aware `published_at`,
+finite `score` in `[-1.0, 1.0]`, and a `credibility` tier (extra fields preserved),
+validating every row before writing anything. The row `source` stays in `value["source"]`;
+`--source` sets only top-level provenance (default `import`), never a missing row `source`.
+Invalid rows exit `2` naming the row index and field and write nothing.
+
+Each row becomes one `Observation(kind=sentiment)` with the row's `published_at`,
+import-time `observed_at`, the row fields in `value`, and content-addressed id
+`sentiment:<entity>:<sha256 hex of canonical row JSON>` over
+`json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False)` (UTF-8);
+`raw_hash` is `sha256:` plus that digest. Identical re-import leaves the row unchanged
+(including `observed_at`) without duplicating it; different content, even at the same
+`source`/`published_at` with another `score`, gets a distinct id and both survive.
+`--json` reports `entity_id`, `source`, `status`, `imported`, `unchanged`, sorted `ids`.
+
+`janus sentiment features --as-of T --db PATH --entity ID [--half-life-hours H] [--json]`
+reads all stored `sentiment` rows for the entity, applies the `published_at <= T` cut in
+memory (future rows count in `coverage.items_dropped_future`), rebuilds items from
+`value["source"]`, the observation's `published_at`, `value["score"]` and
+`value["credibility"]`, and returns byte-identical JSON to the equivalent `--input` list.
+`--db`/`--entity` are exclusive with `--input` and must be paired (exit `2`); a malformed
+stored `value` exits `2` naming the observation id. Store mode opens the database read-only
+(`mode=ro`) and writes nothing: a missing store, a foreign SQLite file or a store whose
+schema is behind this build exits `1` with `store_unavailable` and never creates or migrates
+a file.
+
 ### Point-in-time and decay
 
 Only rows with `published_at <= as_of` participate; a row published later is
@@ -612,7 +663,10 @@ row is validated: `published_at` is read on every row, and a row that does not
 participate cannot fail the replay because of a score or credibility tier that
 did not exist at `as_of`. Rows that do participate are still validated loudly.
 The `--input` loader applies that cut before it validates a row too, so a
-fixture and the same rows passed to the library produce the same score.
+fixture, the same rows passed to the library, and stored rows produce the same
+score. The store-backed read first requires every stored `value` to carry the
+four item fields (a missing one exits `2` naming the observation id) and then
+applies the cut before score/credibility validation.
 `published_at` and `as_of` must carry a timezone offset — a naive timestamp is
 rejected by field name on any row rather than guessed into UTC.
 
@@ -768,7 +822,7 @@ path.
   `agentdescent_tasks_invalid` exit 2; `dependency_missing` and
   `promotion_conflict` exit 1.
 
-## Attribution and the luck null (v1)
+## Attribution and the luck null (v2)
 
 `core/janus/review/attribution.py` replaces the heuristic split for the cases a
 review needs to argue about: which candidate deserves the credit when candidates
@@ -783,25 +837,30 @@ report is additive.
   coalition `S` explains (`corr^2` between the coalition's summed contributions
   and the outcome). Shares are these values normalised to sum to `1.0`; a
   negative share means the candidate worked against the outcome.
-- **Luck:** `attribute` returns `{"as_of", "shares", "luck": {"point", "lo",
-  "hi"}}`. The luck point is `1 - explained`, i.e. the part of the outcome the
-  evidence does not account for. The `lo`/`hi` band is the spread of a seeded
-  permutation null (default 200 draws) that destroys the evidence/outcome
-  pairing, applied symmetrically and clipped to `[0, 1]`; a pure-noise corpus
-  therefore reports `1.0` with its upper bound pinned there.
-- **Reproducing the band:** the payload is the three documented keys, so it does
-  not carry the seed. The default is `seed=0`; `lo`/`hi` for a given corpus are
-  reproducible only with that seed (the same inputs and seed are byte-identical,
-  a different seed moves the band). Recording the seed belongs to a future
-  payload version, not to this one.
+- **Luck:** `attribute` returns `{"payload_version": 2, "as_of", "shares",
+  "luck": {"point", "lo", "hi", "seed", "draws", "alpha"}}`. The luck point is
+  `1 - explained`, i.e. the part of the outcome the evidence does not account
+  for. The `lo`/`hi` band is the spread of a seeded permutation null (default
+  200 draws) that destroys the evidence/outcome pairing, applied symmetrically
+  and clipped to `[0, 1]`; a pure-noise corpus therefore reports `1.0` with its
+  upper bound pinned there.
+- **Reproducing the band:** the v2 payload echoes `seed`, `draws` and `alpha`
+  inside `luck`, so a saved report carries the parameters that determine its
+  band. The defaults are `seed=0`, `draws=200` and `alpha=0.05`; the same inputs
+  and parameters are byte-identical, and changing only `seed` leaves the shares
+  unchanged but moves the band. The three-key v1 payload is replaced; there is
+  no compatibility flag.
 - **Point in time:** `as_of` is required, tz-aware, and part of the payload; the
-  same `as_of`, seed and inputs produce byte-identical JSON — within a process
-  and across processes, because a coalition's `frozenset` order is sorted before
-  it is summed.
+  same `as_of`, parameters and inputs produce byte-identical JSON — within a
+  process and across processes, because a coalition's `frozenset` order is
+  sorted before it is summed.
 - **Failure states:** no observations, fewer than two candidates, a candidate
-  with no observations, a non-finite contribution, a naive `as_of`, or a game
-  whose values are all zero raise `AttributionError` naming the candidate or
-  field. No path returns a zero-filled split.
+  with no observations, a non-finite contribution, a naive `as_of`, an invalid
+  `seed` (must be an integer; `bool` rejected), an invalid `draws` (must be a
+  positive integer; `bool` rejected), an invalid `alpha` (must be a finite
+  number strictly between 0 and 1; `bool` rejected), or a game whose values are
+  all zero raise `AttributionError` naming the candidate or field. No path
+  returns a zero-filled split.
 - **Approximation:** Shapley is exact *for the game it is given*. The game is
   that candidates contribute additively to the outcome; correlated candidates
   break that assumption, so the shares are an attribution of the linear signal,

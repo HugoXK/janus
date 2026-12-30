@@ -138,6 +138,13 @@ this shape, the id, and the `sha256:` raw hash before writing; the same
 snapshot is idempotent and differing content for an existing id is refused
 without a write. `docs/ANALYSIS.md` defines the as-of read.
 
+A `sentiment` observation stores one imported row in `value` (`source`, `published_at`,
+`score`, `credibility`, and extra fields). Its id is `sentiment:<entity>:<sha256 hex of
+canonical row JSON>`, `source` is import provenance (default `import`), `published_at`
+is the row timestamp, `observed_at` is import time, and `raw_hash` is `sha256:` plus that
+digest. Identical content re-imports unchanged; different content gets a new id.
+`docs/ANALYSIS.md` defines import and read.
+
 ### `thesis`
 
 A belief with explicit assumptions, catalysts, risks, and falsifiers. A thesis

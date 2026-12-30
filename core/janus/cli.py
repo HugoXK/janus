@@ -126,6 +126,10 @@ from .analysis.short_interest import (
     short_interest_features,
 )
 from .data.short_interest_import import ShortInterestImportError, load_short_interest
+from .data.sentiment_import import (
+    DEFAULT_IMPORT_SOURCE, SentimentImportError, load_sentiment_observations,
+    load_stored_sentiment_items, store_sentiment_observations,
+)
 from .analysis.sentiment import (
     DEFAULT_HALF_LIFE_HOURS as SENTIMENT_HALF_LIFE_HOURS,
     SentimentInputError,
@@ -7100,12 +7104,43 @@ def options_import(
     typer.echo(f"{status} {observation.id}")
 
 
+@sentiment_app.command("import")
+def sentiment_import_cmd(
+    entity: str = typer.Option(..., "--entity", help="Entity id"),
+    input_path: Path = typer.Option(
+        ..., "--input", exists=True, dir_okay=False, readable=True,
+        help="Local JSON list of sentiment items"),
+    db: str = typer.Option(..., "--db", help="SQLite path"),
+    source: str = typer.Option(DEFAULT_IMPORT_SOURCE, "--source", help="Observation provenance"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Validate and store one local JSON list of sentiment rows."""
+
+    try:
+        observations = load_sentiment_observations(input_path, entity_id=entity, source=source)
+        with closing(_open_store(db)) as store:
+            imported, unchanged = store_sentiment_observations(store, observations)
+    except SentimentImportError as exc:
+        typer.echo(f"error [sentiment-import]: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    payload = {"entity_id": entity, "source": source,
+               "status": "imported" if imported else "unchanged",
+               "imported": imported, "unchanged": unchanged,
+               "ids": sorted(observation.id for observation in observations)}
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(f"{payload['status']} {len(observations)} sentiment row(s) for {entity} "
+                   f"({imported} new, {unchanged} unchanged)")
+
+
 @sentiment_app.command("features")
 def sentiment_features_cmd(
     as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp"),
-    input_path: Path = typer.Option(
-        ..., "--input", help="Local JSON list of sentiment items"
-    ),
+    input_path: Optional[Path] = typer.Option(
+        None, "--input", help="Local JSON list of sentiment items"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path for stored rows"),
+    entity: Optional[str] = typer.Option(None, "--entity", help="Entity id for stored rows"),
     half_life_hours: float = typer.Option(
         SENTIMENT_HALF_LIFE_HOURS,
         "--half-life-hours",
@@ -7113,14 +7148,27 @@ def sentiment_features_cmd(
     ),
     as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
 ) -> None:
-    """Score local sentiment rows published at or before --as-of."""
+    """Score local or stored sentiment rows published at or before --as-of."""
 
     stamp = _as_of_option(as_of)
+    if input_path is not None and (db is not None or entity is not None):
+        raise typer.BadParameter("--input is mutually exclusive with --db/--entity")
+    if input_path is None and (db is None) != (entity is None):
+        missing = "--entity" if entity is None else "--db"
+        raise typer.BadParameter(f"--db and --entity must be used together; missing {missing}")
+    if input_path is None and db is None:
+        raise typer.BadParameter("pass either --input or both --db and --entity")
     try:
         # Loading is part of reading the input: a malformed fixture is a usage
         # error (exit 2), not an escaping traceback. The loader takes the
         # --as-of cut, so a future row cannot fail on a field that postdates it.
-        items = load_sentiment_items(input_path, as_of=stamp)
+        if input_path is not None:
+            items = load_sentiment_items(input_path, as_of=stamp)
+        else:
+            if db is None or entity is None:
+                raise typer.BadParameter("--db and --entity must be used together")
+            with closing(_open_existing_store(db)) as store:
+                items = load_stored_sentiment_items(store, entity, as_of=stamp)
         result = sentiment_features(items, as_of=stamp, half_life_hours=half_life_hours)
     except FileNotFoundError as exc:
         raise typer.BadParameter(f"--input: no such file: {input_path}") from exc

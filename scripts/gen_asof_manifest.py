@@ -72,7 +72,7 @@ WHY = {
     "fx": "it records or resolves a published rate at the caller's instant rather than selecting a view",
     "eval": "evaluation reads the dataset it is handed; the cut belongs to the caller",
     "options": "it computes from explicit inputs rather than from a store view",
-    "sentiment": "it scores supplied text rather than reading a view",
+    "sentiment": "it imports supplied rows or scores supplied text rather than selecting a stored view",
     "short-interest": "it validates and stores one offline snapshot rather than selecting a view",
     "factors": "it takes its window from explicit arguments",
     "events": "it resolves supplied identifiers against stored records rather than selecting a view",

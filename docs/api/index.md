@@ -128,6 +128,8 @@ module that is present in the tree but missing here.
 
 ::: janus.data.short_interest_import
 
+::: janus.data.sentiment_import
+
 ::: janus.data.tiingo
 
 ::: janus.data.transcripts
