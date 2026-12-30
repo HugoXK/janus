@@ -339,6 +339,12 @@ def _strict_time(value: datetime | str) -> datetime:
     return stamp.astimezone(timezone.utc)
 
 
+class RegimeMapError(ValueError):
+    """A caller-supplied regime map is malformed or names an unknown prediction."""
+
+    code = "invalid_regime_map"
+
+
 class TemporalVisibilityError(ValueError):
     """A read named a cut before the evidence it would hand back.
 
@@ -2001,6 +2007,60 @@ class JanusService:
             ),
             "computed",
         )
+
+    def calibration_drift_report(
+        self,
+        as_of: str | datetime,
+        *,
+        window_days: int = 30,
+        baseline_days: int = 90,
+        min_samples: int = 20,
+        thresholds: Optional[dict[str, float]] = None,
+        regime_map: Optional[dict[str, str]] = None,
+        serve_text: bool = True,
+    ) -> dict[str, Any]:
+        """Return ``DriftReport.to_dict()`` plus provenance unless ``serve_text`` is false."""
+        self.require_read("janus_calibration_drift")
+        from ..forecast.drift import build_drift_report
+
+        stamp = _strict_time(as_of)
+        resolver: Optional[Callable[[Any], Optional[str]]] = None
+        if regime_map is not None:
+            if not isinstance(regime_map, dict):
+                raise RegimeMapError(
+                    "regime_map must be an object mapping prediction ids to labels"
+                )
+            known = {prediction.id for prediction, _ in self.store.settled_predictions()}
+            normalized: dict[str, str] = {}
+            for key, value in regime_map.items():
+                if not isinstance(key, str) or not key.strip():
+                    raise RegimeMapError("regime_map keys must be prediction ids")
+                if not isinstance(value, str) or not value.strip():
+                    raise RegimeMapError(
+                        f"regime_map[{key!r}] must be a non-empty string"
+                    )
+                if key not in known:
+                    raise RegimeMapError(
+                        f"regime_map references unknown prediction id: {key}"
+                    )
+                normalized[key] = value.strip()
+
+            def _lookup(prediction: Any) -> Optional[str]:
+                return normalized.get(prediction.id)
+
+            resolver = _lookup
+
+        points, skipped = self._drift_points(stamp, resolver)
+        payload = build_drift_report(
+            points,
+            as_of=stamp,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            thresholds=thresholds,
+            skipped_non_probabilistic=skipped,
+        ).to_dict()
+        return serve(payload, "computed") if serve_text else payload
 
     def _drift_points(
         self,

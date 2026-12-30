@@ -22,7 +22,7 @@ research loop. Run `janus --help` for the full surface and
 | --- | --- | --- |
 | `janus thesis` | Lifecycle transitions of a thesis, cited and reversible | `docs/THESIS_LIFECYCLE.md` |
 | `janus forecast` | Prediction rows, settlement, calibration-weighted combination | `docs/FORECASTING.md` |
-| `janus review` | Debriefs, calibration report, the per-decision audit bundle | `docs/DATA_MODEL.md` |
+| `janus review` | Debriefs, calibration report and drift alerts, the per-decision audit bundle | `docs/DATA_MODEL.md` |
 | `janus persona` | Stored personas, calibration tournaments, and held-out evolution | `docs/CALIBRATION_DRIFT.md` |
 | `janus features` | Feature catalog, materialised vectors, drift SLO gates | `docs/DATA_MODEL.md` |
 | `janus beliefbench` | The BeliefBench baseline arms and their manifest | `docs/BELIEFBENCH.md` |
@@ -39,6 +39,16 @@ cut now). Each sentence carries its stored fact citation, the output names the
 cut, and a prediction or review newer than the cut is refused with the cut
 named. JSON emits `prediction_id`, `review_id`, `as_of`, and `sentences`
 (`text` + `citations`).
+
+## Calibration drift
+
+`janus review drift --as-of <ISO> [--db PATH] [--window-days N]
+[--baseline-days N] [--min-samples N] [--threshold METRIC=VALUE]...
+[--regime-map FILE] [--json]` requires a timezone-aware cut. `--threshold`
+repeats for `brier`/`log_loss`/`ece`; `--regime-map` reads
+`{prediction_id: regime}` for settled rows and refuses unknown ids by name;
+`--json` prints `DriftReport.to_dict()`. Exit `2` is malformed input, exit `3`
+is `InsufficientHistory`, alerts exit `0`. See `docs/CALIBRATION_DRIFT.md`.
 
 ## Persona evolution
 
@@ -253,6 +263,8 @@ surface, so its shape is stable and pinned by tests rather than by memory:
 - `janus review calibration --json` — the calibration report plus a top-level
   `"as_of"` naming the cut (an ISO-8601 UTC stamp ending in `Z`); every other
   key is unchanged from the uncut report;
+- `janus review drift --json` — `DriftReport.to_dict()` with `status`,
+  `as_of`, windows, thresholds, slices, alerts, counts, and `digest`;
 - `janus review narrate --json` — `{"prediction_id", "review_id", "as_of",
   "sentences": [{"text", "citations"}]}`;
 - `janus review audit --json` — one bundle with six components and digests
@@ -325,6 +337,7 @@ janus review debrief pr-demo --features '{"close": 104}' \
 # 4. Calibration and the offline-auditable artifact.
 janus review narrate pr-demo --as-of 2026-03-02T00:00:00+00:00 --json
 janus review calibration --json
+janus review drift --as-of 2026-03-02T00:00:00+00:00 --json
 janus review audit --decision pr-demo --as-of 2026-03-02T00:00:00+00:00 --json
 
 # 5. The feature catalog and the evaluation arm.
@@ -342,8 +355,8 @@ disk.
 | --- | --- | --- |
 | 0 | success, including an empty result | `janus features --json` on an empty store |
 | 1 | a row the command needs is missing | `janus features history --entity-id X --name y --as-of …` |
-| 2 | bad input, rejected before anything is written | `--as-of yesterday`, unknown `--status`, `janus review audit --decision nope` |
-| 3 | a typed refusal from the data | stale catalog entry under `--require-fresh`, a breached drift policy |
+| 2 | bad input, rejected before anything is written | `--as-of yesterday`, unknown `--status`, `janus review audit --decision nope`, an invalid `--regime-map` |
+| 3 | a typed refusal from the data | stale catalog entry under `--require-fresh`, a breached drift policy, `janus review drift` with insufficient history |
 
 Data and state errors are one line on stderr with no traceback. Usage errors
 (`--as-of yesterday`, a missing required option) exit 2 through Typer's own

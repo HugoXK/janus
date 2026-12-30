@@ -62,7 +62,21 @@ Report status: `degraded` if any alert fires, else `partial` if any slice is
 - Probabilistic forecasts need a stored `probability` and a settled `score`;
   quantile-only settlements are skipped and counted in
   `skipped_non_probabilistic`.
-- Engine only: the `janus review drift` CLI and its MCP tool land with S2.
+## CLI and MCP
+
+`janus review drift --as-of <ISO> [--db PATH] [--window-days 30]
+[--baseline-days 90] [--min-samples 20] [--threshold METRIC=VALUE]...
+[--regime-map FILE] [--json]` requires a timezone-aware cut, reports four
+slice kinds, and prints `DriftReport.to_dict()` on `--json` (human output:
+`status`, `as_of`, alerts, `digest`). `--threshold` repeats for `brier`,
+`log_loss`, and `ece`; `--regime-map` reads `{prediction_id: regime}` for
+settled predictions, refuses unknown ids by name, and counts unmapped rows in
+`missing_regime` (no map keeps `caller-supplied` and omits regime slices).
+Exit `0` for `stable`/`partial`/`degraded`, `2` for malformed options or an
+invalid map, `3` for `InsufficientHistory` with the shortfall on stderr.
+MCP `janus_calibration_drift` mirrors the options, requires `as_of`, returns
+the report plus `provenance: computed`, and refuses a bad map with
+`invalid_regime_map`.
 
 ## Limitations
 

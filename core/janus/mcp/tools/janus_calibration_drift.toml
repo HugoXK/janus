@@ -1,0 +1,5 @@
+name = "janus_calibration_drift"
+scope = "read"
+as_of = "required"
+description = "Recent-vs-baseline calibration drift report with slice alerts and digest"
+order = 30

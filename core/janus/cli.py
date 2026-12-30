@@ -15,7 +15,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal, Optional, Sequence, cast
+from typing import Any, Literal, NoReturn, Optional, Sequence, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -4675,6 +4675,115 @@ def review_calibration(
         f"ece={payload.get('ece')} log_loss={payload.get('log_loss')}"
     )
     typer.echo(f"as_of={payload['as_of']}")
+
+
+@review_app.command("drift")
+def review_drift(
+    as_of: str = typer.Option(
+        ...,
+        "--as-of",
+        help="Point-in-time timestamp (timezone-aware)",
+        callback=_as_of_callback,
+    ),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite path"),
+    window_days: int = typer.Option(30, "--window-days", help="Recent window in days"),
+    baseline_days: int = typer.Option(
+        90, "--baseline-days", help="Baseline window in days before recent"
+    ),
+    min_samples: int = typer.Option(
+        20, "--min-samples", help="Minimum settled samples per window"
+    ),
+    thresholds: list[str] = typer.Option(
+        [], "--threshold", help="METRIC=VALUE override; repeatable"
+    ),
+    regime_map: Optional[Path] = typer.Option(
+        None, "--regime-map", help="JSON file mapping prediction ids to regime labels"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON"),
+) -> None:
+    """Compare recent and baseline calibration drift at an explicit cut."""
+
+    from .forecast.drift import METRICS, DriftError, InsufficientHistory
+    from .mcp.service import RegimeMapError
+
+    def _drift_error(message: str) -> NoReturn:
+        typer.echo(f"error [review drift]: {message}", err=True)
+        raise typer.Exit(code=2)
+
+    stamp = _as_of_option(as_of)
+    if window_days < 1:
+        _drift_error("--window-days must be positive")
+    if baseline_days < 1:
+        _drift_error("--baseline-days must be positive")
+    if min_samples < 1:
+        _drift_error("--min-samples must be positive")
+
+    configured: dict[str, float] = {}
+    for raw in thresholds:
+        metric, sep, text = raw.partition("=")
+        metric = metric.strip()
+        if not sep or not metric or not text.strip():
+            _drift_error(f"--threshold expects METRIC=VALUE, got {raw!r}")
+        if metric not in METRICS:
+            _drift_error(
+                f"--threshold: unknown metric {metric!r}; expected one of brier, log_loss, ece"
+            )
+        try:
+            value = float(text)
+        except ValueError:
+            _drift_error(f"--threshold {metric}: value must be a finite non-negative number")
+        if not math.isfinite(value) or value < 0.0:
+            _drift_error(f"--threshold {metric}: value must be a finite non-negative number")
+        configured[metric] = value
+
+    supplied_map: Optional[dict[str, str]] = None
+    if regime_map is not None:
+        try:
+            raw_map = regime_map.read_text(encoding="utf-8")
+        except OSError as exc:
+            _drift_error(f"--regime-map: cannot read {regime_map}: {exc}")
+        try:
+            parsed = json.loads(raw_map, parse_constant=_reject_constant)
+        except (json.JSONDecodeError, ValueError) as exc:
+            _drift_error(f"--regime-map: invalid JSON: {exc}")
+        if not isinstance(parsed, dict):
+            _drift_error("--regime-map must be a JSON object {prediction_id: regime}")
+        supplied_map = parsed
+
+    try:
+        payload = _service(db).calibration_drift_report(
+            stamp,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            thresholds=configured,
+            regime_map=supplied_map,
+            serve_text=False,
+        )
+    except InsufficientHistory as exc:
+        typer.echo(f"error [review drift]: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except RegimeMapError as exc:
+        _drift_error(f"--regime-map: {exc}")
+    except DriftError as exc:
+        _drift_error(str(exc))
+    except sqlite3.Error as exc:
+        _drift_error(str(exc))
+
+    if as_json:
+        _emit_json(payload)
+        return
+    typer.echo(
+        f"status={payload['status']} as_of={payload['as_of']} digest={payload['digest']}"
+    )
+    typer.echo(f"alerts={len(payload['alerts'])}")
+    for alert in payload["alerts"]:
+        slice_info = alert["slice"]
+        typer.echo(
+            f"- slice={slice_info['kind']}:{slice_info['label']} metric={alert['metric']} "
+            f"baseline={alert['baseline']:.6f} recent={alert['recent']:.6f} "
+            f"delta={alert['delta']:.6f} threshold={alert['threshold']:.6f}"
+        )
 
 
 @review_app.command("audit")
