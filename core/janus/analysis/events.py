@@ -2,8 +2,8 @@
 
 Events arrive as tagged observations or explicit rows carrying an
 ``event_type``, ``entity_id``, ``published_at`` and the observation that proves
-them. The slice supported here is earnings, guidance, and M&A; litigation and
-insider events stay out until this contract is stable.
+them. The slice supported here is earnings, guidance, M&A, litigation, and
+insider events.
 
 Three rules keep the surface honest:
 
@@ -30,12 +30,16 @@ from typing import Any, Iterable, Mapping, Optional
 from ..config import Settings
 from ..memory.models import Observation
 
-EVENT_TYPES: tuple[str, ...] = ("earnings", "guidance", "ma")
+EVENT_TYPES: tuple[str, ...] = (
+    "earnings", "guidance", "ma", "litigation", "insider"
+)
 EVENT_TYPE_ALIASES: dict[str, str] = {"m&a": "ma"}
 DEFAULT_EVENT_WINDOWS_DAYS: dict[str, int] = {
     "earnings": 30,
     "guidance": 30,
     "ma": 30,
+    "litigation": 30,
+    "insider": 30,
 }
 CONFIG_SECTION = "analysis"
 CONFIG_KEY = "event_windows"
