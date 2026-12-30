@@ -120,6 +120,7 @@ for `T` byte-identical, and the same `as_of` twice yields the same
 | `janus portfolio size --equity E --probability P --price P --payoff-ratio B --budget-weight W --max-weight M [--adv-usd A --participation R] [--json]` | size one position |
 | `janus portfolio budget --prices FILE --as-of T --equity E --forecast SYM=P ... [--from-ledger --ledger-horizon H --db PATH] [--drawdown-budget D --horizon N --confidence C --max-weight M --participation R --shrinkage L\|auto --sectors FILE] [--json]` | spend one drawdown budget across the book |
 | `janus portfolio risk --prices FILE --weights FILE --as-of T [--equity E --confidence C --horizon N --window W --min-observations K --factors FILE --stress FILE --sectors FILE] [--json]` | VaR/CVaR, component risk, optional sector roll-up, factor betas and stress for an explicit book |
+| `janus portfolio stress-replay --prices FILE --weights FILE --as-of T --start D --end D [--factors FILE] [--json]` | deterministic historical replay of the current weights over a past window, optional factor propagation |
 | `janus portfolio rebalance ACCOUNT --targets FILE --prices FILE --as-of T [--cost-bps BPS] [--json]` | plan trades to target weights, optionally estimating linear cost |
 | `janus portfolio check ACCOUNT --limits FILE --as-of T [--json]` | evaluate the limits |
 
@@ -433,15 +434,29 @@ The same panel, weights and parameters produce the same digest on any machine.
 `zero_volatility` is a status, not an error: a flat book reports zero VaR and
 zero components rather than dividing by zero.
 
+### Historical stress replay
+
+`historical_stress_replay(prices, weights, *, as_of, start, end, factor_returns=None, factor_betas=None)` (and
+`janus portfolio stress-replay`) revalues the **current** weights over `start <= date <= end <= as_of`, dropping
+rows after `as_of` so a future bar cannot change the report or `replay_hash`. Naive `as_of`, `end > as_of`, empty
+or under-two-observation windows, unknown symbols, invalid weights and missing/non-finite closes fail closed
+(`RiskInputError`/`InsufficientRiskHistory`; CLI exits `2`/`3`) naming the offending value; no forward-fill.
+Days report `date`, `portfolio_return`, `portfolio_loss` and compounded `cumulative_loss`; the report adds
+sorted `symbols`, `window_observations`, worst day/date, `provenance` and `replay_hash`. With `--factors`,
+contributions (`beta * factor_return`) plus residual equal the day's return within `1e-12`; without factors
+attribution is `null`. Outputs are sorted, RNG- and clock-free, write no store, and are byte-identical across
+row order and `PYTHONHASHSEED`.
+
 ### Limits
 
 The estimator is still the sample covariance over one trailing window; there is
 no regime weighting, robust estimator, EVT or Monte Carlo simulation. Betas are
 univariate OLS, not a multi-factor risk model with idiosyncratic covariance.
 The sector roll-up is an additive decomposition of parametric VaR, not a
-sector covariance model or a sector limit. Stress scenarios are
-caller-authored, not historical replays with factor propagation. The output is
-research: it places no order and has no broker or execution path.
+sector covariance model or a sector limit. Stress scenarios remain
+caller-authored; replay holds current weights over one historical window via
+supplied factor betas, without historical position reconstruction or a
+multi-factor risk model. Research only: no order, no broker path.
 
 ## Tests
 

@@ -50,6 +50,15 @@ repeats for `brier`/`log_loss`/`ece`; `--regime-map` reads
 `--json` prints `DriftReport.to_dict()`. Exit `2` is malformed input, exit `3`
 is `InsufficientHistory`, alerts exit `0`. See `docs/CALIBRATION_DRIFT.md`.
 
+## Portfolio stress replay
+
+`janus portfolio stress-replay --prices FILE --weights FILE --as-of T --start D --end D [--factors FILE] [--json]`
+revalues current weights over `start <= date <= end <= as-of` with optional
+factor propagation; it reads local files only and writes no store. `--factors`
+is JSON `{factor: {"beta": b, "returns": {D: value}}}`. `--json` emits the full
+report with `provenance` and `replay_hash`; bad input exits `2`, insufficient
+history exits `3`. See `docs/PORTFOLIO.md`.
+
 ## Persona evolution
 
 `janus persona evolve` runs the offline promotion gate and optionally writes one
