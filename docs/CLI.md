@@ -94,6 +94,7 @@ into the read models:
 | `janus sources poll-run` | One pass over the sources `poll-plan` marks due | `docs/INGESTION.md` |
 | `janus features materialize --from-store` | `panel:market`, `panel:sector` or a stock feature vector built from stored prices | `docs/INGESTION.md` |
 | `janus options import` | One validated, point-in-time option-chain snapshot from a local fixture-shaped JSON file | `docs/ANALYSIS.md` |
+| `janus transcript import` | One validated transcript, optionally with its original document stored in the blob store | `docs/TRANSCRIPTS.md` |
 | `janus sentiment import` | One validated batch of sentiment observations from a local JSON list | `docs/ANALYSIS.md` |
 | `janus sentiment features` | Scores local `--input` or stored `--db`/`--entity` sentiment rows at `--as-of`; writes nothing | `docs/ANALYSIS.md` |
 
@@ -121,6 +122,17 @@ one option-chain document, validates `kind`, `entity_id`, `id`, timestamps,
 idempotent; a different document with an existing id is refused without a
 write. Invalid input exits `2` and names the field; `--source` overrides the
 document's source.
+
+`janus transcript import SOURCE --db PATH [--document PATH] [--blob-root PATH]
+[--json]` stores one parsed transcript; with `--document` it also stores the
+original document bytes in the content-addressed blob store at `--blob-root`
+(default `<JANUS_HOME>/blobs`) and records the document's SHA-256 as
+`blob_hash` while `payload_hash`/`id` stay the payload hash. Without
+`--document`, behavior is unchanged and no blob is written. A missing,
+unreadable, directory, zero-byte, or empty `--document`, an empty `--blob-root`,
+or a re-import of the same transcript id with a different `blob_hash` exits `2`
+naming the flag or both digests, with no new row or blob on error; re-importing
+the same bytes is idempotent.
 
 `janus sentiment import --entity ID --input PATH --db PATH [--source NAME] [--json]`
 validates a JSON list of `(source, published_at, score, credibility)` rows before writing

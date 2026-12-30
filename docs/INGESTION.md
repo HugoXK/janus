@@ -333,8 +333,9 @@ to a temporary sibling and renames it onto the digest path, so a crash cannot
 leave a truncated file at a digest another process may read; a `put()` that
 finds an already-corrupt file with the same digest rewrites it. `metrics()`
 reports blob count and bytes, `verify()` detects tampering, and `gc(store)`
-deletes only blobs that no observation references through `raw_hash`. Deleting
-one observation therefore cannot orphan a blob still used by another. The CLI
+deletes only blobs that no observation references through `raw_hash` and no
+transcript references through `blob_hash`. Deleting one observation therefore
+cannot orphan a blob still used by another. The CLI
 exposes `janus blob metrics` and `janus blob gc`.
 
 GC has two safety rules:
