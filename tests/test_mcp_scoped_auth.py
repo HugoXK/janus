@@ -603,6 +603,9 @@ READ_INVOCATIONS = {
     "janus_transcript_turns": lambda service: service.transcript_turns(
         "ACME", _READ_AS_OF
     ),
+    "janus_casefile_export": lambda service: service.casefile_export(
+        ["missing"], _READ_AS_OF
+    ),
 }
 
 

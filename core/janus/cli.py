@@ -10851,7 +10851,7 @@ def casefile_export(
         typer.echo(f"error [casefile]: {message}", err=True)
         raise typer.Exit(code=2)
 
-    store = _open_store(db)
+    store = _open_existing_store(db)
     try:
         casefile = build_casefile(store, entity, as_of=stamp, limit=limit)
     except UnknownCasefileEntity as exc:

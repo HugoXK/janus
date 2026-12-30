@@ -995,6 +995,14 @@ def build_server(
             max_staleness_days=max_staleness_days,
         )
 
+    @server.tool()
+    @_guarded
+    def janus_casefile_export(
+        entity_ids: list[str], as_of: str, limit: int = 50
+    ) -> dict[str, Any]:
+        """Return the frozen as-of research case file; no directory is written."""
+        return service.casefile_export(entity_ids, as_of, limit=limit)
+
     def _entities_page(as_of: Optional[str]) -> str:
         service.require_resource("janus://entities")
         if as_of is None:

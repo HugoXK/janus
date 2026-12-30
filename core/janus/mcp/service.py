@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shlex
+import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -405,6 +406,14 @@ class TranscriptToolError(ValueError):
 
 class FeatureToolError(ValueError):
     """A feature MCP tool refused with a stable code (#965)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class CasefileToolError(ValueError):
+    """A case-file MCP tool refused with a stable code (#1151)."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -3039,6 +3048,34 @@ class JanusService:
                 "stock", entity_id=entity_id, as_of=stamp
             )
         return _with_requested_as_of(dashboard, stamp, dashboard["as_of"])
+
+    def casefile_export(
+        self,
+        entity_ids: list[str],
+        as_of: str | datetime,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Freeze one research case file at ``as_of``; never write an output.
+
+        The case file is the same pure read the CLI seals: ``build_casefile``
+        sorts and dedupes the ids, refuses a naive cut, bounds both the entity
+        count and the limit, and excludes future rows. The MCP surface adds no
+        output path, so there is no directory, file or blob to write. A store
+        that cannot be read is a named ``store_unavailable`` refusal, not a
+        traceback or a partially built payload.
+        """
+
+        self.require_read("janus_casefile_export")
+        from ..review.casefile import build_casefile
+
+        try:
+            return build_casefile(
+                self.store, entity_ids, as_of=as_of, limit=limit
+            ).to_dict()
+        except (sqlite3.Error, OSError) as exc:
+            raise CasefileToolError(
+                "store_unavailable", "the store is unavailable"
+            ) from exc
 
     def beliefbench(
         self, scenarios_path: str, baseline: str = "always_up"

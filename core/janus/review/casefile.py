@@ -60,13 +60,19 @@ class CasefileError(ValueError):
 class InvalidCasefileInput(CasefileError):
     """An entity id, timestamp, limit or output path is unusable."""
 
+    code = "casefile_input_invalid"
+
 
 class UnknownCasefileEntity(CasefileError):
     """The entity never appeared in the store, at any time."""
 
+    code = "casefile_entity_unknown"
+
 
 class CasefileExistsError(CasefileError):
     """The output directory already holds files."""
+
+    code = "casefile_exists"
 
 
 def _instant(value: Any, label: str) -> datetime:
@@ -286,7 +292,7 @@ def build_casefile(
     store: JanusStore,
     entity_ids: Iterable[str],
     *,
-    as_of: datetime,
+    as_of: str | datetime,
     limit: int = 50,
 ) -> Casefile:
     """Freeze one as-of view of ``entity_ids``; never invent evidence."""

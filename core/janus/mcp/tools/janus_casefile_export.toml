@@ -1,0 +1,5 @@
+name = "janus_casefile_export"
+scope = "read"
+as_of = "required"
+description = "Frozen as-of research case file for up to ten entities, as canonical JSON"
+order = 47
