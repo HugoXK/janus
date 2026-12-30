@@ -10324,6 +10324,59 @@ def portfolio_risk(
     typer.echo(f"risk_hash {payload['risk_hash']}")
 
 
+@portfolio_app.command("stress-replay")
+def portfolio_stress_replay(
+    prices_path: Path = typer.Option(..., "--prices", help="Long panel CSV (date,symbol,close)"),
+    weights_path: Path = typer.Option(..., "--weights", help="JSON object mapping symbol to target weight"),
+    as_of: str = typer.Option(..., "--as-of", help="Point-in-time timestamp (required, no default)"),
+    start: str = typer.Option(..., "--start", help="Replay window start date (YYYY-MM-DD)"),
+    end: str = typer.Option(..., "--end", help="Replay window end date (YYYY-MM-DD)"),
+    factors: Optional[Path] = typer.Option(None, "--factors", help="Factor JSON file with betas and returns"),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output"),
+) -> None:
+    """Replay current weights over a historical window, optionally through factors."""
+    from .analysis.factors import FactorInputError, load_panel_csv
+    from .portfolio.risk import InsufficientRiskHistory, RiskInputError, historical_stress_replay, load_stress_factors
+    from .portfolio.risk_budget import BudgetInputError
+
+    stamp = _as_of_option(as_of)
+    try:
+        raw_weights = json.loads(weights_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise typer.BadParameter(f"--weights: cannot read {weights_path}: {exc}") from exc
+    if not isinstance(raw_weights, dict) or not raw_weights:
+        raise typer.BadParameter("--weights: expected a non-empty JSON object")
+    try:
+        panel, _ = load_panel_csv(prices_path, require_volume=False)
+    except FactorInputError as exc:
+        raise typer.BadParameter(f"--prices: {exc}") from exc
+    try:
+        factor_returns, factor_betas = load_stress_factors(factors) if factors is not None else (None, None)
+        report = historical_stress_replay(
+            panel, raw_weights, as_of=stamp, start=start, end=end,
+            factor_returns=factor_returns, factor_betas=factor_betas,
+            provenance={"prices_file": str(prices_path), "weights_file": str(weights_path),
+                        "factors_file": str(factors) if factors is not None else None},
+        )
+    except InsufficientRiskHistory as exc:
+        typer.echo(f"portfolio stress-replay: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
+    except (RiskInputError, BudgetInputError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if as_json:
+        _emit_json(report)
+        return
+    typer.echo(
+        f"window {report['start']}..{report['end']} observations={report['window_observations']} "
+        f"symbols={','.join(report['symbols'])}"
+    )
+    typer.echo(
+        f"cumulative_loss={report['cumulative_loss']:.6f} worst_day={report['worst_day']} "
+        f"worst_day_loss={report['worst_day_loss']:.6f}"
+    )
+    typer.echo(f"replay_hash {report['replay_hash']}")
+
+
 @portfolio_app.command("rebalance")
 def portfolio_rebalance(
     account: str = typer.Argument(..., help="Account id"),

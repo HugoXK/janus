@@ -413,6 +413,9 @@
   "portfolio size": {
     "time_free": "Size one position. Pure: no store, no clock \u2014 it operates on supplied holdings rather than on a view"
   },
+  "portfolio stress-replay": {
+    "as_of": "--as-of"
+  },
   "provenance": {
     "as_of": "--as-of"
   },

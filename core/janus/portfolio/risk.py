@@ -27,7 +27,7 @@ import json
 import math
 import statistics
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
@@ -522,6 +522,178 @@ def risk_payload(report: RiskReport) -> dict[str, Any]:
 
     payload = report.to_dict()
     payload["risk_hash"] = risk_digest(payload)
+    return payload
+
+
+def replay_digest(payload: Mapping[str, Any]) -> str:
+    """Hash a replay payload without its own ``replay_hash`` field."""
+    body = {key: value for key, value in payload.items() if key != "replay_hash"}
+    return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()
+
+
+def _finite(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+def _window_date(value: Any, label: str) -> date:
+    if isinstance(value, datetime):
+        try:
+            return _aware(value).date()
+        except BudgetInputError as exc:
+            raise RiskInputError(f"{label} {value!r}: {exc}") from exc
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError as exc:
+            raise RiskInputError(f"{label} {value!r} is not a YYYY-MM-DD date") from exc
+    raise RiskInputError(f"{label} {value!r} is not a date")
+
+
+def load_stress_factors(path: Path | str) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Read ``{factor: {"beta": b, "returns": {date: r}}}``."""
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RiskInputError(f"cannot read factor file {path}: {exc}") from exc
+    if not isinstance(raw, Mapping) or not raw:
+        raise RiskInputError("factor file must be a non-empty object")
+    betas: dict[str, float] = {}
+    cells: dict[str, dict[str, float]] = {}
+    for name, body in raw.items():
+        returns = body.get("returns") if isinstance(body, Mapping) else None
+        if not isinstance(name, str) or not name or not isinstance(returns, Mapping) or (
+            not returns or not _finite(body.get("beta"))
+        ):
+            raise RiskInputError(f"factor {name!r} needs a finite beta and non-empty returns")
+        betas[name] = float(body["beta"])
+        for day, value in returns.items():
+            if not _finite(value):
+                raise RiskInputError(f"factor {name!r} return on {day} must be a finite number")
+            cells.setdefault(str(day), {})[name] = float(value)
+    try:
+        frame = pd.DataFrame(cells).T
+        frame.index = pd.to_datetime(frame.index, utc=True)
+    except (TypeError, ValueError) as exc:
+        raise RiskInputError(f"factor file has a bad date: {exc}") from exc
+    return frame.sort_index()[sorted(betas)], betas
+
+
+def historical_stress_replay(
+    prices: pd.DataFrame, weights: Mapping[str, float], *, as_of: datetime, start: Any, end: Any,
+    factor_returns: Optional[pd.DataFrame] = None, factor_betas: Optional[Mapping[str, float]] = None,
+    provenance: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Revalue current weights over ``[start, end]``; rows after ``as_of`` are dropped.
+
+    The returned JSON-ready dict carries ``replay_hash``; optional factors add
+    ``beta * factor_return`` per day plus the residual.
+    """
+    try:
+        stamp = _aware(as_of)
+    except BudgetInputError as exc:
+        raise RiskInputError(f"as_of {as_of!r}: {exc}") from exc
+    stamp_iso = as_of.astimezone(timezone.utc).isoformat()
+    start_date, end_date = _window_date(start, "start"), _window_date(end, "end")
+    span = f"{start_date.isoformat()}..{end_date.isoformat()}"
+    if start_date > end_date:
+        raise RiskInputError(f"start {start_date.isoformat()} is after end {end_date.isoformat()}")
+    if end_date > stamp.date():
+        raise RiskInputError(f"end {end_date.isoformat()} is after as_of {stamp_iso}")
+    book = _weights(weights)
+    try:
+        frame, _ = _prepare(prices, None)
+    except BudgetInputError as exc:
+        raise RiskInputError(str(exc)) from exc
+    frame = frame.loc[frame.index <= stamp]
+    symbols = sorted(book)
+    missing = [symbol for symbol in symbols if symbol not in frame.columns]
+    if missing:
+        raise RiskInputError("prices is missing symbol(s): " + ", ".join(missing))
+    upper = pd.Timestamp(end_date + timedelta(days=1))
+    window = frame.loc[(frame.index >= pd.Timestamp(start_date)) & (frame.index < upper)]
+    if window.empty:
+        raise InsufficientRiskHistory(f"no bars in window {span} at or before {stamp_iso}")
+    for symbol in symbols:
+        bad = [ts.date().isoformat() for ts, value in window[symbol].items() if not math.isfinite(float(value))]
+        if bad:
+            raise RiskInputError(f"{symbol} has a missing or non-finite close on {bad[0]}")
+    observations = len(window) - 1
+    if observations < 2:
+        raise InsufficientRiskHistory(f"window {span} has {observations} return observation(s); at least 2 are needed")
+    dates = list(window.index[1:])
+    daily = [
+        (ts, math.fsum(book[s] * (float(window.at[ts, s]) / float(window[s].iloc[pos - 1]) - 1.0) for s in symbols))
+        for pos, ts in enumerate(dates, start=1)
+    ]
+    if (factor_returns is None) != (factor_betas is None):
+        raise RiskInputError("factor_returns and factor_betas must be supplied together")
+    factor_names: list[str] = []
+    betas: dict[str, float] = {}
+    factors: Optional[pd.DataFrame] = None
+    if factor_returns is not None and factor_betas is not None:
+        if not isinstance(factor_returns, pd.DataFrame) or factor_returns.empty:
+            raise RiskInputError("factor_returns must be a non-empty DataFrame")
+        if not isinstance(factor_betas, Mapping):
+            raise RiskInputError("factor_betas must be a mapping")
+        factors = factor_returns.copy()
+        if factors.index.tz is not None:
+            factors.index = factors.index.tz_convert("UTC").tz_localize(None)
+        factors, factor_names = factors.sort_index(), sorted(factors.columns)
+        for name in factor_names:
+            if not _finite(factor_betas.get(name)):
+                raise RiskInputError(f"factor beta for {name!r} must be a finite number")
+            betas[name] = float(factor_betas[name])
+        for ts in dates:
+            if ts not in factors.index:
+                raise RiskInputError(f"factor_returns is missing factor(s) {', '.join(factor_names)} on {ts.date().isoformat()}")
+            for name in factor_names:
+                if not math.isfinite(float(factors.at[ts, name])):
+                    raise RiskInputError(f"factor {name} has a missing or non-finite return on {ts.date().isoformat()}")
+    totals: dict[str, list[float]] = {name: [] for name in factor_names}
+    residuals: list[float] = []
+    days: list[dict[str, Any]] = []
+    growth = 1.0
+    for ts, ret in daily:
+        growth *= 1.0 + ret
+        day: dict[str, Any] = {"date": ts.date().isoformat(), "portfolio_return": ret,
+                               "portfolio_loss": -ret, "cumulative_loss": 1.0 - growth}
+        if factors is not None:
+            day["factor_contributions"] = [
+                {"factor": name, "contribution": betas[name] * float(factors.at[ts, name])} for name in factor_names
+            ]
+            for item in day["factor_contributions"]:
+                totals[item["factor"]].append(item["contribution"])
+            residuals.append(ret - math.fsum(item["contribution"] for item in day["factor_contributions"]))
+            day["residual"] = residuals[-1]
+        days.append(day)
+    worst_ts, worst_return = min(daily, key=lambda item: (item[1], item[0]))
+    prov: dict[str, Any] = {
+        "as_of": stamp_iso, "start": start_date.isoformat(), "end": end_date.isoformat(),
+        "symbols": symbols, "weights": {symbol: book[symbol] for symbol in symbols},
+        "factor_betas": {name: betas[name] for name in factor_names} if factor_names else None,
+    }
+    if provenance is not None:
+        if not isinstance(provenance, Mapping) or set(provenance) & prov.keys():
+            raise RiskInputError("provenance must be a mapping without reserved keys")
+        prov.update(provenance)
+    attribution: Optional[dict[str, Any]] = None
+    if factors is not None:
+        attribution = {
+            "factors": [{"factor": name, "beta": betas[name], "total_contribution": math.fsum(totals[name])}
+                        for name in factor_names],
+            "residual_total": math.fsum(residuals),
+        }
+    payload: dict[str, Any] = {
+        "as_of": stamp_iso, "start": start_date.isoformat(), "end": end_date.isoformat(),
+        "symbols": symbols, "window_observations": observations,
+        "cumulative_return": growth - 1.0, "cumulative_loss": 1.0 - growth,
+        "worst_day": worst_ts.date().isoformat(), "worst_day_return": worst_return,
+        "worst_day_loss": -worst_return, "days": days,
+        "factor_attribution": attribution, "provenance": prov,
+    }
+    payload["replay_hash"] = replay_digest(payload)
     return payload
 
 
