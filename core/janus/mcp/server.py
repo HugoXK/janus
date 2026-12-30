@@ -957,6 +957,26 @@ def build_server(
 
     @server.tool()
     @_guarded
+    def janus_calibration_drift(
+        as_of: str,
+        window_days: int = 30,
+        baseline_days: int = 90,
+        min_samples: int = 20,
+        thresholds: Optional[dict[str, float]] = None,
+        regime_map: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Calibration drift report with per-slice alerts, digest, and regime map."""
+        return service.calibration_drift_report(
+            as_of,
+            window_days=window_days,
+            baseline_days=baseline_days,
+            min_samples=min_samples,
+            thresholds=thresholds,
+            regime_map=regime_map,
+        )
+
+    @server.tool()
+    @_guarded
     def janus_liquidity(
         entity_id: str,
         as_of: str,
