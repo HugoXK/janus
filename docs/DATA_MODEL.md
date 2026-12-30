@@ -132,9 +132,11 @@ names the import path, and `raw_hash` is the SHA-256 of the canonical `value`:
 ```
 
 `settlement_date` is an ISO date on or before the UTC date of `published_at`;
-`short_interest_shares` and `float_shares` are positive integers and
+`short_interest_shares` and `float_shares` are positive integers no greater
+than `9223372036854775807` (`2**63 - 1`, keeping the ratio finite) and
 `days_to_cover` is a finite positive number. The offline importer validates
-this shape, the id, and the `sha256:` raw hash before writing; the same
+this shape, the id, and the `sha256:` raw hash before writing; malformed JSON
+(including an over-long integer literal) is refused with exit 2. The same
 snapshot is idempotent and differing content for an existing id is refused
 without a write. `docs/ANALYSIS.md` defines the as-of read.
 

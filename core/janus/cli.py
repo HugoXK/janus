@@ -7324,7 +7324,7 @@ def short_interest_features_cmd(
     stamp = _as_of_option(as_of)
     if max_age_days < 0:
         raise typer.BadParameter("--max-age-days must be >= 0")
-    with closing(_open_store(db)) as store:
+    with closing(_open_existing_store(db)) as store:
         observations = store.query_observations_as_of(
             entity, stamp, kind=ObservationKind.short_interest
         )

@@ -17,9 +17,18 @@ class ShortInterestImportError(ValueError):
     """The input document is not a valid short-interest snapshot."""
 
 
+# Shares must fit a signed 64-bit integer so a stored row can always be
+# converted to a finite float ratio (shares / float_shares) on read.
+MAX_SHORT_INTEREST_SHARES = (1 << 63) - 1
+
+
 def _int(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ShortInterestImportError(f"{field} must be a positive integer, got {value!r}")
+    if value > MAX_SHORT_INTEREST_SHARES:
+        raise ShortInterestImportError(
+            f"{field} must be <= {MAX_SHORT_INTEREST_SHARES}, got {value!r}"
+        )
     return value
 
 
@@ -76,6 +85,12 @@ def load_short_interest(source: Path, *, source_override: str | None = None) -> 
         raise ShortInterestImportError(f"input is not valid UTF-8: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise ShortInterestImportError(f"input is not valid JSON: {exc}") from exc
+    except ValueError as exc:
+        # CPython raises ValueError (not JSONDecodeError) for an integer
+        # literal beyond its digit limit; fail closed like malformed JSON.
+        raise ShortInterestImportError(f"input is not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise ShortInterestImportError("input is not valid JSON: nesting is too deep") from exc
     if not isinstance(document, dict):
         raise ShortInterestImportError("input must be a JSON object")
     if document.get("kind") != "short_interest":

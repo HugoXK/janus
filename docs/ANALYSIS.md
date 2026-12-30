@@ -718,9 +718,11 @@ even when tie-sharing rows are shuffled in the input.
   observation id. A row older than `--max-age-days` (default 30) against
   `as_of` is a stale error (exit 3), never a silent filter. The payload carries
   `short_interest_pct = short_interest_shares / float_shares` as a decimal and
-  `days_to_cover` exactly as stored; missing data, staleness and undecodable
-  rows fail closed (exit 3). No live, paid or free source is wired: this is an
-  offline import and read surface only, and no forecast engine reads it yet.
+  `days_to_cover` exactly as stored; the read opens an existing store
+  read-only (a missing `--db` exits 1 and creates no file), and missing data,
+  staleness and undecodable or out-of-range rows fail closed (exit 3). No
+  live, paid or free source is wired: this is an offline import and read
+  surface only, and no forecast engine reads it yet.
 - No return promises and no execution path; this module only scores rows that
   are already on disk.
 

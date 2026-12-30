@@ -235,7 +235,10 @@ def test_selection_newest_at_cut_ties_on_id_and_ignores_future_rows(tmp_path: Pa
 
 
 def test_insufficient_and_future_only_rows_exit_three(tmp_path: Path) -> None:
-    result = _features(tmp_path / "empty.db", "--as-of", AS_OF, "--json")
+    empty = tmp_path / "empty.db"
+    with closing(open_store(str(empty))):
+        pass
+    result = _features(empty, "--as-of", AS_OF, "--json")
     assert result.exit_code == 3 and result.stdout == ""
     assert "insufficient data" in result.output and "ACME" in result.output
     assert AS_OF in result.output
@@ -291,3 +294,73 @@ def test_short_interest_is_an_additive_contract_kind() -> None:
     assert ObservationKind.short_interest.value == "short_interest"
     ok, detail = check_schema(ROOT / "schemas/janus.schema.json")
     assert ok, detail
+
+
+def _huge_int_document(tmp_path: Path, field: str, digits: int = 4300) -> Path:
+    document = copy.deepcopy(_doc())
+    document["value"][field] = "__HUGE__"
+    text = json.dumps(document).replace('"__HUGE__"', "1" + "0" * digits)
+    path = tmp_path / f"huge-int-{field}.json"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_huge_integer_literal_exits_two_and_writes_nothing(tmp_path: Path) -> None:
+    path = _huge_int_document(tmp_path, "short_interest_shares")
+    with pytest.raises(ValueError):
+        json.loads(path.read_text(encoding="utf-8"))
+    db = tmp_path / "janus.db"
+    result = _import(path, db)
+    assert result.exit_code == 2, result.output
+    assert "input is not valid JSON" in result.output
+    assert "Traceback" not in result.output and not db.exists()
+
+
+@pytest.mark.parametrize("field", ["short_interest_shares", "float_shares"])
+def test_parseable_oversized_shares_are_refused_on_import(
+    tmp_path: Path, field: str
+) -> None:
+    document = copy.deepcopy(_doc())
+    document["value"][field] = 10**400
+    db = tmp_path / "janus.db"
+    result = _import(_write(tmp_path, document), db)
+    assert result.exit_code == 2, result.output
+    assert field in result.output and "Traceback" not in result.output
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("field", ["short_interest_shares", "float_shares"])
+def test_stored_oversized_shares_fail_closed_without_overflow(
+    tmp_path: Path, field: str
+) -> None:
+    document = copy.deepcopy(_doc())
+    document.update(id="short_interest:ACME:too-big", raw_hash="sha256:" + "d" * 64)
+    document["value"][field] = 10**400
+    db = tmp_path / "too-big.db"
+    _seed(db, document)
+    result = _features(db, "--as-of", AS_OF, "--json")
+    assert result.exit_code == 3, result.output
+    assert result.stdout == "" and "Traceback" not in result.output
+    assert "short_interest:ACME:too-big" in result.output
+    with pytest.raises(ShortInterestDataError, match="short_interest:ACME:too-big"):
+        short_interest_features(
+            [Observation(**document)], entity_id="ACME", as_of=_stamp(AS_OF)
+        )
+
+
+def test_features_refuses_missing_store_without_creating_it(tmp_path: Path) -> None:
+    db = tmp_path / "missing.db"
+    result = _features(db, "--as-of", AS_OF, "--json")
+    assert result.exit_code == 1, result.output
+    assert "store_unavailable" in result.output and "no store at" in result.output
+    assert "Traceback" not in result.output
+    assert not db.exists()
+
+
+def test_features_is_read_only_over_an_existing_store(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    assert _import(FIXTURE, db).exit_code == 0
+    before = db.read_bytes()
+    result = _features(db, "--as-of", AS_OF, "--json")
+    assert result.exit_code == 0, result.output
+    assert db.read_bytes() == before

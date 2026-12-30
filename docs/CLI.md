@@ -134,10 +134,12 @@ input exits `2` naming the field; `--source` overrides the document's source.
 
 `janus short-interest features --entity ID --as-of T --db PATH [--max-age-days 30] [--json]`
 reads the newest stored row at or before `--as-of` (ties broken by observation
-id) and emits the documented JSON payload. No row at the cut is `insufficient
-data` (exit `3`); a row older than `--max-age-days` against `--as-of` is a
-stale error naming its id and age in days (exit `3`); an undecodable stored row
-fails closed naming its id (exit `3`).
+id) and emits the documented JSON payload. The store must already exist and is
+opened read-only: a missing `--db` is a `store_unavailable` refusal (exit `1`)
+that creates no file. No row at the cut is `insufficient data` (exit `3`); a
+row older than `--max-age-days` against `--as-of` is a stale error naming its
+id and age in days (exit `3`); an undecodable or out-of-range stored row fails
+closed naming its id (exit `3`).
 
 `janus transcript import SOURCE --db PATH [--document PATH] [--blob-root PATH]
 [--json]` stores one parsed transcript; with `--document` it also stores the

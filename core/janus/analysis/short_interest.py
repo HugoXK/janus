@@ -13,6 +13,7 @@ import math
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
+from ..data.short_interest_import import MAX_SHORT_INTEREST_SHARES
 from ..memory.models import Observation, ObservationKind
 
 DEFAULT_MAX_AGE_DAYS = 30
@@ -47,14 +48,26 @@ def _decode(observation: Observation) -> tuple[date, int, int, int | float]:
     if settlement is None:
         raise ShortInterestDataError(f"{where}: value.settlement_date must be an ISO date")
     shares = value.get("short_interest_shares")
-    if isinstance(shares, bool) or not isinstance(shares, int) or shares <= 0:
+    if (
+        isinstance(shares, bool)
+        or not isinstance(shares, int)
+        or shares <= 0
+        or shares > MAX_SHORT_INTEREST_SHARES
+    ):
         raise ShortInterestDataError(
-            f"{where}: value.short_interest_shares must be a positive integer, got {shares!r}"
+            f"{where}: value.short_interest_shares must be a positive integer <= "
+            f"{MAX_SHORT_INTEREST_SHARES}, got {shares!r}"
         )
     float_shares = value.get("float_shares")
-    if isinstance(float_shares, bool) or not isinstance(float_shares, int) or float_shares <= 0:
+    if (
+        isinstance(float_shares, bool)
+        or not isinstance(float_shares, int)
+        or float_shares <= 0
+        or float_shares > MAX_SHORT_INTEREST_SHARES
+    ):
         raise ShortInterestDataError(
-            f"{where}: value.float_shares must be a positive integer, got {float_shares!r}"
+            f"{where}: value.float_shares must be a positive integer <= "
+            f"{MAX_SHORT_INTEREST_SHARES}, got {float_shares!r}"
         )
     days_to_cover = value.get("days_to_cover")
     if isinstance(days_to_cover, bool) or not isinstance(days_to_cover, (int, float)):
