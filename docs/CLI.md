@@ -125,21 +125,14 @@ write. Invalid input exits `2` and names the field; `--source` overrides the
 document's source.
 
 `janus short-interest import --input PATH --db PATH [--source NAME] [--json]`
-reads one short-interest document, validates `kind`, `entity_id`, `id`,
-timestamps, `value` shape, `settlement_date` against `published_at` and
-`raw_hash`, then writes one observation. The same snapshot is idempotent and
-preserves the original `observed_at`; a different `value` or `raw_hash` for an
-existing id is refused with exit `2` naming the id and writes nothing. Invalid
-input exits `2` naming the field; `--source` overrides the document's source.
+validates and stores one short-interest snapshot (id `short_interest:<entity>:<settlement_date>`,
+canonical `sha256:` raw hash); re-import is idempotent and differing content
+for an existing id is refused (exit `2`). Invalid input exits `2` naming the field.
 
 `janus short-interest features --entity ID --as-of T --db PATH [--max-age-days 30] [--json]`
-reads the newest stored row at or before `--as-of` (ties broken by observation
-id) and emits the documented JSON payload. The store must already exist and is
-opened read-only: a missing `--db` is a `store_unavailable` refusal (exit `1`)
-that creates no file. No row at the cut is `insufficient data` (exit `3`); a
-row older than `--max-age-days` against `--as-of` is a stale error naming its
-id and age in days (exit `3`); an undecodable or out-of-range stored row fails
-closed naming its id (exit `3`).
+reads the newest stored row at or before `--as-of` (ties by observation id)
+from an existing store opened read-only, and emits the documented JSON payload.
+Missing data, staleness and bad rows fail closed (exit `3`); a missing `--db` exits `1`.
 
 `janus transcript import SOURCE --db PATH [--document PATH] [--blob-root PATH]
 [--json]` stores one parsed transcript; with `--document` it also stores the
