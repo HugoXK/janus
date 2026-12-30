@@ -267,6 +267,22 @@ def test_stale_is_against_as_of_and_boundary_is_not_stale(tmp_path: Path) -> Non
     assert naive.exit_code == 2 and "--as-of" in _plain(naive.output)
 
 
+def test_huge_max_age_days_is_a_typed_error_not_an_overflow(tmp_path: Path) -> None:
+    db = tmp_path / "janus.db"
+    assert _import(FIXTURE, db).exit_code == 0
+    result = _features(db, "--as-of", AS_OF, "--max-age-days", str(10**20))
+    assert result.exit_code == 2, result.output
+    assert "--max-age-days" in _plain(result.output)
+    assert "Traceback" not in result.output
+    with pytest.raises(ValueError, match="max_age_days"):
+        short_interest_features(
+            [Observation(**_doc())],
+            entity_id="ACME",
+            as_of=_stamp(AS_OF),
+            max_age_days=10**20,
+        )
+
+
 @pytest.mark.parametrize("value", [
     {"settlement_date": "2026-02-13"},
     {"settlement_date": "2026-02-13", "short_interest_shares": 0,

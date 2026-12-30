@@ -741,7 +741,8 @@ even when tie-sharing rows are shuffled in the input.
   canonical `sha256:` raw hash), and `janus short-interest features --entity ID
   --as-of T` reads the newest stored row at or before the cut, ties broken by
   observation id. A row older than `--max-age-days` (default 30) against
-  `as_of` is a stale error (exit 3), never a silent filter. The payload carries
+  `as_of` is a stale error (exit 3), never a silent filter. A `--max-age-days`
+  value outside the `timedelta` range is a usage error (exit 2). The payload carries
   `short_interest_pct = short_interest_shares / float_shares` as a decimal and
   `days_to_cover` exactly as stored; the read opens an existing store
   read-only (a missing `--db` exits 1 and creates no file), and missing data,
