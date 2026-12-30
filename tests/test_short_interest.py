@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from contextlib import closing
@@ -26,6 +27,14 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/short_interest/ACME.json"
 AS_OF = "2026-02-15T00:00:00+00:00"
 runner = CliRunner()
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Strip ANSI styling: under CI Typer forces colour and splits option names."""
+
+    return _ANSI.sub("", text)
 
 
 def _doc() -> dict[str, Any]:
@@ -250,9 +259,9 @@ def test_stale_is_against_as_of_and_boundary_is_not_stale(tmp_path: Path) -> Non
     assert _json(boundary)["age_days"] == pytest.approx(30.0, abs=1e-12)
     for extra in (["--max-age-days", "-1"], ["--max-age-days", "abc"]):
         result = _features(db, "--as-of", AS_OF, *extra)
-        assert result.exit_code == 2 and "--max-age-days" in result.output, result.output
+        assert result.exit_code == 2 and "--max-age-days" in _plain(result.output), result.output
     naive = _features(db, "--as-of", "2026-02-15T00:00:00")
-    assert naive.exit_code == 2 and "--as-of" in naive.output
+    assert naive.exit_code == 2 and "--as-of" in _plain(naive.output)
 
 
 @pytest.mark.parametrize("value", [
