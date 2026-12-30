@@ -23,7 +23,10 @@ from janus.analysis.sector import (
 
 def _sector_prices() -> tuple[pd.DataFrame, pd.Series]:
     index = pd.date_range("2025-01-01", periods=220, freq="D")
-    bench = pd.Series(100.0 * (1.005 ** np.arange(220)), index=index)
+    # `1.005 ** int_array` takes numpy's custom integer-power path, which
+    # differs by 1 ULP across builds/CPUs; float_power uses libm pow and keeps
+    # the exact-value fixture below platform-stable.
+    bench = pd.Series(100.0 * np.float_power(1.005, np.arange(220)), index=index)
     first = np.where(np.arange(220) < 160, 0.005, 0.015)
     second = np.where(np.arange(220) < 160, 0.005, -0.005)
     accelerating = pd.Series(100.0 * np.cumprod(1 + first), index=index)
@@ -364,8 +367,8 @@ def test_default_rrg_output_is_byte_identical_to_pre_change_fixture() -> None:
     default = rrg_coordinates(prices, bench)
     expected = pd.DataFrame(
         {
-            "rs_ratio": [133.70054811129378, 72.19131863388552, 100.0],
-            "rs_momentum": [103.61846043715097, 95.00345547744249, 100.0],
+            "rs_ratio": [133.70054811129378, 72.1913186338855, 100.0],
+            "rs_momentum": [103.61846043715097, 95.00345547744247, 100.0],
             "quadrant": ["leading", "lagging", "leading"],
         },
         index=pd.Index(["Accelerating", "Decelerating", "Benchmark"], name="sector"),
